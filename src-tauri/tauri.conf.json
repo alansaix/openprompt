@@ -12,9 +12,10 @@
   "app": {
     "windows": [
       {
-        "title": "aipub-agent",
-        "width": 800,
-        "height": 600
+        "label": "main",
+        "title": "AIPUB Agent",
+        "width": 1050,
+        "height": 700
       }
     ],
     "security": {

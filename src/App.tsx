@@ -1,50 +1,245 @@
-import { useState } from 'react';
-import reactLogo from './assets/react.svg';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { toast } from 'sonner';
+import { AppSidebar, type View } from '@/components/app-sidebar';
+import { SiteHeader } from '@/components/site-header';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardAction, CardContent, CardFooter, CardHeader } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
+import { getStore, type Settings, type Store } from './store';
 import './App.css';
 
 function App() {
-  const [greetMsg, setGreetMsg] = useState('');
-  const [name, setName] = useState('');
+  const [store, setStore] = useState<Store>({ projects: [] });
+  const [view, setView] = useState<View>('prompts');
+  const [selected, setSelected] = useState('all');
+  const [query, setQuery] = useState('');
+  const [trusted, setTrusted] = useState(true);
+  const [wasUntrusted, setWasUntrusted] = useState(false);
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke('greet', { name }));
-  }
+  useEffect(() => {
+    const check = () =>
+      invoke<boolean>('ax_trusted')
+        .then(v => {
+          setTrusted(v);
+          if (!v) setWasUntrusted(true);
+        })
+        .catch(() => {});
+    check();
+    const t = setInterval(check, 2000);
+    return () => clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    const refresh = () => getStore().then(setStore);
+    refresh();
+    // ponytail: 2s poll picks up captured prompts + tray changes; file watching if it ever matters
+    const t = setInterval(refresh, 2000);
+    return () => clearInterval(t);
+  }, []);
+
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return store.projects
+      .filter(p => selected === 'all' || p.id === selected)
+      .flatMap(p => p.prompts.map(pr => ({ ...pr, project: p.name })))
+      .filter(pr => !q || pr.text.toLowerCase().includes(q))
+      .sort((a, b) => b.at - a.at);
+  }, [store, selected, query]);
+
+  const title =
+    view === 'settings'
+      ? 'Settings'
+      : selected === 'all'
+        ? 'All projects'
+        : (store.projects.find(p => p.id === selected)?.name ?? 'Prompts');
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
-
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={e => {
-          e.preventDefault();
-          greet();
+    <SidebarProvider
+      className="h-full min-h-0 overflow-hidden"
+      style={
+        {
+          '--sidebar-width': 'calc(var(--spacing) * 72)',
+          '--header-height': 'calc(var(--spacing) * 12)',
+        } as CSSProperties
+      }
+    >
+      <AppSidebar
+        variant="inset"
+        view={view}
+        onView={setView}
+        projects={store.projects}
+        activeProjectId={store.activeProjectId}
+        selected={selected}
+        onSelectProject={setSelected}
+        onCreate={async name => {
+          try {
+            const s = await invoke<Store>('create_project', { name });
+            setStore(s);
+            const created = s.projects.find(p => p.name === name.trim());
+            if (created) {
+              setSelected(created.id);
+              setView('prompts');
+            }
+          } catch (e) {
+            toast.error(String(e));
+          }
         }}
-      >
-        <input
-          id="greet-input"
-          onChange={e => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
+        onActivate={async id => {
+          try {
+            setStore(await invoke<Store>('set_active_project', { id }));
+            toast('Active project changed');
+          } catch (e) {
+            toast.error(String(e));
+          }
+        }}
+        onDelete={async id => {
+          try {
+            setStore(await invoke<Store>('delete_project', { id }));
+            if (selected === id) setSelected('all');
+          } catch (e) {
+            toast.error(String(e));
+          }
+        }}
+      />
+      <SidebarInset className="min-h-0 overflow-hidden overscroll-none">
+        {!trusted ? (
+          <div className="z-50 flex shrink-0 items-center gap-3 border-b border-destructive/30 bg-destructive/15 px-4 py-2 text-sm">
+            <p className="flex-1 text-destructive">
+              Accessibility permission is needed to capture prompts.
+              {import.meta.env.DEV && ' Dev mode: grant it to Cursor/your terminal.'}
+            </p>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() =>
+                invoke('open_accessibility_settings').catch(e => toast.error(String(e)))
+              }
+            >
+              Grant permission
+            </Button>
+          </div>
+        ) : wasUntrusted ? (
+          <div className="z-50 flex shrink-0 items-center gap-3 border-b bg-muted px-4 py-2 text-sm">
+            <p className="flex-1">
+              Permission granted — restart {import.meta.env.DEV ? 'tauri dev' : 'the app'} to start
+              capturing.
+            </p>
+            {!import.meta.env.DEV && (
+              <Button size="sm" onClick={() => invoke('restart_app').catch(() => {})}>
+                Restart app
+              </Button>
+            )}
+          </div>
+        ) : null}
+        <SiteHeader
+          title={title}
+          actions={
+            view === 'prompts' ? (
+              <Input
+                className="h-8 w-48 sm:w-64"
+                value={query}
+                placeholder="Search prompts…"
+                onChange={e => setQuery(e.target.value)}
+              />
+            ) : undefined
+          }
         />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
-    </main>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+          <div className="@container/main flex flex-1 flex-col gap-2">
+            {view === 'settings' ? (
+              <SettingsView settings={store.settings} onSaved={setStore} />
+            ) : (
+              <div className="flex flex-col gap-4 px-4 py-4 md:gap-6 md:py-6 lg:px-6">
+                {shown.length === 0 ? (
+                  <p className="p-4 text-sm text-muted-foreground">
+                    No prompts yet. Create a project in the sidebar, make it active from the 📁
+                    menu-bar item, then send prompts in Claude Desktop.
+                  </p>
+                ) : (
+                  <div className="columns-1 gap-4 @xl/main:columns-2 @5xl/main:columns-3">
+                    {shown.map(pr => (
+                      <Card
+                        key={pr.id}
+                        className="mb-4 inline-block w-full break-inside-avoid cursor-pointer bg-linear-to-t from-primary/5 to-card shadow-xs transition-colors hover:from-primary/10 dark:bg-card"
+                        title="Click to copy"
+                        onClick={() =>
+                          navigator.clipboard
+                            .writeText(pr.text)
+                            .then(() => toast('Copied to clipboard'))
+                            .catch(() => {})
+                        }
+                      >
+                        <CardHeader className="items-center">
+                          <Badge variant="outline">{pr.project}</Badge>
+                          <CardAction>
+                            <Badge variant="secondary">{pr.source}</Badge>
+                          </CardAction>
+                        </CardHeader>
+                        <CardContent className="pb-3">
+                          <p className="line-clamp-[16] whitespace-pre-wrap text-sm">{pr.text}</p>
+                        </CardContent>
+                        <CardFooter className="mt-1 text-xs text-muted-foreground">
+                          {new Date(pr.at).toLocaleString()}
+                        </CardFooter>
+                      </Card>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </SidebarInset>
+    </SidebarProvider>
+  );
+}
+
+function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s: Store) => void }) {
+  const s: Settings = settings ?? { autostart: false, background: true };
+  const save = async (patch: Partial<Settings>) => {
+    try {
+      onSaved(await invoke<Store>('set_settings', { ...s, ...patch }));
+      toast('Settings saved');
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  return (
+    <div className="max-w-xl space-y-6 p-6">
+      <div className="flex items-start gap-3">
+        <Checkbox
+          id="autostart"
+          checked={s.autostart}
+          onCheckedChange={v => save({ autostart: v === true })}
+        />
+        <div className="space-y-1">
+          <Label htmlFor="autostart">Run on boot</Label>
+          <p className="text-sm text-muted-foreground">
+            Start AIPUB Agent automatically when you log in to your Mac.
+          </p>
+        </div>
+      </div>
+      <div className="flex items-start gap-3">
+        <Checkbox
+          id="background"
+          checked={s.background}
+          onCheckedChange={v => save({ background: v === true })}
+        />
+        <div className="space-y-1">
+          <Label htmlFor="background">Keep running in background</Label>
+          <p className="text-sm text-muted-foreground">
+            Closing this window keeps prompt capture and the 📁 menu-bar item running. Quit the app
+            from the menu-bar item. When off, closing the window quits the app.
+          </p>
+        </div>
+      </div>
+    </div>
   );
 }
 

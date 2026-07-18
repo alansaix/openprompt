@@ -158,7 +158,7 @@ function App() {
                 {shown.length === 0 ? (
                   <p className="p-4 text-sm text-muted-foreground">
                     No prompts yet. Create a project in the sidebar, make it active from the 📁
-                    menu-bar item, then send prompts in Claude Desktop.
+                    menu-bar item, then send prompts in Claude Desktop, Cursor, or Antigravity.
                   </p>
                 ) : (
                   <div className="columns-1 gap-4 @xl/main:columns-2 @5xl/main:columns-3">
@@ -199,6 +199,12 @@ function App() {
   );
 }
 
+const CAPTURE_SOURCES = [
+  ['claude', 'Claude Desktop'],
+  ['cursor', 'Cursor'],
+  ['antigravity', 'Antigravity'],
+] as const;
+
 function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s: Store) => void }) {
   const s: Settings = settings ?? { autostart: false, background: true };
   const save = async (patch: Partial<Settings>) => {
@@ -238,6 +244,25 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
             from the menu-bar item. When off, closing the window quits the app.
           </p>
         </div>
+      </div>
+      <div className="space-y-3">
+        <div className="space-y-1">
+          <Label>Capture prompts from</Label>
+          <p className="text-sm text-muted-foreground">
+            All apps are on by default. Turn one off to stop saving its prompts to the active
+            project.
+          </p>
+        </div>
+        {CAPTURE_SOURCES.map(([key, label]) => (
+          <div key={key} className="flex items-center gap-3">
+            <Checkbox
+              id={`src-${key}`}
+              checked={s.sources?.[key] !== false}
+              onCheckedChange={v => save({ sources: { ...s.sources, [key]: v === true } })}
+            />
+            <Label htmlFor={`src-${key}`}>{label}</Label>
+          </div>
+        ))}
       </div>
     </div>
   );

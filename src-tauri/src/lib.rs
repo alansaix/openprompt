@@ -110,9 +110,19 @@ fn set_active_project(id: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn set_settings(app: tauri::AppHandle, autostart: bool, background: bool) -> Result<Value, String> {
+fn set_settings(
+    app: tauri::AppHandle,
+    autostart: bool,
+    background: bool,
+    sources: Option<std::collections::HashMap<String, bool>>,
+) -> Result<Value, String> {
     let mut store = read_store();
-    store["settings"] = json!({ "autostart": autostart, "background": background });
+    store["settings"] = json!({
+        "autostart": autostart,
+        "background": background,
+        // per-IDE capture toggles; a missing key means "on"
+        "sources": sources.unwrap_or_default()
+    });
     write_store(&store)?;
     use tauri_plugin_autostart::ManagerExt;
     let launcher = app.autolaunch();
@@ -180,13 +190,31 @@ fn show_main_window(app: &tauri::AppHandle) {
 #[cfg(target_os = "macos")]
 mod mac {
     use std::process::Command;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicU8, Ordering};
     use std::sync::Mutex;
 
     use super::{append_prompt, read_store, store_path, write_store};
 
+    /// (frontmost app name, prompt source tag)
+    const WATCHED: [(&str, &str); 3] = [
+        ("Claude", "claude"),
+        ("Cursor", "cursor"),
+        ("Antigravity", "antigravity"),
+    ];
+    /// Cursor/Antigravity: capture only from the chat/composer box, never the
+    /// code editor — accept the focused field only when its AX label/placeholder/
+    /// DOM classes match one of these. "aislash" is the DOM class of Cursor's
+    /// chat box, its only AX marker: description/title/placeholder are all
+    /// empty. "message input" is Antigravity's chat box AXDescription. ponytail:
+    /// string hints against current UIs; extend when an update renames a chat
+    /// input.
+    const CHAT_HINTS: [&str; 8] = [
+        "chat", "ask", "plan", "composer", "agent", "prompt", "aislash", "message input",
+    ];
+
     /// Shared with the CGEventTap callback thread.
-    static IS_CLAUDE: AtomicBool = AtomicBool::new(false);
+    /// 0 = unwatched app frontmost, else index into WATCHED + 1.
+    static FRONT: AtomicU8 = AtomicU8::new(0);
     static LAST_TEXT: Mutex<String> = Mutex::new(String::new());
 
     pub mod ax {
@@ -244,6 +272,18 @@ mod mac {
             attr(el, name)?.downcast::<CFString>().map(|s| s.to_string())
         }
 
+        /// AXDOMClassList (Chromium apps only) joined to one string.
+        fn attr_classes(el: &CFType) -> Option<String> {
+            use core_foundation::array::{CFArray, CFArrayRef};
+            let v = attr(el, "AXDOMClassList")?;
+            if !v.instance_of::<CFArray>() {
+                return None;
+            }
+            let arr: CFArray<CFString> =
+                unsafe { CFArray::wrap_under_get_rule(v.as_CFTypeRef() as CFArrayRef) };
+            Some(arr.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(" "))
+        }
+
         pub fn is_trusted() -> bool {
             unsafe { AXIsProcessTrustedWithOptions(std::ptr::null()) != 0 }
         }
@@ -272,13 +312,129 @@ mod mac {
             }
         }
 
-        /// Text of the app's focused text field, or None if focus is elsewhere.
-        pub fn focused_input_text(pid: i32) -> Option<String> {
+        /// (text, lowercased label) of the app's focused text field, or None if
+        /// focus is elsewhere. The label joins description/title/placeholder so
+        /// callers can tell a chat box from a code editor or search field.
+        pub fn focused_input(pid: i32) -> Option<(String, String)> {
             let app = app_element(pid)?;
             let focused = attr(&app, "AXFocusedUIElement")?;
             match attr_string(&focused, "AXRole").as_deref() {
-                Some("AXTextArea") | Some("AXTextField") => attr_string(&focused, "AXValue"),
+                Some("AXTextArea") | Some("AXTextField") => {
+                    let text = attr_string(&focused, "AXValue")?;
+                    // include DOM classes: Cursor's chat box has empty
+                    // description/title/placeholder, only its class identifies it
+                    let label = ["AXDescription", "AXTitle", "AXPlaceholderValue"]
+                        .iter()
+                        .filter_map(|a| attr_string(&focused, a))
+                        .chain(attr_classes(&focused))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .to_lowercase();
+                    Some((text, label))
+                }
                 _ => None,
+            }
+        }
+    }
+
+    /// Antigravity's Chromium ignores AXManualAccessibility, but the app always
+    /// runs with a DevTools port (it appends remote-debugging-port=0 itself);
+    /// sending Accessibility.enable over it switches on the native AX tree, and
+    /// the tree stays on after the socket closes. ponytail: hand-rolled minimal
+    /// WebSocket write (one masked text frame, localhost, fixed key/zero mask)
+    /// to avoid a ws dependency.
+    mod cdp {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+        use std::path::PathBuf;
+        use std::time::Duration;
+
+        fn connect(port: u16) -> Option<TcpStream> {
+            let s = TcpStream::connect_timeout(
+                &([127, 0, 0, 1], port).into(),
+                Duration::from_secs(2),
+            )
+            .ok()?;
+            s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+            s.set_write_timeout(Some(Duration::from_secs(2))).ok()?;
+            Some(s)
+        }
+
+        fn devtools_port(app_support_dir: &str) -> Option<u16> {
+            let p = PathBuf::from(std::env::var("HOME").ok()?)
+                .join("Library/Application Support")
+                .join(app_support_dir)
+                .join("DevToolsActivePort");
+            std::fs::read_to_string(p).ok()?.lines().next()?.trim().parse().ok()
+        }
+
+        fn ws_send_once(port: u16, path: &str, payload: &str) -> Option<()> {
+            let mut s = connect(port)?;
+            write!(
+                s,
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n\
+                 Connection: Upgrade\r\nSec-WebSocket-Key: x3JJHMbDL1EzLkh9GBhXDw==\r\n\
+                 Sec-WebSocket-Version: 13\r\n\r\n"
+            )
+            .ok()?;
+            // read the 101 handshake up to the blank line
+            let mut hdr = Vec::new();
+            let mut b = [0u8; 1];
+            while !hdr.ends_with(b"\r\n\r\n") && hdr.len() < 4096 {
+                s.read_exact(&mut b).ok()?;
+                hdr.push(b[0]);
+            }
+            // one masked text frame (zero mask key leaves the payload as-is)
+            let mut frame = vec![0x81u8];
+            match payload.len() {
+                n if n < 126 => frame.push(0x80 | n as u8),
+                n => {
+                    frame.push(0x80 | 126);
+                    frame.extend((n as u16).to_be_bytes());
+                }
+            }
+            frame.extend([0u8; 4]);
+            frame.extend(payload.as_bytes());
+            s.write_all(&frame).ok()?;
+            // wait for any reply frame so the command is processed before close
+            let mut buf = [0u8; 256];
+            let _ = s.read(&mut buf);
+            Some(())
+        }
+
+        /// Best-effort: enable Chromium accessibility on every page target.
+        pub fn enable_accessibility(app_support_dir: &str) {
+            let Some(port) = devtools_port(app_support_dir) else { return };
+            let Some(mut s) = connect(port) else { return };
+            let mut list = String::new();
+            if write!(
+                s,
+                "GET /json/list HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+            )
+            .is_err()
+                || s.read_to_string(&mut list).is_err()
+            {
+                return;
+            }
+            let Some(json_start) = list.find("\r\n\r\n") else { return };
+            let Ok(targets) = serde_json::from_str::<serde_json::Value>(
+                list[json_start..].trim_start_matches(|c: char| c != '['),
+            ) else {
+                return;
+            };
+            for t in targets.as_array().into_iter().flatten() {
+                if t["type"] == "page" {
+                    if let Some(ws_path) = t["webSocketDebuggerUrl"]
+                        .as_str()
+                        .and_then(|u| u.find("/devtools").map(|i| &u[i..]))
+                    {
+                        let _ = ws_send_once(
+                            port,
+                            ws_path,
+                            r#"{"id":1,"method":"Accessibility.enable"}"#,
+                        );
+                    }
+                }
             }
         }
     }
@@ -289,7 +445,7 @@ mod mac {
         use std::ffi::c_void;
         use std::sync::atomic::{AtomicPtr, Ordering};
 
-        use super::{log_to_active, IS_CLAUDE, LAST_TEXT};
+        use super::{log_to_active, FRONT, LAST_TEXT, WATCHED};
         use core_foundation::runloop::kCFRunLoopCommonModes;
 
         type Callback =
@@ -346,7 +502,8 @@ mod mac {
                 }
                 return event;
             }
-            if etype == KEY_DOWN && IS_CLAUDE.load(Ordering::Relaxed) {
+            let front = FRONT.load(Ordering::Relaxed) as usize;
+            if etype == KEY_DOWN && front > 0 {
                 let keycode = unsafe { CGEventGetIntegerValueField(event, FIELD_KEYCODE) };
                 let shift = unsafe { CGEventGetFlags(event) } & SHIFT_MASK != 0;
                 // 36 = Return, 76 = keypad Enter; Shift+Enter is a newline
@@ -360,7 +517,7 @@ mod mac {
                     // "/" drafts are command-palette picks (/goal, /loop …):
                     // Enter selects the command, it isn't a sent prompt
                     if !text.is_empty() && !text.starts_with('/') {
-                        log_to_active(&text);
+                        log_to_active(&text, WATCHED[front - 1].1);
                     }
                 }
             }
@@ -390,13 +547,17 @@ mod mac {
         }
     }
 
-    fn log_to_active(text: &str) {
+    fn log_to_active(text: &str, source: &str) {
         let mut store = read_store();
+        // per-IDE capture toggle from Settings; absent means on
+        if store["settings"]["sources"][source].as_bool() == Some(false) {
+            return;
+        }
         let active = store["activeProjectId"].as_str().unwrap_or("").to_string();
         let active_ok = store["projects"]
             .as_array()
             .is_some_and(|a| a.iter().any(|p| p["id"].as_str() == Some(active.as_str())));
-        if active_ok && append_prompt(&mut store, &active, text, "claude").is_ok() {
+        if active_ok && append_prompt(&mut store, &active, text, source).is_ok() {
             let _ = write_store(&store);
         }
     }
@@ -418,8 +579,11 @@ mod mac {
             .map(|v| v.trim().trim_matches('"').to_string())
     }
 
-    fn claude_pid() -> Option<i32> {
-        let out = Command::new("pgrep").args(["-x", "Claude"]).output().ok()?;
+    fn pid_of(app_name: &str) -> Option<i32> {
+        // -a: BSD pgrep excludes its own ancestors by default — when the app is
+        // launched from Cursor's integrated terminal, Cursor IS an ancestor and
+        // would never be found without it
+        let out = Command::new("pgrep").args(["-a", "-x", app_name]).output().ok()?;
         String::from_utf8_lossy(&out.stdout)
             .lines()
             .next()?
@@ -472,11 +636,11 @@ mod mac {
         });
     }
 
-    /// Tracks Claude's frontmost state + input text for the Enter tap, and keeps
-    /// the tray menu in sync with the store.
+    /// Tracks which watched app (Claude/Cursor) is frontmost + its prompt-box
+    /// text for the Enter tap, and keeps the tray menu in sync with the store.
     pub fn spawn_watcher(handle: tauri::AppHandle) {
         std::thread::spawn(move || {
-            let mut is_claude = false;
+            let mut front: usize = 0;
             let mut pid: Option<i32> = None;
             let mut ax_ready = false;
             let mut tick: u32 = 0;
@@ -500,8 +664,21 @@ mod mac {
                             let _ = handle.run_on_main_thread(move || h.restart());
                         }
                     }
-                    is_claude = frontmost_app_name().as_deref() == Some("Claude");
-                    IS_CLAUDE.store(is_claude, Ordering::Relaxed);
+                    let name = frontmost_app_name();
+                    let new_front = WATCHED
+                        .iter()
+                        .position(|(n, _)| Some(*n) == name.as_deref())
+                        .map_or(0, |i| i + 1);
+                    if new_front != front {
+                        front = new_front;
+                        pid = None;
+                        ax_ready = false;
+                        // never let a draft from one app be logged as another's
+                        if let Ok(mut t) = LAST_TEXT.lock() {
+                            t.clear();
+                        }
+                    }
+                    FRONT.store(front as u8, Ordering::Relaxed);
                     // keep the tray menu in sync with whoever wrote the store
                     let mtime = std::fs::metadata(store_path())
                         .ok()
@@ -511,21 +688,30 @@ mod mac {
                         refresh_tray(&handle);
                     }
                 }
-                if !is_claude {
+                if front == 0 {
                     continue;
                 }
+                let app_name = WATCHED[front - 1].0;
                 if pid.is_none() {
-                    pid = claude_pid();
+                    pid = pid_of(app_name);
                     ax_ready = false;
                 }
                 let Some(p) = pid else { continue };
                 if !ax_ready {
                     ax::enable_electron_ax(p);
+                    if app_name == "Antigravity" {
+                        cdp::enable_accessibility("Antigravity");
+                    }
                     ax_ready = true;
                 }
-                match ax::focused_input_text(p) {
-                    Some(text) => {
-                        let text = text.trim();
+                match ax::focused_input(p) {
+                    Some((text, label)) => {
+                        // Claude's only text field is the prompt box; Cursor has
+                        // many (code editor, search, terminal) — accept only its
+                        // chat/composer input, or Enter would log code lines
+                        let is_prompt_box =
+                            app_name == "Claude" || CHAT_HINTS.iter().any(|k| label.contains(k));
+                        let text = if is_prompt_box { text.trim() } else { "" };
                         if let Ok(mut t) = LAST_TEXT.lock() {
                             if *t != text {
                                 *t = text.to_string();
@@ -533,8 +719,13 @@ mod mac {
                         }
                     }
                     None => {
-                        if claude_pid() != Some(p) {
-                            pid = None; // Claude restarted
+                        // no text field focused — drop the draft, or Enter
+                        // pressed elsewhere would log a stale prompt
+                        if let Ok(mut t) = LAST_TEXT.lock() {
+                            t.clear();
+                        }
+                        if pid_of(app_name) != Some(p) {
+                            pid = None; // app restarted
                         }
                     }
                 }

@@ -7,7 +7,12 @@ export type Project = {
   createdAt: number;
   prompts: Prompt[];
 };
-export type Settings = { autostart: boolean; background: boolean };
+export type Settings = {
+  autostart: boolean;
+  background: boolean;
+  // per-IDE capture toggles; a missing key means "on"
+  sources?: Record<string, boolean>;
+};
 export type Store = {
   projects: Project[];
   activeProjectId?: string | null;

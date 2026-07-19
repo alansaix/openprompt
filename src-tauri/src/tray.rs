@@ -9,10 +9,8 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     let projects = store["projects"].as_array().cloned().unwrap_or_default();
     let mut b = MenuBuilder::new(app)
         .text("open", "Open Promptory");
-    // "Enhance prompt" appears only while a long-enough draft sits in a
-    // watched chat box (macOS AX engine); clicking it rewrites the draft.
-    #[cfg(target_os = "macos")]
-    if crate::mac::enhance::available() {
+    // "Enhance prompt" while a long-enough draft sits in a watched chat box.
+    if crate::enhance::available() {
         b = b.separator().text("enhance", "Enhance prompt");
     }
     b = b.separator();
@@ -33,8 +31,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
 
 /// Menu-bar title: "Enhance" while a draft is ready, else the active project.
 fn tray_title() -> String {
-    #[cfg(target_os = "macos")]
-    if crate::mac::enhance::available() {
+    if crate::enhance::available() {
         return "Enhance".into();
     }
     let store = read_store();

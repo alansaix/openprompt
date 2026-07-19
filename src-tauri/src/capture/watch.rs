@@ -1,10 +1,4 @@
-//! Primary capture engine: watch each IDE's on-disk chat transcripts.
-//!
-//! Cursor, Claude (Desktop/Code), and Antigravity each append one JSONL file
-//! per chat. FSEvents (via `notify`) delivers create/write, and a light
-//! reconcile pass catches anything the OS coalesced. Parallel chats are
-//! separate files — each turn gets a stable dedupe id so identical wording
-//! in two chats is kept. Toggled by Settings `engines.disk` (default on).
+//! File watcher + reconcile loop (notify / FSEvents / inotify / ReadDirectoryChanges).
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -17,34 +11,21 @@ use std::time::Duration;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::Value;
 
+use super::parse::{extract_prompt, source_for};
+use crate::paths::{app_data_dir, transcript_roots};
 use crate::store::{self, read_store};
 
 #[derive(Default)]
 struct FileState {
-    /// Next byte to read. `None` = brand-new file → read from 0 (do not skip
-    /// the first user turn that created the chat).
+    /// Next byte to read. `None` = brand-new file → read from 0.
     offset: Option<u64>,
-    /// Incomplete trailing line across writes.
     pending: String,
 }
 
 type States = Arc<Mutex<HashMap<PathBuf, FileState>>>;
 
-fn home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
-}
-
-fn roots() -> Vec<PathBuf> {
-    let h = home();
-    vec![
-        h.join(".cursor/projects"),
-        h.join(".claude/projects"),
-        h.join(".gemini/antigravity/brain"),
-    ]
-}
-
 fn offsets_path() -> PathBuf {
-    store::store_path().with_file_name("transcript-offsets.json")
+    app_data_dir().join("transcript-offsets.json")
 }
 
 fn load_offsets() -> HashMap<PathBuf, u64> {
@@ -76,7 +57,7 @@ fn save_offsets(states: &HashMap<PathBuf, FileState>) {
 
 fn log_line(msg: &str) {
     use std::io::Write;
-    let p = store::store_path().with_file_name("mcp.log");
+    let p = app_data_dir().join("mcp.log");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
         let _ = writeln!(f, "{} {msg}", store::now_ms());
     }
@@ -93,116 +74,15 @@ fn line_dedupe_id(path: &Path, line: &str) -> String {
     format!("{:x}", h.finish())
 }
 
-/// Which source (if any) a path belongs to.
-fn source_for(path: &Path) -> Option<&'static str> {
-    let s = path.to_string_lossy();
-    if !s.ends_with(".jsonl") {
-        return None;
-    }
-    // skip nested agent/tool sub-transcripts — parent chat already has the user turn
-    if s.contains("/subagents/") {
-        return None;
-    }
-    if s.contains("/.cursor/projects/") && s.contains("/agent-transcripts/") {
-        return Some("cursor");
-    }
-    if s.contains("/.claude/projects/") {
-        return Some("claude");
-    }
-    if s.contains("/.gemini/antigravity/brain/") && s.ends_with("/logs/transcript.jsonl") {
-        return Some("antigravity");
-    }
-    None
-}
-
-fn strip_tag<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
-    let start = text.find(open)? + open.len();
-    let rest = &text[start..];
-    let end = rest.find(close)?;
-    Some(rest[..end].trim())
-}
-
-fn text_from_content(content: &Value) -> String {
-    match content {
-        Value::String(s) => s.clone(),
-        Value::Array(parts) => parts
-            .iter()
-            .filter_map(|p| {
-                if p["type"].as_str() == Some("text") {
-                    p["text"].as_str().map(str::to_string)
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
-}
-
-fn extract_prompt(source: &str, line: &Value) -> Option<String> {
-    let raw = match source {
-        "cursor" => {
-            if line["role"].as_str() != Some("user") {
-                return None;
-            }
-            let t = text_from_content(&line["message"]["content"]);
-            if t.is_empty() {
-                return None;
-            }
-            strip_tag(&t, "<user_query>", "</user_query>")
-                .map(str::to_string)
-                .unwrap_or(t)
-        }
-        "claude" => {
-            if line["type"].as_str() != Some("user") {
-                return None;
-            }
-            if let Some(kind) = line["origin"]["kind"].as_str() {
-                if kind != "human" {
-                    return None;
-                }
-            }
-            let t = text_from_content(&line["message"]["content"]);
-            if t.is_empty() {
-                return None;
-            }
-            t
-        }
-        "antigravity" => {
-            if line["type"].as_str() != Some("USER_INPUT") {
-                return None;
-            }
-            if line["source"].as_str() != Some("USER_EXPLICIT") {
-                return None;
-            }
-            let t = line["content"].as_str()?;
-            strip_tag(t, "<USER_REQUEST>", "</USER_REQUEST>")
-                .map(str::to_string)
-                .filter(|s| !s.is_empty())?
-        }
-        _ => return None,
-    };
-    let t = raw.trim();
-    if t.is_empty() || t.starts_with('/') {
-        None
-    } else {
-        Some(t.to_string())
-    }
-}
-
 fn read_new_lines(path: &Path, st: &mut FileState) -> Vec<String> {
     let mut file = match File::open(path) {
         Ok(f) => f,
         Err(_) => return Vec::new(),
     };
     let len = file.metadata().ok().map(|m| m.len()).unwrap_or(0);
-    // New chat file (not in offset map): read from byte 0 so the first user
-    // turn is not skipped. Startup seed_offsets_to_eof() marks existing files
-    // at EOF so we never backfill months of history.
     let start = match st.offset {
         Some(o) if o <= len => o,
-        Some(_) => 0, // truncated/rotated
+        Some(_) => 0,
         None => 0,
     };
     if start >= len {
@@ -276,13 +156,11 @@ fn watch_root(watcher: &mut RecommendedWatcher, root: &Path) {
     }
 }
 
-/// Scan all transcript files and catch up any that grew past our offset.
-/// Covers FSEvents coalescing / missed creates for parallel new chats.
 fn reconcile(states: &States) {
     if !engine_on() {
         return;
     }
-    for root in roots() {
+    for root in transcript_roots() {
         if !root.exists() {
             continue;
         }
@@ -300,8 +178,14 @@ fn reconcile(states: &States) {
                     Err(_) => continue,
                 };
                 match guard.get(&path).and_then(|s| s.offset) {
-                    Some(o) => len > o || !guard.get(&path).map(|s| s.pending.is_empty()).unwrap_or(true),
-                    None => len > 0, // brand-new file with content
+                    Some(o) => {
+                        len > o
+                            || !guard
+                                .get(&path)
+                                .map(|s| s.pending.is_empty())
+                                .unwrap_or(true)
+                    }
+                    None => len > 0,
                 }
             };
             if needs {
@@ -311,7 +195,7 @@ fn reconcile(states: &States) {
     }
 }
 
-/// Start the FSEvents-backed transcript watcher + reconcile loop.
+/// Start the OS file watcher + reconcile loop (macOS / Windows / Linux).
 pub fn spawn() {
     std::thread::spawn(|| {
         let states_map: HashMap<PathBuf, FileState> = load_offsets()
@@ -342,20 +226,21 @@ pub fn spawn() {
             }
         };
 
-        for root in roots() {
+        for root in transcript_roots() {
             watch_root(&mut watcher, &root);
         }
-        log_line("disk watcher started (cursor/claude/antigravity transcripts)");
+        log_line(&format!(
+            "disk watcher started on {} (cursor/claude/antigravity)",
+            std::env::consts::OS
+        ));
 
         let states_reconcile = Arc::clone(&states);
-        std::thread::spawn(move || {
-            loop {
-                std::thread::sleep(Duration::from_millis(750));
-                reconcile(&states_reconcile);
-            }
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(750));
+            reconcile(&states_reconcile);
         });
 
-        let mut known_roots = roots();
+        let mut known_roots = transcript_roots();
         while let Ok(res) = rx.recv() {
             let Ok(event) = res else { continue };
             for root in &known_roots {
@@ -363,7 +248,7 @@ pub fn spawn() {
                     let _ = watcher.watch(root, RecursiveMode::Recursive);
                 }
             }
-            known_roots = roots();
+            known_roots = transcript_roots();
 
             match event.kind {
                 EventKind::Create(_) | EventKind::Modify(_) | EventKind::Any => {}
@@ -371,7 +256,6 @@ pub fn spawn() {
             }
             for path in event.paths {
                 if path.is_dir() {
-                    // new chat dir — reconcile will pick up its jsonl
                     continue;
                 }
                 handle_path(&path, &states);
@@ -380,11 +264,10 @@ pub fn spawn() {
     });
 }
 
-/// Warm offsets to EOF for every matching transcript so a first launch does
-/// not import months of history. Called once at startup before events flow.
+/// Mark every existing transcript at EOF so first launch does not import history.
 pub fn seed_offsets_to_eof() {
     let mut states = load_offsets();
-    for root in roots() {
+    for root in transcript_roots() {
         if !root.exists() {
             continue;
         }

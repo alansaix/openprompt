@@ -1,5 +1,5 @@
 //! The single shared JSON store (`~/.aipub-agent/store.json`) and the one
-//! capture path all engines (disk.rs transcripts, mcp.rs, legacy AX) append through.
+//! capture path all engines (capture transcripts, mcp, macOS enhance) append through.
 // ponytail: single JSON file, last-writer-wins.
 // Move to SQLite if concurrent writes ever become a real problem.
 
@@ -8,10 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
+use crate::paths::app_data_dir;
+
 pub fn store_path() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
-        .join(".aipub-agent")
-        .join("store.json")
+    app_data_dir().join("store.json")
 }
 
 pub fn read_store() -> Value {

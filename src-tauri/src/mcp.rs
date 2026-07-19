@@ -80,7 +80,8 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
                 }));
             }
             // engine toggle from Settings; absent means on
-            if store::read_store()["settings"]["engines"]["mcp"].as_bool() == Some(false) {
+            // default off — must be explicitly enabled in Settings
+            if store::read_store()["settings"]["engines"]["mcp"].as_bool() != Some(true) {
                 log("save_prompt skipped: mcp engine off");
                 return Some(json!({
                     "content": [{ "type": "text",

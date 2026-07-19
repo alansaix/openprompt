@@ -166,7 +166,8 @@ function App() {
         {platform === 'macos' && axEngineOn && !trusted ? (
           <div className="z-50 flex shrink-0 items-center gap-3 border-b border-destructive/30 bg-destructive/15 px-4 py-2 text-sm">
             <p className="flex-1 text-destructive">
-              The accessibility engine needs the Accessibility permission to capture prompts.
+              Accessibility permission is needed for the tray Enhance action (not for saving
+              prompts).
               {import.meta.env.DEV && ' Dev mode: grant it to Cursor/your terminal.'}
             </p>
             <Button
@@ -182,8 +183,8 @@ function App() {
         ) : platform === 'macos' && axEngineOn && wasUntrusted ? (
           <div className="z-50 flex shrink-0 items-center gap-3 border-b bg-muted px-4 py-2 text-sm">
             <p className="flex-1">
-              Permission granted - restart {import.meta.env.DEV ? 'tauri dev' : 'the app'} to start
-              capturing.
+              Permission granted - restart {import.meta.env.DEV ? 'tauri dev' : 'the app'} so
+              Enhance can run.
             </p>
             {!import.meta.env.DEV && (
               <Button size="sm" onClick={() => invoke('restart_app').catch(() => {})}>
@@ -407,7 +408,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
       <Card>
         <CardHeader className="border-b">
           <CardTitle>App behavior</CardTitle>
-          <CardDescription>How Promptory runs on your Mac.</CardDescription>
+          <CardDescription>How Promptory runs on your computer.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-5 pt-(--card-spacing)">
           <div className="flex items-start gap-3">
@@ -419,7 +420,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
             <div className="space-y-1">
               <Label htmlFor="autostart">Run on boot</Label>
               <p className="text-sm text-muted-foreground">
-                Start Promptory automatically when you log in to your Mac.
+                Start Promptory automatically when you log in.
               </p>
             </div>
           </div>
@@ -458,43 +459,57 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
             <div className="space-y-1">
               <Label htmlFor="engine-disk">IDE transcripts</Label>
               <p className="text-sm text-muted-foreground">
-                Watches each IDE&apos;s on-disk chat logs (Cursor, Claude, Antigravity). Works for
-                parallel chats, needs no Accessibility permission, and does not depend on the chat
-                UI layout.
+                Watches each IDE&apos;s on-disk chat logs (Cursor, Claude, Antigravity) on macOS,
+                Windows, and Linux. Works for parallel chats and needs no Accessibility permission.
               </p>
             </div>
           </div>
           <div className="flex items-start gap-3">
             <Checkbox
               id="engine-mcp"
-              checked={s.engines?.mcp !== false}
+              checked={s.engines?.mcp === true}
               onCheckedChange={v => save({ engines: { ...s.engines, mcp: v === true } })}
             />
             <div className="space-y-1">
               <Label htmlFor="engine-mcp">MCP server</Label>
               <p className="text-sm text-muted-foreground">
-                IDEs forward prompts through the local MCP server. Optional; needs the per-IDE setup
-                below.
+                Optional backup: IDEs can also forward prompts through a local MCP server. Off by
+                default — turn on to see setup steps.
               </p>
             </div>
           </div>
-          {platform === 'macos' && (
-            <div className="flex items-start gap-3">
-              <Checkbox
-                id="engine-ax"
-                checked={s.engines?.ax !== false}
-                onCheckedChange={v => save({ engines: { ...s.engines, ax: v === true } })}
-              />
-              <div className="space-y-1">
-                <Label htmlFor="engine-ax">macOS accessibility (Enhance)</Label>
-                <p className="text-sm text-muted-foreground">
-                  Powers the tray Enhance prompt action. Not used for saving prompts.
-                </p>
-              </div>
+          <div className="flex items-start gap-3">
+            <Checkbox
+              id="engine-ax"
+              checked={s.engines?.ax !== false}
+              onCheckedChange={v => save({ engines: { ...s.engines, ax: v === true } })}
+            />
+            <div className="space-y-1">
+              <Label htmlFor="engine-ax">Enhance (accessibility)</Label>
+              <p className="text-sm text-muted-foreground">
+                Tray Enhance prompt via macOS Accessibility, Windows UI Automation, or Linux AT-SPI.
+                Not used for saving prompts.
+                {platform === 'macos' && ' Needs Accessibility permission on this Mac.'}
+                {platform === 'linux' && ' Needs python3-gi and gir1.2-atspi-2.0 on Linux.'}
+              </p>
             </div>
-          )}
+          </div>
         </CardContent>
       </Card>
+
+      {s.engines?.mcp === true && (
+        <Card>
+          <CardHeader className="border-b">
+            <CardTitle>Connect an IDE (MCP)</CardTitle>
+            <CardDescription>
+              Add Promptory as an MCP server in your IDE. Same setup on macOS, Windows, and Linux.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="pt-(--card-spacing)">
+            <McpSetupGuide mcpCmd={mcpCmd} />
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader className="border-b">
@@ -515,19 +530,6 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
               <Label htmlFor={`src-${key}`}>{label}</Label>
             </div>
           ))}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="border-b">
-          <CardTitle>Connect an IDE</CardTitle>
-          <CardDescription>
-            Prompts are captured through this local MCP server - the same setup works on macOS,
-            Windows, and Linux. Pick your tool for its exact steps.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="pt-(--card-spacing)">
-          <McpSetupGuide mcpCmd={mcpCmd} />
         </CardContent>
       </Card>
 

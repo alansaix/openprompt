@@ -83,8 +83,9 @@ pub fn set_settings(
         "background": background,
         // per-IDE capture toggles; a missing key means "on"
         "sources": sources.unwrap_or_default(),
-        // capture-engine toggles (ax = macOS accessibility, mcp = MCP server);
-        // a missing key means "on"
+        // capture-engine toggles:
+        //   disk / ax — missing key means on
+        //   mcp — missing key means off (opt-in)
         "engines": engines.unwrap_or_default()
     });
     write_store(&store)?;
@@ -118,7 +119,7 @@ pub fn platform() -> String {
 pub fn ax_trusted() -> bool {
     #[cfg(target_os = "macos")]
     {
-        crate::mac::ax::is_trusted()
+        crate::platform::macos::ax::is_trusted()
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -126,19 +127,13 @@ pub fn ax_trusted() -> bool {
     }
 }
 
-/// Opens Privacy & Security → Accessibility (the app-toggle list), and prompts
-/// macOS so this process can appear in that list.
+/// Opens Privacy & Security → Accessibility (macOS only; no-op elsewhere).
 #[tauri::command]
 pub fn open_accessibility_settings(app: tauri::AppHandle) {
     crate::show_main_window(&app);
     #[cfg(target_os = "macos")]
     {
-        // Shows the system sheet ("Open System Settings") and registers us with TCC.
-        crate::mac::ax::prompt_for_trust();
-        // macOS 13+ / Tahoe: must use PrivacySecurity.extension - the old
-        // preference.security URL can land on the wrong page with no app list.
-        // Opening twice is a known workaround when the first navigation sticks
-        // on the Privacy & Security root.
+        crate::platform::macos::ax::prompt_for_trust();
         std::thread::spawn(|| {
             const URL: &str =
                 "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility";

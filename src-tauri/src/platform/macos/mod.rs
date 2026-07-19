@@ -1,7 +1,5 @@
-//! macOS Enhance UI: tracks the frontmost IDE chat draft via Accessibility so
-//! the tray "Enhance prompt" action can rewrite it. Prompt *capture* is owned
-//! by disk.rs (transcript FSEvents) — this module no longer logs on Enter.
-//! Toggled by Settings `engines.ax` (Enhance only when on).
+//! macOS-only Enhance UI: Accessibility draft tracking + tray rewrite action.
+//! Prompt capture is [`crate::capture`] (all platforms). Toggled by `engines.ax`.
 
 use std::process::Command;
 use std::sync::Mutex;
@@ -431,231 +429,6 @@ mod cdp {
     }
 }
 
-/// Prompt-enhancement: when a watched chat box holds a long-enough draft, a
-/// "✨ Enhance prompt" tray item appears; clicking it rewrites the draft in
-/// place via the AIPub enhance API. Reuses the same endpoint the browser
-/// extension and web dashboard use, so no new backend.
-pub mod enhance {
-    use std::process::Command;
-    use std::sync::atomic::{AtomicI32, Ordering};
-    use std::sync::Mutex;
-
-    use super::ax;
-
-    /// Show the tray item once a draft reaches this many chars (matches the
-    /// browser extension's threshold within a couple of chars).
-    pub const MIN_CHARS: usize = 15;
-
-    /// pid of the app whose chat box held an enhanceable draft, or 0 for none.
-    /// Sticky across tray-menu focus loss so the item doesn't flicker away.
-    static ENHANCE_PID: AtomicI32 = AtomicI32::new(0);
-    /// Snapshot of the draft at arm time - used on click because the chat box
-    /// is no longer focused once the tray menu is open.
-    static DRAFT: Mutex<String> = Mutex::new(String::new());
-    /// Guards against a second click while an enhance request is in flight.
-    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-    /// Remember an enhanceable draft. Returns true when availability flipped
-    /// (tray menu needs a rebuild).
-    pub fn arm(pid: i32, draft: &str) -> bool {
-        let was = ENHANCE_PID.swap(pid, Ordering::Relaxed) == 0;
-        if let Ok(mut d) = DRAFT.lock() {
-            *d = draft.to_string();
-        }
-        was
-    }
-
-    /// Drop the sticky draft. Returns true when availability flipped.
-    pub fn disarm() -> bool {
-        let was = ENHANCE_PID.swap(0, Ordering::Relaxed) != 0;
-        if was {
-            if let Ok(mut d) = DRAFT.lock() {
-                d.clear();
-            }
-        }
-        was
-    }
-
-    /// True when the tray should offer "Enhance prompt".
-    pub fn available() -> bool {
-        ENHANCE_PID.load(Ordering::Relaxed) != 0
-    }
-
-    /// aipub.io (apex) 302-redirects to www; -L follows it across the POST.
-    /// Override with AIPUB_API_BASE for local testing.
-    fn api_base() -> String {
-        std::env::var("AIPUB_API_BASE").unwrap_or_else(|_| "https://www.aipub.io".into())
-    }
-
-    /// POST the draft to /api/enhance and return the rewritten text. ponytail:
-    /// shell out to the system `curl` - std has no TLS and the alternative is
-    /// pulling in reqwest+rustls for one request.
-    fn call_api(prompt: &str) -> Result<String, String> {
-        let body = serde_json::json!({
-            "prompt": prompt,
-            "category": "General",
-            "language": "English",
-            "targetWords": 100
-        })
-        .to_string();
-        let out = Command::new("curl")
-            .args([
-                "-sSL",
-                "--max-time",
-                "45",
-                "-X",
-                "POST",
-                &format!("{}/api/enhance", api_base()),
-                "-H",
-                "Content-Type: application/json",
-                "-d",
-                &body,
-            ])
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err("Couldn't reach the enhancement service.".into());
-        }
-        let v: serde_json::Value =
-            serde_json::from_slice(&out.stdout).map_err(|_| "Bad response from server.")?;
-        if let Some(e) = v["error"].as_str() {
-            return Err(e.to_string());
-        }
-        let enhanced = v["enhanced"].as_str().unwrap_or("").trim().to_string();
-        if enhanced.is_empty() {
-            return Err("The model returned an empty result.".into());
-        }
-        Ok(enhanced)
-    }
-
-    fn pbpaste() -> String {
-        Command::new("pbpaste")
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default()
-    }
-
-    fn pbcopy(text: &str) {
-        use std::io::Write;
-        if let Ok(mut child) = Command::new("pbcopy").stdin(std::process::Stdio::piped()).spawn() {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(text.as_bytes());
-            }
-            let _ = child.wait();
-        }
-    }
-
-    /// Fallback when AXValue can't be set (rich editors): select-all + paste
-    /// the enhanced text, then restore the user's original clipboard. Needs
-    /// the app frontmost so the synthesized keys land in it.
-    fn paste_replace(pid: i32, text: &str) {
-        let saved = pbpaste();
-        pbcopy(text);
-        // bring the target app forward so ⌘A/⌘V go to its chat box
-        activate_pid(pid);
-        std::thread::sleep(std::time::Duration::from_millis(150));
-        key_with_cmd(0); // ⌘A  (kVK_ANSI_A = 0)
-        std::thread::sleep(std::time::Duration::from_millis(40));
-        key_with_cmd(9); // ⌘V  (kVK_ANSI_V = 9)
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        // restore the clipboard once the paste has been consumed
-        pbcopy(&saved);
-    }
-
-    /// Enhance the sticky draft and write it back. Runs on its own thread
-    /// (network + key synthesis must never block the main/UI thread). Reports
-    /// progress by mutating the tray title through `refresh`.
-    pub fn run(handle: tauri::AppHandle) {
-        if BUSY.swap(true, Ordering::AcqRel) {
-            return; // already enhancing
-        }
-        std::thread::spawn(move || {
-            // use the sticky snapshot - focused_input is empty while the tray
-            // menu holds focus
-            let pid = ENHANCE_PID.load(Ordering::Relaxed);
-            let draft = DRAFT.lock().ok().map(|d| d.clone()).unwrap_or_default();
-            let result = if pid == 0 || draft.len() < MIN_CHARS {
-                Err("The draft is no longer available.".to_string())
-            } else {
-                call_api(&draft)
-            };
-
-            match result {
-                Ok(enhanced) => {
-                    // bring the IDE forward first; AX set usually fails on
-                    // ProseMirror, paste_replace is the reliable path
-                    activate_pid(pid);
-                    std::thread::sleep(std::time::Duration::from_millis(150));
-                    if !ax::set_focused_value(pid, &enhanced) {
-                        paste_replace(pid, &enhanced);
-                    }
-                    if disarm() {
-                        crate::tray::refresh(&handle);
-                    }
-                    crate::tray::flash(&handle, "Enhanced");
-                }
-                Err(e) => {
-                    super::log_enhance_err(&e);
-                    crate::tray::flash(&handle, "Enhance failed");
-                }
-            }
-            BUSY.store(false, Ordering::Release);
-        });
-    }
-
-    // --- key synthesis (⌘-modified single keystroke) ---
-
-    use std::ffi::c_void;
-    #[link(name = "ApplicationServices", kind = "framework")]
-    extern "C" {
-        fn CGEventCreateKeyboardEvent(source: *const c_void, keycode: u16, keydown: bool)
-            -> *mut c_void;
-        fn CGEventSetFlags(event: *mut c_void, flags: u64);
-        fn CGEventPost(tap: u32, event: *mut c_void);
-        fn CFRelease(cf: *const c_void);
-    }
-    const CMD_FLAG: u64 = 1 << 20; // kCGEventFlagMaskCommand
-
-    fn key_with_cmd(keycode: u16) {
-        unsafe {
-            for down in [true, false] {
-                let ev = CGEventCreateKeyboardEvent(std::ptr::null(), keycode, down);
-                if ev.is_null() {
-                    continue;
-                }
-                CGEventSetFlags(ev, CMD_FLAG);
-                CGEventPost(0, ev); // kCGHIDEventTap
-                CFRelease(ev);
-            }
-        }
-    }
-
-    fn activate_pid(pid: i32) {
-        // AppleScript is the reliable "bring this pid to front" without extra
-        // frameworks; the app must be frontmost for ⌘V to reach its input.
-        let _ = Command::new("osascript")
-            .args([
-                "-e",
-                &format!("tell application \"System Events\" to set frontmost of (first process whose unix id is {pid}) to true"),
-            ])
-            .status();
-    }
-}
-
-/// One line into ~/.aipub-agent/mcp.log so enhance failures are diagnosable.
-fn log_line(msg: &str) {
-    use std::io::Write;
-    let p = crate::store::store_path().with_file_name("mcp.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-        let _ = writeln!(f, "{} {msg}", crate::store::now_ms());
-    }
-}
-
-fn log_enhance_err(msg: &str) {
-    log_line(&format!("enhance error: {msg}"));
-}
-
 /// Frontmost app name via `lsappinfo` (built-in, needs no permissions).
 fn frontmost_app_name() -> Option<String> {
     let front = Command::new("lsappinfo").arg("front").output().ok()?;
@@ -829,14 +602,13 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                     // on the AX engine toggle so turning it off stops all AX UI.
                     let ax_on =
                         read_store()["settings"]["engines"]["ax"].as_bool() != Some(false);
-                    let eligible =
-                        ax_on && text.len() >= enhance::MIN_CHARS && !text.starts_with('/');
+                    let eligible = ax_on
+                        && text.len() >= crate::enhance::MIN_CHARS
+                        && !text.starts_with('/');
                     if eligible {
-                        // arm updates the draft snapshot; refresh only on first show
-                        refresh_if(enhance::arm(p, text), &handle);
+                        refresh_if(crate::enhance::arm(p, text), &handle);
                     } else {
-                        // positively in a short/non-prompt field → hide Enhance
-                        refresh_if(enhance::disarm(), &handle);
+                        refresh_if(crate::enhance::disarm(), &handle);
                     }
                 }
                 None => {

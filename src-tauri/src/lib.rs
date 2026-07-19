@@ -1,16 +1,17 @@
-//! AI-Pub Agent: captures IDE prompts into per-project collections.
-//! Capture engines (Settings):
-//!   - disk.rs - watch Cursor/Claude/Antigravity transcript JSONL (primary)
-//!   - mac.rs  - macOS accessibility for Enhance UI (optional Enter fallback)
-//!   - mcp.rs  - MCP server any IDE spawns via `aipub-agent --mcp`
-//! store.rs owns the shared JSON store, tray.rs the menu-bar project picker,
-//! commands.rs the dashboard's tauri commands.
+//! Promptory (aipub-agent): capture IDE prompts into per-project collections.
+//!
+//! Modules:
+//! - [`capture`] — primary engine: watch Cursor/Claude/Antigravity transcripts (all OSes)
+//! - [`mcp`] — optional MCP server (`--mcp`)
+//! - [`enhance`] / [`platform`] — tray Enhance (AX / UI Automation / AT-SPI)
+//! - [`store`] / [`tray`] / [`commands`] — app data + UI bridge
 
+mod capture;
 mod commands;
-mod disk;
-#[cfg(target_os = "macos")]
-mod mac;
+mod enhance;
 mod mcp;
+mod paths;
+mod platform;
 mod store;
 mod tray;
 
@@ -19,7 +20,7 @@ use tauri::Manager;
 
 use store::{read_store, write_store};
 
-fn show_main_window(app: &tauri::AppHandle) {
+pub(crate) fn show_main_window(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -59,7 +60,6 @@ pub fn run() {
                         .as_bool()
                         .unwrap_or(true);
                     if background {
-                        // keep capturing; the app lives in the menu bar (quit there)
                         api.prevent_close();
                         let _ = window.hide();
                     } else {
@@ -70,9 +70,6 @@ pub fn run() {
         })
         .setup(|app| {
             let menu = tray::build_menu(app.handle())?;
-            // include_bytes so the tray always uses logo-derived icons (not a
-            // stale default_window_icon embed). icon_as_template(false) keeps
-            // the color logo - macOS otherwise paints it as a flat silhouette.
             let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png"))
                 .expect("tray icon");
             let tray_b = tauri::tray::TrayIconBuilder::with_id("tray")
@@ -84,8 +81,7 @@ pub fn run() {
                     "open" => show_main_window(app),
                     "quit" => app.exit(0),
                     "noproj" => {}
-                    #[cfg(target_os = "macos")]
-                    "enhance" => mac::enhance::run(app.clone()),
+                    "enhance" => enhance::run(app.clone()),
                     id => {
                         let mut store = read_store();
                         store["activeProjectId"] = json!(id);
@@ -97,17 +93,13 @@ pub fn run() {
             tray::refresh(app.handle());
             tray::spawn_store_watcher(app.handle().clone());
 
-            // primary: FSEvents on each IDE's per-chat transcript files
-            // (parallel-safe; no Accessibility). Seed offsets to EOF so a
-            // first launch does not import old history.
-            disk::seed_offsets_to_eof();
-            disk::spawn();
+            // primary capture: IDE transcript files (macOS / Windows / Linux)
+            capture::seed_offsets_to_eof();
+            capture::spawn();
 
-            // macOS: Enhance tray UI (+ optional AX Enter fallback)
-            #[cfg(target_os = "macos")]
-            mac::spawn_watcher(app.handle().clone());
+            // macOS Enhance helper (no-op on Windows/Linux)
+            platform::spawn_helpers(app.handle().clone());
 
-            // honor the saved run-on-boot setting
             {
                 use tauri_plugin_autostart::ManagerExt;
                 let launcher = app.autolaunch();
@@ -122,7 +114,6 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
-            // dock icon click while the window is hidden (background mode)
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen {
                 has_visible_windows: false,

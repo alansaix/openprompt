@@ -37,10 +37,13 @@ import {
   FolderIcon,
   ListIcon,
   MoreHorizontalIcon,
+  PencilIcon,
   Trash2Icon,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Project } from '@/store';
+import { Input } from '@/components/ui/input';
+import { MAX_PROJECT_NAME_LEN } from '@/components/nav-main';
 
 export function NavDocuments({
   projects,
@@ -49,6 +52,7 @@ export function NavDocuments({
   onSelect,
   onActivate,
   onDelete,
+  onRename,
 }: {
   projects: Project[];
   activeProjectId?: string | null;
@@ -56,9 +60,15 @@ export function NavDocuments({
   onSelect: (id: string) => void;
   onActivate: (id: string) => void;
   onDelete: (id: string) => void;
+  onRename: (id: string, name: string) => void;
 }) {
   const { isMobile } = useSidebar();
   const [pendingDelete, setPendingDelete] = React.useState<Project | null>(null);
+  const [renaming, setRenaming] = React.useState<{ id: string; name: string } | null>(null);
+  const commitRename = () => {
+    if (renaming && renaming.name.trim()) onRename(renaming.id, renaming.name.trim());
+    setRenaming(null);
+  };
 
   return (
     <SidebarGroup className="group-data-[collapsible=icon]:hidden">
@@ -72,24 +82,39 @@ export function NavDocuments({
         </SidebarMenuItem>
         {projects.map(p => (
           <SidebarMenuItem key={p.id}>
-            <SidebarMenuButton
-              isActive={selected === p.id}
-              onClick={() => {
-                onSelect(p.id);
-                // click = view + capture target (Set active was easy to miss)
-                if (activeProjectId !== p.id) onActivate(p.id);
-              }}
-            >
-              <FolderIcon />
-              <span className="truncate">{p.name}</span>
-              {activeProjectId === p.id ? (
-                <CheckIcon className="ml-auto size-3.5 shrink-0 text-primary group-hover/menu-item:opacity-0 group-focus-within/menu-item:opacity-0" />
-              ) : (
-                <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground group-hover/menu-item:opacity-0 group-focus-within/menu-item:opacity-0">
-                  {p.prompts.length}
-                </span>
-              )}
-            </SidebarMenuButton>
+            {renaming?.id === p.id ? (
+              <Input
+                autoFocus
+                className="h-8"
+                value={renaming.name}
+                maxLength={MAX_PROJECT_NAME_LEN}
+                onChange={e => setRenaming({ id: p.id, name: e.target.value })}
+                onBlur={commitRename}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') commitRename();
+                  if (e.key === 'Escape') setRenaming(null);
+                }}
+              />
+            ) : (
+              <SidebarMenuButton
+                isActive={selected === p.id}
+                onClick={() => {
+                  onSelect(p.id);
+                  // click = view + capture target (Set active was easy to miss)
+                  if (activeProjectId !== p.id) onActivate(p.id);
+                }}
+              >
+                <FolderIcon />
+                <span className="truncate">{p.name}</span>
+                {activeProjectId === p.id ? (
+                  <CheckIcon className="ml-auto size-3.5 shrink-0 text-primary group-hover/menu-item:opacity-0 group-focus-within/menu-item:opacity-0" />
+                ) : (
+                  <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground group-hover/menu-item:opacity-0 group-focus-within/menu-item:opacity-0">
+                    {p.prompts.length}
+                  </span>
+                )}
+              </SidebarMenuButton>
+            )}
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={<SidebarMenuAction showOnHover className="aria-expanded:bg-muted" />}
@@ -105,6 +130,10 @@ export function NavDocuments({
                 <DropdownMenuItem onClick={() => onActivate(p.id)}>
                   <CheckIcon />
                   <span>Set active</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setRenaming({ id: p.id, name: p.name })}>
+                  <PencilIcon />
+                  <span>Rename</span>
                 </DropdownMenuItem>
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger>

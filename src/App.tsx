@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { LayoutGridIcon, ListIcon } from 'lucide-react';
+import { LayoutGridIcon, ListIcon, StarIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { AppSidebar, type View } from '@/components/app-sidebar';
 import { SiteHeader } from '@/components/site-header';
@@ -20,7 +20,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { McpSetupGuide } from '@/components/mcp-setup-guide';
-import { getStore, type Settings, type Store } from './store';
+import { getPrompts, getStore, type PagedPrompt, type Settings, type Store } from './store';
 import './App.css';
 
 type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity';
@@ -52,6 +52,7 @@ function App() {
   const [selected, setSelected] = useState('all');
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
+  const [favOnly, setFavOnly] = useState(false);
   const [dateSort, setDateSort] = useState<DateSort>('newest');
   const [layout, setLayout] = useState<LayoutMode>(() => {
     const saved = localStorage.getItem('aipub-prompt-layout');
@@ -60,6 +61,15 @@ function App() {
   const [platform, setPlatform] = useState('');
   const [trusted, setTrusted] = useState(true);
   const [wasUntrusted, setWasUntrusted] = useState(false);
+  // pages fetched via "Load older" (get_store only carries the newest 1000
+  // per project); reset when the project selection changes
+  const [older, setOlder] = useState<PagedPrompt[]>([]);
+  const [hasOlder, setHasOlder] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  useEffect(() => {
+    setOlder([]);
+    setHasOlder(true);
+  }, [selected]);
   useEffect(() => {
     const refresh = () => getStore().then(setStore);
     refresh();
@@ -91,17 +101,61 @@ function App() {
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return store.projects
+    const names = new Map(store.projects.map(p => [p.id, p.name]));
+    const base = store.projects
       .filter(p => selected === 'all' || p.id === selected)
-      .flatMap(p => p.prompts.map(pr => ({ ...pr, project: p.name })))
+      .flatMap(p => p.prompts.map(pr => ({ ...pr, project: p.name })));
+    const seen = new Set(base.map(pr => pr.id));
+    const extra = older
+      .filter(pr => !seen.has(pr.id) && names.has(pr.projectId))
+      .map(pr => ({ ...pr, project: names.get(pr.projectId)! }));
+    return [...base, ...extra]
       .filter(pr => {
+        if (favOnly && !pr.favorite) return false;
         if (sourceFilter !== 'all' && pr.source.trim().toLowerCase() !== sourceFilter) {
           return false;
         }
         return !q || pr.text.toLowerCase().includes(q);
       })
       .sort((a, b) => (dateSort === 'newest' ? b.at - a.at : a.at - b.at));
-  }, [store, selected, query, sourceFilter, dateSort]);
+  }, [store, older, selected, query, sourceFilter, favOnly, dateSort]);
+
+  const toggleFavorite = (id: string, favorite: boolean) => {
+    invoke<Store>('set_favorite', { id, favorite })
+      .then(s => {
+        setStore(s);
+        setOlder(o => o.map(pr => (pr.id === id ? { ...pr, favorite } : pr)));
+      })
+      .catch(e => toast.error(String(e)));
+  };
+
+  const loadOlder = () => {
+    // cursor = oldest already-loaded prompt for the current selection
+    const all = [
+      ...store.projects
+        .filter(p => selected === 'all' || p.id === selected)
+        .flatMap(p => p.prompts),
+      ...older,
+    ];
+    if (all.length === 0 || loadingOlder) return;
+    let at = Infinity;
+    let id = Infinity;
+    for (const pr of all) {
+      const n = Number(pr.id);
+      if (pr.at < at || (pr.at === at && n < id)) {
+        at = pr.at;
+        id = n;
+      }
+    }
+    setLoadingOlder(true);
+    getPrompts(selected === 'all' ? null : selected, at, id)
+      .then(page => {
+        setOlder(o => [...o, ...page]);
+        if (page.length < 200) setHasOlder(false);
+      })
+      .catch(() => {})
+      .finally(() => setLoadingOlder(false));
+  };
 
   const title =
     view === 'settings'
@@ -157,6 +211,14 @@ function App() {
           try {
             setStore(await invoke<Store>('delete_project', { id }));
             if (selected === id) setSelected('all');
+          } catch (e) {
+            toast.error(String(e));
+          }
+        }}
+        onRename={async (id, name) => {
+          try {
+            setStore(await invoke<Store>('rename_project', { id, name }));
+            toast('Project renamed');
           } catch (e) {
             toast.error(String(e));
           }
@@ -218,6 +280,17 @@ function App() {
                   <option value="newest">Newest first</option>
                   <option value="oldest">Oldest first</option>
                 </select>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  className="size-8 shrink-0"
+                  title={favOnly ? 'Show all prompts' : 'Show favorites only'}
+                  aria-pressed={favOnly}
+                  onClick={() => setFavOnly(v => !v)}
+                >
+                  <StarIcon className={favOnly ? 'fill-yellow-400 text-yellow-400' : undefined} />
+                  <span className="sr-only">Favorites only</span>
+                </Button>
                 <div className="flex shrink-0 rounded-lg border border-input p-0.5">
                   <Button
                     type="button"
@@ -268,9 +341,9 @@ function App() {
               <div className="flex flex-col gap-4 px-4 py-4 md:gap-6 md:py-6 lg:px-6">
                 {shown.length === 0 ? (
                   <p className="p-4 text-sm text-muted-foreground">
-                    No prompts yet. Create a project in the sidebar, make it active from the 📁
-                    menu-bar item, connect your IDE in Settings → “Connect an IDE via MCP”, then
-                    send prompts there.
+                    No prompts yet. Create a project in the sidebar, make it active from the
+                    Promptory menu-bar icon, connect your IDE in Settings → “Connect an IDE via
+                    MCP”, then send prompts there.
                   </p>
                 ) : layout === 'grid' ? (
                   <div className="columns-1 gap-4 @xl/main:columns-2 @5xl/main:columns-3">
@@ -303,8 +376,26 @@ function App() {
                             ) : (
                               <span className="text-xs text-muted-foreground">{src.label}</span>
                             )}
-                            <CardAction>
+                            <CardAction className="flex items-center gap-1.5">
                               <Badge variant="outline">{pr.project}</Badge>
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                title={pr.favorite ? 'Unfavorite' : 'Favorite'}
+                                className="cursor-pointer text-muted-foreground transition-colors hover:text-yellow-500"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  toggleFavorite(pr.id, !pr.favorite);
+                                }}
+                              >
+                                <StarIcon
+                                  className={
+                                    pr.favorite
+                                      ? 'size-3.5 fill-yellow-400 text-yellow-400'
+                                      : 'size-3.5'
+                                  }
+                                />
+                              </span>
                             </CardAction>
                           </CardHeader>
                           <CardContent className="pb-3">
@@ -357,6 +448,24 @@ function App() {
                             >
                               {pr.project}
                             </Badge>
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              title={pr.favorite ? 'Unfavorite' : 'Favorite'}
+                              className="cursor-pointer text-muted-foreground transition-colors hover:text-yellow-500"
+                              onClick={e => {
+                                e.stopPropagation();
+                                toggleFavorite(pr.id, !pr.favorite);
+                              }}
+                            >
+                              <StarIcon
+                                className={
+                                  pr.favorite
+                                    ? 'size-3.5 fill-yellow-400 text-yellow-400'
+                                    : 'size-3.5'
+                                }
+                              />
+                            </span>
                           </div>
                           <p className="line-clamp-2 whitespace-pre-wrap text-sm">{pr.text}</p>
                           <span className="text-xs text-muted-foreground">
@@ -366,6 +475,16 @@ function App() {
                       );
                     })}
                   </div>
+                )}
+                {hasOlder && shown.length > 0 && (
+                  <Button
+                    variant="outline"
+                    className="mx-auto"
+                    disabled={loadingOlder}
+                    onClick={loadOlder}
+                  >
+                    {loadingOlder ? 'Loading…' : 'Load older prompts'}
+                  </Button>
                 )}
               </div>
             )}

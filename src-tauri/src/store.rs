@@ -1,7 +1,7 @@
-//! The single shared JSON store (`~/.aipub-agent/store.json`) and the one
-//! capture path all engines (capture transcripts, mcp, macOS enhance) append through.
-// ponytail: single JSON file, last-writer-wins.
-// Move to SQLite if concurrent writes ever become a real problem.
+//! The shared JSON store (`~/.aipub-agent/store.json`) for projects /
+//! settings / activeProjectId, plus the one capture path all engines
+//! (capture transcripts, mcp, macOS enhance) append through. Prompt rows
+//! themselves live in SQLite ([`crate::db`]).
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -79,57 +79,15 @@ pub fn capture_prompt_deduped(
             .and_then(|p| p["id"].as_str())
             .map(str::to_string)
         else {
-            return Err("No active project - pick one from the 📁 menu-bar item".into());
+            return Err("No active project - pick one from the Promptory menu-bar icon".into());
         };
         active = id;
         store["activeProjectId"] = json!(&active);
     }
-    let now = now_ms();
-    let dup = store["projects"].as_array().is_some_and(|a| {
-        a.iter()
-            .flat_map(|p| p["prompts"].as_array().into_iter().flatten())
-            .any(|pr| {
-                if let Some(id) = dedupe_id {
-                    // same transcript event seen again
-                    return pr["dedupeId"].as_str() == Some(id);
-                }
-                // no id (MCP/legacy): coalesce same source+text within 3s only
-                pr["text"] == text
-                    && pr["source"].as_str() == Some(source)
-                    && now.saturating_sub(pr["at"].as_u64().unwrap_or(0)) < 3_000
-            })
-    });
-    if dup {
-        return Ok(());
+    let conn = crate::db::open()?;
+    crate::db::insert(&conn, &active, text, source, now_ms(), dedupe_id)?;
+    if !active_ok {
+        write_store(&store)?; // persist the recovered activeProjectId
     }
-    append_prompt(&mut store, &active, text, source, dedupe_id)?;
-    write_store(&store)
-}
-
-pub fn append_prompt(
-    store: &mut Value,
-    project_id: &str,
-    text: &str,
-    source: &str,
-    dedupe_id: Option<&str>,
-) -> Result<(), String> {
-    let projects = store["projects"].as_array_mut().ok_or("corrupt store")?;
-    let proj = projects
-        .iter_mut()
-        .find(|p| p["id"].as_str() == Some(project_id))
-        .ok_or("Project not found")?;
-    let mut row = json!({
-        "id": now_ms().to_string(),
-        "text": text,
-        "source": source,
-        "at": now_ms()
-    });
-    if let Some(id) = dedupe_id {
-        row["dedupeId"] = json!(id);
-    }
-    proj["prompts"]
-        .as_array_mut()
-        .ok_or("corrupt store")?
-        .push(row);
     Ok(())
 }

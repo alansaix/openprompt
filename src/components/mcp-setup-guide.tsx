@@ -84,7 +84,7 @@ export function McpSetupGuide({ mcpCmd }: { mcpCmd: string }) {
                 {code('claude_desktop_config.json')} (macOS:{' '}
                 {code('~/Library/Application Support/Claude/')}, Windows:{' '}
                 {code('%APPDATA%\\Claude\\')}
-                ). Don&apos;t use “Add custom connector” — that dialog only accepts remote{' '}
+                ). Don&apos;t use “Add custom connector” - that dialog only accepts remote{' '}
                 {code('https://')} servers, not local ones.
               </>,
               <>Merge the config below into the file (top-level {code('mcpServers')} key).</>,
@@ -94,7 +94,7 @@ export function McpSetupGuide({ mcpCmd }: { mcpCmd: string }) {
                 sure <b>aipub-agent</b> is enabled.
               </>,
               <>
-                Send a message. The first {code('save_prompt')} call asks for permission — choose{' '}
+                Send a message. The first {code('save_prompt')} call asks for permission - choose{' '}
                 <b>Allow always</b>. Claude Desktop has no rules file; the server sends its own
                 instructions automatically, so no rule paste is needed.
               </>,
@@ -119,7 +119,7 @@ export function McpSetupGuide({ mcpCmd }: { mcpCmd: string }) {
                 {code('alwaysApply: true')}.)
               </>,
               <>
-                Chat in <b>Agent mode</b> — MCP tools are not available in the plain “Ask” mode, so
+                Chat in <b>Agent mode</b> - MCP tools are not available in the plain “Ask” mode, so
                 nothing can be captured there.
               </>,
               <>
@@ -138,7 +138,7 @@ export function McpSetupGuide({ mcpCmd }: { mcpCmd: string }) {
           <Steps
             items={[
               <>
-                Open the agent panel&apos;s <b>MCP settings</b> and add the server — or edit{' '}
+                Open the agent panel&apos;s <b>MCP settings</b> and add the server - or edit{' '}
                 {code('~/.gemini/config/mcp_config.json')} directly with the config below.
               </>,
               <>

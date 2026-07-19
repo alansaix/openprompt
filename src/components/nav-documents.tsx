@@ -16,6 +16,9 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
@@ -27,7 +30,16 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from '@/components/ui/sidebar';
-import { CheckIcon, FolderIcon, ListIcon, MoreHorizontalIcon, Trash2Icon } from 'lucide-react';
+import { exportProjectPrompts } from '@/lib/export-prompts';
+import {
+  CheckIcon,
+  DownloadIcon,
+  FolderIcon,
+  ListIcon,
+  MoreHorizontalIcon,
+  Trash2Icon,
+} from 'lucide-react';
+import { toast } from 'sonner';
 import type { Project } from '@/store';
 
 export function NavDocuments({
@@ -60,7 +72,14 @@ export function NavDocuments({
         </SidebarMenuItem>
         {projects.map(p => (
           <SidebarMenuItem key={p.id}>
-            <SidebarMenuButton isActive={selected === p.id} onClick={() => onSelect(p.id)}>
+            <SidebarMenuButton
+              isActive={selected === p.id}
+              onClick={() => {
+                onSelect(p.id);
+                // click = view + capture target (Set active was easy to miss)
+                if (activeProjectId !== p.id) onActivate(p.id);
+              }}
+            >
               <FolderIcon />
               <span className="truncate">{p.name}</span>
               {activeProjectId === p.id ? (
@@ -79,7 +98,7 @@ export function NavDocuments({
                 <span className="sr-only">More</span>
               </DropdownMenuTrigger>
               <DropdownMenuContent
-                className="w-36"
+                className="w-40"
                 side={isMobile ? 'bottom' : 'right'}
                 align={isMobile ? 'end' : 'start'}
               >
@@ -87,6 +106,30 @@ export function NavDocuments({
                   <CheckIcon />
                   <span>Set active</span>
                 </DropdownMenuItem>
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>
+                    <DownloadIcon />
+                    <span>Export</span>
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent>
+                    <DropdownMenuItem
+                      onClick={() => {
+                        exportProjectPrompts(p, 'md');
+                        toast('Exported as Markdown');
+                      }}
+                    >
+                      Markdown (.md)
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => {
+                        exportProjectPrompts(p, 'txt');
+                        toast('Exported as text');
+                      }}
+                    >
+                      Text (.txt)
+                    </DropdownMenuItem>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem variant="destructive" onClick={() => setPendingDelete(p)}>
                   <Trash2Icon />

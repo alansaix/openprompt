@@ -1,4 +1,4 @@
-//! System-tray / menu-bar project picker. Pure tauri APIs — cross-platform.
+//! System-tray / menu-bar project picker. Pure tauri APIs - cross-platform.
 
 use crate::store::{read_store, store_path};
 
@@ -8,10 +8,16 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     let active = store["activeProjectId"].as_str().unwrap_or("").to_string();
     let projects = store["projects"].as_array().cloned().unwrap_or_default();
     let mut b = MenuBuilder::new(app)
-        .text("open", "Open AIPUB Agent")
-        .separator();
+        .text("open", "Open Promptory");
+    // "Enhance prompt" appears only while a long-enough draft sits in a
+    // watched chat box (macOS AX engine); clicking it rewrites the draft.
+    #[cfg(target_os = "macos")]
+    if crate::mac::enhance::available() {
+        b = b.separator().text("enhance", "Enhance prompt");
+    }
+    b = b.separator();
     if projects.is_empty() {
-        b = b.text("noproj", "No projects yet — create one in the app");
+        b = b.text("noproj", "No projects yet - create one in the app");
     }
     for p in &projects {
         let (Some(id), Some(name)) = (p["id"].as_str(), p["name"].as_str()) else {
@@ -22,7 +28,22 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
             .build(app)?;
         b = b.item(&item);
     }
-    b.separator().text("quit", "Quit AIPUB Agent").build()
+    b.separator().text("quit", "Quit Promptory").build()
+}
+
+/// Menu-bar title: "Enhance" while a draft is ready, else the active project.
+fn tray_title() -> String {
+    #[cfg(target_os = "macos")]
+    if crate::mac::enhance::available() {
+        return "Enhance".into();
+    }
+    let store = read_store();
+    store["projects"]
+        .as_array()
+        .and_then(|a| a.iter().find(|p| p["id"] == store["activeProjectId"]))
+        .and_then(|p| p["name"].as_str())
+        .map(|n| format!("📁 {n}"))
+        .unwrap_or_else(|| "📁".into())
 }
 
 /// Rebuild the tray menu + title from the store (must run on main thread).
@@ -33,15 +54,28 @@ pub fn refresh(handle: &tauri::AppHandle) {
             if let Ok(menu) = build_menu(&h) {
                 let _ = tray.set_menu(Some(menu));
             }
-            let store = read_store();
-            let name = store["projects"]
-                .as_array()
-                .and_then(|a| a.iter().find(|p| p["id"] == store["activeProjectId"]))
-                .and_then(|p| p["name"].as_str())
-                .map(|n| format!("📁 {n}"));
             // shows next to the icon on macOS; harmless no-op elsewhere
-            let _ = tray.set_title(name.as_deref().or(Some("📁")));
+            let title = tray_title();
+            let _ = tray.set_title(Some(title.as_str()));
         }
+    });
+}
+
+/// Briefly show a status word as the tray title, then restore it. Used by the
+/// enhance flow to signal success/failure without a window.
+pub fn flash(handle: &tauri::AppHandle, msg: &str) {
+    let h = handle.clone();
+    let msg = msg.to_string();
+    let _ = handle.run_on_main_thread(move || {
+        if let Some(tray) = h.tray_by_id("tray") {
+            let _ = tray.set_title(Some(&msg));
+        }
+    });
+    // restore the normal 📁 title after a moment (own thread; don't block UI)
+    let h2 = handle.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        refresh(&h2);
     });
 }
 

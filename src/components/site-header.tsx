@@ -4,18 +4,34 @@ import { SidebarTrigger } from '@/components/ui/sidebar';
 
 export function SiteHeader({
   title = 'Prompts',
+  left,
   actions,
 }: {
   title?: string;
+  /** Controls next to the title (left side), e.g. filters + layout toggle */
+  left?: ReactNode;
+  /** Trailing controls (right side), e.g. search */
   actions?: ReactNode;
 }) {
   return (
-    <header className="sticky top-0 z-20 flex h-(--header-height) shrink-0 items-center gap-2 border-b bg-background transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-(--header-height)">
-      <div className="flex w-full items-center gap-1 px-4 lg:gap-2 lg:px-6">
-        <SidebarTrigger className="-ml-1" />
-        <Separator orientation="vertical" className="mx-2 h-4 data-vertical:self-auto" />
-        <h1 className="truncate text-base font-medium">{title}</h1>
-        {actions && <div className="ml-auto flex shrink-0 items-center">{actions}</div>}
+    <header className="sticky top-0 z-20 shrink-0 border-b bg-background">
+      <div className="flex h-(--header-height) w-full items-center gap-2 px-3 sm:px-4 lg:px-6">
+        <div className="flex min-w-0 shrink-0 items-center gap-1 sm:gap-2">
+          <SidebarTrigger className="-ml-1 shrink-0" />
+          <Separator
+            orientation="vertical"
+            className="mx-1 hidden h-4 data-vertical:self-auto sm:mx-2 sm:block"
+          />
+          <h1 className="max-w-28 truncate text-sm font-medium sm:max-w-40 sm:text-base md:max-w-56">
+            {title}
+          </h1>
+        </div>
+        {left && (
+          <div className="min-w-0 flex-1 overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div className="flex w-max items-center gap-2">{left}</div>
+          </div>
+        )}
+        {actions && <div className="ml-auto flex shrink-0 items-center gap-2 pl-2">{actions}</div>}
       </div>
     </header>
   );

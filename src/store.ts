@@ -12,7 +12,7 @@ export type Settings = {
   background: boolean;
   // per-IDE capture toggles; a missing key means "on"
   sources?: Record<string, boolean>;
-  // capture-engine toggles (ax = macOS accessibility, mcp = MCP server);
+  // capture-engine toggles (disk = transcript watch, ax = Enhance, mcp = MCP);
   // a missing key means "on"
   engines?: Record<string, boolean>;
 };

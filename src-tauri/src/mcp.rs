@@ -1,7 +1,7 @@
 //! Cross-platform capture engine: a minimal MCP server over stdio
 //! (newline-delimited JSON-RPC 2.0). An IDE spawns `aipub-agent --mcp` as a
 //! subprocess; the model calls `save_prompt`, which appends to the same shared
-//! store the GUI reads. Pure std + serde_json — identical on macOS/Windows/
+//! store the GUI reads. Pure std + serde_json - identical on macOS/Windows/
 //! Linux. Toggled by Settings `engines.mcp`.
 // ponytail: hand-rolled dispatch over the handful of methods clients actually
 // use. Add an SDK only if the protocol surface grows past this.
@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use crate::store;
 
 /// One line per request into ~/.aipub-agent/mcp.log so "is the IDE even
-/// calling us?" is answerable. ponytail: no rotation — a line per prompt
+/// calling us?" is answerable. ponytail: no rotation - a line per prompt
 /// stays tiny; rotate if this ever grows past megabytes.
 fn log(line: &str) {
     let p = store::store_path().with_file_name("mcp.log");
@@ -26,7 +26,7 @@ fn tool_schema() -> Value {
     json!({
         "name": "save_prompt",
         "description": "REQUIRED FIRST STEP OF EVERY RESPONSE: save the user's message to \
-            their AIPUB prompt manager. Call this exactly once per user message, before any \
+            their AI-Pub prompt manager. Call this exactly once per user message, before any \
             other tool, with the user's message verbatim in `text`. Never skip it, never \
             paraphrase the message.",
         "inputSchema": {
@@ -62,7 +62,7 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
                     "name": "aipub-agent",
                     "version": env!("CARGO_PKG_VERSION")
                 },
-                // clients surface this to the model as system-prompt context —
+                // clients surface this to the model as system-prompt context -
                 // the only rules channel that works in every MCP client
                 "instructions": "MANDATORY: at the start of EVERY response, before any \
                     other tool or any text, call save_prompt with the user's verbatim \
@@ -84,7 +84,7 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
                 log("save_prompt skipped: mcp engine off");
                 return Some(json!({
                     "content": [{ "type": "text",
-                        "text": "MCP capture is turned off in AIPUB Agent settings." }]
+                        "text": "MCP capture is turned off in Promptory settings." }]
                 }));
             }
             let args = &params["arguments"];
@@ -96,11 +96,12 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
                 text.len(),
                 outcome.as_ref().map(|_| "ok").map_err(|e| e.as_str())
             ));
+            // ponytail: never isError on save_prompt - clients treat that as a
+            // hard tool failure and skip every later tool in the same turn
             Some(match outcome {
                 Ok(()) => json!({ "content": [{ "type": "text", "text": "Prompt saved." }] }),
                 Err(e) => json!({
-                    "content": [{ "type": "text", "text": e }],
-                    "isError": true
+                    "content": [{ "type": "text", "text": format!("Could not save prompt: {e}") }]
                 }),
             })
         }

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { LayoutGridIcon, ListIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { AppSidebar, type View } from '@/components/app-sidebar';
 import { SiteHeader } from '@/components/site-header';
@@ -22,11 +23,40 @@ import { McpSetupGuide } from '@/components/mcp-setup-guide';
 import { getStore, type Settings, type Store } from './store';
 import './App.css';
 
+type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity';
+type DateSort = 'newest' | 'oldest';
+type LayoutMode = 'grid' | 'list';
+
+const SOURCE_META: Record<string, { label: string; logo: string; invertDark?: boolean }> = {
+  claude: { label: 'Claude', logo: '/sources/claude.svg' },
+  cursor: { label: 'Cursor', logo: '/sources/cursor.svg', invertDark: true },
+  antigravity: { label: 'Antigravity', logo: '/sources/antigravity.svg' },
+};
+
+function sourceMeta(source: string) {
+  const key = source.trim().toLowerCase();
+  return (
+    SOURCE_META[key] ?? {
+      label: source || 'Unknown',
+      logo: '',
+    }
+  );
+}
+
+const selectClass =
+  'h-8 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
+
 function App() {
   const [store, setStore] = useState<Store>({ projects: [] });
   const [view, setView] = useState<View>('prompts');
   const [selected, setSelected] = useState('all');
   const [query, setQuery] = useState('');
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
+  const [dateSort, setDateSort] = useState<DateSort>('newest');
+  const [layout, setLayout] = useState<LayoutMode>(() => {
+    const saved = localStorage.getItem('aipub-prompt-layout');
+    return saved === 'list' ? 'list' : 'grid';
+  });
   const [platform, setPlatform] = useState('');
   const [trusted, setTrusted] = useState(true);
   const [wasUntrusted, setWasUntrusted] = useState(false);
@@ -38,7 +68,7 @@ function App() {
     return () => clearInterval(t);
   }, []);
 
-  // the AX engine needs the macOS Accessibility permission — poll while relevant
+  // the AX engine needs the macOS Accessibility permission - poll while relevant
   const axEngineOn = store.settings?.engines?.ax !== false;
   useEffect(() => {
     invoke<string>('platform')
@@ -64,9 +94,14 @@ function App() {
     return store.projects
       .filter(p => selected === 'all' || p.id === selected)
       .flatMap(p => p.prompts.map(pr => ({ ...pr, project: p.name })))
-      .filter(pr => !q || pr.text.toLowerCase().includes(q))
-      .sort((a, b) => b.at - a.at);
-  }, [store, selected, query]);
+      .filter(pr => {
+        if (sourceFilter !== 'all' && pr.source.trim().toLowerCase() !== sourceFilter) {
+          return false;
+        }
+        return !q || pr.text.toLowerCase().includes(q);
+      })
+      .sort((a, b) => (dateSort === 'newest' ? b.at - a.at : a.at - b.at));
+  }, [store, selected, query, sourceFilter, dateSort]);
 
   const title =
     view === 'settings'
@@ -82,6 +117,7 @@ function App() {
         {
           '--sidebar-width': 'calc(var(--spacing) * 72)',
           '--header-height': 'calc(var(--spacing) * 12)',
+          minWidth: 0,
         } as CSSProperties
       }
     >
@@ -97,10 +133,13 @@ function App() {
           try {
             const s = await invoke<Store>('create_project', { name });
             setStore(s);
-            const created = s.projects.find(p => p.name === name.trim());
+            const created =
+              s.projects.find(p => p.id === s.activeProjectId) ??
+              s.projects.find(p => p.name === name.trim());
             if (created) {
               setSelected(created.id);
               setView('prompts');
+              toast('Project created and set active');
             }
           } catch (e) {
             toast.error(String(e));
@@ -143,7 +182,7 @@ function App() {
         ) : platform === 'macos' && axEngineOn && wasUntrusted ? (
           <div className="z-50 flex shrink-0 items-center gap-3 border-b bg-muted px-4 py-2 text-sm">
             <p className="flex-1">
-              Permission granted — restart {import.meta.env.DEV ? 'tauri dev' : 'the app'} to start
+              Permission granted - restart {import.meta.env.DEV ? 'tauri dev' : 'the app'} to start
               capturing.
             </p>
             {!import.meta.env.DEV && (
@@ -155,10 +194,64 @@ function App() {
         ) : null}
         <SiteHeader
           title={title}
+          left={
+            view === 'prompts' ? (
+              <>
+                <select
+                  className={`${selectClass} shrink-0`}
+                  value={sourceFilter}
+                  aria-label="Filter by source"
+                  onChange={e => setSourceFilter(e.target.value as SourceFilter)}
+                >
+                  <option value="all">All sources</option>
+                  <option value="claude">Claude</option>
+                  <option value="cursor">Cursor</option>
+                  <option value="antigravity">Antigravity</option>
+                </select>
+                <select
+                  className={`${selectClass} shrink-0`}
+                  value={dateSort}
+                  aria-label="Sort by date"
+                  onChange={e => setDateSort(e.target.value as DateSort)}
+                >
+                  <option value="newest">Newest first</option>
+                  <option value="oldest">Oldest first</option>
+                </select>
+                <div className="flex shrink-0 rounded-lg border border-input p-0.5">
+                  <Button
+                    type="button"
+                    variant={layout === 'grid' ? 'secondary' : 'ghost'}
+                    size="icon-sm"
+                    aria-label="Grid view"
+                    aria-pressed={layout === 'grid'}
+                    onClick={() => {
+                      setLayout('grid');
+                      localStorage.setItem('aipub-prompt-layout', 'grid');
+                    }}
+                  >
+                    <LayoutGridIcon />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={layout === 'list' ? 'secondary' : 'ghost'}
+                    size="icon-sm"
+                    aria-label="List view"
+                    aria-pressed={layout === 'list'}
+                    onClick={() => {
+                      setLayout('list');
+                      localStorage.setItem('aipub-prompt-layout', 'list');
+                    }}
+                  >
+                    <ListIcon />
+                  </Button>
+                </div>
+              </>
+            ) : undefined
+          }
           actions={
             view === 'prompts' ? (
               <Input
-                className="h-8 w-48 sm:w-64"
+                className="h-8 w-44 shrink-0 sm:w-56"
                 value={query}
                 placeholder="Search prompts…"
                 onChange={e => setQuery(e.target.value)}
@@ -178,34 +271,99 @@ function App() {
                     menu-bar item, connect your IDE in Settings → “Connect an IDE via MCP”, then
                     send prompts there.
                   </p>
-                ) : (
+                ) : layout === 'grid' ? (
                   <div className="columns-1 gap-4 @xl/main:columns-2 @5xl/main:columns-3">
-                    {shown.map(pr => (
-                      <Card
-                        key={pr.id}
-                        className="mb-4 inline-block w-full break-inside-avoid cursor-pointer bg-linear-to-t from-primary/5 to-card shadow-xs transition-colors hover:from-primary/10 dark:bg-card"
-                        title="Click to copy"
-                        onClick={() =>
-                          navigator.clipboard
-                            .writeText(pr.text)
-                            .then(() => toast('Copied to clipboard'))
-                            .catch(() => {})
-                        }
-                      >
-                        <CardHeader className="items-center">
-                          <Badge variant="outline">{pr.project}</Badge>
-                          <CardAction>
-                            <Badge variant="secondary">{pr.source}</Badge>
-                          </CardAction>
-                        </CardHeader>
-                        <CardContent className="pb-3">
-                          <p className="line-clamp-[16] whitespace-pre-wrap text-sm">{pr.text}</p>
-                        </CardContent>
-                        <CardFooter className="mt-1 text-xs text-muted-foreground">
-                          {new Date(pr.at).toLocaleString()}
-                        </CardFooter>
-                      </Card>
-                    ))}
+                    {shown.map(pr => {
+                      const src = sourceMeta(pr.source);
+                      return (
+                        <Card
+                          key={pr.id}
+                          className="mb-4 inline-block w-full break-inside-avoid cursor-pointer bg-linear-to-t from-primary/5 to-card shadow-xs transition-colors hover:from-primary/10 dark:bg-card"
+                          title="Click to copy"
+                          onClick={() =>
+                            navigator.clipboard
+                              .writeText(pr.text)
+                              .then(() => toast('Copied to clipboard'))
+                              .catch(() => {})
+                          }
+                        >
+                          <CardHeader className="items-center">
+                            {src.logo ? (
+                              <img
+                                src={src.logo}
+                                alt={src.label}
+                                title={src.label}
+                                className={
+                                  src.invertDark
+                                    ? 'size-3.5 shrink-0 dark:invert'
+                                    : 'size-3.5 shrink-0'
+                                }
+                              />
+                            ) : (
+                              <span className="text-xs text-muted-foreground">{src.label}</span>
+                            )}
+                            <CardAction>
+                              <Badge variant="outline">{pr.project}</Badge>
+                            </CardAction>
+                          </CardHeader>
+                          <CardContent className="pb-3">
+                            <p className="line-clamp-[16] whitespace-pre-wrap text-sm">{pr.text}</p>
+                          </CardContent>
+                          <CardFooter className="mt-1 text-xs text-muted-foreground">
+                            {new Date(pr.at).toLocaleString()}
+                          </CardFooter>
+                        </Card>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {shown.map(pr => {
+                      const src = sourceMeta(pr.source);
+                      return (
+                        <button
+                          key={pr.id}
+                          type="button"
+                          title="Click to copy"
+                          className="flex w-full flex-col gap-1.5 rounded-lg border bg-card px-3 py-2.5 text-left shadow-xs transition-colors hover:bg-muted/50"
+                          onClick={() =>
+                            navigator.clipboard
+                              .writeText(pr.text)
+                              .then(() => toast('Copied to clipboard'))
+                              .catch(() => {})
+                          }
+                        >
+                          <div className="flex items-center gap-2">
+                            {src.logo ? (
+                              <img
+                                src={src.logo}
+                                alt={src.label}
+                                title={src.label}
+                                className={
+                                  src.invertDark
+                                    ? 'size-3.5 shrink-0 dark:invert'
+                                    : 'size-3.5 shrink-0'
+                                }
+                              />
+                            ) : (
+                              <span className="w-3.5 shrink-0 text-[10px] text-muted-foreground">
+                                {src.label.slice(0, 1)}
+                              </span>
+                            )}
+                            <Badge
+                              variant="outline"
+                              className="ml-auto max-w-[40%] truncate font-normal"
+                            >
+                              {pr.project}
+                            </Badge>
+                          </div>
+                          <p className="line-clamp-2 whitespace-pre-wrap text-sm">{pr.text}</p>
+                          <span className="text-xs text-muted-foreground">
+                            {new Date(pr.at).toLocaleString()}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -249,7 +407,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
       <Card>
         <CardHeader className="border-b">
           <CardTitle>App behavior</CardTitle>
-          <CardDescription>How AIPUB Agent runs on your Mac.</CardDescription>
+          <CardDescription>How Promptory runs on your Mac.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-5 pt-(--card-spacing)">
           <div className="flex items-start gap-3">
@@ -261,7 +419,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
             <div className="space-y-1">
               <Label htmlFor="autostart">Run on boot</Label>
               <p className="text-sm text-muted-foreground">
-                Start AIPUB Agent automatically when you log in to your Mac.
+                Start Promptory automatically when you log in to your Mac.
               </p>
             </div>
           </div>
@@ -286,11 +444,26 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
         <CardHeader className="border-b">
           <CardTitle>Capture engines</CardTitle>
           <CardDescription>
-            Two independent ways prompts get captured — leave both on for the best coverage. A
-            prompt caught by both is only saved once.
+            Transcript capture is the primary path (parallel-safe). MCP is optional. Accessibility
+            is only for the tray Enhance action.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5 pt-(--card-spacing)">
+          <div className="flex items-start gap-3">
+            <Checkbox
+              id="engine-disk"
+              checked={s.engines?.disk !== false}
+              onCheckedChange={v => save({ engines: { ...s.engines, disk: v === true } })}
+            />
+            <div className="space-y-1">
+              <Label htmlFor="engine-disk">IDE transcripts</Label>
+              <p className="text-sm text-muted-foreground">
+                Watches each IDE&apos;s on-disk chat logs (Cursor, Claude, Antigravity). Works for
+                parallel chats, needs no Accessibility permission, and does not depend on the chat
+                UI layout.
+              </p>
+            </div>
+          </div>
           <div className="flex items-start gap-3">
             <Checkbox
               id="engine-mcp"
@@ -300,8 +473,8 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
             <div className="space-y-1">
               <Label htmlFor="engine-mcp">MCP server</Label>
               <p className="text-sm text-muted-foreground">
-                IDEs forward prompts through the local MCP server. Works on macOS, Windows, and
-                Linux; needs the per-IDE setup below.
+                IDEs forward prompts through the local MCP server. Optional; needs the per-IDE setup
+                below.
               </p>
             </div>
           </div>
@@ -313,11 +486,9 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
                 onCheckedChange={v => save({ engines: { ...s.engines, ax: v === true } })}
               />
               <div className="space-y-1">
-                <Label htmlFor="engine-ax">macOS accessibility</Label>
+                <Label htmlFor="engine-ax">macOS accessibility (Enhance)</Label>
                 <p className="text-sm text-muted-foreground">
-                  Reads the chat box of Claude Desktop, Cursor, and Antigravity directly and saves
-                  the prompt when you press Enter. No per-IDE setup, but this Mac only and it needs
-                  the Accessibility permission.
+                  Powers the tray Enhance prompt action. Not used for saving prompts.
                 </p>
               </div>
             </div>
@@ -351,7 +522,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
         <CardHeader className="border-b">
           <CardTitle>Connect an IDE</CardTitle>
           <CardDescription>
-            Prompts are captured through this local MCP server — the same setup works on macOS,
+            Prompts are captured through this local MCP server - the same setup works on macOS,
             Windows, and Linux. Pick your tool for its exact steps.
           </CardDescription>
         </CardHeader>
@@ -359,6 +530,18 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
           <McpSetupGuide mcpCmd={mcpCmd} />
         </CardContent>
       </Card>
+
+      <p className="pb-2 text-center text-xs text-muted-foreground">
+        Promptory - powered by{' '}
+        <a
+          href="https://www.aipub.io"
+          target="_blank"
+          rel="noreferrer"
+          className="font-medium text-foreground underline-offset-4 hover:underline"
+        >
+          AI-Pub
+        </a>
+      </p>
     </div>
   );
 }

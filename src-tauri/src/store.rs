@@ -1,5 +1,5 @@
 //! The single shared JSON store (`~/.aipub-agent/store.json`) and the one
-//! capture path both engines (mac.rs AX + mcp.rs server) append through.
+//! capture path all engines (disk.rs transcripts, mcp.rs, legacy AX) append through.
 // ponytail: single JSON file, last-writer-wins.
 // Move to SQLite if concurrent writes ever become a real problem.
 
@@ -43,9 +43,20 @@ pub fn now_ms() -> u64 {
 }
 
 /// Append a captured prompt to the active project, honoring the per-source
-/// Settings toggle (missing key = on). Shared by both capture engines; the
+/// Settings toggle (missing key = on). Shared by all capture engines; the
 /// GUI tray syncs via the store-mtime watcher in tray.rs.
 pub fn capture_prompt(text: &str, source: &str) -> Result<(), String> {
+    capture_prompt_deduped(text, source, None)
+}
+
+/// Like [`capture_prompt`], but `dedupe_id` (e.g. transcript path + line hash)
+/// uniquely identifies one chat turn so parallel chats with the same wording
+/// are kept, while true double-delivery of the same event is dropped.
+pub fn capture_prompt_deduped(
+    text: &str,
+    source: &str,
+    dedupe_id: Option<&str>,
+) -> Result<(), String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(());
@@ -54,29 +65,44 @@ pub fn capture_prompt(text: &str, source: &str) -> Result<(), String> {
     if store["settings"]["sources"][source].as_bool() == Some(false) {
         return Ok(()); // this source is turned off
     }
-    let active = store["activeProjectId"].as_str().unwrap_or("").to_string();
-    if active.is_empty()
-        || !store["projects"]
+    let mut active = store["activeProjectId"].as_str().unwrap_or("").to_string();
+    let active_ok = !active.is_empty()
+        && store["projects"].as_array().is_some_and(|a| {
+            a.iter().any(|p| p["id"].as_str() == Some(active.as_str()))
+        });
+    // recover instead of failing the mandatory MCP save_prompt call: a brand-
+    // new project is often created then used before the UI "Set active" click
+    if !active_ok {
+        let Some(id) = store["projects"]
             .as_array()
-            .is_some_and(|a| a.iter().any(|p| p["id"].as_str() == Some(active.as_str())))
-    {
-        return Err("No active project — pick one from the 📁 menu-bar item".into());
+            .and_then(|a| a.last())
+            .and_then(|p| p["id"].as_str())
+            .map(str::to_string)
+        else {
+            return Err("No active project - pick one from the 📁 menu-bar item".into());
+        };
+        active = id;
+        store["activeProjectId"] = json!(&active);
     }
-    // drop an identical text captured within the last 10s: models sometimes
-    // double-call save_prompt, and with both engines on the AX capture and the
-    // MCP capture of the same prompt would otherwise both land
+    let now = now_ms();
     let dup = store["projects"].as_array().is_some_and(|a| {
         a.iter()
             .flat_map(|p| p["prompts"].as_array().into_iter().flatten())
             .any(|pr| {
+                if let Some(id) = dedupe_id {
+                    // same transcript event seen again
+                    return pr["dedupeId"].as_str() == Some(id);
+                }
+                // no id (MCP/legacy): coalesce same source+text within 3s only
                 pr["text"] == text
-                    && now_ms().saturating_sub(pr["at"].as_u64().unwrap_or(0)) < 10_000
+                    && pr["source"].as_str() == Some(source)
+                    && now.saturating_sub(pr["at"].as_u64().unwrap_or(0)) < 3_000
             })
     });
     if dup {
         return Ok(());
     }
-    append_prompt(&mut store, &active, text, source)?;
+    append_prompt(&mut store, &active, text, source, dedupe_id)?;
     write_store(&store)
 }
 
@@ -85,20 +111,25 @@ pub fn append_prompt(
     project_id: &str,
     text: &str,
     source: &str,
+    dedupe_id: Option<&str>,
 ) -> Result<(), String> {
     let projects = store["projects"].as_array_mut().ok_or("corrupt store")?;
     let proj = projects
         .iter_mut()
         .find(|p| p["id"].as_str() == Some(project_id))
         .ok_or("Project not found")?;
+    let mut row = json!({
+        "id": now_ms().to_string(),
+        "text": text,
+        "source": source,
+        "at": now_ms()
+    });
+    if let Some(id) = dedupe_id {
+        row["dedupeId"] = json!(id);
+    }
     proj["prompts"]
         .as_array_mut()
         .ok_or("corrupt store")?
-        .push(json!({
-            "id": now_ms().to_string(),
-            "text": text,
-            "source": source,
-            "at": now_ms()
-        }));
+        .push(row);
     Ok(())
 }

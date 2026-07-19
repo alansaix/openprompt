@@ -11,11 +11,19 @@ pub fn get_store() -> Value {
     read_store()
 }
 
+/// Keep in sync with MAX_PROJECT_NAME_LEN in the dashboard (nav-main.tsx).
+const MAX_PROJECT_NAME_LEN: usize = 40;
+
 #[tauri::command]
 pub fn create_project(name: String) -> Result<Value, String> {
     let name = name.trim().to_string();
     if name.is_empty() {
         return Err("Project name is empty".into());
+    }
+    if name.chars().count() > MAX_PROJECT_NAME_LEN {
+        return Err(format!(
+            "Project name must be {MAX_PROJECT_NAME_LEN} characters or fewer"
+        ));
     }
     let mut store = read_store();
     let projects = store["projects"].as_array_mut().ok_or("corrupt store")?;
@@ -25,12 +33,16 @@ pub fn create_project(name: String) -> Result<Value, String> {
     {
         return Err(format!("Project \"{name}\" already exists"));
     }
+    let id = now_ms().to_string();
     projects.push(json!({
-        "id": now_ms().to_string(),
+        "id": id,
         "name": name,
         "createdAt": now_ms(),
         "prompts": []
     }));
+    // freshly created projects become active immediately so the first prompt
+    // isn't dropped with "No active project"
+    store["activeProjectId"] = json!(id);
     write_store(&store)?;
     Ok(store)
 }
@@ -86,7 +98,7 @@ pub fn set_settings(
     Ok(store)
 }
 
-/// Absolute path to invoke this binary as an MCP server — shown in Settings so
+/// Absolute path to invoke this binary as an MCP server - shown in Settings so
 /// users can paste it into each IDE's MCP config.
 #[tauri::command]
 pub fn mcp_command() -> String {
@@ -95,7 +107,7 @@ pub fn mcp_command() -> String {
         .unwrap_or_else(|_| "aipub-agent".into())
 }
 
-/// "macos" / "windows" / "linux" — the frontend hides macOS-only UI elsewhere.
+/// "macos" / "windows" / "linux" - the frontend hides macOS-only UI elsewhere.
 #[tauri::command]
 pub fn platform() -> String {
     std::env::consts::OS.into()
@@ -123,7 +135,7 @@ pub fn open_accessibility_settings(app: tauri::AppHandle) {
     {
         // Shows the system sheet ("Open System Settings") and registers us with TCC.
         crate::mac::ax::prompt_for_trust();
-        // macOS 13+ / Tahoe: must use PrivacySecurity.extension — the old
+        // macOS 13+ / Tahoe: must use PrivacySecurity.extension - the old
         // preference.security URL can land on the wrong page with no app list.
         // Opening twice is a known workaround when the first navigation sticks
         // on the Privacy & Security root.

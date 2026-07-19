@@ -1,6 +1,6 @@
-# AIPUB Agent — Implementation Guide
+# AI-Pub Agent - Implementation Guide
 
-AIPUB Agent is a **local-only** Tauri desktop app that organizes the prompts you
+AI-Pub Agent is a **local-only** Tauri desktop app that organizes the prompts you
 type in Claude Desktop into projects. All state lives in one JSON file on disk,
 and all "AI IDE" integration is done natively on macOS.
 
@@ -54,11 +54,11 @@ toggles: **Run on boot** and **Keep running in background**.
 The closed Electron Claude Desktop app can't be injected into, so capture is done
 through the OS:
 
-- **Watcher thread** — polls the frontmost app via `lsappinfo` (needs no
+- **Watcher thread** - polls the frontmost app via `lsappinfo` (needs no
   permission). When Claude is frontmost it sets Electron's `AXManualAccessibility`
   on Claude's process and reads the focused text field's value via the
   Accessibility API, keeping the latest draft in memory.
-- **Enter tap** — a listen-only `CGEventTap` on key-down. A prompt is logged
+- **Enter tap** - a listen-only `CGEventTap` on key-down. A prompt is logged
   **only** on a real Return/Enter press in Claude. Shift+Enter (newline), chat
   switching, clearing the input, and `/command` palette picks are all ignored.
 
@@ -73,8 +73,8 @@ dashboard window is closed. Rebuilt from the store whenever the file changes.
 
 ### 5. Background / autostart
 
-- **Run on boot** — `tauri-plugin-autostart` (LaunchAgent).
-- **Keep running in background** (default on) — closing the window calls
+- **Run on boot** - `tauri-plugin-autostart` (LaunchAgent).
+- **Keep running in background** (default on) - closing the window calls
   `prevent_close` + `hide`, so capture and the tray keep running; you quit from
   the tray. When off, the close button exits the app.
 
@@ -95,11 +95,11 @@ Rust deps (macOS): `tauri` (`tray-icon`), `tauri-plugin-opener`,
 
 ## Verification
 
-- **Capture** — focus Claude, type a normal message, press Enter → it appears in
+- **Capture** - focus Claude, type a normal message, press Enter → it appears in
   the dashboard under the active project. Type `/goal …` and press Enter → it is
   **not** logged. Switching chats or clearing the input logs nothing.
-- **Tray** — pick a project from 📁; the dashboard reflects the change within ~2s.
-- **Background** — close the window; the tray stays and capture keeps working;
+- **Tray** - pick a project from 📁; the dashboard reflects the change within ~2s.
+- **Background** - close the window; the tray stays and capture keeps working;
   Quit from the tray fully exits.
 
 ---
@@ -108,5 +108,5 @@ Rust deps (macOS): `tauri` (`tray-icon`), `tauri-plugin-opener`,
 
 Prompt enhancement, chat-context bootstrapping, local file RAG, and multi-IDE
 support (Cursor, etc.) are all plausible extensions. If any needs an LLM, call one
-directly from Rust/Node — a full AWS Amplify + Bedrock backend is not required for
+directly from Rust/Node - a full AWS Amplify + Bedrock backend is not required for
 this app's local, single-user design.

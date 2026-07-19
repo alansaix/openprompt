@@ -1,6 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 
-export type Prompt = { id: string; text: string; source: string; at: number };
+export type Prompt = {
+  id: string;
+  text: string;
+  source: string;
+  at: number;
+  favorite?: boolean;
+};
 export type Project = {
   id: string;
   name: string;
@@ -23,3 +29,9 @@ export type Store = {
 };
 
 export const getStore = () => invoke<Store>('get_store');
+
+// "Load older" pagination: prompts strictly older than the cursor, newest
+// first, 200 per page; fewer than 200 back means there are no more.
+export type PagedPrompt = Prompt & { projectId: string };
+export const getPrompts = (projectId: string | null, beforeAt: number, beforeId: number) =>
+  invoke<PagedPrompt[]>('get_prompts', { projectId, beforeAt, beforeId });

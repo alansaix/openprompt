@@ -8,6 +8,7 @@
 
 mod capture;
 mod commands;
+mod db;
 mod enhance;
 mod mcp;
 mod paths;
@@ -43,7 +44,10 @@ pub fn run() {
         ))
         .invoke_handler(tauri::generate_handler![
             commands::get_store,
+            commands::get_prompts,
             commands::create_project,
+            commands::rename_project,
+            commands::set_favorite,
             commands::delete_project,
             commands::set_active_project,
             commands::set_settings,
@@ -70,12 +74,14 @@ pub fn run() {
         })
         .setup(|app| {
             let menu = tray::build_menu(app.handle())?;
-            let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png"))
-                .expect("tray icon");
+            // monochrome mark; template = macOS tints it for light/dark menu bars
+            let tray_icon =
+                tauri::image::Image::from_bytes(include_bytes!("../../public/menu-bar.png"))
+                    .expect("tray icon");
             let tray_b = tauri::tray::TrayIconBuilder::with_id("tray")
                 .menu(&menu)
                 .icon(tray_icon)
-                .icon_as_template(false)
+                .icon_as_template(true)
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_main_window(app),

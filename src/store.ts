@@ -12,6 +12,9 @@ export type Settings = {
   background: boolean;
   // per-IDE capture toggles; a missing key means "on"
   sources?: Record<string, boolean>;
+  // capture-engine toggles (disk/ax default on; mcp default off);
+  // a missing key means "on"
+  engines?: Record<string, boolean>;
 };
 export type Store = {
   projects: Project[];

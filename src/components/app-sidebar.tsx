@@ -54,7 +54,7 @@ export function AppSidebar({
                 onView('prompts');
               }}
             >
-              <span className="text-base font-semibold">AIPUB Agent</span>
+              <span className="text-base font-semibold tracking-tight">Promptory</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>

@@ -11,7 +11,7 @@ use std::time::Duration;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::Value;
 
-use super::parse::{extract_prompt, source_for};
+use super::parse::{extract_folder, extract_prompt, source_for};
 use crate::paths::{app_data_dir, transcript_roots};
 use crate::store::{self, read_store};
 
@@ -58,7 +58,11 @@ fn save_offsets(states: &HashMap<PathBuf, FileState>) {
 fn log_line(msg: &str) {
     use std::io::Write;
     let p = app_data_dir().join("mcp.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+    {
         let _ = writeln!(f, "{} {msg}", store::now_ms());
     }
 }
@@ -138,7 +142,8 @@ fn handle_path(path: &Path, states: &States) {
             continue;
         };
         let id = line_dedupe_id(path, &line);
-        match store::capture_prompt_deduped(&text, source, Some(&id)) {
+        let folder = extract_folder(source, path, &v);
+        match store::capture_prompt_deduped(&text, source, Some(&id), folder.as_deref()) {
             Ok(()) => log_line(&format!(
                 "disk capture source={source} chars={} ok",
                 text.len()

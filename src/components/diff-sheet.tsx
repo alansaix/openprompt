@@ -1,0 +1,291 @@
+import * as React from 'react';
+import { toast } from 'sonner';
+import { CopyIcon, Undo2Icon } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
+import { getChanges, revertPrompt, type FileChange, type Prompt } from '@/store';
+
+type Line = {
+  type: 'ctx' | 'add' | 'del' | 'gap';
+  text: string;
+  oldN?: number;
+  newN?: number;
+  // gap lines carry the collapsed unchanged lines so the UI can expand them
+  hidden?: Line[];
+};
+
+/** Line diff: trim common prefix/suffix, LCS on the changed middle (with a
+ *  size cap — huge middles render as full remove + full add), then collapse
+ *  long unchanged runs GitHub-style. */
+function diffLines(beforeText: string, afterText: string): Line[] {
+  // empty text = no lines (''.split gives ['']) so created/deleted files
+  // render as pure adds/removes without a phantom empty row
+  const a = beforeText === '' ? [] : beforeText.split('\n');
+  const b = afterText === '' ? [] : afterText.split('\n');
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+  const midA = a.slice(start, endA);
+  const midB = b.slice(start, endB);
+  const m = midA.length;
+  const n = midB.length;
+  const keepA = new Array<boolean>(m).fill(false);
+  const keepB = new Array<boolean>(n).fill(false);
+  if (m * n > 0 && m * n <= 250_000) {
+    const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+    for (let i = m - 1; i >= 0; i--)
+      for (let j = n - 1; j >= 0; j--)
+        dp[i][j] =
+          midA[i] === midB[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (midA[i] === midB[j]) {
+        keepA[i++] = true;
+        keepB[j++] = true;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+      else j++;
+    }
+  }
+  const lines: Line[] = [];
+  for (let k = 0; k < start; k++) lines.push({ type: 'ctx', text: a[k], oldN: k + 1, newN: k + 1 });
+  let i = 0;
+  let j = 0;
+  while (i < m || j < n) {
+    if (i < m && !keepA[i]) {
+      lines.push({ type: 'del', text: midA[i], oldN: start + i + 1 });
+      i++;
+    } else if (j < n && !keepB[j]) {
+      lines.push({ type: 'add', text: midB[j], newN: start + j + 1 });
+      j++;
+    } else {
+      lines.push({ type: 'ctx', text: midA[i], oldN: start + i + 1, newN: start + j + 1 });
+      i++;
+      j++;
+    }
+  }
+  const shift = b.length - a.length;
+  for (let k = endA; k < a.length; k++)
+    lines.push({ type: 'ctx', text: a[k], oldN: k + 1, newN: k + 1 + shift });
+  // collapse unchanged runs longer than 7 to 3 lines each side + an
+  // expandable gap holding the rest (nothing is ever dropped)
+  const out: Line[] = [];
+  let run: Line[] = [];
+  const flush = (last: boolean) => {
+    const head = out.length === 0;
+    if (run.length > 7) {
+      if (!head) out.push(...run.slice(0, 3));
+      out.push({
+        type: 'gap',
+        text: '',
+        hidden: run.slice(head ? 0 : 3, last ? run.length : -3),
+      });
+      if (!last) out.push(...run.slice(-3));
+    } else out.push(...run);
+    run = [];
+  };
+  for (const l of lines) {
+    if (l.type === 'ctx') run.push(l);
+    else {
+      flush(false);
+      out.push(l);
+    }
+  }
+  flush(true);
+  return out;
+}
+
+function DiffRow({ line }: { line: Line }) {
+  return (
+    <div
+      className={
+        line.type === 'add'
+          ? 'flex bg-emerald-500/15'
+          : line.type === 'del'
+            ? 'flex bg-red-500/15'
+            : 'flex'
+      }
+    >
+      <span className="w-10 shrink-0 select-none pr-1 text-right text-muted-foreground/70 tabular-nums">
+        {line.oldN ?? ''}
+      </span>
+      <span className="w-10 shrink-0 select-none pr-2 text-right text-muted-foreground/70 tabular-nums">
+        {line.newN ?? ''}
+      </span>
+      <span
+        className={
+          'w-4 shrink-0 select-none ' +
+          (line.type === 'add'
+            ? 'text-emerald-600 dark:text-emerald-400'
+            : line.type === 'del'
+              ? 'text-red-600 dark:text-red-400'
+              : 'text-transparent')
+        }
+      >
+        {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}
+      </span>
+      <span className="whitespace-pre pr-3">{line.text}</span>
+    </div>
+  );
+}
+
+function FileDiff({ change }: { change: FileChange }) {
+  const lines = React.useMemo(
+    () => diffLines(change.before ?? '', change.after ?? ''),
+    [change.before, change.after]
+  );
+  // gap indices the user has expanded back to full content
+  const [expanded, setExpanded] = React.useState<ReadonlySet<number>>(new Set());
+  const added = lines.filter(l => l.type === 'add').length;
+  const removed = lines.filter(l => l.type === 'del').length;
+  return (
+    // shrink-0: without it the flex-col scroll parent squeezes each file card
+    // to fit and overflow-hidden clips the rows — diffs must keep their full
+    // height and let the parent scroll instead
+    <div className="shrink-0 overflow-hidden rounded-lg border">
+      <div className="flex items-center gap-2 border-b bg-muted/50 px-3 py-1.5">
+        <span className="truncate font-mono text-xs">{change.path}</span>
+        <Badge variant="outline" className="ml-auto shrink-0 gap-1.5 font-mono text-[10px]">
+          <span className="text-emerald-600 dark:text-emerald-400">+{added}</span>
+          <span className="text-red-600 dark:text-red-400">-{removed}</span>
+        </Badge>
+        {change.before === null && (
+          <Badge variant="secondary" className="shrink-0 text-[10px]">
+            new file
+          </Badge>
+        )}
+        {change.after === null && (
+          <Badge variant="destructive" className="shrink-0 text-[10px]">
+            deleted
+          </Badge>
+        )}
+        {change.reverted && (
+          <Badge variant="outline" className="shrink-0 text-[10px]">
+            reverted
+          </Badge>
+        )}
+      </div>
+      <div className="overflow-x-auto font-mono text-xs leading-5">
+        {lines.map((l, i) => {
+          if (l.type !== 'gap') return <DiffRow key={i} line={l} />;
+          if (expanded.has(i))
+            return (l.hidden ?? []).map((h, j) => <DiffRow key={`${i}-${j}`} line={h} />);
+          return (
+            <button
+              key={i}
+              type="button"
+              className="block w-full cursor-pointer bg-muted/40 px-3 py-0.5 text-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              onClick={() => setExpanded(prev => new Set(prev).add(i))}
+            >
+              ⋯ show {l.hidden?.length ?? 0} unchanged lines ⋯
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** GitHub-Desktop-style side panel: every file a prompt changed, with
+ *  before/after diffs and a selective revert for just this prompt. */
+export function DiffSheet({
+  prompt,
+  onOpenChange,
+  onReverted,
+}: {
+  prompt: Prompt | null;
+  onOpenChange: (open: boolean) => void;
+  onReverted: () => void;
+}) {
+  const [changes, setChanges] = React.useState<FileChange[]>([]);
+  const [busy, setBusy] = React.useState(false);
+  const promptId = prompt?.id;
+  React.useEffect(() => {
+    if (promptId)
+      getChanges(promptId)
+        .then(setChanges)
+        .catch(() => setChanges([]));
+    else setChanges([]);
+  }, [promptId]);
+
+  const revertable = changes.some(c => !c.reverted);
+  const revert = () => {
+    if (!promptId) return;
+    setBusy(true);
+    revertPrompt(promptId)
+      .then(res => {
+        if (res.reverted.length) toast(`Reverted ${res.reverted.length} file(s)`);
+        if (res.skipped.length)
+          toast.warning(`Skipped (changed since this prompt): ${res.skipped.join(', ')}`);
+        return getChanges(promptId).then(setChanges);
+      })
+      .then(onReverted)
+      .catch(e => toast.error(String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <Sheet open={prompt !== null} onOpenChange={onOpenChange}>
+      <SheetContent side="right" className="w-full gap-0 sm:max-w-2xl! lg:max-w-3xl!">
+        <SheetHeader className="border-b pr-12">
+          <SheetTitle>Prompt</SheetTitle>
+          <SheetDescription className="max-h-40 overflow-y-auto whitespace-pre-wrap">
+            {prompt?.text}
+          </SheetDescription>
+          <div className="mt-2 flex items-center gap-2">
+            <span className="text-xs text-muted-foreground">{changes.length} file(s) changed</span>
+            <Button
+              variant="outline"
+              size="sm"
+              className="ml-auto"
+              onClick={() =>
+                prompt &&
+                navigator.clipboard
+                  .writeText(prompt.text)
+                  .then(() => toast('Copied to clipboard'))
+                  .catch(() => {})
+              }
+            >
+              <CopyIcon />
+              Copy
+            </Button>
+            {changes.length > 0 && (
+              <Button
+                variant="destructive"
+                size="sm"
+                disabled={!revertable || busy}
+                onClick={revert}
+              >
+                <Undo2Icon />
+                {busy ? 'Reverting…' : revertable ? 'Revert this prompt' : 'Reverted'}
+              </Button>
+            )}
+          </div>
+        </SheetHeader>
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+          {changes.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No file changes recorded for this prompt. To track changes, set a folder via the
+              project&apos;s “Track folder…” menu in the sidebar — edits made after each new prompt
+              are then attached to it.
+            </p>
+          ) : (
+            changes.map(c => <FileDiff key={c.id} change={c} />)
+          )}
+        </div>
+      </SheetContent>
+    </Sheet>
+  );
+}

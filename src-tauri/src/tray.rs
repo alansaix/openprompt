@@ -7,11 +7,14 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     let store = read_store();
     let active = store["activeProjectId"].as_str().unwrap_or("").to_string();
     let projects = store["projects"].as_array().cloned().unwrap_or_default();
-    let mut b = MenuBuilder::new(app)
-        .text("open", "Open Promptory");
+    let mut b = MenuBuilder::new(app).text("open", "Open Promptory");
     // "Enhance prompt" while a long-enough draft sits in a watched chat box.
     if crate::enhance::available() {
-        let label = if crate::enhance::busy() { "Enhancing…" } else { "Enhance prompt" };
+        let label = if crate::enhance::busy() {
+            "Enhancing…"
+        } else {
+            "Enhance prompt"
+        };
         b = b.separator().text("enhance", label);
     }
     b = b.separator();

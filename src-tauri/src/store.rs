@@ -35,6 +35,17 @@ pub fn write_store(v: &Value) -> Result<(), String> {
     std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
 }
 
+/// The project's tracked folder, if one is set and non-empty.
+pub fn project_path(store: &Value, project_id: &str) -> Option<String> {
+    store["projects"]
+        .as_array()?
+        .iter()
+        .find(|p| p["id"].as_str() == Some(project_id))?["path"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -46,16 +57,19 @@ pub fn now_ms() -> u64 {
 /// Settings toggle (missing key = on). Shared by all capture engines; the
 /// GUI tray syncs via the store-mtime watcher in tray.rs.
 pub fn capture_prompt(text: &str, source: &str) -> Result<(), String> {
-    capture_prompt_deduped(text, source, None)
+    capture_prompt_deduped(text, source, None, None)
 }
 
 /// Like [`capture_prompt`], but `dedupe_id` (e.g. transcript path + line hash)
 /// uniquely identifies one chat turn so parallel chats with the same wording
 /// are kept, while true double-delivery of the same event is dropped.
+/// `folder` is the IDE workspace the prompt was typed in, when the transcript
+/// reveals it; the active project's manually set path is the fallback.
 pub fn capture_prompt_deduped(
     text: &str,
     source: &str,
     dedupe_id: Option<&str>,
+    folder: Option<&str>,
 ) -> Result<(), String> {
     let text = text.trim();
     if text.is_empty() {
@@ -67,9 +81,9 @@ pub fn capture_prompt_deduped(
     }
     let mut active = store["activeProjectId"].as_str().unwrap_or("").to_string();
     let active_ok = !active.is_empty()
-        && store["projects"].as_array().is_some_and(|a| {
-            a.iter().any(|p| p["id"].as_str() == Some(active.as_str()))
-        });
+        && store["projects"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|p| p["id"].as_str() == Some(active.as_str())));
     // recover instead of failing the mandatory MCP save_prompt call: a brand-
     // new project is often created then used before the UI "Set active" click
     if !active_ok {
@@ -85,7 +99,23 @@ pub fn capture_prompt_deduped(
         store["activeProjectId"] = json!(&active);
     }
     let conn = crate::db::open()?;
-    crate::db::insert(&conn, &active, text, source, now_ms(), dedupe_id)?;
+    let folder = folder
+        .map(str::to_string)
+        .or_else(|| project_path(&store, &active));
+    // edits sitting on disk were caused by the *previous* prompt of this
+    // folder — attribute them before this one becomes the newest (track.rs)
+    if let Some(f) = &folder {
+        let _ = crate::track::scan(&conn, f);
+    }
+    crate::db::insert(
+        &conn,
+        &active,
+        text,
+        source,
+        now_ms(),
+        dedupe_id,
+        folder.as_deref(),
+    )?;
     if !active_ok {
         write_store(&store)?; // persist the recovered activeProjectId
     }

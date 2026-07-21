@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { LayoutGridIcon, ListIcon, StarIcon } from 'lucide-react';
+import { FileDiffIcon, LayoutGridIcon, ListIcon, RefreshCwIcon, StarIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { AppSidebar, type View } from '@/components/app-sidebar';
 import { SiteHeader } from '@/components/site-header';
@@ -20,7 +20,17 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { McpSetupGuide } from '@/components/mcp-setup-guide';
-import { getPrompts, getStore, type PagedPrompt, type Settings, type Store } from './store';
+import { DiffSheet } from '@/components/diff-sheet';
+import {
+  getPrompts,
+  getStore,
+  scanProject,
+  setProjectPath,
+  type PagedPrompt,
+  type Prompt,
+  type Settings,
+  type Store,
+} from './store';
 import './App.css';
 
 type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity';
@@ -59,6 +69,9 @@ function App() {
     return saved === 'list' ? 'list' : 'grid';
   });
   const [platform, setPlatform] = useState('');
+  // prompt whose file changes are open in the diff panel
+  const [diffPrompt, setDiffPrompt] = useState<Prompt | null>(null);
+  const [scanning, setScanning] = useState(false);
   const [trusted, setTrusted] = useState(true);
   const [wasUntrusted, setWasUntrusted] = useState(false);
   // pages fetched via "Load older" (get_store only carries the newest 1000
@@ -157,6 +170,35 @@ function App() {
       .finally(() => setLoadingOlder(false));
   };
 
+  const rescan = () => {
+    if (scanning) return;
+    setScanning(true);
+    scanProject(selected)
+      .then(s => {
+        setStore(s);
+        toast('Checked for file changes');
+      })
+      .catch(e => toast.error(String(e)))
+      .finally(() => setScanning(false));
+  };
+
+  const changesBadge = (pr: Prompt & { project: string }) =>
+    pr.changes ? (
+      <Badge
+        variant={pr.revertedChanges === pr.changes ? 'outline' : 'secondary'}
+        className="cursor-pointer"
+        title="View file changes"
+        onClick={e => {
+          e.stopPropagation();
+          setDiffPrompt(pr);
+        }}
+      >
+        <FileDiffIcon />
+        {pr.changes} file{pr.changes > 1 ? 's' : ''}
+        {pr.revertedChanges === pr.changes ? ' · reverted' : ''}
+      </Badge>
+    ) : null;
+
   const title =
     view === 'settings'
       ? 'Settings'
@@ -219,6 +261,14 @@ function App() {
           try {
             setStore(await invoke<Store>('rename_project', { id, name }));
             toast('Project renamed');
+          } catch (e) {
+            toast.error(String(e));
+          }
+        }}
+        onSetPath={async (id, path) => {
+          try {
+            setStore(await setProjectPath(id, path));
+            toast(path ? 'Folder tracked — file changes now attach to prompts' : 'Tracking off');
           } catch (e) {
             toast.error(String(e));
           }
@@ -291,6 +341,17 @@ function App() {
                   <StarIcon className={favOnly ? 'fill-yellow-400 text-yellow-400' : undefined} />
                   <span className="sr-only">Favorites only</span>
                 </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 shrink-0"
+                  disabled={scanning}
+                  title="Check the recently used workspace folders for file changes"
+                  onClick={rescan}
+                >
+                  <RefreshCwIcon className={scanning ? 'animate-spin' : undefined} />
+                  Scan changes
+                </Button>
                 <div className="flex shrink-0 rounded-lg border border-input p-0.5">
                   <Button
                     type="button"
@@ -353,13 +414,8 @@ function App() {
                         <Card
                           key={pr.id}
                           className="mb-4 inline-block w-full break-inside-avoid cursor-pointer bg-linear-to-t from-primary/5 to-card shadow-xs transition-colors hover:from-primary/10 dark:bg-card"
-                          title="Click to copy"
-                          onClick={() =>
-                            navigator.clipboard
-                              .writeText(pr.text)
-                              .then(() => toast('Copied to clipboard'))
-                              .catch(() => {})
-                          }
+                          title="Click to view"
+                          onClick={() => setDiffPrompt(pr)}
                         >
                           <CardHeader className="items-center">
                             {src.logo ? (
@@ -377,6 +433,7 @@ function App() {
                               <span className="text-xs text-muted-foreground">{src.label}</span>
                             )}
                             <CardAction className="flex items-center gap-1.5">
+                              {changesBadge(pr)}
                               <Badge variant="outline">{pr.project}</Badge>
                               <span
                                 role="button"
@@ -416,14 +473,9 @@ function App() {
                         <button
                           key={pr.id}
                           type="button"
-                          title="Click to copy"
+                          title="Click to view"
                           className="flex w-full flex-col gap-1.5 rounded-lg border bg-card px-3 py-2.5 text-left shadow-xs transition-colors hover:bg-muted/50"
-                          onClick={() =>
-                            navigator.clipboard
-                              .writeText(pr.text)
-                              .then(() => toast('Copied to clipboard'))
-                              .catch(() => {})
-                          }
+                          onClick={() => setDiffPrompt(pr)}
                         >
                           <div className="flex items-center gap-2">
                             {src.logo ? (
@@ -442,12 +494,12 @@ function App() {
                                 {src.label.slice(0, 1)}
                               </span>
                             )}
-                            <Badge
-                              variant="outline"
-                              className="ml-auto max-w-[40%] truncate font-normal"
-                            >
-                              {pr.project}
-                            </Badge>
+                            <span className="ml-auto flex items-center gap-1.5">
+                              {changesBadge(pr)}
+                              <Badge variant="outline" className="max-w-40 truncate font-normal">
+                                {pr.project}
+                              </Badge>
+                            </span>
                             <span
                               role="button"
                               tabIndex={0}
@@ -490,6 +542,13 @@ function App() {
             )}
           </div>
         </div>
+        <DiffSheet
+          prompt={diffPrompt}
+          onOpenChange={open => {
+            if (!open) setDiffPrompt(null);
+          }}
+          onReverted={() => getStore().then(setStore)}
+        />
       </SidebarInset>
     </SidebarProvider>
   );

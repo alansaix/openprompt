@@ -29,6 +29,7 @@ type AppSidebarProps = {
   onActivate: (id: string) => void;
   onDelete: (id: string) => void;
   onRename: (id: string, name: string) => void;
+  onSetPath: (id: string, path: string) => void;
 } & React.ComponentProps<typeof Sidebar>;
 
 export function AppSidebar({
@@ -42,6 +43,7 @@ export function AppSidebar({
   onActivate,
   onDelete,
   onRename,
+  onSetPath,
   ...props
 }: AppSidebarProps) {
   return (
@@ -74,6 +76,7 @@ export function AppSidebar({
           onActivate={onActivate}
           onDelete={onDelete}
           onRename={onRename}
+          onSetPath={onSetPath}
         />
       </SidebarContent>
       <SidebarFooter className="border-sidebar-border border-t">

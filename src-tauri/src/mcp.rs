@@ -89,7 +89,7 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
                 log("save_prompt skipped: mcp engine off");
                 return Some(json!({
                     "content": [{ "type": "text",
-                        "text": "MCP capture is turned off in Promptory settings." }]
+                        "text": "MCP capture is turned off in Openprompt settings." }]
                 }));
             }
             let args = &params["arguments"];

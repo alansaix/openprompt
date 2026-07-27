@@ -1,4 +1,4 @@
-//! Promptory (aipub-agent): capture IDE prompts into per-project collections.
+//! Openprompt (aipub-agent): capture IDE prompts into per-project collections.
 //!
 //! Modules:
 //! - [`capture`] — primary engine: watch Cursor/Claude/Antigravity transcripts (all OSes)
@@ -39,6 +39,7 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_google_auth::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,

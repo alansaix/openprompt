@@ -93,7 +93,7 @@ pub fn capture_prompt_deduped(
             .and_then(|p| p["id"].as_str())
             .map(str::to_string)
         else {
-            return Err("No active project - pick one from the Promptory menu-bar icon".into());
+            return Err("No active project - pick one from the Openprompt menu-bar icon".into());
         };
         active = id;
         store["activeProjectId"] = json!(&active);

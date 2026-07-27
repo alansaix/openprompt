@@ -79,7 +79,12 @@ export function NavDocuments({
       <SidebarGroupLabel>Projects</SidebarGroupLabel>
       <SidebarMenu>
         <SidebarMenuItem>
-          <SidebarMenuButton isActive={selected === 'all'} onClick={() => onSelect('all')}>
+          <SidebarMenuButton
+            size="lg"
+            className="h-10!"
+            isActive={selected === 'all'}
+            onClick={() => onSelect('all')}
+          >
             <ListIcon />
             <span>All projects</span>
           </SidebarMenuButton>
@@ -89,7 +94,7 @@ export function NavDocuments({
             {renaming?.id === p.id ? (
               <Input
                 autoFocus
-                className="h-8"
+                className="h-10"
                 value={renaming.name}
                 maxLength={MAX_PROJECT_NAME_LEN}
                 onChange={e => setRenaming({ id: p.id, name: e.target.value })}
@@ -101,6 +106,8 @@ export function NavDocuments({
               />
             ) : (
               <SidebarMenuButton
+                size="lg"
+                className="h-10!"
                 isActive={selected === p.id}
                 onClick={() => {
                   onSelect(p.id);

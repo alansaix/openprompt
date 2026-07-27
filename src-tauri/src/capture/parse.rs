@@ -26,6 +26,44 @@ pub fn source_for(path: &std::path::Path) -> Option<&'static str> {
     None
 }
 
+/// Remove Cursor's element-selection context from a user query. The block is
+/// "DOM Path:" / "Position:" / "React Component:" lines plus an
+/// "HTML Element: <tag …>…</tag>" whose flattened markup can run for lines —
+/// the user's typed text starts right after the closing tag. Repeats are
+/// handled (one block per selected element); everything else is kept.
+fn strip_cursor_element_context(t: &str) -> String {
+    let mut kept = String::new();
+    let mut rest = t;
+    while !rest.is_empty() {
+        let (line, tail) = rest.split_once('\n').unwrap_or((rest, ""));
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("DOM Path:")
+            || trimmed.starts_with("Position:")
+            || trimmed.starts_with("React Component:")
+        {
+            rest = tail;
+            continue;
+        }
+        if let Some(after) = trimmed.strip_prefix("HTML Element: <") {
+            let tag: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .collect();
+            let close = format!("</{tag}>");
+            if let Some(pos) = rest.find(&close) {
+                rest = &rest[pos + close.len()..];
+            } else {
+                rest = tail; // malformed element — drop just this line
+            }
+            continue;
+        }
+        kept.push_str(line);
+        kept.push('\n');
+        rest = tail;
+    }
+    kept.trim().to_string()
+}
+
 fn strip_tag<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
     let start = text.find(open)? + open.len();
     let rest = &text[start..];
@@ -125,6 +163,29 @@ fn decode_dashed_path_from(root: &std::path::Path, enc: &str) -> Option<String> 
 mod tests {
     use super::*;
 
+    /// Shape taken from a real Cursor "select element" transcript line: the
+    /// DOM context lives inside <user_query>, typed text follows the closing
+    /// tag of the HTML Element snippet on the same line.
+    #[test]
+    fn cursor_element_context_stripped() {
+        let line: Value = serde_json::from_str(
+            r#"{"role":"user","message":{"content":[{"type":"text","text":
+            "<user_query>\nDOM Path: main.min-h > div.card p-4\nPosition: top=332px, left=24px\nReact Component: Todo\nHTML Element: <div class=\"card\" data-cursor-element-id=\"cursor-el-64\">Your Tasks All Active</div> make this scrollable and add search\n\nimport x from 'y';\n</user_query>"
+            }]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            extract_prompt("cursor", &line).unwrap(),
+            "make this scrollable and add search\n\nimport x from 'y';"
+        );
+        // plain prompts pass through untouched
+        let plain: Value = serde_json::from_str(
+            r#"{"role":"user","message":{"content":"<user_query>fix the bug</user_query>"}}"#,
+        )
+        .unwrap();
+        assert_eq!(extract_prompt("cursor", &plain).unwrap(), "fix the bug");
+    }
+
     /// No machine-specific paths: the test builds its own throwaway tree
     /// under the OS temp dir, so it runs the same on any macOS/Windows/Linux
     /// box. The dir names are arbitrary — they only exercise the two tricky
@@ -162,9 +223,16 @@ pub fn extract_prompt(source: &str, line: &Value) -> Option<String> {
             if t.is_empty() {
                 return None;
             }
-            strip_tag(&t, "<user_query>", "</user_query>")
+            let t = strip_tag(&t, "<user_query>", "</user_query>")
                 .map(str::to_string)
-                .unwrap_or(t)
+                .unwrap_or(t);
+            // "select element" attachments put DOM context inside user_query,
+            // before the typed text — drop it so only the prompt is saved
+            if t.contains("HTML Element:") || t.contains("DOM Path:") {
+                strip_cursor_element_context(&t)
+            } else {
+                t
+            }
         }
         "claude" => {
             if line["type"].as_str() != Some("user") {

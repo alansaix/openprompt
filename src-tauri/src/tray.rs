@@ -7,7 +7,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     let store = read_store();
     let active = store["activeProjectId"].as_str().unwrap_or("").to_string();
     let projects = store["projects"].as_array().cloned().unwrap_or_default();
-    let mut b = MenuBuilder::new(app).text("open", "Open Promptory");
+    let mut b = MenuBuilder::new(app).text("open", "Open Openprompt");
     // "Enhance prompt" while a long-enough draft sits in a watched chat box.
     if crate::enhance::available() {
         let label = if crate::enhance::busy() {
@@ -30,7 +30,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
             .build(app)?;
         b = b.item(&item);
     }
-    b.separator().text("quit", "Quit Promptory").build()
+    b.separator().text("quit", "Quit Openprompt").build()
 }
 
 /// Menu-bar title: "Enhancing…" while a call is in flight, "Enhance" while a

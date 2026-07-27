@@ -8,9 +8,9 @@ export function SiteHeader({
   actions,
 }: {
   title?: string;
-  /** Controls next to the title (left side), e.g. filters + layout toggle */
+  /** Second-row controls, e.g. filters + layout toggle */
   left?: ReactNode;
-  /** Trailing controls (right side), e.g. search */
+  /** Trailing controls on the first row, e.g. search */
   actions?: ReactNode;
 }) {
   return (
@@ -26,13 +26,15 @@ export function SiteHeader({
             {title}
           </h1>
         </div>
-        {left && (
+        {actions && <div className="ml-auto flex shrink-0 items-center gap-2 pl-2">{actions}</div>}
+      </div>
+      {left && (
+        <div className="flex h-(--header-height) w-full items-center gap-2 border-t px-3 sm:px-4 lg:px-6">
           <div className="min-w-0 flex-1 overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <div className="flex w-max items-center gap-2">{left}</div>
           </div>
-        )}
-        {actions && <div className="ml-auto flex shrink-0 items-center gap-2 pl-2">{actions}</div>}
-      </div>
+        </div>
+      )}
     </header>
   );
 }

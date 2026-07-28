@@ -88,8 +88,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                     } else {
                         String::new()
                     };
-                    let eligible =
-                        text.len() >= enhance::MIN_CHARS && !text.starts_with('/');
+                    let eligible = text.len() >= enhance::MIN_CHARS && !text.starts_with('/');
                     if eligible {
                         refresh_if(enhance::arm(pid, &text), &handle);
                     } else {

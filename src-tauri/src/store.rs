@@ -1,7 +1,7 @@
-//! The single shared JSON store (`~/.aipub-agent/store.json`) and the one
-//! capture path all engines (capture transcripts, mcp, macOS enhance) append through.
-// ponytail: single JSON file, last-writer-wins.
-// Move to SQLite if concurrent writes ever become a real problem.
+//! The shared JSON store (`~/.aipub-agent/store.json`) for projects /
+//! settings / activeProjectId, plus the one capture path all engines
+//! (capture transcripts, mcp, macOS enhance) append through. Prompt rows
+//! themselves live in SQLite ([`crate::db`]).
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -35,6 +35,17 @@ pub fn write_store(v: &Value) -> Result<(), String> {
     std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
 }
 
+/// The project's tracked folder, if one is set and non-empty.
+pub fn project_path(store: &Value, project_id: &str) -> Option<String> {
+    store["projects"]
+        .as_array()?
+        .iter()
+        .find(|p| p["id"].as_str() == Some(project_id))?["path"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -46,16 +57,19 @@ pub fn now_ms() -> u64 {
 /// Settings toggle (missing key = on). Shared by all capture engines; the
 /// GUI tray syncs via the store-mtime watcher in tray.rs.
 pub fn capture_prompt(text: &str, source: &str) -> Result<(), String> {
-    capture_prompt_deduped(text, source, None)
+    capture_prompt_deduped(text, source, None, None)
 }
 
 /// Like [`capture_prompt`], but `dedupe_id` (e.g. transcript path + line hash)
 /// uniquely identifies one chat turn so parallel chats with the same wording
 /// are kept, while true double-delivery of the same event is dropped.
+/// `folder` is the IDE workspace the prompt was typed in, when the transcript
+/// reveals it; the active project's manually set path is the fallback.
 pub fn capture_prompt_deduped(
     text: &str,
     source: &str,
     dedupe_id: Option<&str>,
+    folder: Option<&str>,
 ) -> Result<(), String> {
     let text = text.trim();
     if text.is_empty() {
@@ -67,9 +81,9 @@ pub fn capture_prompt_deduped(
     }
     let mut active = store["activeProjectId"].as_str().unwrap_or("").to_string();
     let active_ok = !active.is_empty()
-        && store["projects"].as_array().is_some_and(|a| {
-            a.iter().any(|p| p["id"].as_str() == Some(active.as_str()))
-        });
+        && store["projects"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|p| p["id"].as_str() == Some(active.as_str())));
     // recover instead of failing the mandatory MCP save_prompt call: a brand-
     // new project is often created then used before the UI "Set active" click
     if !active_ok {
@@ -79,57 +93,31 @@ pub fn capture_prompt_deduped(
             .and_then(|p| p["id"].as_str())
             .map(str::to_string)
         else {
-            return Err("No active project - pick one from the 📁 menu-bar item".into());
+            return Err("No active project - pick one from the Openprompt menu-bar icon".into());
         };
         active = id;
         store["activeProjectId"] = json!(&active);
     }
-    let now = now_ms();
-    let dup = store["projects"].as_array().is_some_and(|a| {
-        a.iter()
-            .flat_map(|p| p["prompts"].as_array().into_iter().flatten())
-            .any(|pr| {
-                if let Some(id) = dedupe_id {
-                    // same transcript event seen again
-                    return pr["dedupeId"].as_str() == Some(id);
-                }
-                // no id (MCP/legacy): coalesce same source+text within 3s only
-                pr["text"] == text
-                    && pr["source"].as_str() == Some(source)
-                    && now.saturating_sub(pr["at"].as_u64().unwrap_or(0)) < 3_000
-            })
-    });
-    if dup {
-        return Ok(());
+    let conn = crate::db::open()?;
+    let folder = folder
+        .map(str::to_string)
+        .or_else(|| project_path(&store, &active));
+    // edits sitting on disk were caused by the *previous* prompt of this
+    // folder — attribute them before this one becomes the newest (track.rs)
+    if let Some(f) = &folder {
+        let _ = crate::track::scan(&conn, f);
     }
-    append_prompt(&mut store, &active, text, source, dedupe_id)?;
-    write_store(&store)
-}
-
-pub fn append_prompt(
-    store: &mut Value,
-    project_id: &str,
-    text: &str,
-    source: &str,
-    dedupe_id: Option<&str>,
-) -> Result<(), String> {
-    let projects = store["projects"].as_array_mut().ok_or("corrupt store")?;
-    let proj = projects
-        .iter_mut()
-        .find(|p| p["id"].as_str() == Some(project_id))
-        .ok_or("Project not found")?;
-    let mut row = json!({
-        "id": now_ms().to_string(),
-        "text": text,
-        "source": source,
-        "at": now_ms()
-    });
-    if let Some(id) = dedupe_id {
-        row["dedupeId"] = json!(id);
+    crate::db::insert(
+        &conn,
+        &active,
+        text,
+        source,
+        now_ms(),
+        dedupe_id,
+        folder.as_deref(),
+    )?;
+    if !active_ok {
+        write_store(&store)?; // persist the recovered activeProjectId
     }
-    proj["prompts"]
-        .as_array_mut()
-        .ok_or("corrupt store")?
-        .push(row);
     Ok(())
 }

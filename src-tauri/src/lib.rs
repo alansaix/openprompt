@@ -1,4 +1,4 @@
-//! Promptory (aipub-agent): capture IDE prompts into per-project collections.
+//! Openprompt (aipub-agent): capture IDE prompts into per-project collections.
 //!
 //! Modules:
 //! - [`capture`] — primary engine: watch Cursor/Claude/Antigravity transcripts (all OSes)
@@ -8,11 +8,13 @@
 
 mod capture;
 mod commands;
+mod db;
 mod enhance;
 mod mcp;
 mod paths;
 mod platform;
 mod store;
+mod track;
 mod tray;
 
 use serde_json::json;
@@ -37,15 +39,23 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_google_auth::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
         .invoke_handler(tauri::generate_handler![
             commands::get_store,
+            commands::get_prompts,
             commands::create_project,
+            commands::rename_project,
+            commands::set_favorite,
             commands::delete_project,
             commands::set_active_project,
+            commands::set_project_path,
+            commands::scan_project,
+            commands::get_changes,
+            commands::revert_prompt,
             commands::set_settings,
             commands::mcp_command,
             commands::platform,
@@ -70,12 +80,14 @@ pub fn run() {
         })
         .setup(|app| {
             let menu = tray::build_menu(app.handle())?;
-            let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png"))
-                .expect("tray icon");
+            // monochrome mark; template = macOS tints it for light/dark menu bars
+            let tray_icon =
+                tauri::image::Image::from_bytes(include_bytes!("../../public/menu-bar.png"))
+                    .expect("tray icon");
             let tray_b = tauri::tray::TrayIconBuilder::with_id("tray")
                 .menu(&menu)
                 .icon(tray_icon)
-                .icon_as_template(false)
+                .icon_as_template(true)
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_main_window(app),
@@ -103,7 +115,10 @@ pub fn run() {
             {
                 use tauri_plugin_autostart::ManagerExt;
                 let launcher = app.autolaunch();
-                if read_store()["settings"]["autostart"].as_bool().unwrap_or(false) {
+                if read_store()["settings"]["autostart"]
+                    .as_bool()
+                    .unwrap_or(false)
+                {
                     let _ = launcher.enable();
                 } else {
                     let _ = launcher.disable();

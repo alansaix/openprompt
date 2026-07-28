@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { LayoutGridIcon, ListIcon } from 'lucide-react';
+import { FileDiffIcon, LayoutGridIcon, ListIcon, RefreshCwIcon, StarIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { AppSidebar, type View } from '@/components/app-sidebar';
+import { AuthPage } from '@/components/auth-page';
 import { SiteHeader } from '@/components/site-header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -20,7 +21,18 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { McpSetupGuide } from '@/components/mcp-setup-guide';
-import { getStore, type Settings, type Store } from './store';
+import { DiffSheet } from '@/components/diff-sheet';
+import { googleSignOut, restoreSession, type AuthSession } from '@/lib/auth';
+import {
+  getPrompts,
+  getStore,
+  scanProject,
+  setProjectPath,
+  type PagedPrompt,
+  type Prompt,
+  type Settings,
+  type Store,
+} from './store';
 import './App.css';
 
 type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity';
@@ -47,26 +59,49 @@ const selectClass =
   'h-8 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
 
 function App() {
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [store, setStore] = useState<Store>({ projects: [] });
   const [view, setView] = useState<View>('prompts');
   const [selected, setSelected] = useState('all');
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
+  const [favOnly, setFavOnly] = useState(false);
   const [dateSort, setDateSort] = useState<DateSort>('newest');
   const [layout, setLayout] = useState<LayoutMode>(() => {
     const saved = localStorage.getItem('aipub-prompt-layout');
     return saved === 'list' ? 'list' : 'grid';
   });
   const [platform, setPlatform] = useState('');
+  // prompt whose file changes are open in the diff panel
+  const [diffPrompt, setDiffPrompt] = useState<Prompt | null>(null);
+  const [scanning, setScanning] = useState(false);
   const [trusted, setTrusted] = useState(true);
   const [wasUntrusted, setWasUntrusted] = useState(false);
+  // pages fetched via "Load older" (get_store only carries the newest 1000
+  // per project); reset when the project selection changes
+  const [older, setOlder] = useState<PagedPrompt[]>([]);
+  const [hasOlder, setHasOlder] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+
   useEffect(() => {
+    restoreSession()
+      .then(setSession)
+      .finally(() => setAuthReady(true));
+  }, []);
+
+  useEffect(() => {
+    setOlder([]);
+    setHasOlder(true);
+  }, [selected]);
+  useEffect(() => {
+    if (!session) return;
     const refresh = () => getStore().then(setStore);
     refresh();
     // ponytail: 2s poll picks up captured prompts + tray changes; file watching if it ever matters
     const t = setInterval(refresh, 2000);
     return () => clearInterval(t);
-  }, []);
+  }, [session]);
 
   // the AX engine needs the macOS Accessibility permission - poll while relevant
   const axEngineOn = store.settings?.engines?.ax !== false;
@@ -91,24 +126,107 @@ function App() {
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return store.projects
+    const names = new Map(store.projects.map(p => [p.id, p.name]));
+    const base = store.projects
       .filter(p => selected === 'all' || p.id === selected)
-      .flatMap(p => p.prompts.map(pr => ({ ...pr, project: p.name })))
+      .flatMap(p => p.prompts.map(pr => ({ ...pr, project: p.name })));
+    const seen = new Set(base.map(pr => pr.id));
+    const extra = older
+      .filter(pr => !seen.has(pr.id) && names.has(pr.projectId))
+      .map(pr => ({ ...pr, project: names.get(pr.projectId)! }));
+    return [...base, ...extra]
       .filter(pr => {
+        if (favOnly && !pr.favorite) return false;
         if (sourceFilter !== 'all' && pr.source.trim().toLowerCase() !== sourceFilter) {
           return false;
         }
         return !q || pr.text.toLowerCase().includes(q);
       })
       .sort((a, b) => (dateSort === 'newest' ? b.at - a.at : a.at - b.at));
-  }, [store, selected, query, sourceFilter, dateSort]);
+  }, [store, older, selected, query, sourceFilter, favOnly, dateSort]);
+
+  const toggleFavorite = (id: string, favorite: boolean) => {
+    invoke<Store>('set_favorite', { id, favorite })
+      .then(s => {
+        setStore(s);
+        setOlder(o => o.map(pr => (pr.id === id ? { ...pr, favorite } : pr)));
+      })
+      .catch(e => toast.error(String(e)));
+  };
+
+  const loadOlder = () => {
+    // cursor = oldest already-loaded prompt for the current selection
+    const all = [
+      ...store.projects
+        .filter(p => selected === 'all' || p.id === selected)
+        .flatMap(p => p.prompts),
+      ...older,
+    ];
+    if (all.length === 0 || loadingOlder) return;
+    let at = Infinity;
+    let id = Infinity;
+    for (const pr of all) {
+      const n = Number(pr.id);
+      if (pr.at < at || (pr.at === at && n < id)) {
+        at = pr.at;
+        id = n;
+      }
+    }
+    setLoadingOlder(true);
+    getPrompts(selected === 'all' ? null : selected, at, id)
+      .then(page => {
+        setOlder(o => [...o, ...page]);
+        if (page.length < 200) setHasOlder(false);
+      })
+      .catch(() => {})
+      .finally(() => setLoadingOlder(false));
+  };
+
+  const rescan = () => {
+    if (scanning) return;
+    setScanning(true);
+    scanProject(selected)
+      .then(s => {
+        setStore(s);
+        toast('Checked for file changes');
+      })
+      .catch(e => toast.error(String(e)))
+      .finally(() => setScanning(false));
+  };
+
+  const changesBadge = (pr: Prompt & { project: string }) =>
+    pr.changes ? (
+      <Badge
+        variant={pr.revertedChanges === pr.changes ? 'outline' : 'secondary'}
+        className="cursor-pointer"
+        title="View file changes"
+        onClick={e => {
+          e.stopPropagation();
+          setDiffPrompt(pr);
+        }}
+      >
+        <FileDiffIcon />
+        {pr.changes} file{pr.changes > 1 ? 's' : ''}
+        {pr.revertedChanges === pr.changes ? ' · reverted' : ''}
+      </Badge>
+    ) : null;
 
   const title =
     view === 'settings'
       ? 'Settings'
-      : selected === 'all'
-        ? 'All projects'
-        : (store.projects.find(p => p.id === selected)?.name ?? 'Prompts');
+      : view === 'profile'
+        ? 'Profile'
+        : selected === 'all'
+          ? 'All projects'
+          : (store.projects.find(p => p.id === selected)?.name ?? 'Prompts');
+
+  if (!authReady) {
+    return <div className="h-full w-full bg-background" />;
+  }
+
+  if (!session) {
+    return <AuthPage onSignedIn={setSession} />;
+  }
 
   return (
     <SidebarProvider
@@ -128,6 +246,15 @@ function App() {
         projects={store.projects}
         activeProjectId={store.activeProjectId}
         selected={selected}
+        user={{
+          name: session.name,
+          email: session.email,
+          picture: session.picture,
+        }}
+        onSignOut={async () => {
+          await googleSignOut(session);
+          setSession(null);
+        }}
         onSelectProject={setSelected}
         onCreate={async name => {
           try {
@@ -157,6 +284,22 @@ function App() {
           try {
             setStore(await invoke<Store>('delete_project', { id }));
             if (selected === id) setSelected('all');
+          } catch (e) {
+            toast.error(String(e));
+          }
+        }}
+        onRename={async (id, name) => {
+          try {
+            setStore(await invoke<Store>('rename_project', { id, name }));
+            toast('Project renamed');
+          } catch (e) {
+            toast.error(String(e));
+          }
+        }}
+        onSetPath={async (id, path) => {
+          try {
+            setStore(await setProjectPath(id, path));
+            toast(path ? 'Folder tracked — file changes now attach to prompts' : 'Tracking off');
           } catch (e) {
             toast.error(String(e));
           }
@@ -218,6 +361,28 @@ function App() {
                   <option value="newest">Newest first</option>
                   <option value="oldest">Oldest first</option>
                 </select>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  className="size-8 shrink-0"
+                  title={favOnly ? 'Show all prompts' : 'Show favorites only'}
+                  aria-pressed={favOnly}
+                  onClick={() => setFavOnly(v => !v)}
+                >
+                  <StarIcon className={favOnly ? 'fill-yellow-400 text-yellow-400' : undefined} />
+                  <span className="sr-only">Favorites only</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 shrink-0"
+                  disabled={scanning}
+                  title="Check the recently used workspace folders for file changes"
+                  onClick={rescan}
+                >
+                  <RefreshCwIcon className={scanning ? 'animate-spin' : undefined} />
+                  Scan changes
+                </Button>
                 <div className="flex shrink-0 rounded-lg border border-input p-0.5">
                   <Button
                     type="button"
@@ -264,13 +429,15 @@ function App() {
           <div className="@container/main flex flex-1 flex-col gap-2">
             {view === 'settings' ? (
               <SettingsView settings={store.settings} onSaved={setStore} />
+            ) : view === 'profile' ? (
+              <ProfileView session={session} />
             ) : (
               <div className="flex flex-col gap-4 px-4 py-4 md:gap-6 md:py-6 lg:px-6">
                 {shown.length === 0 ? (
                   <p className="p-4 text-sm text-muted-foreground">
-                    No prompts yet. Create a project in the sidebar, make it active from the 📁
-                    menu-bar item, connect your IDE in Settings → “Connect an IDE via MCP”, then
-                    send prompts there.
+                    No prompts yet. Create a project in the sidebar, make it active from the
+                    Openprompt menu-bar icon, connect your IDE in Settings → “Connect an IDE via
+                    MCP”, then send prompts there.
                   </p>
                 ) : layout === 'grid' ? (
                   <div className="columns-1 gap-4 @xl/main:columns-2 @5xl/main:columns-3">
@@ -280,13 +447,8 @@ function App() {
                         <Card
                           key={pr.id}
                           className="mb-4 inline-block w-full break-inside-avoid cursor-pointer bg-linear-to-t from-primary/5 to-card shadow-xs transition-colors hover:from-primary/10 dark:bg-card"
-                          title="Click to copy"
-                          onClick={() =>
-                            navigator.clipboard
-                              .writeText(pr.text)
-                              .then(() => toast('Copied to clipboard'))
-                              .catch(() => {})
-                          }
+                          title="Click to view"
+                          onClick={() => setDiffPrompt(pr)}
                         >
                           <CardHeader className="items-center">
                             {src.logo ? (
@@ -303,8 +465,27 @@ function App() {
                             ) : (
                               <span className="text-xs text-muted-foreground">{src.label}</span>
                             )}
-                            <CardAction>
+                            <CardAction className="flex items-center gap-1.5">
+                              {changesBadge(pr)}
                               <Badge variant="outline">{pr.project}</Badge>
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                title={pr.favorite ? 'Unfavorite' : 'Favorite'}
+                                className="cursor-pointer text-muted-foreground transition-colors hover:text-yellow-500"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  toggleFavorite(pr.id, !pr.favorite);
+                                }}
+                              >
+                                <StarIcon
+                                  className={
+                                    pr.favorite
+                                      ? 'size-3.5 fill-yellow-400 text-yellow-400'
+                                      : 'size-3.5'
+                                  }
+                                />
+                              </span>
                             </CardAction>
                           </CardHeader>
                           <CardContent className="pb-3">
@@ -325,14 +506,9 @@ function App() {
                         <button
                           key={pr.id}
                           type="button"
-                          title="Click to copy"
+                          title="Click to view"
                           className="flex w-full flex-col gap-1.5 rounded-lg border bg-card px-3 py-2.5 text-left shadow-xs transition-colors hover:bg-muted/50"
-                          onClick={() =>
-                            navigator.clipboard
-                              .writeText(pr.text)
-                              .then(() => toast('Copied to clipboard'))
-                              .catch(() => {})
-                          }
+                          onClick={() => setDiffPrompt(pr)}
                         >
                           <div className="flex items-center gap-2">
                             {src.logo ? (
@@ -351,12 +527,30 @@ function App() {
                                 {src.label.slice(0, 1)}
                               </span>
                             )}
-                            <Badge
-                              variant="outline"
-                              className="ml-auto max-w-[40%] truncate font-normal"
+                            <span className="ml-auto flex items-center gap-1.5">
+                              {changesBadge(pr)}
+                              <Badge variant="outline" className="max-w-40 truncate font-normal">
+                                {pr.project}
+                              </Badge>
+                            </span>
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              title={pr.favorite ? 'Unfavorite' : 'Favorite'}
+                              className="cursor-pointer text-muted-foreground transition-colors hover:text-yellow-500"
+                              onClick={e => {
+                                e.stopPropagation();
+                                toggleFavorite(pr.id, !pr.favorite);
+                              }}
                             >
-                              {pr.project}
-                            </Badge>
+                              <StarIcon
+                                className={
+                                  pr.favorite
+                                    ? 'size-3.5 fill-yellow-400 text-yellow-400'
+                                    : 'size-3.5'
+                                }
+                              />
+                            </span>
                           </div>
                           <p className="line-clamp-2 whitespace-pre-wrap text-sm">{pr.text}</p>
                           <span className="text-xs text-muted-foreground">
@@ -367,10 +561,27 @@ function App() {
                     })}
                   </div>
                 )}
+                {hasOlder && shown.length > 0 && (
+                  <Button
+                    variant="outline"
+                    className="mx-auto"
+                    disabled={loadingOlder}
+                    onClick={loadOlder}
+                  >
+                    {loadingOlder ? 'Loading…' : 'Load older prompts'}
+                  </Button>
+                )}
               </div>
             )}
           </div>
         </div>
+        <DiffSheet
+          prompt={diffPrompt}
+          onOpenChange={open => {
+            if (!open) setDiffPrompt(null);
+          }}
+          onReverted={() => getStore().then(setStore)}
+        />
       </SidebarInset>
     </SidebarProvider>
   );
@@ -381,6 +592,84 @@ const CAPTURE_SOURCES = [
   ['cursor', 'Cursor'],
   ['antigravity', 'Antigravity'],
 ] as const;
+
+function ProfileView({ session }: { session: AuthSession }) {
+  const initials = (() => {
+    const label = session.name || session.email || '?';
+    const parts = label.trim().split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0]![0]! + parts[1]![0]!).toUpperCase();
+    return label.slice(0, 2).toUpperCase();
+  })();
+
+  const rows: { label: string; value: string }[] = [
+    { label: 'Full name', value: session.name || '—' },
+    { label: 'Given name', value: session.givenName || '—' },
+    { label: 'Family name', value: session.familyName || '—' },
+    { label: 'Email', value: session.email || '—' },
+    {
+      label: 'Email verified',
+      value: session.emailVerified === true ? 'Yes' : session.emailVerified === false ? 'No' : '—',
+    },
+    { label: 'Google account ID', value: session.sub || '—' },
+    { label: 'Locale', value: session.locale || '—' },
+    { label: 'Hosted domain', value: session.hd || '—' },
+    {
+      label: 'Session expires',
+      value: session.expiresAt ? new Date(session.expiresAt * 1000).toLocaleString() : '—',
+    },
+  ];
+
+  return (
+    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-4 md:gap-8 md:py-6 lg:px-6">
+      <Card>
+        <CardHeader className="border-b">
+          <CardTitle>Profile</CardTitle>
+          <CardDescription>Account details from your Google sign-in.</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col items-start gap-4 pt-(--card-spacing) sm:flex-row sm:items-center sm:gap-5">
+          <div className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted text-lg font-medium sm:size-20 sm:text-xl">
+            {session.picture ? (
+              <img
+                src={session.picture}
+                alt={session.name || session.email || 'Profile'}
+                className="size-full object-cover"
+                referrerPolicy="no-referrer"
+              />
+            ) : (
+              initials
+            )}
+          </div>
+          <div className="min-w-0 flex-1 space-y-1">
+            <p className="truncate text-lg font-medium tracking-tight sm:text-xl">
+              {session.name || '—'}
+            </p>
+            <p className="truncate text-sm text-muted-foreground">{session.email || '—'}</p>
+            {session.hd ? (
+              <p className="truncate text-xs text-muted-foreground">Workspace · {session.hd}</p>
+            ) : null}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="border-b">
+          <CardTitle>Google account</CardTitle>
+          <CardDescription>Fields returned by Google OpenID / userinfo.</CardDescription>
+        </CardHeader>
+        <CardContent className="pt-(--card-spacing)">
+          <div className="grid gap-4 sm:grid-cols-2 sm:gap-x-10 sm:gap-y-5 lg:grid-cols-3">
+            {rows.map(row => (
+              <div key={row.label} className="min-w-0 space-y-1">
+                <span className="text-xs text-muted-foreground sm:text-sm">{row.label}</span>
+                <p className="break-all text-sm font-medium">{row.value}</p>
+              </div>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
 
 function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s: Store) => void }) {
   const s: Settings = settings ?? { autostart: false, background: true };
@@ -404,11 +693,11 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
   };
 
   return (
-    <div className="mx-auto flex max-w-2xl flex-col gap-6 px-4 py-4 md:py-6 lg:px-6">
+    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-4 md:gap-8 md:py-6 lg:px-6">
       <Card>
         <CardHeader className="border-b">
           <CardTitle>App behavior</CardTitle>
-          <CardDescription>How Promptory runs on your computer.</CardDescription>
+          <CardDescription>How Openprompt runs on your computer.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-5 pt-(--card-spacing)">
           <div className="flex items-start gap-3">
@@ -420,7 +709,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
             <div className="space-y-1">
               <Label htmlFor="autostart">Run on boot</Label>
               <p className="text-sm text-muted-foreground">
-                Start Promptory automatically when you log in.
+                Start Openprompt automatically when you log in.
               </p>
             </div>
           </div>
@@ -502,7 +791,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
           <CardHeader className="border-b">
             <CardTitle>Connect an IDE (MCP)</CardTitle>
             <CardDescription>
-              Add Promptory as an MCP server in your IDE. Same setup on macOS, Windows, and Linux.
+              Add Openprompt as an MCP server in your IDE. Same setup on macOS, Windows, and Linux.
             </CardDescription>
           </CardHeader>
           <CardContent className="pt-(--card-spacing)">
@@ -534,7 +823,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
       </Card>
 
       <p className="pb-2 text-center text-xs text-muted-foreground">
-        Promptory - powered by{' '}
+        Openprompt - powered by{' '}
         <a
           href="https://www.aipub.io"
           target="_blank"

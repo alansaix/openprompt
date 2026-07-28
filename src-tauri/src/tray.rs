@@ -7,11 +7,15 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     let store = read_store();
     let active = store["activeProjectId"].as_str().unwrap_or("").to_string();
     let projects = store["projects"].as_array().cloned().unwrap_or_default();
-    let mut b = MenuBuilder::new(app)
-        .text("open", "Open Promptory");
+    let mut b = MenuBuilder::new(app).text("open", "Open Openprompt");
     // "Enhance prompt" while a long-enough draft sits in a watched chat box.
     if crate::enhance::available() {
-        b = b.separator().text("enhance", "Enhance prompt");
+        let label = if crate::enhance::busy() {
+            "Enhancing…"
+        } else {
+            "Enhance prompt"
+        };
+        b = b.separator().text("enhance", label);
     }
     b = b.separator();
     if projects.is_empty() {
@@ -26,11 +30,15 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
             .build(app)?;
         b = b.item(&item);
     }
-    b.separator().text("quit", "Quit Promptory").build()
+    b.separator().text("quit", "Quit Openprompt").build()
 }
 
-/// Menu-bar title: "Enhance" while a draft is ready, else the active project.
+/// Menu-bar title: "Enhancing…" while a call is in flight, "Enhance" while a
+/// draft is ready, else the active project.
 fn tray_title() -> String {
+    if crate::enhance::busy() {
+        return "Enhancing…".into();
+    }
     if crate::enhance::available() {
         return "Enhance".into();
     }
@@ -39,8 +47,8 @@ fn tray_title() -> String {
         .as_array()
         .and_then(|a| a.iter().find(|p| p["id"] == store["activeProjectId"]))
         .and_then(|p| p["name"].as_str())
-        .map(|n| format!("📁 {n}"))
-        .unwrap_or_else(|| "📁".into())
+        .map(str::to_string)
+        .unwrap_or_default() // no active project: just the icon
 }
 
 /// Rebuild the tray menu + title from the store (must run on main thread).
@@ -58,9 +66,9 @@ pub fn refresh(handle: &tauri::AppHandle) {
     });
 }
 
-/// Briefly show a status word as the tray title, then restore it. Used by the
-/// enhance flow to signal success/failure without a window.
-pub fn flash(handle: &tauri::AppHandle, msg: &str) {
+/// Set the tray title to a status word with no auto-restore — for in-progress
+/// states like "Enhancing…"; a later flash()/refresh() overwrites it.
+pub fn set_status(handle: &tauri::AppHandle, msg: &str) {
     let h = handle.clone();
     let msg = msg.to_string();
     let _ = handle.run_on_main_thread(move || {
@@ -68,6 +76,12 @@ pub fn flash(handle: &tauri::AppHandle, msg: &str) {
             let _ = tray.set_title(Some(&msg));
         }
     });
+}
+
+/// Briefly show a status word as the tray title, then restore it. Used by the
+/// enhance flow to signal success/failure without a window.
+pub fn flash(handle: &tauri::AppHandle, msg: &str) {
+    set_status(handle, msg);
     // restore the normal 📁 title after a moment (own thread; don't block UI)
     let h2 = handle.clone();
     std::thread::spawn(move || {

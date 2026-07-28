@@ -38,6 +38,11 @@ pub fn available() -> bool {
     ENHANCE_PID.load(Ordering::Relaxed) != 0
 }
 
+/// True while an enhance API call is in flight (drives the tray status).
+pub fn busy() -> bool {
+    BUSY.load(Ordering::Acquire)
+}
+
 fn engine_on() -> bool {
     crate::store::read_store()["settings"]["engines"]["ax"].as_bool() != Some(false)
 }
@@ -46,9 +51,39 @@ fn api_base() -> String {
     std::env::var("AIPUB_API_BASE").unwrap_or_else(|_| "https://www.aipub.io".into())
 }
 
+/// Top related prompts from the active project — a BM25 query against the
+/// FTS5 index in [`crate::db`].
+fn related_context(draft: &str) -> Vec<String> {
+    let store = crate::store::read_store();
+    let Some(active) = store["activeProjectId"].as_str().filter(|s| !s.is_empty()) else {
+        return vec![];
+    };
+    let Ok(conn) = crate::db::open() else {
+        return vec![];
+    };
+    crate::db::search_related(&conn, active, draft, 3)
+        .into_iter()
+        // cap each snippet so one giant pasted prompt can't bloat the request
+        .map(|t| t.chars().take(300).collect())
+        .collect()
+}
+
 fn call_api(prompt: &str) -> Result<String, String> {
+    // the /api/enhance endpoint ignores unknown fields, so project context is
+    // inlined into the prompt itself (verified it steers output without being
+    // echoed back)
+    let ctx = related_context(prompt);
+    let full = if ctx.is_empty() {
+        prompt.to_string()
+    } else {
+        format!(
+            "{prompt}\n\n(Background from my earlier prompts in this project, \
+             use only if relevant: {})",
+            ctx.join("; ")
+        )
+    };
     let body = serde_json::json!({
-        "prompt": prompt,
+        "prompt": full,
         "category": "General",
         "language": "English",
         "targetWords": 100
@@ -75,7 +110,11 @@ fn call_api(prompt: &str) -> Result<String, String> {
 fn log_err(msg: &str) {
     use std::io::Write;
     let p = crate::paths::app_data_dir().join("mcp.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+    {
         let _ = writeln!(f, "{} enhance error: {msg}", crate::store::now_ms());
     }
 }
@@ -89,6 +128,7 @@ pub fn run(handle: tauri::AppHandle) {
     if BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
+    crate::tray::set_status(&handle, "Enhancing…");
     std::thread::spawn(move || {
         let pid = ENHANCE_PID.load(Ordering::Relaxed);
         let draft = DRAFT.lock().ok().map(|d| d.clone()).unwrap_or_default();

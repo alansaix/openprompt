@@ -16,6 +16,8 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
+use crate::capture::parse::{Change, Edit};
+
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
@@ -84,14 +86,7 @@ pub fn scan(conn: &Connection, folder: &str) -> Result<usize, String> {
         .map_err(err)?
         .filter_map(Result::ok)
         .collect();
-    let latest: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM prompts WHERE folder = ?1 ORDER BY at DESC, id DESC LIMIT 1",
-            [folder],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(err)?;
+    let latest = latest_prompt(conn, folder)?;
     // ponytail: an empty baseline means "never scanned" — a tracked folder
     // that was genuinely empty at seed time misattributes nothing, it just
     // skips attribution once more.
@@ -124,6 +119,12 @@ pub fn scan(conn: &Connection, folder: &str) -> Result<usize, String> {
         }
         // whatever is left in the baseline no longer exists on disk = deleted
         for (path, before) in baseline {
+            // …unless the walk simply never returns it: transcript-reported
+            // edits (record_edit) also track dotfiles and skipped dirs, and
+            // those must not be reported as deletions here
+            if root.join(&path).exists() {
+                continue;
+            }
             if attribute {
                 record(conn, latest.unwrap(), folder, &path, Some(&before), None)?;
                 n += 1;
@@ -144,6 +145,199 @@ pub fn scan(conn: &Connection, folder: &str) -> Result<usize, String> {
         }
     }
     Ok(n)
+}
+
+/// Newest prompt captured for a workspace folder — the one edits are
+/// attributed to.
+// ponytail: two agents running in the same folder at once both land on the
+// newest prompt. Key on the transcript's session id if that ever matters.
+fn latest_prompt(conn: &Connection, folder: &str) -> Result<Option<i64>, String> {
+    conn.query_row(
+        "SELECT id FROM prompts WHERE folder = ?1 ORDER BY at DESC, id DESC LIMIT 1",
+        [folder],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(err)
+}
+
+/// Workspace folder containing `abs_path`, chosen from the folders prompts
+/// have actually been captured for (longest match wins, for nested projects).
+/// Antigravity names the edited file but never its workspace, so this is how
+/// its edits find a home.
+pub fn folder_for_path(conn: &Connection, abs_path: &str) -> Option<String> {
+    let mut st = conn
+        .prepare("SELECT DISTINCT folder FROM prompts WHERE folder IS NOT NULL")
+        .ok()?;
+    let rows = st.query_map([], |r| r.get::<_, String>(0)).ok()?;
+    rows.filter_map(Result::ok)
+        .filter(|f| Path::new(abs_path).starts_with(f))
+        .max_by_key(String::len)
+}
+
+/// Nearest ancestor of `abs_path` holding a `.git` — the repo root. Last
+/// resort when neither the transcript nor an earlier prompt names a workspace,
+/// so Antigravity tracks a git project without any folder being configured.
+pub fn git_root(abs_path: &str) -> Option<String> {
+    Path::new(abs_path)
+        .ancestors()
+        .skip(1)
+        .find(|d| d.join(".git").exists())
+        .map(|d| d.to_string_lossy().into_owned())
+}
+
+/// The prompt an edit belongs to: the folder's newest located prompt, unless a
+/// *newer* unlocated prompt of the same IDE is waiting — then that one wins and
+/// gets the folder written onto it.
+///
+/// Antigravity never names its workspace, so **every** one of its prompts is
+/// stored unlocated and only an edit can place it. Locating just the first one
+/// is not enough: after that the folder has a prompt, and every later edit
+/// would pile onto it while prompts 2..n stay unlocated and show no changes.
+///
+/// Same-source is what makes this safe: an IDE that does report its workspace
+/// (Claude's `cwd` moves with `cd`, and lands on folders that have no prompts
+/// of their own) must never hand its edits to another IDE's prompt.
+// ponytail: ten minutes, and still a guess if two windows of the *same* IDE
+// run against different repos at once. Key on the transcript file instead if
+// that shows up.
+fn prompt_for_edit(conn: &Connection, folder: &str, source: &str) -> Result<Option<i64>, String> {
+    let located: Option<(i64, i64)> = conn
+        .query_row(
+            "SELECT id, at FROM prompts WHERE folder = ?1 ORDER BY at DESC, id DESC LIMIT 1",
+            [folder],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(err)?;
+    let cutoff = crate::store::now_ms().saturating_sub(10 * 60 * 1000);
+    let unlocated: Option<(i64, i64)> = conn
+        .query_row(
+            "SELECT id, at FROM prompts WHERE folder IS NULL AND source = ?1 AND at >= ?2
+             ORDER BY at DESC, id DESC LIMIT 1",
+            params![source, cutoff],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(err)?;
+    // an unlocated prompt only wins if it is strictly newer, so an edit that
+    // trails the prompt it belongs to never jumps to an older one
+    let take_unlocated = match (&located, &unlocated) {
+        (Some((lid, lat)), Some((uid, uat))) => (*uat, *uid) > (*lat, *lid),
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    if take_unlocated {
+        let id = unlocated.unwrap().0;
+        conn.execute(
+            "UPDATE prompts SET folder = ?1 WHERE id = ?2",
+            params![folder, id],
+        )
+        .map_err(err)?;
+        return Ok(Some(id));
+    }
+    Ok(located.map(|(id, _)| id))
+}
+
+/// Record one edit the agent reported in its own transcript (capture/parse.rs
+/// `extract_edits`) against the folder's newest prompt, and roll the baseline
+/// forward so [`scan`] doesn't attribute the same edit a second time — to a
+/// later prompt. This is the reliable path: it fires per tool call, so edits
+/// can't be lost by the app being closed or coalesced into the wrong prompt.
+pub fn record_edit(
+    conn: &Connection,
+    folder: &str,
+    source: &str,
+    edit: &Edit,
+) -> Result<(), String> {
+    let Ok(rel) = Path::new(&edit.path).strip_prefix(folder) else {
+        return Ok(()); // agent touched a file outside the workspace
+    };
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    // The baseline is the last attributed state, and it must be read *before
+    // seeding*: seeding snapshots the file as it is now — already edited — so
+    // reading after would hide the transcript's own record of the prior
+    // content and lose every first edit in a fresh folder.
+    let base: Option<String> = conn
+        .query_row(
+            "SELECT content FROM baseline WHERE folder = ?1 AND path = ?2",
+            params![folder, &rel],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)?
+        .or_else(|| edit.before.clone());
+    // an unseeded folder would make the next scan call every *other* file new
+    let seeded: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM baseline WHERE folder = ?1)",
+            [folder],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if !seeded {
+        scan(conn, folder)?;
+    }
+    let Some(prompt_id) = prompt_for_edit(conn, folder, source)? else {
+        return Ok(()); // no prompt to attribute this to
+    };
+    let (before, after) = match &edit.change {
+        Change::Write(content) => (base, Some(content.clone())),
+        Change::Delete => (
+            base.or_else(|| std::fs::read_to_string(&edit.path).ok()),
+            None,
+        ),
+        // no record of the prior content: with a baseline this is an ordinary
+        // edit, without one we must not guess — a null `before` would read as
+        // "created" and revert would delete a file that already existed
+        Change::Touch => match (base, std::fs::read_to_string(&edit.path)) {
+            (Some(b), Ok(disk)) => (Some(b), Some(disk)),
+            _ => return Ok(()),
+        },
+        Change::Replace { old, new, all } => match base {
+            Some(b) => {
+                let after = if *all {
+                    b.replace(old, new)
+                } else {
+                    b.replacen(old, new, 1)
+                };
+                (Some(b), Some(after))
+            }
+            // Cursor reports only the substitution: recover the pre-edit
+            // content by undoing it on what is now on disk
+            None => {
+                let disk = std::fs::read_to_string(&edit.path).map_err(err)?;
+                let before = disk.replacen(new, old, 1);
+                (Some(before), Some(disk))
+            }
+        },
+    };
+    // Nothing to show: a delete we have no content for, or a file first seen
+    // *after* the edit — a fresh folder is seeded from disk, so the very first
+    // reported edit in one has no prior content to compare against.
+    if before == after {
+        return Ok(());
+    }
+    record(
+        conn,
+        prompt_id,
+        folder,
+        &rel,
+        before.as_deref(),
+        after.as_deref(),
+    )?;
+    match &after {
+        Some(a) => conn.execute(
+            "INSERT OR REPLACE INTO baseline(folder, path, content) VALUES (?1, ?2, ?3)",
+            params![folder, rel, a],
+        ),
+        None => conn.execute(
+            "DELETE FROM baseline WHERE folder = ?1 AND path = ?2",
+            params![folder, rel],
+        ),
+    }
+    .map_err(err)?;
+    Ok(())
 }
 
 /// One change row per (prompt, file): a file edited again while the same
@@ -277,20 +471,247 @@ pub fn revert_prompt(conn: &Connection, folder: &str, prompt_id: i64) -> Result<
 mod tests {
     use super::*;
 
-    fn setup() -> (Connection, std::path::PathBuf) {
+    /// `name` keeps concurrently running tests out of each other's tree.
+    fn setup(name: &str) -> (Connection, std::path::PathBuf) {
         let conn = Connection::open_in_memory().unwrap();
         crate::db::init_schema(&conn).unwrap();
-        let dir = std::env::temp_dir().join(format!("track-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("track-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         (conn, dir)
+    }
+
+    /// Transcript-reported edits attribute per tool call, and the disk scan
+    /// must not then blame the same edit on a later prompt.
+    #[test]
+    fn transcript_edit_attribution() {
+        let (conn, dir) = setup("transcript");
+        let folder = dir.to_string_lossy().into_owned();
+        let ins = |text: &str, at: u64| {
+            crate::db::insert(&conn, "p1", text, "claude", at, None, Some(&folder)).unwrap()
+        };
+        std::fs::write(dir.join("a.md"), "one").unwrap();
+        scan(&conn, &folder).unwrap(); // seed
+
+        let at = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let edit = |p: String, before: Option<&str>, change| Edit {
+            path: p,
+            before: before.map(str::to_string),
+            change,
+        };
+
+        ins("rewrite a.md", 1);
+        std::fs::write(dir.join("a.md"), "two").unwrap();
+        let e = edit(
+            at(&dir.join("a.md")),
+            Some("one"),
+            Change::Replace {
+                old: "one".into(),
+                new: "two".into(),
+                all: false,
+            },
+        );
+        record_edit(&conn, &folder, "claude", &e).unwrap();
+        // created file, reported before it is ever scanned
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/b.md"), "new").unwrap();
+        let e = edit(at(&dir.join("sub/b.md")), None, Change::Write("new".into()));
+        record_edit(&conn, &folder, "claude", &e).unwrap();
+        // Cursor reports no pre-edit content: recovered from disk. The file is
+        // a dotfile, which the disk scan never sees at all.
+        std::fs::write(dir.join(".env"), "KEY=new").unwrap();
+        let e = edit(
+            at(&dir.join(".env")),
+            None,
+            Change::Replace {
+                old: "KEY=old".into(),
+                new: "KEY=new".into(),
+                all: false,
+            },
+        );
+        record_edit(&conn, &folder, "claude", &e).unwrap();
+        // node_modules is a scan blind spot, so only this path tracks it
+        std::fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
+        std::fs::write(dir.join("node_modules/pkg/x.js"), "patched").unwrap();
+        let nm = at(&dir.join("node_modules/pkg/x.js"));
+        let e = edit(nm.clone(), Some("orig"), Change::Write("patched".into()));
+        record_edit(&conn, &folder, "claude", &e).unwrap();
+        // a Touch with no recorded prior content is dropped, not guessed —
+        // this file has a baseline now, an unknown one would be skipped
+        std::fs::write(&nm, "patched twice").unwrap();
+        record_edit(&conn, &folder, "claude", &edit(nm, None, Change::Touch)).unwrap();
+        let unknown = at(&dir.join("node_modules/pkg/unseen.js"));
+        std::fs::write(&unknown, "x").unwrap();
+        record_edit(
+            &conn,
+            &folder,
+            "claude",
+            &edit(unknown, None, Change::Touch),
+        )
+        .unwrap();
+        // and the folder is found from the file path alone
+        assert_eq!(
+            folder_for_path(&conn, &at(&dir.join("a.md"))).as_deref(),
+            Some(folder.as_str())
+        );
+        assert_eq!(folder_for_path(&conn, "/elsewhere/c.md"), None);
+
+        // a file outside the workspace is ignored
+        let e = edit("/elsewhere/c.md".into(), Some("x"), Change::Delete);
+        record_edit(&conn, &folder, "claude", &e).unwrap();
+
+        let id1 = crate::db::recent_prompts(&conn, "p1", 10)[0]["id"]
+            .as_str()
+            .unwrap()
+            .parse::<i64>()
+            .unwrap();
+        let c = changes_for_prompt(&conn, id1);
+        assert_eq!(c.len(), 4);
+        assert_eq!(c[0]["path"], ".env");
+        assert_eq!(c[0]["before"], "KEY=old");
+        assert_eq!(c[0]["after"], "KEY=new");
+        assert_eq!(c[1]["path"], "a.md");
+        assert_eq!(c[1]["before"], "one");
+        assert_eq!(c[1]["after"], "two");
+        assert_eq!(c[2]["path"], "node_modules/pkg/x.js");
+        assert_eq!(c[2]["before"], "orig");
+        assert_eq!(c[2]["after"], "patched twice"); // Touch extended the row
+        assert_eq!(c[3]["path"], "sub/b.md");
+        assert_eq!(c[3]["before"], Value::Null);
+
+        // baseline was rolled forward → a later prompt inherits nothing
+        ins("next prompt", 2);
+        assert_eq!(scan(&conn, &folder).unwrap(), 0);
+        // and the recorded before/after still reverts
+        let r = revert_prompt(&conn, &folder, id1).unwrap();
+        assert!(r["skipped"].as_array().unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(dir.join("a.md")).unwrap(), "one");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".env")).unwrap(),
+            "KEY=old"
+        );
+        assert!(!dir.join("sub/b.md").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Antigravity names neither the workspace nor a `cwd`, so its prompts
+    /// land unlocated: the repo root of the first reported edit locates them.
+    #[test]
+    fn unlocated_prompt_adopts_folder() {
+        let (conn, dir) = setup("adopt");
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join("a.md"), "one").unwrap();
+        // no folder on the prompt — the IDE never revealed one
+        crate::db::insert(
+            &conn,
+            "p1",
+            "rename the thing",
+            "antigravity",
+            crate::store::now_ms(),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let abs = dir.join("a.md").to_string_lossy().into_owned();
+        assert_eq!(git_root(&abs).as_deref(), Some(folder.as_str()));
+        assert_eq!(folder_for_path(&conn, &abs), None); // nothing tracked yet
+        let touch = |p: &str| Edit {
+            path: p.to_string(),
+            before: None,
+            change: Change::Touch,
+        };
+
+        // First edit in a never-seen folder: seeding reads disk *after* the
+        // write, so there is no prior content — no phantom diff is recorded,
+        // but the prompt is located.
+        std::fs::write(&abs, "two").unwrap();
+        record_edit(&conn, &folder, "antigravity", &touch(&abs)).unwrap();
+        let p = &crate::db::recent_prompts(&conn, "p1", 5)[0];
+        assert_eq!(p["changes"], 0);
+        let id = p["id"].as_str().unwrap().parse::<i64>().unwrap();
+        assert_eq!(latest_prompt(&conn, &folder).unwrap(), Some(id));
+
+        // now that the folder is tracked, edits attribute normally
+        std::fs::write(&abs, "three").unwrap();
+        record_edit(&conn, &folder, "antigravity", &touch(&abs)).unwrap();
+        let c = changes_for_prompt(&conn, id);
+        assert_eq!(c[0]["path"], "a.md");
+        assert_eq!(c[0]["before"], "two");
+        assert_eq!(c[0]["after"], "three");
+        assert_eq!(crate::db::recent_prompts(&conn, "p1", 5)[0]["changes"], 1);
+
+        // The folder now has a prompt, but the *next* Antigravity prompt is
+        // still unlocated — its edits must go to it, not pile onto the first.
+        crate::db::insert(
+            &conn,
+            "p1",
+            "and again",
+            "antigravity",
+            crate::store::now_ms() + 1,
+            None,
+            None,
+        )
+        .unwrap();
+        std::fs::write(&abs, "four").unwrap();
+        record_edit(&conn, &folder, "antigravity", &touch(&abs)).unwrap();
+        let all = crate::db::recent_prompts(&conn, "p1", 5); // oldest-first
+        let p2 = all.last().unwrap();
+        assert_eq!(p2["text"], "and again");
+        assert_eq!(p2["changes"], 1);
+        let id2 = p2["id"].as_str().unwrap().parse::<i64>().unwrap();
+        assert_eq!(changes_for_prompt(&conn, id2)[0]["before"], "three");
+        assert_eq!(changes_for_prompt(&conn, id).len(), 1); // first prompt untouched
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One IDE's edits must never claim another IDE's unlocated prompt.
+    /// Claude's `cwd` moves with `cd`, so it regularly reports edits against
+    /// folders that have no prompts of their own — that is how an Antigravity
+    /// prompt ended up owning a Claude session's edits.
+    #[test]
+    fn foreign_source_cannot_adopt_prompt() {
+        let (conn, dir) = setup("foreign");
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("a.md"), "one").unwrap();
+        crate::db::insert(
+            &conn,
+            "p1",
+            "antigravity prompt, no folder",
+            "antigravity",
+            crate::store::now_ms(),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let abs = dir.join("a.md").to_string_lossy().into_owned();
+        std::fs::write(&abs, "two").unwrap();
+        record_edit(
+            &conn,
+            &folder,
+            "claude",
+            &Edit {
+                path: abs,
+                before: Some("one".into()),
+                change: Change::Touch,
+            },
+        )
+        .unwrap();
+        assert_eq!(latest_prompt(&conn, &folder).unwrap(), None); // not adopted
+        assert_eq!(crate::db::recent_prompts(&conn, "p1", 5)[0]["changes"], 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The goal scenario: three prompts each edit one file; every prompt shows
     /// its own diff and any single one reverts without touching the others.
     #[test]
     fn scan_attribute_revert() {
-        let (conn, dir) = setup();
+        let (conn, dir) = setup("scan");
         let folder = dir.to_string_lossy().into_owned();
         let ins = |text: &str, at: u64| {
             crate::db::insert(&conn, "p1", text, "cursor", at, None, Some(&folder)).unwrap()

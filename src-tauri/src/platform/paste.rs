@@ -49,8 +49,11 @@ fn key_with_cmd(keycode: u16) {
     use std::ffi::c_void;
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
-        fn CGEventCreateKeyboardEvent(source: *const c_void, keycode: u16, keydown: bool)
-            -> *mut c_void;
+        fn CGEventCreateKeyboardEvent(
+            source: *const c_void,
+            keycode: u16,
+            keydown: bool,
+        ) -> *mut c_void;
         fn CGEventSetFlags(event: *mut c_void, flags: u64);
         fn CGEventPost(tap: u32, event: *mut c_void);
         fn CFRelease(cf: *const c_void);

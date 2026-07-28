@@ -110,7 +110,11 @@ fn call_api(prompt: &str) -> Result<String, String> {
 fn log_err(msg: &str) {
     use std::io::Write;
     let p = crate::paths::app_data_dir().join("mcp.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+    {
         let _ = writeln!(f, "{} enhance error: {msg}", crate::store::now_ms());
     }
 }

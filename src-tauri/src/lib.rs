@@ -1,4 +1,4 @@
-//! Promptory (aipub-agent): capture IDE prompts into per-project collections.
+//! Openprompt (aipub-agent): capture IDE prompts into per-project collections.
 //!
 //! Modules:
 //! - [`capture`] — primary engine: watch Cursor/Claude/Antigravity transcripts (all OSes)
@@ -14,6 +14,7 @@ mod mcp;
 mod paths;
 mod platform;
 mod store;
+mod track;
 mod tray;
 
 use serde_json::json;
@@ -38,6 +39,7 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_google_auth::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -50,6 +52,10 @@ pub fn run() {
             commands::set_favorite,
             commands::delete_project,
             commands::set_active_project,
+            commands::set_project_path,
+            commands::scan_project,
+            commands::get_changes,
+            commands::revert_prompt,
             commands::set_settings,
             commands::mcp_command,
             commands::platform,
@@ -109,7 +115,10 @@ pub fn run() {
             {
                 use tauri_plugin_autostart::ManagerExt;
                 let launcher = app.autolaunch();
-                if read_store()["settings"]["autostart"].as_bool().unwrap_or(false) {
+                if read_store()["settings"]["autostart"]
+                    .as_bool()
+                    .unwrap_or(false)
+                {
                     let _ = launcher.enable();
                 } else {
                     let _ = launcher.disable();

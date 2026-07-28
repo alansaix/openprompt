@@ -11,7 +11,7 @@ use std::time::Duration;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::Value;
 
-use super::parse::{extract_prompt, source_for};
+use super::parse::{extract_folder, extract_prompt, source_for};
 use crate::paths::{app_data_dir, transcript_roots};
 use crate::store::{self, read_store};
 
@@ -58,7 +58,11 @@ fn save_offsets(states: &HashMap<PathBuf, FileState>) {
 fn log_line(msg: &str) {
     use std::io::Write;
     let p = app_data_dir().join("mcp.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+    {
         let _ = writeln!(f, "{} {msg}", store::now_ms());
     }
 }
@@ -112,6 +116,41 @@ fn read_new_lines(path: &Path, st: &mut FileState) -> Vec<String> {
     lines
 }
 
+/// Attribute the file writes an agent reported in one transcript line. Replay-
+/// safe: re-reading the same line updates the same change row and baseline.
+fn record_edits(source: &str, path: &Path, line: &Value) {
+    let edits = super::parse::extract_edits(source, line);
+    if edits.is_empty() {
+        return;
+    }
+    // a disabled source captures no prompts — its edits would land on some
+    // other source's prompt
+    if read_store()["settings"]["sources"][source].as_bool() == Some(false) {
+        return;
+    }
+    let Ok(conn) = crate::db::open() else { return };
+    let from_line = extract_folder(source, path, line);
+    for e in edits {
+        // Antigravity's transcript names no workspace — fall back to a folder
+        // we already track that contains the file, then to its repo root
+        let Some(folder) = from_line
+            .clone()
+            .or_else(|| crate::track::folder_for_path(&conn, &e.path))
+            .or_else(|| crate::track::git_root(&e.path))
+        else {
+            log_line(&format!(
+                "transcript edit source={source} no folder {}",
+                e.path
+            ));
+            continue;
+        };
+        match crate::track::record_edit(&conn, &folder, source, &e) {
+            Ok(()) => log_line(&format!("transcript edit source={source} {}", e.path)),
+            Err(err) => log_line(&format!("transcript edit err={err}")),
+        }
+    }
+}
+
 fn handle_path(path: &Path, states: &States) {
     let Some(source) = source_for(path) else {
         return;
@@ -134,17 +173,19 @@ fn handle_path(path: &Path, states: &States) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        let Some(text) = extract_prompt(source, &v) else {
-            continue;
-        };
-        let id = line_dedupe_id(path, &line);
-        match store::capture_prompt_deduped(&text, source, Some(&id)) {
-            Ok(()) => log_line(&format!(
-                "disk capture source={source} chars={} ok",
-                text.len()
-            )),
-            Err(e) => log_line(&format!("disk capture source={source} err={e}")),
+        if let Some(text) = extract_prompt(source, &v) {
+            let id = line_dedupe_id(path, &line);
+            let folder = extract_folder(source, path, &v);
+            match store::capture_prompt_deduped(&text, source, Some(&id), folder.as_deref()) {
+                Ok(()) => log_line(&format!(
+                    "disk capture source={source} chars={} ok",
+                    text.len()
+                )),
+                Err(e) => log_line(&format!("disk capture source={source} err={e}")),
+            }
+            continue; // a line is a user turn or a tool result, never both
         }
+        record_edits(source, path, &v);
     }
 }
 

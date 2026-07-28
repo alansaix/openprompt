@@ -100,7 +100,9 @@ pub mod ax {
     }
 
     fn attr_string(el: &CFType, name: &str) -> Option<String> {
-        attr(el, name)?.downcast::<CFString>().map(|s| s.to_string())
+        attr(el, name)?
+            .downcast::<CFString>()
+            .map(|s| s.to_string())
     }
 
     /// AXDOMClassList (Chromium apps only) joined to one string.
@@ -112,7 +114,12 @@ pub mod ax {
         }
         let arr: CFArray<CFString> =
             unsafe { CFArray::wrap_under_get_rule(v.as_CFTypeRef() as CFArrayRef) };
-        Some(arr.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(" "))
+        Some(
+            arr.iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
     }
 
     pub fn is_trusted() -> bool {
@@ -146,13 +153,19 @@ pub mod ax {
     }
 
     fn element_label(el: &CFType) -> String {
-        ["AXDescription", "AXTitle", "AXPlaceholderValue", "AXRoleDescription", "AXIdentifier"]
-            .iter()
-            .filter_map(|a| attr_string(el, a))
-            .chain(attr_classes(el))
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
+        [
+            "AXDescription",
+            "AXTitle",
+            "AXPlaceholderValue",
+            "AXRoleDescription",
+            "AXIdentifier",
+        ]
+        .iter()
+        .filter_map(|a| attr_string(el, a))
+        .chain(attr_classes(el))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
     }
 
     fn input_from_element(el: &CFType) -> Option<(String, String)> {
@@ -161,10 +174,7 @@ pub mod ax {
         // missing as empty instead of failing the whole read
         let text = attr_string(el, "AXValue").unwrap_or_default();
         let label = element_label(el);
-        let role_ok = matches!(
-            role.as_str(),
-            "AXTextArea" | "AXTextField" | "AXComboBox"
-        );
+        let role_ok = matches!(role.as_str(), "AXTextArea" | "AXTextField" | "AXComboBox");
         // Claude/Antigravity contenteditable sometimes reports a generic role
         // but still exposes AXValue / text-entry role description
         let soft_ok = !text.is_empty()
@@ -201,8 +211,12 @@ pub mod ax {
     /// Claude/Cursor) accept the set call but ignore it, so the caller needs
     /// the confirmation to decide whether to fall back to paste synthesis.
     pub fn set_focused_value(pid: i32, text: &str) -> bool {
-        let Some(app) = app_element(pid) else { return false };
-        let Some(focused) = attr(&app, "AXFocusedUIElement") else { return false };
+        let Some(app) = app_element(pid) else {
+            return false;
+        };
+        let Some(focused) = attr(&app, "AXFocusedUIElement") else {
+            return false;
+        };
         let value = CFString::new(text);
         let key = CFString::new("AXValue");
         let err = unsafe {
@@ -229,11 +243,8 @@ mod cdp {
     use std::time::Duration;
 
     fn connect(port: u16) -> Option<TcpStream> {
-        let s = TcpStream::connect_timeout(
-            &([127, 0, 0, 1], port).into(),
-            Duration::from_secs(2),
-        )
-        .ok()?;
+        let s = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(2))
+            .ok()?;
         s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
         s.set_write_timeout(Some(Duration::from_secs(2))).ok()?;
         Some(s)
@@ -244,7 +255,13 @@ mod cdp {
             .join("Library/Application Support")
             .join(app_support_dir)
             .join("DevToolsActivePort");
-        std::fs::read_to_string(p).ok()?.lines().next()?.trim().parse().ok()
+        std::fs::read_to_string(p)
+            .ok()?
+            .lines()
+            .next()?
+            .trim()
+            .parse()
+            .ok()
     }
 
     fn ws_handshake(port: u16, path: &str) -> Option<TcpStream> {
@@ -332,10 +349,8 @@ mod cdp {
         .ok()?;
         s.read_to_string(&mut list).ok()?;
         let json_start = list.find("\r\n\r\n")?;
-        let targets: serde_json::Value = serde_json::from_str(
-            list[json_start..].trim_start_matches(|c: char| c != '['),
-        )
-        .ok()?;
+        let targets: serde_json::Value =
+            serde_json::from_str(list[json_start..].trim_start_matches(|c: char| c != '[')).ok()?;
         let paths = targets
             .as_array()
             .into_iter()
@@ -404,7 +419,9 @@ mod cdp {
             }
             // a few frames: runtime may emit events before the result
             for _ in 0..6 {
-                let Some(msg) = ws_read_text(&mut s) else { break };
+                let Some(msg) = ws_read_text(&mut s) else {
+                    break;
+                };
                 let Ok(v) = serde_json::from_str::<serde_json::Value>(&msg) else {
                     continue;
                 };
@@ -450,7 +467,10 @@ fn pid_of(app_name: &str) -> Option<i32> {
     // -a: BSD pgrep excludes its own ancestors by default - when the app is
     // launched from Cursor's integrated terminal, Cursor IS an ancestor and
     // would never be found without it
-    let out = Command::new("pgrep").args(["-a", "-x", app_name]).output().ok()?;
+    let out = Command::new("pgrep")
+        .args(["-a", "-x", app_name])
+        .output()
+        .ok()?;
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .next()?
@@ -553,8 +573,8 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                 // warm up: first probes after ManualAccessibility often fail
                 if !ax_ready {
                     for _ in 0..6 {
-                        let hit = ax::focused_input(p)
-                            .or_else(|| focused_input_helpers(app_name, p));
+                        let hit =
+                            ax::focused_input(p).or_else(|| focused_input_helpers(app_name, p));
                         if hit.is_some() {
                             break;
                         }
@@ -600,11 +620,9 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                     // offer enhancement once the draft is long enough (skip
                     // "/" command-palette drafts, same as the Enter tap). Gated
                     // on the AX engine toggle so turning it off stops all AX UI.
-                    let ax_on =
-                        read_store()["settings"]["engines"]["ax"].as_bool() != Some(false);
-                    let eligible = ax_on
-                        && text.len() >= crate::enhance::MIN_CHARS
-                        && !text.starts_with('/');
+                    let ax_on = read_store()["settings"]["engines"]["ax"].as_bool() != Some(false);
+                    let eligible =
+                        ax_on && text.len() >= crate::enhance::MIN_CHARS && !text.starts_with('/');
                     if eligible {
                         refresh_if(crate::enhance::arm(p, text), &handle);
                     } else {

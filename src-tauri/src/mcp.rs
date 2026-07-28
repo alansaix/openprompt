@@ -17,7 +17,11 @@ use crate::store;
 /// stays tiny; rotate if this ever grows past megabytes.
 fn log(line: &str) {
     let p = store::store_path().with_file_name("mcp.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+    {
         let _ = writeln!(f, "{} {}", store::now_ms(), line);
     }
 }
@@ -85,7 +89,7 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
                 log("save_prompt skipped: mcp engine off");
                 return Some(json!({
                     "content": [{ "type": "text",
-                        "text": "MCP capture is turned off in Promptory settings." }]
+                        "text": "MCP capture is turned off in Openprompt settings." }]
                 }));
             }
             let args = &params["arguments"];
@@ -137,7 +141,10 @@ pub fn serve_stdio() {
                 "error": { "code": -32601, "message": "Method not found" }
             }),
         };
-        if writeln!(stdout, "{reply}").and_then(|_| stdout.flush()).is_err() {
+        if writeln!(stdout, "{reply}")
+            .and_then(|_| stdout.flush())
+            .is_err()
+        {
             break; // client closed the pipe
         }
     }

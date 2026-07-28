@@ -37,7 +37,15 @@ pub fn open() -> Result<Connection, String> {
     Ok(conn)
 }
 
-fn init_schema(conn: &Connection) -> Result<(), String> {
+pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
+    // baseline v1 was keyed by project_id; v2 is keyed by the workspace
+    // folder itself. Old snapshots just get dropped — the next scan re-seeds.
+    if conn
+        .prepare("SELECT project_id FROM baseline LIMIT 0")
+        .is_ok()
+    {
+        let _ = conn.execute("DROP TABLE baseline", []);
+    }
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS prompts(
             id INTEGER PRIMARY KEY,
@@ -59,14 +67,37 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         CREATE TRIGGER IF NOT EXISTS prompts_ad AFTER DELETE ON prompts BEGIN
             INSERT INTO prompts_fts(prompts_fts, rowid, text)
                 VALUES ('delete', old.id, old.text);
-        END;",
+        END;
+        -- file-change tracking (see track.rs): last-attributed state of each
+        -- workspace folder…
+        CREATE TABLE IF NOT EXISTS baseline(
+            folder TEXT NOT NULL,
+            path TEXT NOT NULL,
+            content TEXT NOT NULL,
+            PRIMARY KEY(folder, path)
+        );
+        -- …and per-prompt before/after snapshots (NULL before = created,
+        -- NULL after = deleted)
+        CREATE TABLE IF NOT EXISTS changes(
+            id INTEGER PRIMARY KEY,
+            prompt_id INTEGER NOT NULL,
+            project_id TEXT NOT NULL,
+            folder TEXT,
+            path TEXT NOT NULL,
+            before TEXT,
+            after TEXT,
+            reverted INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS changes_prompt ON changes(prompt_id);",
     )
     .map_err(err)?;
-    // pre-favorites DBs: add the column; errors mean it already exists
+    // older DBs: add columns; errors mean they already exist
     let _ = conn.execute(
         "ALTER TABLE prompts ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0",
         [],
     );
+    let _ = conn.execute("ALTER TABLE prompts ADD COLUMN folder TEXT", []);
+    let _ = conn.execute("ALTER TABLE changes ADD COLUMN folder TEXT", []);
     Ok(())
 }
 
@@ -95,6 +126,7 @@ fn migrate_from_json(conn: &Connection) -> Result<(), String> {
                 pr["source"].as_str().unwrap_or(""),
                 pr["at"].as_u64().unwrap_or(0),
                 pr["dedupeId"].as_str(),
+                None,
             )?;
         }
         p["prompts"] = json!([]);
@@ -112,6 +144,7 @@ pub fn insert(
     source: &str,
     at: u64,
     dedupe_id: Option<&str>,
+    folder: Option<&str>,
 ) -> Result<bool, String> {
     if text.is_empty() {
         return Ok(false);
@@ -120,9 +153,9 @@ pub fn insert(
         // same transcript event seen again → UNIQUE(dedupe_id) drops it
         let n = conn
             .execute(
-                "INSERT OR IGNORE INTO prompts(project_id, text, source, at, dedupe_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![project_id, text, source, at as i64, did],
+                "INSERT OR IGNORE INTO prompts(project_id, text, source, at, dedupe_id, folder)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![project_id, text, source, at as i64, did, folder],
             )
             .map_err(err)?;
         return Ok(n > 0);
@@ -140,8 +173,8 @@ pub fn insert(
         return Ok(false);
     }
     conn.execute(
-        "INSERT INTO prompts(project_id, text, source, at) VALUES (?1, ?2, ?3, ?4)",
-        params![project_id, text, source, at as i64],
+        "INSERT INTO prompts(project_id, text, source, at, folder) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![project_id, text, source, at as i64, folder],
     )
     .map_err(err)?;
     Ok(true)
@@ -151,7 +184,11 @@ pub fn insert(
 pub fn recent_prompts(conn: &Connection, project_id: &str, limit: usize) -> Vec<Value> {
     let mut out: Vec<Value> = conn
         .prepare(
-            "SELECT id, text, source, at, favorite FROM prompts
+            "SELECT id, text, source, at, favorite,
+                    (SELECT COUNT(*) FROM changes c WHERE c.prompt_id = prompts.id),
+                    (SELECT COUNT(*) FROM changes c
+                      WHERE c.prompt_id = prompts.id AND c.reverted = 1)
+             FROM prompts
              WHERE project_id = ?1 ORDER BY at DESC, id DESC LIMIT ?2",
         )
         .and_then(|mut st| {
@@ -162,6 +199,8 @@ pub fn recent_prompts(conn: &Connection, project_id: &str, limit: usize) -> Vec<
                     "source": r.get::<_, String>(2)?,
                     "at": r.get::<_, i64>(3)?,
                     "favorite": r.get::<_, i64>(4)? != 0,
+                    "changes": r.get::<_, i64>(5)?,
+                    "revertedChanges": r.get::<_, i64>(6)?,
                 }))
             })?;
             rows.collect()
@@ -182,7 +221,11 @@ pub fn prompts_page(
     limit: usize,
 ) -> Vec<Value> {
     conn.prepare(
-        "SELECT id, project_id, text, source, at, favorite FROM prompts
+        "SELECT id, project_id, text, source, at, favorite,
+                (SELECT COUNT(*) FROM changes c WHERE c.prompt_id = prompts.id),
+                (SELECT COUNT(*) FROM changes c
+                  WHERE c.prompt_id = prompts.id AND c.reverted = 1)
+         FROM prompts
          WHERE (?1 IS NULL OR project_id = ?1)
            AND (at < ?2 OR (at = ?2 AND id < ?3))
          ORDER BY at DESC, id DESC LIMIT ?4",
@@ -198,6 +241,8 @@ pub fn prompts_page(
                     "source": r.get::<_, String>(3)?,
                     "at": r.get::<_, i64>(4)?,
                     "favorite": r.get::<_, i64>(5)? != 0,
+                    "changes": r.get::<_, i64>(6)?,
+                    "revertedChanges": r.get::<_, i64>(7)?,
                 }))
             },
         )?;
@@ -217,6 +262,8 @@ pub fn set_favorite(conn: &Connection, prompt_id: i64, favorite: bool) -> Result
 
 pub fn delete_project_prompts(conn: &Connection, project_id: &str) {
     let _ = conn.execute("DELETE FROM prompts WHERE project_id = ?1", [project_id]);
+    let _ = conn.execute("DELETE FROM changes WHERE project_id = ?1", [project_id]);
+    // baselines are per-folder, not per-project — they stay valid
 }
 
 /// BM25-ranked prior prompts of one project matching the draft's meaningful
@@ -266,13 +313,22 @@ mod tests {
             ("p2", "other project settings page save button", 4),
         ];
         for (pid, text, at) in rows {
-            assert!(insert(&conn, pid, text, "cursor", at, None).unwrap());
+            assert!(insert(&conn, pid, text, "cursor", at, None, None).unwrap());
         }
         // dedupe: repeated dedupe_id dropped
-        assert!(insert(&conn, "p1", "hello world", "cursor", 5, Some("d1")).unwrap());
-        assert!(!insert(&conn, "p1", "hello world", "cursor", 6, Some("d1")).unwrap());
+        assert!(insert(&conn, "p1", "hello world", "cursor", 5, Some("d1"), None).unwrap());
+        assert!(!insert(&conn, "p1", "hello world", "cursor", 6, Some("d1"), None).unwrap());
         // coalesce: same text+source within 3s dropped
-        assert!(!insert(&conn, "p1", "write a poem about autumn leaves", "cursor", 4, None).unwrap());
+        assert!(!insert(
+            &conn,
+            "p1",
+            "write a poem about autumn leaves",
+            "cursor",
+            4,
+            None,
+            None
+        )
+        .unwrap());
 
         let hits = search_related(&conn, "p1", "add a save button to the settings page", 3);
         assert_eq!(hits.len(), 2); // poem and other-project rows excluded

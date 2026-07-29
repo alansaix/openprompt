@@ -6,22 +6,13 @@ use serde_json::{json, Value};
 
 use crate::store::{now_ms, project_path, read_store, write_store};
 
-#[tauri::command]
+/// `(async)` matters here: a plain `#[tauri::command]` runs on the **main
+/// thread**, and this one opens SQLite and serializes up to 1000 prompts per
+/// project — 30 times a minute, because the dashboard polls it every 2s.
+/// Anything heavy on that thread is a frozen window.
+#[tauri::command(async)]
 pub fn get_store() -> Value {
     let mut store = read_store();
-    // auto-scan the recently used workspace folders (throttled — the UI polls
-    // get_store every 2s) so file changes show up without a manual refresh
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    static LAST_SCAN: AtomicU64 = AtomicU64::new(0);
-    let now = now_ms();
-    if now.saturating_sub(LAST_SCAN.load(Relaxed)) > 15_000 {
-        LAST_SCAN.store(now, Relaxed);
-        if let Ok(conn) = crate::db::open() {
-            for f in recent_folders(&conn, &store) {
-                let _ = crate::track::scan(&conn, &f);
-            }
-        }
-    }
     // attach each project's prompts from SQLite; the UI (and export) sees the
     // newest 1000 per project — raise the cap or paginate if that ever hurts
     if let Ok(conn) = crate::db::open() {
@@ -34,32 +25,156 @@ pub fn get_store() -> Value {
     store
 }
 
-/// The folders worth auto-scanning: the ones the last few prompts came from
-/// (auto-detected from IDE transcripts) plus the active project's manual path.
-fn recent_folders(conn: &rusqlite::Connection, store: &Value) -> Vec<String> {
-    let mut folders: Vec<String> = conn
-        .prepare(
-            "SELECT folder FROM prompts WHERE folder IS NOT NULL
-             GROUP BY folder ORDER BY MAX(at) DESC LIMIT 3",
-        )
-        .and_then(|mut st| {
-            let rows = st.query_map([], |r| r.get(0))?;
-            rows.collect()
-        })
-        .unwrap_or_default();
-    if let Some(active) = store["activeProjectId"].as_str() {
-        if let Some(p) = project_path(store, active) {
-            if !folders.contains(&p) {
-                folders.push(p);
+/// Walk the recently used workspace folders for file changes, forever, on a
+/// thread of its own.
+///
+/// This used to be inlined into `get_store` behind a 15s throttle, which meant
+/// a full recursive walk — every text file under 512 KB read and diffed against
+/// the baseline — ran **on the main thread** every 15 seconds. That is exactly
+/// what a periodic freeze looks like, and it got worse as projects grew.
+pub fn spawn_scan_loop() {
+    std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        let store = read_store();
+        let Ok(conn) = crate::db::open() else { continue };
+        for (folder, project) in crate::store::all_watched_folders(&store) {
+            // files moved in a watched folder → that project's index is stale
+            if crate::track::scan(&conn, &folder).unwrap_or(0) > 0 {
+                mark_dirty(&project);
             }
         }
+        crate::store::purge_unassigned(&conn);
+        gc_orphans(&conn, &store);
+
+        // …then rebuild whatever went stale, and rewrite its context file so
+        // Enhance reads something current. Coalesced to one pass per tick: a
+        // burst of prompts costs one reindex, not one each.
+        for project in take_dirty() {
+            if !crate::store::is_active(&store, &project) {
+                continue;
+            }
+            // never fight a user-triggered index for the write lock
+            if INDEXING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                mark_dirty(&project); // try again next tick
+                break;
+            }
+            let done = crate::context::autosync(&conn, &project);
+            INDEXING.store(false, std::sync::atomic::Ordering::SeqCst);
+            match done {
+                // outside the INDEXING flag: embedding is slow (first run
+                // downloads the model) and must never block a user-triggered
+                // index; the rows it fills are per-chunk updates, not a rebuild
+                Ok(_) => crate::embed::embed_missing(&conn, &project),
+                Err(e) => log_line(&format!("autosync {project} failed: {e}")),
+            }
+        }
+    });
+}
+
+/// Projects whose index and context file no longer match reality. Written by
+/// capture, by transcript-reported edits, and by the folder scan; drained by
+/// the loop above.
+// ponytail: a set of ids, not a queue of events — the work is "rebuild this
+// project", which is idempotent and collapses naturally.
+static DIRTY: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Mark a project for automatic re-index + context-file refresh. Cheap and
+/// non-blocking: the real work happens on the scan loop's next tick.
+pub fn mark_dirty(project_id: &str) {
+    if project_id.is_empty() {
+        return; // unassigned prompts have no project to rebuild yet
     }
-    folders
+    if let Ok(mut d) = DIRTY.lock() {
+        d.insert(project_id.to_string());
+    }
+}
+
+fn take_dirty() -> Vec<String> {
+    DIRTY
+        .lock()
+        .map(|mut d| std::mem::take(&mut *d).into_iter().collect())
+        .unwrap_or_default()
+}
+
+fn log_line(msg: &str) {
+    use std::io::Write;
+    let p = crate::paths::app_data_dir().join("mcp.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let _ = writeln!(f, "{} {msg}", now_ms());
+    }
+}
+
+/// Drop baseline snapshots for folders no project owns any more.
+///
+/// Deleting a project cleans up its own rows, but folders also stop being owned
+/// when they're removed from a project, or when the app was closed while that
+/// happened. This is the sweep that catches all of it — and the only thing that
+/// reclaims the arrears of every folder ever pointed at a project.
+///
+/// A baseline row holds a file's full text, so the arrears are measured in
+/// hundreds of megabytes, not rows. After a large collection the space has to
+/// be handed back to the filesystem explicitly: SQLite keeps freed pages for
+/// reuse otherwise, and the file never shrinks.
+fn gc_orphans(conn: &rusqlite::Connection, store: &Value) {
+    let owned = crate::store::all_project_folders(store);
+    // an empty store means "nothing configured yet", not "delete everything" —
+    // refusing here keeps a transient unreadable store.json from wiping the DB
+    if owned.is_empty() && !store["projects"].as_array().is_some_and(|a| a.is_empty()) {
+        return;
+    }
+    let rows = crate::db::gc_baselines(conn, &owned);
+    if rows == 0 {
+        return;
+    }
+    log_line(&format!("gc: dropped {rows} orphaned baseline rows"));
+    // ponytail: VACUUM only after a big collection — it rewrites the whole file
+    // and needs room for a second copy, so it is not a per-tick operation.
+    if rows > 1_000 {
+        match conn.execute_batch("VACUUM") {
+            Ok(()) => log_line("gc: vacuumed"),
+            Err(e) => log_line(&format!("gc: vacuum failed: {e}")),
+        }
+    }
+}
+
+/// Every folder any project watches — the scan set. A project is its folders,
+/// so there is no separate notion of "recently used" any more.
+fn watched_folders(store: &Value) -> Vec<String> {
+    crate::store::all_watched_folders(store)
+        .into_iter()
+        .map(|(f, _)| f)
+        .collect()
+}
+
+/// Reject folders that don't exist, and normalize away trailing slashes so
+/// prefix matching in [`crate::store::project_for_folder`] is exact.
+fn clean_folders(folders: &[String]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = vec![];
+    for f in folders {
+        let f = f.trim().trim_end_matches('/').trim_end_matches('\\');
+        if f.is_empty() {
+            continue;
+        }
+        let p = std::path::Path::new(f);
+        if !p.is_dir() {
+            return Err(format!("Folder not found: {f}"));
+        }
+        // canonicalize so /tmp and /private/tmp can't split one folder in two
+        let c = p
+            .canonicalize()
+            .map(|c| c.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| f.to_string());
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    Ok(out)
 }
 
 /// "Load older" pagination: one keyset page of prompts older than the cursor.
 /// `project_id` None = all projects. Page size fixed at 200.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_prompts(project_id: Option<String>, before_at: i64, before_id: i64) -> Vec<Value> {
     crate::db::open()
         .map(|c| crate::db::prompts_page(&c, project_id.as_deref(), before_at, before_id, 200))
@@ -69,8 +184,10 @@ pub fn get_prompts(project_id: Option<String>, before_at: i64, before_id: i64) -
 /// Keep in sync with MAX_PROJECT_NAME_LEN in the dashboard (nav-main.tsx).
 const MAX_PROJECT_NAME_LEN: usize = 40;
 
-#[tauri::command]
-pub fn create_project(name: String) -> Result<Value, String> {
+/// A project is a name plus the folders it watches — at least one, because the
+/// folders are what route prompts and file changes to it.
+#[tauri::command(async)]
+pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, String> {
     let name = name.trim().to_string();
     if name.is_empty() {
         return Err("Project name is empty".into());
@@ -80,7 +197,14 @@ pub fn create_project(name: String) -> Result<Value, String> {
             "Project name must be {MAX_PROJECT_NAME_LEN} characters or fewer"
         ));
     }
+    let folders = clean_folders(&folders)?;
+    if folders.is_empty() {
+        return Err("Add at least one project folder — prompts are matched to a project by the folder they were typed in".into());
+    }
     let mut store = read_store();
+    if let Some(clash) = folder_owner(&store, &folders, "") {
+        return Err(clash);
+    }
     let projects = store["projects"].as_array_mut().ok_or("corrupt store")?;
     if projects
         .iter()
@@ -93,16 +217,81 @@ pub fn create_project(name: String) -> Result<Value, String> {
         "id": id,
         "name": name,
         "createdAt": now_ms(),
+        "folders": folders,
+        // every project is monitored from the moment it exists; pausing is an
+        // explicit choice, not something a new project has to be promoted out of
+        "active": true,
         "prompts": []
     }));
-    // freshly created projects become active immediately so the first prompt
-    // isn't dropped with "No active project"
-    store["activeProjectId"] = json!(id);
     write_store(&store)?;
+    if let Ok(conn) = crate::db::open() {
+        for f in crate::store::project_folders(&read_store(), &id) {
+            let _ = crate::track::scan(&conn, &f); // seed the change baseline
+        }
+    }
+    mark_dirty(&id); // index it and write its context file without being asked
     Ok(get_store())
 }
 
-#[tauri::command]
+/// Two projects watching the same folder would make routing ambiguous, so the
+/// second one is refused. `skip_id` is the project being edited.
+fn folder_owner(store: &Value, folders: &[String], skip_id: &str) -> Option<String> {
+    for f in folders {
+        let owner = crate::store::project_for_folder(store, f)?;
+        if owner == skip_id {
+            continue;
+        }
+        let name = store["projects"]
+            .as_array()?
+            .iter()
+            .find(|p| p["id"].as_str() == Some(owner.as_str()))?["name"]
+            .as_str()
+            .unwrap_or("another project");
+        return Some(format!("\"{f}\" is already watched by \"{name}\""));
+    }
+    None
+}
+
+/// Replace the folders a project watches. Seeds the change baseline for any
+/// newly added folder so the first edit there isn't reported as a whole-repo
+/// diff.
+#[tauri::command(async)]
+pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, String> {
+    let folders = clean_folders(&folders)?;
+    if folders.is_empty() {
+        return Err("A project needs at least one folder".into());
+    }
+    let mut store = read_store();
+    if let Some(clash) = folder_owner(&store, &folders, &id) {
+        return Err(clash);
+    }
+    // folders being dropped: take our generated files back out of them before
+    // we forget they were ever ours. Their baselines go on the next GC pass.
+    for gone in crate::store::project_folders(&store, &id)
+        .iter()
+        .filter(|f| !folders.contains(f))
+    {
+        crate::context::remove_context_file(std::path::Path::new(gone));
+    }
+    let proj = store["projects"]
+        .as_array_mut()
+        .ok_or("corrupt store")?
+        .iter_mut()
+        .find(|p| p["id"].as_str() == Some(id.as_str()))
+        .ok_or("Project not found")?;
+    proj["folders"] = json!(folders);
+    proj.as_object_mut().map(|o| o.remove("path")); // superseded
+    write_store(&store)?;
+    if let Ok(conn) = crate::db::open() {
+        for f in &folders {
+            let _ = crate::track::scan(&conn, f);
+        }
+    }
+    mark_dirty(&id); // the folder set changed, so the index and context did too
+    Ok(get_store())
+}
+
+#[tauri::command(async)]
 pub fn rename_project(id: String, name: String) -> Result<Value, String> {
     let name = name.trim().to_string();
     if name.is_empty() {
@@ -130,7 +319,7 @@ pub fn rename_project(id: String, name: String) -> Result<Value, String> {
     Ok(get_store())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_favorite(id: String, favorite: bool) -> Result<Value, String> {
     let prompt_id: i64 = id.parse().map_err(|_| "Bad prompt id".to_string())?;
     let conn = crate::db::open()?;
@@ -138,39 +327,41 @@ pub fn set_favorite(id: String, favorite: bool) -> Result<Value, String> {
     Ok(get_store())
 }
 
-#[tauri::command]
+/// Delete a project and everything it owns: its prompts, file-change history,
+/// index, folder baselines, and the `.openprompt` files written into its
+/// folders. Nothing of it should survive except the user's own source.
+///
+/// Order matters. The folders and the generated files have to be dealt with
+/// *before* the project leaves store.json, because everything that identifies
+/// them lives on the project object.
+#[tauri::command(async)]
 pub fn delete_project(id: String) -> Result<Value, String> {
     let mut store = read_store();
+    let folders = crate::store::project_folders(&store, &id);
+    // take our generated files back out of the user's repo
+    let _ = crate::context::sync_ide_files(&id, false);
+
     store["projects"]
         .as_array_mut()
         .ok_or("corrupt store")?
         .retain(|p| p["id"].as_str() != Some(id.as_str()));
     if let Ok(conn) = crate::db::open() {
-        crate::db::delete_project_prompts(&conn, &id);
-    }
-    if store["activeProjectId"].as_str() == Some(id.as_str()) {
-        store["activeProjectId"] = Value::Null;
+        let rows = crate::db::delete_project_data(&conn, &id, &folders);
+        log_line(&format!(
+            "deleted project {id}: {rows} rows, {} folders",
+            folders.len()
+        ));
     }
     write_store(&store)?;
     Ok(get_store())
 }
 
-#[tauri::command]
-pub fn set_active_project(id: String) -> Result<Value, String> {
-    let mut store = read_store();
-    store["activeProjectId"] = json!(id);
-    write_store(&store)?;
-    Ok(get_store())
-}
-
-/// Link (or clear, with an empty path) the folder whose file changes get
-/// tracked per prompt. Linking seeds the baseline snapshot immediately.
-#[tauri::command]
-pub fn set_project_path(id: String, path: String) -> Result<Value, String> {
-    let path = path.trim().to_string();
-    if !path.is_empty() && !std::path::Path::new(&path).is_dir() {
-        return Err(format!("Folder not found: {path}"));
-    }
+/// Pause or resume monitoring for one project. Projects run in parallel, so
+/// this is a per-project switch — turning one on never turns another off.
+/// Resuming re-seeds the change baseline so the gap while it was paused isn't
+/// reported as one giant diff against the next prompt.
+#[tauri::command(async)]
+pub fn set_project_active(id: String, active: bool) -> Result<Value, String> {
     let mut store = read_store();
     let proj = store["projects"]
         .as_array_mut()
@@ -178,27 +369,32 @@ pub fn set_project_path(id: String, path: String) -> Result<Value, String> {
         .iter_mut()
         .find(|p| p["id"].as_str() == Some(id.as_str()))
         .ok_or("Project not found")?;
-    proj["path"] = json!(path);
+    proj["active"] = json!(active);
     write_store(&store)?;
-    if !path.is_empty() {
-        let conn = crate::db::open()?;
-        crate::track::scan(&conn, &path)?;
+    if active {
+        if let Ok(conn) = crate::db::open() {
+            for f in crate::store::project_folders(&read_store(), &id) {
+                let _ = crate::track::scan(&conn, &f);
+            }
+        }
+        mark_dirty(&id); // catch up on whatever happened while it was paused
     }
     Ok(get_store())
 }
 
-/// Manual "check for file changes now" (the capture path and get_store also
-/// scan on their own). Scans every recently used workspace folder.
-#[tauri::command]
+/// Manual "check for file changes now" — the capture path and the background
+/// scan loop do it on their own. Scans one project's folders, or every watched
+/// folder when `id` names no project.
+#[tauri::command(async)]
 pub fn scan_project(id: String) -> Result<Value, String> {
-    let _ = id; // folders are global now — auto-detected per prompt
     let store = read_store();
     let conn = crate::db::open()?;
-    let folders = recent_folders(&conn, &store);
+    let folders = match crate::store::project_folders(&store, &id) {
+        f if !f.is_empty() => f,
+        _ => watched_folders(&store),
+    };
     if folders.is_empty() {
-        return Err(
-            "No folder known yet — send a prompt from your IDE (Cursor/Claude), or set one via the project's Track folder… menu".into(),
-        );
+        return Err("No project folders to scan — add a folder to a project first.".into());
     }
     for f in folders {
         let _ = crate::track::scan(&conn, &f);
@@ -207,7 +403,7 @@ pub fn scan_project(id: String) -> Result<Value, String> {
 }
 
 /// File changes attributed to one prompt, for the diff view.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_changes(prompt_id: String) -> Result<Vec<Value>, String> {
     let id: i64 = prompt_id.parse().map_err(|_| "Bad prompt id".to_string())?;
     Ok(crate::track::changes_for_prompt(&crate::db::open()?, id))
@@ -215,7 +411,7 @@ pub fn get_changes(prompt_id: String) -> Result<Vec<Value>, String> {
 
 /// Revert one prompt's file changes; returns {reverted: [...], skipped: [...]}
 /// where skipped files were modified again since (left untouched).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn revert_prompt(id: String) -> Result<Value, String> {
     let prompt_id: i64 = id.parse().map_err(|_| "Bad prompt id".to_string())?;
     let conn = crate::db::open()?;
@@ -233,7 +429,195 @@ pub fn revert_prompt(id: String) -> Result<Value, String> {
     crate::track::revert_prompt(&conn, &folder, prompt_id)
 }
 
+// -- per-project context (see context.rs) --
+
+/// Custom instructions and the context / index on/off switches. Each field is
+/// optional so the UI can save any one alone.
 #[tauri::command]
+pub fn set_project_context(
+    id: String,
+    instructions: Option<String>,
+    enabled: Option<bool>,
+    index_on: Option<bool>,
+) -> Result<Value, String> {
+    let mut store = read_store();
+    let proj = store["projects"]
+        .as_array_mut()
+        .ok_or("corrupt store")?
+        .iter_mut()
+        .find(|p| p["id"].as_str() == Some(id.as_str()))
+        .ok_or("Project not found")?;
+    if let Some(text) = instructions {
+        proj["instructions"] = json!(text.trim());
+    }
+    if let Some(on) = enabled {
+        proj["contextOn"] = json!(on);
+    }
+    if let Some(on) = index_on {
+        proj["indexOn"] = json!(on);
+    }
+    write_store(&store)?;
+    Ok(get_store())
+}
+
+/// The project's context as the panel shows it.
+#[tauri::command(async)]
+pub fn get_context(project_id: String) -> Result<Value, String> {
+    let store = read_store();
+    let (instructions, enabled) = crate::context::settings(&store, &project_id);
+    let index_on = crate::context::index_on(&store, &project_id);
+    let conn = crate::db::open()?;
+    let mut out = crate::context::summary(&conn, &store, &project_id);
+    out["instructions"] = json!(instructions);
+    out["enabled"] = json!(enabled);
+    out["indexOn"] = json!(index_on);
+    Ok(out)
+}
+
+/// Add file/folder roots to the project index, then rebuild (prompts + paths).
+/// Runs fully in the background — returns immediately; progress via `context-index` events.
+#[tauri::command]
+pub fn add_context_files(
+    app: tauri::AppHandle,
+    project_id: String,
+    paths: Vec<String>,
+) -> Result<Value, String> {
+    start_index_job(app, project_id, IndexAction::Add(paths))
+}
+
+/// Remove user path roots. `clear: true` wipes instantly; otherwise rebuilds
+/// in the background.
+#[tauri::command]
+pub fn remove_context_files(
+    app: tauri::AppHandle,
+    project_id: String,
+    paths: Vec<String>,
+    clear: Option<bool>,
+) -> Result<Value, String> {
+    if clear == Some(true) {
+        let n = crate::context::clear(&crate::db::open()?, &project_id)?;
+        return Ok(json!({ "cleared": n, "started": false }));
+    }
+    start_index_job(app, project_id, IndexAction::Remove(paths))
+}
+
+/// Rebuild the index in the background. Progress via `context-index` events.
+#[tauri::command]
+pub fn sync_context(app: tauri::AppHandle, project_id: String) -> Result<Value, String> {
+    start_index_job(app, project_id, IndexAction::Sync)
+}
+
+/// The project's context as markdown (MCP / legacy).
+#[tauri::command(async)]
+pub fn context_bundle(project_id: String) -> Result<String, String> {
+    crate::context::bundle(&project_id)
+}
+
+/// Write or remove `OpenPrompt.context.mdc` in the project's folder.
+#[tauri::command]
+pub async fn sync_ide_context(project_id: String, write: bool) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::context::sync_ide_files(&project_id, write))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+// -- background index jobs (don't block the UI) --
+
+enum IndexAction {
+    Sync,
+    Add(Vec<String>),
+    Remove(Vec<String>),
+}
+
+static INDEXING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn start_index_job(
+    app: tauri::AppHandle,
+    project_id: String,
+    action: IndexAction,
+) -> Result<Value, String> {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    use tauri::Emitter;
+
+    if INDEXING.swap(true, Ordering::SeqCst) {
+        return Err("Indexing is already running in the background.".into());
+    }
+
+    std::thread::spawn(move || {
+        let pid = project_id.clone();
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        let mut send = |mut p: Value| {
+            let phase = p["phase"].as_str().unwrap_or("");
+            // final "done" is emitted once below with the full result
+            if phase == "done" {
+                return;
+            }
+            let now = Instant::now();
+            // hard cap UI traffic — Channel floods were freezing the webview
+            if now.duration_since(last_emit) < Duration::from_millis(300) {
+                return;
+            }
+            last_emit = now;
+            p["projectId"] = json!(&pid);
+            let _ = app.emit("context-index", p);
+        };
+
+        let result = (|| -> Result<Value, String> {
+            match action {
+                IndexAction::Sync => {
+                    let mut out =
+                        crate::context::reindex(&crate::db::open()?, &project_id, Some(&mut send))?;
+                    if let Some(w) = crate::context::refresh_context_file_if_present(&project_id) {
+                        out["contextFile"] = w;
+                    }
+                    Ok(out)
+                }
+                IndexAction::Add(paths) => {
+                    crate::context::add_paths(&crate::db::open()?, &project_id, &paths, Some(&mut send))
+                }
+                IndexAction::Remove(paths) => {
+                    crate::context::remove_paths(
+                        &crate::db::open()?,
+                        &project_id,
+                        &paths,
+                        Some(&mut send),
+                    )
+                }
+            }
+        })();
+
+        INDEXING.store(false, Ordering::SeqCst);
+
+        if result.is_ok() {
+            if let Ok(conn) = crate::db::open() {
+                crate::embed::embed_missing(&conn, &project_id);
+            }
+        }
+
+        match result {
+            Ok(mut r) => {
+                r["phase"] = json!("done");
+                r["projectId"] = json!(project_id);
+                let _ = app.emit("context-index", r);
+            }
+            Err(e) => {
+                let _ = app.emit(
+                    "context-index",
+                    json!({
+                        "phase": "error",
+                        "projectId": project_id,
+                        "error": e,
+                    }),
+                );
+            }
+        }
+    });
+
+    Ok(json!({ "started": true }))
+}
+
+#[tauri::command(async)]
 pub fn set_settings(
     app: tauri::AppHandle,
     autostart: bool,

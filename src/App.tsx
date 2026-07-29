@@ -22,12 +22,13 @@ import { Label } from '@/components/ui/label';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { McpSetupGuide } from '@/components/mcp-setup-guide';
 import { DiffSheet } from '@/components/diff-sheet';
+import { ContextView } from '@/components/context-view';
 import { googleSignOut, restoreSession, type AuthSession } from '@/lib/auth';
 import {
+  createProject,
   getPrompts,
   getStore,
   scanProject,
-  setProjectPath,
   type PagedPrompt,
   type Prompt,
   type Settings,
@@ -63,7 +64,7 @@ function App() {
   const [authReady, setAuthReady] = useState(false);
   const [store, setStore] = useState<Store>({ projects: [] });
   const [view, setView] = useState<View>('prompts');
-  const [selected, setSelected] = useState('all');
+  const [selected, setSelected] = useState('');
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [favOnly, setFavOnly] = useState(false);
@@ -103,6 +104,17 @@ function App() {
     return () => clearInterval(t);
   }, [session]);
 
+  // Always have a concrete project selected (no "All projects" view).
+  useEffect(() => {
+    if (store.projects.length === 0) {
+      if (selected) setSelected('');
+      return;
+    }
+    const stillThere = store.projects.some(p => p.id === selected);
+    if (stillThere) return;
+    setSelected(store.activeProjectId ?? store.projects[0].id);
+  }, [store.projects, store.activeProjectId, selected]);
+
   // the AX engine needs the macOS Accessibility permission - poll while relevant
   const axEngineOn = store.settings?.engines?.ax !== false;
   useEffect(() => {
@@ -128,7 +140,7 @@ function App() {
     const q = query.trim().toLowerCase();
     const names = new Map(store.projects.map(p => [p.id, p.name]));
     const base = store.projects
-      .filter(p => selected === 'all' || p.id === selected)
+      .filter(p => p.id === selected)
       .flatMap(p => p.prompts.map(pr => ({ ...pr, project: p.name })));
     const seen = new Set(base.map(pr => pr.id));
     const extra = older
@@ -157,12 +169,10 @@ function App() {
   const loadOlder = () => {
     // cursor = oldest already-loaded prompt for the current selection
     const all = [
-      ...store.projects
-        .filter(p => selected === 'all' || p.id === selected)
-        .flatMap(p => p.prompts),
+      ...store.projects.filter(p => p.id === selected).flatMap(p => p.prompts),
       ...older,
     ];
-    if (all.length === 0 || loadingOlder) return;
+    if (all.length === 0 || loadingOlder || !selected) return;
     let at = Infinity;
     let id = Infinity;
     for (const pr of all) {
@@ -173,7 +183,7 @@ function App() {
       }
     }
     setLoadingOlder(true);
-    getPrompts(selected === 'all' ? null : selected, at, id)
+    getPrompts(selected, at, id)
       .then(page => {
         setOlder(o => [...o, ...page]);
         if (page.length < 200) setHasOlder(false);
@@ -211,14 +221,16 @@ function App() {
       </Badge>
     ) : null;
 
+  const selectedProject = store.projects.find(p => p.id === selected);
+
   const title =
     view === 'settings'
       ? 'Settings'
       : view === 'profile'
         ? 'Profile'
-        : selected === 'all'
-          ? 'All projects'
-          : (store.projects.find(p => p.id === selected)?.name ?? 'Prompts');
+        : view === 'context'
+          ? `Settings · ${selectedProject?.name ?? ''}`
+          : (selectedProject?.name ?? 'Prompts');
 
   if (!authReady) {
     return <div className="h-full w-full bg-background" />;
@@ -256,9 +268,9 @@ function App() {
           setSession(null);
         }}
         onSelectProject={setSelected}
-        onCreate={async name => {
+        onCreate={async (name, folders) => {
           try {
-            const s = await invoke<Store>('create_project', { name });
+            const s = await createProject(name, folders);
             setStore(s);
             const created =
               s.projects.find(p => p.id === s.activeProjectId) ??
@@ -282,8 +294,11 @@ function App() {
         }}
         onDelete={async id => {
           try {
-            setStore(await invoke<Store>('delete_project', { id }));
-            if (selected === id) setSelected('all');
+            const s = await invoke<Store>('delete_project', { id });
+            setStore(s);
+            if (selected === id) {
+              setSelected(s.activeProjectId ?? s.projects[0]?.id ?? '');
+            }
           } catch (e) {
             toast.error(String(e));
           }
@@ -296,13 +311,9 @@ function App() {
             toast.error(String(e));
           }
         }}
-        onSetPath={async (id, path) => {
-          try {
-            setStore(await setProjectPath(id, path));
-            toast(path ? 'Folder tracked — file changes now attach to prompts' : 'Tracking off');
-          } catch (e) {
-            toast.error(String(e));
-          }
+        onOpenContext={id => {
+          setSelected(id);
+          setView('context');
         }}
       />
       <SidebarInset className="min-h-0 overflow-hidden overscroll-none">
@@ -376,7 +387,7 @@ function App() {
                   variant="outline"
                   size="sm"
                   className="h-8 shrink-0"
-                  disabled={scanning}
+                  disabled={scanning || !selected}
                   title="Check the recently used workspace folders for file changes"
                   onClick={rescan}
                 >
@@ -431,13 +442,21 @@ function App() {
               <SettingsView settings={store.settings} onSaved={setStore} />
             ) : view === 'profile' ? (
               <ProfileView session={session} />
+            ) : view === 'context' ? (
+              selectedProject ? (
+                <ContextView project={selectedProject} onStore={setStore} />
+              ) : (
+                <p className="p-4 text-sm text-muted-foreground">
+                  Pick a project in the sidebar to manage its settings.
+                </p>
+              )
             ) : (
               <div className="flex flex-col gap-4 px-4 py-4 md:gap-6 md:py-6 lg:px-6">
                 {shown.length === 0 ? (
                   <p className="p-4 text-sm text-muted-foreground">
-                    No prompts yet. Create a project in the sidebar, make it active from the
-                    Openprompt menu-bar icon, connect your IDE in Settings → “Connect an IDE via
-                    MCP”, then send prompts there.
+                    No prompts yet. Create a project and link folders in the sidebar, make it active
+                    from the OpenPrompt menu-bar icon, connect your IDE in Settings → “Connect an
+                    IDE via MCP”, then send prompts there.
                   </p>
                 ) : layout === 'grid' ? (
                   <div className="columns-1 gap-4 @xl/main:columns-2 @5xl/main:columns-3">
@@ -697,7 +716,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
       <Card>
         <CardHeader className="border-b">
           <CardTitle>App behavior</CardTitle>
-          <CardDescription>How Openprompt runs on your computer.</CardDescription>
+          <CardDescription>How OpenPrompt runs on your computer.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-5 pt-(--card-spacing)">
           <div className="flex items-start gap-3">
@@ -709,7 +728,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
             <div className="space-y-1">
               <Label htmlFor="autostart">Run on boot</Label>
               <p className="text-sm text-muted-foreground">
-                Start Openprompt automatically when you log in.
+                Start OpenPrompt automatically when you log in.
               </p>
             </div>
           </div>
@@ -722,8 +741,9 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
             <div className="space-y-1">
               <Label htmlFor="background">Keep running in background</Label>
               <p className="text-sm text-muted-foreground">
-                Closing this window keeps prompt capture and the 📁 menu-bar item running. Quit the
-                app from the menu-bar item. When off, closing the window quits the app.
+                Closing this window keeps prompt capture and the <strong>OpenPrompt</strong>{' '}
+                menu-bar item running. Quit the app from the menu-bar item. When off, closing the
+                window quits the app.
               </p>
             </div>
           </div>
@@ -791,7 +811,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
           <CardHeader className="border-b">
             <CardTitle>Connect an IDE (MCP)</CardTitle>
             <CardDescription>
-              Add Openprompt as an MCP server in your IDE. Same setup on macOS, Windows, and Linux.
+              Add OpenPrompt as an MCP server in your IDE. Same setup on macOS, Windows, and Linux.
             </CardDescription>
           </CardHeader>
           <CardContent className="pt-(--card-spacing)">
@@ -823,14 +843,14 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
       </Card>
 
       <p className="pb-2 text-center text-xs text-muted-foreground">
-        Openprompt - powered by{' '}
+        OpenPrompt - powered by{' '}
         <a
           href="https://www.aipub.io"
           target="_blank"
           rel="noreferrer"
           className="font-medium text-foreground underline-offset-4 hover:underline"
         >
-          AI-Pub
+          OpenPrompt
         </a>
       </p>
     </div>

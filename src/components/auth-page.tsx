@@ -59,7 +59,7 @@ export function AuthPage({ onSignedIn }: { onSignedIn: (session: AuthSession) =>
             <img src="/logo.svg" alt="" className="size-full object-cover" />
           </div>
           <div className="space-y-1.5">
-            <h1 className="text-2xl font-semibold tracking-tight">Openprompt</h1>
+            <h1 className="text-2xl font-semibold tracking-tight">OpenPrompt</h1>
             <p className="text-sm leading-relaxed text-muted-foreground">
               Capture IDE prompts across your projects.
               <br />

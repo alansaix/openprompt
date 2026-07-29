@@ -35,10 +35,9 @@ import {
   CheckIcon,
   DownloadIcon,
   FolderIcon,
-  FolderSearchIcon,
-  ListIcon,
   MoreHorizontalIcon,
   PencilIcon,
+  Settings2Icon,
   Trash2Icon,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -54,7 +53,7 @@ export function NavDocuments({
   onActivate,
   onDelete,
   onRename,
-  onSetPath,
+  onOpenContext,
 }: {
   projects: Project[];
   activeProjectId?: string | null;
@@ -63,12 +62,11 @@ export function NavDocuments({
   onActivate: (id: string) => void;
   onDelete: (id: string) => void;
   onRename: (id: string, name: string) => void;
-  onSetPath: (id: string, path: string) => void;
+  onOpenContext: (id: string) => void;
 }) {
   const { isMobile } = useSidebar();
   const [pendingDelete, setPendingDelete] = React.useState<Project | null>(null);
   const [renaming, setRenaming] = React.useState<{ id: string; name: string } | null>(null);
-  const [pathEdit, setPathEdit] = React.useState<{ id: string; path: string } | null>(null);
   const commitRename = () => {
     if (renaming && renaming.name.trim()) onRename(renaming.id, renaming.name.trim());
     setRenaming(null);
@@ -78,17 +76,6 @@ export function NavDocuments({
     <SidebarGroup className="group-data-[collapsible=icon]:hidden">
       <SidebarGroupLabel>Projects</SidebarGroupLabel>
       <SidebarMenu>
-        <SidebarMenuItem>
-          <SidebarMenuButton
-            size="lg"
-            className="h-10!"
-            isActive={selected === 'all'}
-            onClick={() => onSelect('all')}
-          >
-            <ListIcon />
-            <span>All projects</span>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
         {projects.map(p => (
           <SidebarMenuItem key={p.id}>
             {renaming?.id === p.id ? (
@@ -146,9 +133,9 @@ export function NavDocuments({
                   <PencilIcon />
                   <span>Rename</span>
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setPathEdit({ id: p.id, path: p.path ?? '' })}>
-                  <FolderSearchIcon />
-                  <span>Track folder…</span>
+                <DropdownMenuItem onClick={() => onOpenContext(p.id)}>
+                  <Settings2Icon />
+                  <span>Settings</span>
                 </DropdownMenuItem>
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger>
@@ -184,46 +171,6 @@ export function NavDocuments({
           </SidebarMenuItem>
         ))}
       </SidebarMenu>
-
-      <AlertDialog
-        open={pathEdit !== null}
-        onOpenChange={open => {
-          if (!open) setPathEdit(null);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Track a folder</AlertDialogTitle>
-            <AlertDialogDescription>
-              File changes in this folder are recorded against each new prompt, with diffs and
-              per-prompt revert. Leave empty to stop tracking.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <Input
-            autoFocus
-            placeholder="/path/to/your/project"
-            value={pathEdit?.path ?? ''}
-            onChange={e => pathEdit && setPathEdit({ ...pathEdit, path: e.target.value })}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && pathEdit) {
-                onSetPath(pathEdit.id, pathEdit.path.trim());
-                setPathEdit(null);
-              }
-            }}
-          />
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                if (pathEdit) onSetPath(pathEdit.id, pathEdit.path.trim());
-                setPathEdit(null);
-              }}
-            >
-              Save
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
 
       <AlertDialog
         open={pendingDelete !== null}

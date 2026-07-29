@@ -277,9 +277,8 @@ export function DiffSheet({
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
           {changes.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No file changes recorded for this prompt. To track changes, set a folder via the
-              project&apos;s “Track folder…” menu in the sidebar — edits made after each new prompt
-              are then attached to it.
+              No file changes recorded for this prompt. Changes are tracked from the folder your IDE
+              was editing when the prompt was captured — send a prompt from Cursor/Claude first.
             </p>
           ) : (
             changes.map(c => <FileDiff key={c.id} change={c} />)

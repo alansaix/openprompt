@@ -1,4 +1,4 @@
-//! Openprompt (aipub-agent): capture IDE prompts into per-project collections.
+//! OpenPrompt (aipub-agent): capture IDE prompts into per-project collections.
 //!
 //! Modules:
 //! - [`capture`] — primary engine: watch Cursor/Claude/Antigravity transcripts (all OSes)
@@ -8,6 +8,7 @@
 
 mod capture;
 mod commands;
+mod context;
 mod db;
 mod enhance;
 mod mcp;
@@ -39,6 +40,7 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_google_auth::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -52,10 +54,17 @@ pub fn run() {
             commands::set_favorite,
             commands::delete_project,
             commands::set_active_project,
-            commands::set_project_path,
+            commands::set_project_folders,
             commands::scan_project,
             commands::get_changes,
             commands::revert_prompt,
+            commands::set_project_context,
+            commands::get_context,
+            commands::add_context_files,
+            commands::remove_context_files,
+            commands::sync_context,
+            commands::context_bundle,
+            commands::sync_ide_context,
             commands::set_settings,
             commands::mcp_command,
             commands::platform,
@@ -108,6 +117,9 @@ pub fn run() {
             // primary capture: IDE transcript files (macOS / Windows / Linux)
             capture::seed_offsets_to_eof();
             capture::spawn();
+
+            // file-change scanning: its own thread, never the main one
+            commands::spawn_scan_loop();
 
             // macOS Enhance helper (no-op on Windows/Linux)
             platform::spawn_helpers(app.handle().clone());

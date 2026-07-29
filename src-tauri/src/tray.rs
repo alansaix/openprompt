@@ -7,7 +7,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     let store = read_store();
     let active = store["activeProjectId"].as_str().unwrap_or("").to_string();
     let projects = store["projects"].as_array().cloned().unwrap_or_default();
-    let mut b = MenuBuilder::new(app).text("open", "Open Openprompt");
+    let mut b = MenuBuilder::new(app).text("open", "Open OpenPrompt");
     // "Enhance prompt" while a long-enough draft sits in a watched chat box.
     if crate::enhance::available() {
         let label = if crate::enhance::busy() {
@@ -30,7 +30,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
             .build(app)?;
         b = b.item(&item);
     }
-    b.separator().text("quit", "Quit Openprompt").build()
+    b.separator().text("quit", "Quit OpenPrompt").build()
 }
 
 /// Menu-bar title: "Enhancing…" while a call is in flight, "Enhance" while a
@@ -82,7 +82,7 @@ pub fn set_status(handle: &tauri::AppHandle, msg: &str) {
 /// enhance flow to signal success/failure without a window.
 pub fn flash(handle: &tauri::AppHandle, msg: &str) {
     set_status(handle, msg);
-    // restore the normal 📁 title after a moment (own thread; don't block UI)
+    // restore the normal  title after a moment (own thread; don't block UI)
     let h2 = handle.clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(2));

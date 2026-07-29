@@ -285,6 +285,45 @@ mod tests {
         assert!(extract_edits("antigravity", &other).is_empty());
     }
 
+    /// Claude Code writes its own scaffolding into the transcript as `user`
+    /// turns. Shapes copied from a real ~/.claude/projects transcript — all
+    /// three of these were being stored as if the user had typed them.
+    #[test]
+    fn claude_harness_turns_ignored() {
+        let user_turn = |body: &str, meta: bool| {
+            let mut v = serde_json::json!({
+                "type": "user", "userType": "external",
+                "message": { "content": body }
+            });
+            if meta {
+                v["isMeta"] = serde_json::json!(true);
+            }
+            v
+        };
+        // a slash command: the echoed invocation, then its printed output
+        assert!(extract_prompt(
+            "claude",
+            &user_turn("<command-name>/goal</command-name>\n  <command-args>ship it</command-args>", false)
+        )
+        .is_none());
+        assert!(extract_prompt(
+            "claude",
+            &user_turn("<local-command-stdout>Goal set: ship it</local-command-stdout>", false)
+        )
+        .is_none());
+        // hook / reminder injections carry isMeta
+        assert!(extract_prompt(
+            "claude",
+            &user_turn("A session-scoped Stop hook is now active with condition: \"ship it\"", true)
+        )
+        .is_none());
+        // …and a real prompt still comes through untouched
+        assert_eq!(
+            extract_prompt("claude", &user_turn("fix the login bug", false)).unwrap(),
+            "fix the login bug"
+        );
+    }
+
     /// No machine-specific paths: the test builds its own throwaway tree
     /// under the OS temp dir, so it runs the same on any macOS/Windows/Linux
     /// box. The dir names are arbitrary — they only exercise the two tricky
@@ -489,6 +528,10 @@ pub fn extract_edits(source: &str, line: &Value) -> Vec<Edit> {
     }
 }
 
+/// Openers of a Claude Code slash-command turn — the echo of the command and
+/// its printed output, neither of which the user typed.
+const HARNESS_TAGS: [&str; 2] = ["<command-name>", "<local-command-stdout>"];
+
 /// Pull the user-visible prompt out of a parsed JSONL object.
 pub fn extract_prompt(source: &str, line: &Value) -> Option<String> {
     let raw = match source {
@@ -520,8 +563,16 @@ pub fn extract_prompt(source: &str, line: &Value) -> Option<String> {
                     return None;
                 }
             }
+            // Claude Code injects its own scaffolding as `user` turns: hook and
+            // reminder text is flagged `isMeta`, while a slash command lands as
+            // an untagged turn wrapped in <command-name>/<local-command-stdout>.
+            // None of it is something the user typed, and all of it drowns out
+            // the real prompts in search and in the project context.
+            if line["isMeta"].as_bool() == Some(true) {
+                return None;
+            }
             let t = text_from_content(&line["message"]["content"]);
-            if t.is_empty() {
+            if t.is_empty() || HARNESS_TAGS.iter().any(|tag| t.trim_start().starts_with(tag)) {
                 return None;
             }
             t

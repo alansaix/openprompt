@@ -1,4 +1,4 @@
-//! Openprompt (aipub-agent): capture IDE prompts into per-project collections.
+//! OpenPrompt (aipub-agent): capture IDE prompts into per-project collections.
 //!
 //! Modules:
 //! - [`capture`] — primary engine: watch Cursor/Claude/Antigravity transcripts (all OSes)
@@ -8,7 +8,9 @@
 
 mod capture;
 mod commands;
+mod context;
 mod db;
+mod embed;
 mod enhance;
 mod mcp;
 mod paths;
@@ -17,10 +19,9 @@ mod store;
 mod track;
 mod tray;
 
-use serde_json::json;
 use tauri::Manager;
 
-use store::{read_store, write_store};
+use store::read_store;
 
 pub(crate) fn show_main_window(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -39,6 +40,7 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_google_auth::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -51,11 +53,18 @@ pub fn run() {
             commands::rename_project,
             commands::set_favorite,
             commands::delete_project,
-            commands::set_active_project,
-            commands::set_project_path,
+            commands::set_project_active,
+            commands::set_project_folders,
             commands::scan_project,
             commands::get_changes,
             commands::revert_prompt,
+            commands::set_project_context,
+            commands::get_context,
+            commands::add_context_files,
+            commands::remove_context_files,
+            commands::sync_context,
+            commands::context_bundle,
+            commands::sync_ide_context,
             commands::set_settings,
             commands::mcp_command,
             commands::platform,
@@ -92,22 +101,18 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_main_window(app),
                     "quit" => app.exit(0),
-                    "noproj" => {}
                     "enhance" => enhance::run(app.clone()),
-                    id => {
-                        let mut store = read_store();
-                        store["activeProjectId"] = json!(id);
-                        let _ = write_store(&store);
-                        tray::refresh(app);
-                    }
+                    _ => {}
                 });
             tray_b.build(app)?;
             tray::refresh(app.handle());
-            tray::spawn_store_watcher(app.handle().clone());
 
             // primary capture: IDE transcript files (macOS / Windows / Linux)
             capture::seed_offsets_to_eof();
             capture::spawn();
+
+            // file-change scanning: its own thread, never the main one
+            commands::spawn_scan_loop();
 
             // macOS Enhance helper (no-op on Windows/Linux)
             platform::spawn_helpers(app.handle().clone());

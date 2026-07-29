@@ -35,7 +35,7 @@ import {
 import { ChevronsUpDownIcon, LogOutIcon, Settings2Icon, UserIcon } from 'lucide-react';
 import type { Project } from '@/store';
 
-export type View = 'prompts' | 'settings' | 'profile';
+export type View = 'prompts' | 'context' | 'settings' | 'profile';
 
 export type SidebarUser = {
   name?: string;
@@ -46,17 +46,16 @@ export type SidebarUser = {
 type AppSidebarProps = {
   view: View;
   onView: (v: View) => void;
-  onCreate: (name: string) => void;
+  onCreate: (name: string, folders: string[]) => void;
   projects: Project[];
-  activeProjectId?: string | null;
   selected: string;
   user?: SidebarUser;
   onSignOut: () => void | Promise<void>;
   onSelectProject: (id: string) => void;
-  onActivate: (id: string) => void;
+  onToggleActive: (id: string, active: boolean) => void;
   onDelete: (id: string) => void;
   onRename: (id: string, name: string) => void;
-  onSetPath: (id: string, path: string) => void;
+  onOpenContext: (id: string) => void;
 } & React.ComponentProps<typeof Sidebar>;
 
 function userInitials(user?: SidebarUser) {
@@ -184,7 +183,7 @@ function NavUser({
           <AlertDialogHeader>
             <AlertDialogTitle>Sign out?</AlertDialogTitle>
             <AlertDialogDescription>
-              You will need to sign in with Google again to use Openprompt.
+              You will need to sign in with Google again to use OpenPrompt.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -208,15 +207,14 @@ export function AppSidebar({
   onView,
   onCreate,
   projects,
-  activeProjectId,
   selected,
   user,
   onSignOut,
   onSelectProject,
-  onActivate,
+  onToggleActive,
   onDelete,
   onRename,
-  onSetPath,
+  onOpenContext,
   ...props
 }: AppSidebarProps) {
   return (
@@ -226,12 +224,9 @@ export function AppSidebar({
           <SidebarMenuItem>
             <SidebarMenuButton
               className="data-[slot=sidebar-menu-button]:p-1.5! hover:bg-transparent hover:text-sidebar-foreground active:bg-transparent"
-              onClick={() => {
-                onSelectProject('all');
-                onView('prompts');
-              }}
+              onClick={() => onView('prompts')}
             >
-              <span className="text-base font-semibold tracking-tight">Openprompt</span>
+              <span className="text-base font-semibold tracking-tight">OpenPrompt</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
@@ -240,16 +235,15 @@ export function AppSidebar({
         <NavMain onCreate={onCreate} />
         <NavDocuments
           projects={projects}
-          activeProjectId={activeProjectId}
-          selected={view === 'prompts' ? selected : ''}
+          selected={view === 'prompts' || view === 'context' ? selected : ''}
           onSelect={id => {
             onSelectProject(id);
             onView('prompts');
           }}
-          onActivate={onActivate}
+          onToggleActive={onToggleActive}
           onDelete={onDelete}
           onRename={onRename}
-          onSetPath={onSetPath}
+          onOpenContext={onOpenContext}
         />
       </SidebarContent>
       <SidebarFooter>

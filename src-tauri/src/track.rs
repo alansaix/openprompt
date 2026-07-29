@@ -165,26 +165,18 @@ fn latest_prompt(conn: &Connection, folder: &str) -> Result<Option<i64>, String>
 /// have actually been captured for (longest match wins, for nested projects).
 /// Antigravity names the edited file but never its workspace, so this is how
 /// its edits find a home.
-pub fn folder_for_path(conn: &Connection, abs_path: &str) -> Option<String> {
-    let mut st = conn
-        .prepare("SELECT DISTINCT folder FROM prompts WHERE folder IS NOT NULL")
-        .ok()?;
-    let rows = st.query_map([], |r| r.get::<_, String>(0)).ok()?;
-    rows.filter_map(Result::ok)
+pub fn folder_for_path(store: &Value, abs_path: &str) -> Option<String> {
+    // The watched folders are the projects' own, not whatever a prompt happened
+    // to be captured under — an edit in a folder no project watches belongs to
+    // nobody, exactly like the prompt that caused it. Takes the store rather
+    // than reading it so this stays a pure function of (config, path).
+    crate::store::all_watched_folders(store)
+        .into_iter()
+        .map(|(f, _)| f)
         .filter(|f| Path::new(abs_path).starts_with(f))
         .max_by_key(String::len)
 }
 
-/// Nearest ancestor of `abs_path` holding a `.git` — the repo root. Last
-/// resort when neither the transcript nor an earlier prompt names a workspace,
-/// so Antigravity tracks a git project without any folder being configured.
-pub fn git_root(abs_path: &str) -> Option<String> {
-    Path::new(abs_path)
-        .ancestors()
-        .skip(1)
-        .find(|d| d.join(".git").exists())
-        .map(|d| d.to_string_lossy().into_owned())
-}
 
 /// The prompt an edit belongs to: the folder's newest located prompt, unless a
 /// *newer* unlocated prompt of the same IDE is waiting — then that one wins and
@@ -201,7 +193,12 @@ pub fn git_root(abs_path: &str) -> Option<String> {
 // ponytail: ten minutes, and still a guess if two windows of the *same* IDE
 // run against different repos at once. Key on the transcript file instead if
 // that shows up.
-fn prompt_for_edit(conn: &Connection, folder: &str, source: &str) -> Result<Option<i64>, String> {
+fn prompt_for_edit(
+    conn: &Connection,
+    folder: &str,
+    project_id: &str,
+    source: &str,
+) -> Result<Option<i64>, String> {
     let located: Option<(i64, i64)> = conn
         .query_row(
             "SELECT id, at FROM prompts WHERE folder = ?1 ORDER BY at DESC, id DESC LIMIT 1",
@@ -229,9 +226,11 @@ fn prompt_for_edit(conn: &Connection, folder: &str, source: &str) -> Result<Opti
     };
     if take_unlocated {
         let id = unlocated.unwrap().0;
+        // Locating the folder is also what assigns the project: the prompt was
+        // parked unassigned precisely because its workspace was unknown.
         conn.execute(
-            "UPDATE prompts SET folder = ?1 WHERE id = ?2",
-            params![folder, id],
+            "UPDATE prompts SET folder = ?1, project_id = ?2 WHERE id = ?3",
+            params![folder, project_id, id],
         )
         .map_err(err)?;
         return Ok(Some(id));
@@ -247,6 +246,7 @@ fn prompt_for_edit(conn: &Connection, folder: &str, source: &str) -> Result<Opti
 pub fn record_edit(
     conn: &Connection,
     folder: &str,
+    project_id: &str,
     source: &str,
     edit: &Edit,
 ) -> Result<(), String> {
@@ -278,7 +278,7 @@ pub fn record_edit(
     if !seeded {
         scan(conn, folder)?;
     }
-    let Some(prompt_id) = prompt_for_edit(conn, folder, source)? else {
+    let Some(prompt_id) = prompt_for_edit(conn, folder, project_id, source)? else {
         return Ok(()); // no prompt to attribute this to
     };
     let (before, after) = match &edit.change {
@@ -511,12 +511,12 @@ mod tests {
                 all: false,
             },
         );
-        record_edit(&conn, &folder, "claude", &e).unwrap();
+        record_edit(&conn, &folder, "p1", "claude", &e).unwrap();
         // created file, reported before it is ever scanned
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("sub/b.md"), "new").unwrap();
         let e = edit(at(&dir.join("sub/b.md")), None, Change::Write("new".into()));
-        record_edit(&conn, &folder, "claude", &e).unwrap();
+        record_edit(&conn, &folder, "p1", "claude", &e).unwrap();
         // Cursor reports no pre-edit content: recovered from disk. The file is
         // a dotfile, which the disk scan never sees at all.
         std::fs::write(dir.join(".env"), "KEY=new").unwrap();
@@ -529,36 +529,39 @@ mod tests {
                 all: false,
             },
         );
-        record_edit(&conn, &folder, "claude", &e).unwrap();
+        record_edit(&conn, &folder, "p1", "claude", &e).unwrap();
         // node_modules is a scan blind spot, so only this path tracks it
         std::fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
         std::fs::write(dir.join("node_modules/pkg/x.js"), "patched").unwrap();
         let nm = at(&dir.join("node_modules/pkg/x.js"));
         let e = edit(nm.clone(), Some("orig"), Change::Write("patched".into()));
-        record_edit(&conn, &folder, "claude", &e).unwrap();
+        record_edit(&conn, &folder, "p1", "claude", &e).unwrap();
         // a Touch with no recorded prior content is dropped, not guessed —
         // this file has a baseline now, an unknown one would be skipped
         std::fs::write(&nm, "patched twice").unwrap();
-        record_edit(&conn, &folder, "claude", &edit(nm, None, Change::Touch)).unwrap();
+        record_edit(&conn, &folder, "p1", "claude", &edit(nm, None, Change::Touch)).unwrap();
         let unknown = at(&dir.join("node_modules/pkg/unseen.js"));
         std::fs::write(&unknown, "x").unwrap();
         record_edit(
             &conn,
             &folder,
+            "p1",
             "claude",
             &edit(unknown, None, Change::Touch),
         )
         .unwrap();
-        // and the folder is found from the file path alone
+        // and the folder is found from the file path alone — against the
+        // project's watched folders, not against whatever prompts exist
+        let store = json!({ "projects": [{ "id": "p1", "folders": [&folder] }] });
         assert_eq!(
-            folder_for_path(&conn, &at(&dir.join("a.md"))).as_deref(),
+            folder_for_path(&store, &at(&dir.join("a.md"))).as_deref(),
             Some(folder.as_str())
         );
-        assert_eq!(folder_for_path(&conn, "/elsewhere/c.md"), None);
+        assert_eq!(folder_for_path(&store, "/elsewhere/c.md"), None);
 
         // a file outside the workspace is ignored
         let e = edit("/elsewhere/c.md".into(), Some("x"), Change::Delete);
-        record_edit(&conn, &folder, "claude", &e).unwrap();
+        record_edit(&conn, &folder, "p1", "claude", &e).unwrap();
 
         let id1 = crate::db::recent_prompts(&conn, "p1", 10)[0]["id"]
             .as_str()
@@ -595,18 +598,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Antigravity names neither the workspace nor a `cwd`, so its prompts
-    /// land unlocated: the repo root of the first reported edit locates them.
+    /// Antigravity names neither the workspace nor a `cwd`, so its prompts land
+    /// unassigned; the first reported edit reveals the folder, and the folder
+    /// decides the project.
     #[test]
     fn unlocated_prompt_adopts_folder() {
         let (conn, dir) = setup("adopt");
         let folder = dir.to_string_lossy().into_owned();
-        std::fs::create_dir_all(dir.join(".git")).unwrap();
         std::fs::write(dir.join("a.md"), "one").unwrap();
-        // no folder on the prompt — the IDE never revealed one
+        // parked unassigned: neither folder nor project known at capture time
         crate::db::insert(
             &conn,
-            "p1",
+            crate::store::UNASSIGNED,
             "rename the thing",
             "antigravity",
             crate::store::now_ms(),
@@ -616,8 +619,13 @@ mod tests {
         .unwrap();
 
         let abs = dir.join("a.md").to_string_lossy().into_owned();
-        assert_eq!(git_root(&abs).as_deref(), Some(folder.as_str()));
-        assert_eq!(folder_for_path(&conn, &abs), None); // nothing tracked yet
+        let store = json!({ "projects": [{ "id": "p1", "folders": [&folder] }] });
+        assert_eq!(
+            folder_for_path(&store, &abs).as_deref(),
+            Some(folder.as_str())
+        );
+        // a file under no project's folder resolves to nothing at all
+        assert_eq!(folder_for_path(&store, "/elsewhere/x.md"), None);
         let touch = |p: &str| Edit {
             path: p.to_string(),
             before: None,
@@ -628,7 +636,7 @@ mod tests {
         // write, so there is no prior content — no phantom diff is recorded,
         // but the prompt is located.
         std::fs::write(&abs, "two").unwrap();
-        record_edit(&conn, &folder, "antigravity", &touch(&abs)).unwrap();
+        record_edit(&conn, &folder, "p1", "antigravity", &touch(&abs)).unwrap();
         let p = &crate::db::recent_prompts(&conn, "p1", 5)[0];
         assert_eq!(p["changes"], 0);
         let id = p["id"].as_str().unwrap().parse::<i64>().unwrap();
@@ -636,7 +644,7 @@ mod tests {
 
         // now that the folder is tracked, edits attribute normally
         std::fs::write(&abs, "three").unwrap();
-        record_edit(&conn, &folder, "antigravity", &touch(&abs)).unwrap();
+        record_edit(&conn, &folder, "p1", "antigravity", &touch(&abs)).unwrap();
         let c = changes_for_prompt(&conn, id);
         assert_eq!(c[0]["path"], "a.md");
         assert_eq!(c[0]["before"], "two");
@@ -656,7 +664,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(&abs, "four").unwrap();
-        record_edit(&conn, &folder, "antigravity", &touch(&abs)).unwrap();
+        record_edit(&conn, &folder, "p1", "antigravity", &touch(&abs)).unwrap();
         let all = crate::db::recent_prompts(&conn, "p1", 5); // oldest-first
         let p2 = all.last().unwrap();
         assert_eq!(p2["text"], "and again");
@@ -693,6 +701,7 @@ mod tests {
         record_edit(
             &conn,
             &folder,
+            "p1",
             "claude",
             &Edit {
                 path: abs,

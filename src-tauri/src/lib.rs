@@ -68,6 +68,10 @@ pub fn run() {
             commands::set_settings,
             commands::mcp_command,
             commands::platform,
+            commands::models_status,
+            commands::download_model,
+            commands::detect_ides,
+            commands::complete_onboarding,
             commands::ax_trusted,
             commands::open_accessibility_settings,
             commands::restart_app

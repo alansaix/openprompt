@@ -9,17 +9,20 @@
 
 pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::MenuBuilder;
-    let mut b = MenuBuilder::new(app).text("open", "Open OpenPrompt");
-    // "Enhance prompt" while a long-enough draft sits in a watched chat box.
+    let mut b = MenuBuilder::new(app);
+    // Top of the menu when a draft is ready — don't bury it under Open.
     if crate::enhance::available() {
         let label = if crate::enhance::busy() {
             "Enhancing…"
         } else {
             "Enhance prompt"
         };
-        b = b.separator().text("enhance", label);
+        b = b.text("enhance", label).separator();
     }
-    b.separator().text("quit", "Quit OpenPrompt").build()
+    b.text("open", "Open OpenPrompt")
+        .separator()
+        .text("quit", "Quit OpenPrompt")
+        .build()
 }
 
 /// Menu-bar title: "Enhancing…" while a call is in flight, "Enhance" while a

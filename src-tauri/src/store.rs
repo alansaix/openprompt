@@ -1,4 +1,4 @@
-//! The shared JSON store (`~/.aipub-agent/store.json`) for projects and
+//! The shared JSON store (`~/.openprompt/store.json`) for projects and
 //! settings, plus the one capture path all engines
 //! (capture transcripts, mcp, macOS enhance) append through. Prompt rows
 //! themselves live in SQLite ([`crate::db`]).

@@ -181,8 +181,9 @@ pub fn get_prompts(project_id: Option<String>, before_at: i64, before_id: i64) -
         .unwrap_or_default()
 }
 
-/// Keep in sync with MAX_PROJECT_NAME_LEN in the dashboard (nav-main.tsx).
+/// Keep in sync with MAX_PROJECT_NAME_LEN / MAX_PROJECT_FOLDERS in nav-main.tsx.
 const MAX_PROJECT_NAME_LEN: usize = 40;
+const MAX_PROJECT_FOLDERS: usize = 5;
 
 /// A project is a name plus the folders it watches — at least one, because the
 /// folders are what route prompts and file changes to it.
@@ -200,6 +201,11 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
     let folders = clean_folders(&folders)?;
     if folders.is_empty() {
         return Err("Add at least one project folder — prompts are matched to a project by the folder they were typed in".into());
+    }
+    if folders.len() > MAX_PROJECT_FOLDERS {
+        return Err(format!(
+            "A project can have at most {MAX_PROJECT_FOLDERS} folders"
+        ));
     }
     let mut store = read_store();
     if let Some(clash) = folder_owner(&store, &folders, "") {
@@ -260,6 +266,11 @@ pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, St
     let folders = clean_folders(&folders)?;
     if folders.is_empty() {
         return Err("A project needs at least one folder".into());
+    }
+    if folders.len() > MAX_PROJECT_FOLDERS {
+        return Err(format!(
+            "A project can have at most {MAX_PROJECT_FOLDERS} folders"
+        ));
     }
     let mut store = read_store();
     if let Some(clash) = folder_owner(&store, &folders, &id) {
@@ -660,6 +671,108 @@ pub fn mcp_command() -> String {
 #[tauri::command]
 pub fn platform() -> String {
     std::env::consts::OS.into()
+}
+
+/// Which supported IDEs look installed on this machine — the onboarding
+/// signal. Home-dir traces (an IDE that has ever run leaves them) plus the
+/// obvious install locations per OS.
+#[tauri::command(async)]
+pub fn detect_ides() -> Value {
+    let home = crate::paths::home_dir();
+    let app = |p: &str| std::path::Path::new(p).exists();
+    let win = |rel: &str| {
+        std::env::var("LOCALAPPDATA")
+            .map(|l| std::path::Path::new(&l).join(rel).exists())
+            .unwrap_or(false)
+    };
+    json!({
+        "claude": home.join(".claude").is_dir() || app("/Applications/Claude.app"),
+        "cursor": home.join(".cursor").is_dir()
+            || app("/Applications/Cursor.app")
+            || win("Programs/cursor"),
+        "antigravity": home.join(".gemini").join("antigravity").is_dir()
+            || home.join(".antigravity").is_dir()
+            || app("/Applications/Antigravity.app")
+            || win("Programs/Antigravity"),
+    })
+}
+
+/// Persist onboarding choices: which IDEs capture, and that onboarding ran.
+/// `onboarded` lives at the store root, not in `settings` — `set_settings`
+/// rewrites the whole settings object and would silently drop it.
+#[tauri::command(async)]
+pub fn complete_onboarding(sources: HashMap<String, bool>) -> Result<Value, String> {
+    let mut store = read_store();
+    for (k, v) in sources {
+        store["settings"]["sources"][k] = json!(v);
+    }
+    store["onboarded"] = json!(true);
+    write_store(&store)?;
+    Ok(store)
+}
+
+/// The local index (embedding) model for the Settings page.
+#[tauri::command(async)]
+pub fn models_status() -> Value {
+    crate::embed::status()
+}
+
+/// Download the index model in the background; progress arrives as
+/// `model-download` events. fastembed has no progress hook, so we poll the
+/// growing `models/` folder size against the known ~45 MB total.
+#[tauri::command(async)]
+pub fn download_model(app: tauri::AppHandle, which: String) -> Result<Value, String> {
+    if which != "index" {
+        return Err("unknown model".into());
+    }
+    std::thread::spawn(move || {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use tauri::Emitter;
+
+        let total = crate::embed::DOWNLOAD_BYTES;
+        let _ = app.emit(
+            "model-download",
+            json!({ "which": "index", "phase": "downloading", "done": 0, "total": total }),
+        );
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_c = stop.clone();
+        let app_c = app.clone();
+        std::thread::spawn(move || {
+            while !stop_c.load(Ordering::Relaxed) {
+                let done = crate::embed::models_dir_bytes().min(total);
+                let _ = app_c.emit(
+                    "model-download",
+                    json!({
+                        "which": "index",
+                        "phase": "downloading",
+                        "done": done,
+                        "total": total,
+                    }),
+                );
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        });
+
+        let ok = crate::embed::ensure_downloaded();
+        stop.store(true, Ordering::Relaxed);
+        let _ = app.emit(
+            "model-download",
+            json!({
+                "which": "index",
+                "phase": if ok { "done" } else { "error" },
+                "done": if ok { total } else { crate::embed::models_dir_bytes().min(total) },
+                "total": total,
+                "error": if ok {
+                    Value::Null
+                } else {
+                    json!("Download failed — check your connection and the log.")
+                }
+            }),
+        );
+    });
+    Ok(json!({ "started": true }))
 }
 
 /// Whether the app has the macOS Accessibility permission the AX engine needs.

@@ -187,8 +187,11 @@ function NavUser({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={signingOut}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel className="h-9" disabled={signingOut}>
+              Cancel
+            </AlertDialogCancel>
             <AlertDialogAction
+              className="h-9"
               variant="destructive"
               disabled={signingOut}
               onClick={() => void confirmSignOut()}

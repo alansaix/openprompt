@@ -1,0 +1,594 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { open } from '@tauri-apps/plugin-dialog';
+import { listen } from '@tauri-apps/api/event';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import {
+  FileCheck2Icon,
+  FolderIcon,
+  FolderPlusIcon,
+  FileIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  Trash2Icon,
+  XIcon,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Label } from '@/components/ui/label';
+import {
+  addContextFiles,
+  getContext,
+  getStore,
+  removeContextFiles,
+  projectFolders,
+  setProjectFolders,
+  setProjectContext,
+  syncContext,
+  syncIdeContext,
+  type IndexProgress,
+  type IndexResult,
+  type ProjectContext,
+  type Project,
+  type SkippedFile,
+  type Store,
+} from '@/store';
+
+const textareaClass =
+  'min-h-32 w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
+
+function reportSkipped(skipped: SkippedFile[] | undefined) {
+  if (!skipped?.length) return;
+  toast.error(
+    `${skipped.length} path${skipped.length > 1 ? 's' : ''} skipped: ` +
+      skipped.map(s => `${s.path.split('/').pop()} (${s.why})`).join(', ')
+  );
+}
+
+function shortPath(p: string) {
+  const parts = p.replace(/\\/g, '/').split('/');
+  return parts.length <= 2 ? p : parts.slice(-2).join('/');
+}
+
+type ProgressState = {
+  phase: IndexProgress['phase'];
+  label: string;
+  pct: number | null;
+  done: number;
+  total: number;
+};
+
+function progressFrom(p: IndexProgress): ProgressState {
+  if (p.phase === 'scanning') {
+    return {
+      phase: 'scanning',
+      label: `Scanning prompts & paths…`,
+      pct: null,
+      done: p.kept ?? 0,
+      total: p.scanned ?? 0,
+    };
+  }
+  if (p.phase === 'indexing') {
+    const done = p.done ?? 0;
+    const total = Math.max(p.total ?? 1, 1);
+    const step = p.step === 'prompts' ? 'prompts' : 'paths';
+    return {
+      phase: 'indexing',
+      label: p.file ? `Indexing ${step}: ${shortPath(p.file)}` : `Indexing ${step}`,
+      pct: Math.round((done / total) * 100),
+      done,
+      total,
+    };
+  }
+  return {
+    phase: 'done',
+    label: `Indexed ${p.prompts ?? 0} prompts · ${p.paths ?? 0} paths · ${p.added ?? 0} files`,
+    pct: 100,
+    done: p.added ?? 0,
+    total: p.added ?? 0,
+  };
+}
+
+function toastResult(r: IndexResult, verb: string) {
+  const extra = r.contextFile ? ` · updated OpenPrompt.context.mdc` : '';
+  toast(
+    `${verb}: ${r.prompts} prompts, ${r.changeFiles} change files, ${r.paths} paths → ${r.files} files${extra}`
+  );
+}
+
+export function ContextView({
+  project,
+  onStore,
+}: {
+  project: Project;
+  onStore: (s: Store) => void;
+}) {
+  const [ctx, setCtx] = useState<ProjectContext | null>(null);
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<ProgressState | null>(null);
+  const [dropping, setDropping] = useState(false);
+
+  // Folders are the routing key for the whole project, so editing them goes
+  // straight to the backend (which re-seeds the change baseline) rather than
+  // sitting in local state.
+  const folders = projectFolders(project);
+  const saveFolders = async (next: string[]) => {
+    try {
+      onStore(await setProjectFolders(project.id, next));
+      toast('Project folders updated');
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+  const verbRef = useRef('Synced');
+
+  const load = useCallback(
+    () =>
+      getContext(project.id)
+        .then(c => {
+          setCtx(c);
+          setDraft(c.instructions);
+        })
+        .catch(e => toast.error(String(e))),
+    [project.id]
+  );
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  // Background index jobs emit `context-index` — never block the UI thread waiting.
+  useEffect(() => {
+    let alive = true;
+    const un = listen<IndexProgress>('context-index', e => {
+      if (!alive) return;
+      const p = e.payload;
+      if (p.projectId && p.projectId !== project.id) return;
+      if (p.phase === 'error') {
+        setBusy(false);
+        setProgress(null);
+        toast.error(p.error ?? 'Index failed');
+        return;
+      }
+      if (p.phase === 'done') {
+        setProgress(progressFrom(p));
+        reportSkipped(p.skipped);
+        toastResult(p as IndexResult, verbRef.current);
+        setBusy(false);
+        setTimeout(() => setProgress(null), 800);
+        void getStore()
+          .then(onStore)
+          .then(() => load())
+          .catch(() => {});
+        return;
+      }
+      setBusy(true);
+      setProgress(progressFrom(p));
+    });
+    return () => {
+      alive = false;
+      un.then(f => f()).catch(() => {});
+    };
+  }, [project.id, onStore, load]);
+
+  /** Kick off a background job; returns as soon as the worker starts. */
+  const startJob = useCallback(
+    async (start: () => Promise<{ started?: boolean }>, verb: string) => {
+      verbRef.current = verb;
+      setBusy(true);
+      setProgress({
+        phase: 'scanning',
+        label: 'Starting in background…',
+        pct: null,
+        done: 0,
+        total: 0,
+      });
+      try {
+        await start();
+      } catch (e) {
+        setBusy(false);
+        setProgress(null);
+        toast.error(String(e));
+      }
+    },
+    []
+  );
+
+  const addPaths = useCallback(
+    async (list: string[]) => {
+      if (list.length === 0) return;
+      await startJob(() => addContextFiles(project.id, list), 'Indexed');
+    },
+    [project.id, startJob]
+  );
+
+  const pickFolder = async () => {
+    try {
+      const selected = await open({
+        directory: true,
+        multiple: false,
+        title: 'Add folder to index',
+      });
+      if (selected === null) return;
+      const folder = Array.isArray(selected) ? selected[0] : selected;
+      if (folder) await addPaths([folder]);
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  const pickFiles = async () => {
+    try {
+      const selected = await open({
+        multiple: true,
+        directory: false,
+        title: 'Add files to index',
+      });
+      if (selected === null) return;
+      await addPaths(Array.isArray(selected) ? selected : [selected]);
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  useEffect(() => {
+    const un = getCurrentWebview().onDragDropEvent(e => {
+      if (e.payload.type === 'over') {
+        setDropping(d => (d ? d : true));
+      } else if (e.payload.type === 'leave') {
+        setDropping(false);
+      } else if (e.payload.type === 'drop') {
+        setDropping(false);
+        void addPaths(e.payload.paths);
+      }
+    });
+    return () => {
+      un.then(f => f()).catch(() => {});
+    };
+  }, [addPaths]);
+
+  const saveInstructions = async () => {
+    try {
+      onStore(await setProjectContext(project.id, { instructions: draft }));
+      await load();
+      toast('Instructions saved');
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  const enabled = ctx?.enabled ?? true;
+  const paths = ctx?.paths ?? [];
+  const promptCount = ctx?.promptCount ?? 0;
+  const changeFileCount = ctx?.changeFileCount ?? 0;
+  const fileCount = ctx?.fileCount ?? 0;
+  const hasIndex = promptCount > 0 || paths.length > 0 || fileCount > 0;
+
+  return (
+    <div
+      className={`mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-4 md:gap-8 md:py-6 lg:px-6 ${
+        dropping ? 'outline-2 outline-dashed outline-primary' : ''
+      }`}
+    >
+      <Card>
+        <CardHeader className="border-b">
+          <CardTitle>Project folders</CardTitle>
+          <CardDescription>
+            These decide what belongs to {project.name}. A prompt typed in an IDE is filed here only
+            if its workspace is one of these folders — prompts from anywhere else are not saved,
+            even while this project is active.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 pt-(--card-spacing)">
+          {folders.map(f => (
+            <div key={f} className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2">
+              <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+              <span className="truncate text-sm" title={f}>
+                {f}
+              </span>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                className="ml-auto"
+                disabled={folders.length === 1}
+                title={
+                  folders.length === 1
+                    ? 'A project needs at least one folder'
+                    : 'Stop watching this folder'
+                }
+                onClick={() => saveFolders(folders.filter(x => x !== f))}
+              >
+                <XIcon />
+                <span className="sr-only">Remove {f}</span>
+              </Button>
+            </div>
+          ))}
+          <Button
+            variant="outline"
+            onClick={async () => {
+              const picked = await open({
+                directory: true,
+                multiple: true,
+                title: 'Add project folder',
+              });
+              if (!picked) return;
+              const list = Array.isArray(picked) ? picked : [picked];
+              await saveFolders([...folders, ...list.filter(p => !folders.includes(p))]);
+            }}
+          >
+            <FolderPlusIcon />
+            Add folder
+          </Button>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="border-b">
+          <CardTitle>Settings for {project.name}</CardTitle>
+          <CardDescription>
+            Instructions, this project&apos;s saved prompts (with change files), and any paths you
+            add — shareable with any IDE.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-6 pt-(--card-spacing)">
+          <div className="flex items-start gap-3">
+            <Checkbox
+              id="context-on"
+              checked={enabled}
+              onCheckedChange={async v => {
+                try {
+                  onStore(await setProjectContext(project.id, { enabled: v === true }));
+                  await load();
+                } catch (e) {
+                  toast.error(String(e));
+                }
+              }}
+            />
+            <div className="space-y-1">
+              <Label htmlFor="context-on">Send with Enhance</Label>
+              <p className="text-sm text-muted-foreground">
+                When on, your instructions, saved prompts, and indexed files go with every Enhance
+                and can be shared to other IDEs. Turn off to pause — nothing is deleted.
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <h3 className="text-sm font-medium">Instructions</h3>
+              <p className="text-sm text-muted-foreground">
+                Standing rules — stack, conventions, things never to do.
+              </p>
+            </div>
+            <textarea
+              className={textareaClass}
+              value={draft}
+              placeholder={
+                'e.g. TypeScript strict mode, pnpm not npm, never edit files under generated/.'
+              }
+              onChange={e => setDraft(e.target.value)}
+            />
+            <div className="flex items-center gap-2">
+              <Button disabled={draft === ctx?.instructions} onClick={saveInstructions}>
+                Save instructions
+              </Button>
+              {draft !== ctx?.instructions && (
+                <Button variant="ghost" onClick={() => setDraft(ctx?.instructions ?? '')}>
+                  Discard
+                </Button>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-3 border-t pt-6">
+            <div>
+              <h3 className="text-sm font-medium">Project index</h3>
+              <p className="text-sm text-muted-foreground">
+                Indexes saved prompts and their change files first. Optionally add files or folders.
+                Sync picks up new prompts and refreshes paths.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 text-sm">
+                {progress ? (
+                  <>
+                    <span className="truncate text-muted-foreground">{progress.label}</span>
+                    <span className="shrink-0 tabular-nums text-muted-foreground">
+                      {progress.phase === 'scanning' ? '…' : `${progress.done} / ${progress.total}`}
+                    </span>
+                  </>
+                ) : !hasIndex ? (
+                  <>
+                    <span className="text-muted-foreground">Not indexed yet</span>
+                    <span className="shrink-0 tabular-nums text-muted-foreground">0 / 0</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                      <Badge variant={enabled ? 'secondary' : 'outline'}>
+                        {promptCount.toLocaleString()} prompts
+                      </Badge>
+                      <span>{changeFileCount.toLocaleString()} change files</span>
+                      <span>· {paths.length.toLocaleString()} paths</span>
+                      <span>· {fileCount.toLocaleString()} files</span>
+                      {!enabled ? ' · paused' : ''}
+                    </span>
+                  </>
+                )}
+              </div>
+              <div className="h-2 overflow-hidden rounded-full bg-muted">
+                <div
+                  className={`h-full rounded-full bg-primary transition-all ${
+                    progress?.pct === null ? 'w-1/3 animate-pulse' : ''
+                  }`}
+                  style={
+                    progress?.pct === null
+                      ? undefined
+                      : { width: `${progress?.pct ?? (hasIndex ? 100 : 0)}%` }
+                  }
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={<Button disabled={busy} title="Add folder or files to the index" />}
+                >
+                  <PlusIcon />
+                  Add
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  <DropdownMenuItem onClick={() => void pickFolder()}>
+                    <FolderIcon />
+                    Folder…
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void pickFiles()}>
+                    <FileIcon />
+                    Files…
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Button
+                variant="outline"
+                disabled={busy}
+                title="Pick up new prompts and refresh path contents"
+                onClick={() => void startJob(() => syncContext(project.id), 'Synced')}
+              >
+                <RefreshCwIcon className={busy && progress ? 'animate-spin' : undefined} />
+                Sync
+              </Button>
+              <Button
+                variant="ghost"
+                className="text-destructive hover:text-destructive"
+                disabled={busy || (!hasIndex && paths.length === 0)}
+                title="Clear user paths and indexed file contents"
+                onClick={async () => {
+                  try {
+                    await removeContextFiles(project.id, [], true);
+                    onStore(await getStore());
+                    await load();
+                    toast('Index deleted');
+                  } catch (e) {
+                    toast.error(String(e));
+                  }
+                }}
+              >
+                <Trash2Icon />
+                Delete index
+              </Button>
+            </div>
+
+            {paths.length > 0 && (
+              <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto">
+                {paths.map(p => (
+                  <li
+                    key={p.path}
+                    className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2 text-sm"
+                  >
+                    {p.kind === 'folder' ? (
+                      <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <span className="truncate" title={p.path}>
+                      {p.path}
+                    </span>
+                    <Badge variant="outline" className="ml-auto shrink-0">
+                      {p.kind}
+                    </Badge>
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      title="Remove from index"
+                      disabled={busy}
+                      onClick={() =>
+                        void startJob(() => removeContextFiles(project.id, [p.path]), 'Updated')
+                      }
+                    >
+                      <XIcon />
+                      <span className="sr-only">Remove {p.path}</span>
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="space-y-3 border-t pt-6">
+            <div>
+              <h3 className="text-sm font-medium">Project context file</h3>
+              <p className="text-sm text-muted-foreground">
+                Saves instructions, prompts, and indexed paths into{' '}
+                <code className="rounded bg-muted px-1 py-0.5 text-xs">OpenPrompt.context.mdc</code>{' '}
+                in this project&apos;s folder — one file every IDE can read. Sync keeps it up to
+                date once it exists.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                disabled={busy}
+                title="Write OpenPrompt.context.mdc into the project folder"
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    const r = await syncIdeContext(project.id, true);
+                    toast(
+                      r.written.length
+                        ? `Wrote ${r.written.join(', ')} in ${r.folder}`
+                        : `Already up to date in ${r.folder}`
+                    );
+                  } catch (e) {
+                    toast.error(String(e));
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                <FileCheck2Icon />
+                Write to project
+              </Button>
+              <Button
+                variant="ghost"
+                className="text-destructive hover:text-destructive"
+                disabled={busy}
+                title="Delete OpenPrompt.context.mdc from the project folder"
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    const r = await syncIdeContext(project.id, false);
+                    toast(
+                      r.written.length
+                        ? `Removed ${r.written.join(', ')} from ${r.folder}`
+                        : 'Nothing to remove'
+                    );
+                  } catch (e) {
+                    toast.error(String(e));
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                <Trash2Icon />
+                Remove from project
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Uses the folder from your latest IDE prompt. MCP:{' '}
+              <code className="rounded bg-muted px-1 py-0.5">get_project_context</code>.
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

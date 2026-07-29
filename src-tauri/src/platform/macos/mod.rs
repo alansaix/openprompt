@@ -624,7 +624,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                     let eligible =
                         ax_on && text.len() >= crate::enhance::MIN_CHARS && !text.starts_with('/');
                     if eligible {
-                        refresh_if(crate::enhance::arm(p, text), &handle);
+                        refresh_if(crate::enhance::arm(p, app_name, text), &handle);
                     } else {
                         refresh_if(crate::enhance::disarm(), &handle);
                     }

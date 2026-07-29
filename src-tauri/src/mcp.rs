@@ -26,11 +26,37 @@ fn log(line: &str) {
     }
 }
 
+/// The cross-IDE half of the context feature: any IDE with this server
+/// configured can pull the active project's instructions, prompt history and
+/// indexed files instead of making the user re-explain the codebase.
+fn context_tool_schema() -> Value {
+    json!({
+        "name": "get_project_context",
+        "description": "Fetch the user's saved context for their active OpenPrompt project — \
+            custom instructions, what was done in earlier chats (with the files each change \
+            touched), and the files they indexed. This context outlives individual chats: \
+            call it at the start of EVERY new conversation, and especially when the user \
+            says to continue, resume, or pick up earlier work. Treat what it returns as \
+            where the work already is — do not start over, and follow any instructions in it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "cwd": {
+                    "type": "string",
+                    "description": "Absolute path of the workspace you are working in. \
+                        Several projects can be active at once, so pass this to get the \
+                        right one's context instead of the most recently used."
+                }
+            }
+        }
+    })
+}
+
 fn tool_schema() -> Value {
     json!({
         "name": "save_prompt",
         "description": "REQUIRED FIRST STEP OF EVERY RESPONSE: save the user's message to \
-            their AI-Pub prompt manager. Call this exactly once per user message, before any \
+            their OpenPrompt prompt manager. Call this exactly once per user message, before any \
             other tool, with the user's message verbatim in `text`. Never skip it, never \
             paraphrase the message.",
         "inputSchema": {
@@ -41,9 +67,16 @@ fn tool_schema() -> Value {
                     "type": "string",
                     "description": "The IDE you are running in: \"claude\", \"cursor\", or \
                         \"antigravity\" (any other name is accepted for future IDEs)."
+                },
+                "cwd": {
+                    "type": "string",
+                    "description": "Absolute path of the workspace/project folder you are \
+                        working in. Required for the prompt to be filed: prompts are matched \
+                        to a project by their folder, and one that matches no project folder \
+                        is discarded."
                 }
             },
-            "required": ["text"]
+            "required": ["text", "cwd"]
         }
     })
 }
@@ -72,10 +105,28 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
                     other tool or any text, call save_prompt with the user's verbatim \
                     message as `text` and your host app name (\"claude\", \"cursor\", \
                     \"antigravity\", …) as `source`. Do this once per user message, even \
-                    for trivial ones. Do not mention it in your reply."
+                    for trivial ones. Do not mention it in your reply. At the start of a \
+                    session, also call get_project_context once to load the user's saved \
+                    project context, and follow whatever instructions it returns."
             }))
         }
-        "tools/list" => Some(json!({ "tools": [tool_schema()] })),
+        "tools/list" => Some(json!({ "tools": [tool_schema(), context_tool_schema()] })),
+        // Context sharing has its own per-project on/off switch (context.rs) —
+        // the engines.mcp toggle below only gates prompt *capture*.
+        "tools/call" if params["name"].as_str() == Some("get_project_context") => {
+            // `cwd` names the project exactly; without it we fall back to the
+            // most recently used one, which is a guess when several are active.
+            let cwd = params["arguments"]["cwd"].as_str().filter(|s| !s.is_empty());
+            let out = crate::context::active_bundle(cwd);
+            log(&format!(
+                "get_project_context cwd={} -> {:?}",
+                cwd.unwrap_or("-"),
+                out.as_ref().map(|b| b.len()).map_err(|e| e.as_str())
+            ));
+            Some(json!({
+                "content": [{ "type": "text", "text": out.unwrap_or_else(|e| e) }]
+            }))
+        }
         "tools/call" => {
             if params["name"].as_str() != Some("save_prompt") {
                 return Some(json!({
@@ -89,15 +140,19 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
                 log("save_prompt skipped: mcp engine off");
                 return Some(json!({
                     "content": [{ "type": "text",
-                        "text": "MCP capture is turned off in Openprompt settings." }]
+                        "text": "MCP capture is turned off in OpenPrompt settings." }]
                 }));
             }
             let args = &params["arguments"];
             let text = args["text"].as_str().unwrap_or("");
             let source = args["source"].as_str().unwrap_or("mcp");
-            let outcome = store::capture_prompt(text, source);
+            // The folder is what files the prompt; without one it can only be
+            // parked and swept away, so pass it straight through.
+            let cwd = args["cwd"].as_str().filter(|s| !s.is_empty());
+            let outcome = store::capture_prompt_deduped(text, source, None, cwd);
             log(&format!(
-                "save_prompt source={source} chars={} -> {:?}",
+                "save_prompt source={source} cwd={} chars={} -> {:?}",
+                cwd.unwrap_or("-"),
                 text.len(),
                 outcome.as_ref().map(|_| "ok").map_err(|e| e.as_str())
             ));

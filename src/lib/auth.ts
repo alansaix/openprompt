@@ -129,7 +129,7 @@ export async function googleSignIn(): Promise<AuthSession> {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Signed in · Openprompt</title>
+  <title>Signed in · OpenPrompt</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -202,8 +202,8 @@ export async function googleSignIn(): Promise<AuthSession> {
       </svg>
     </div>
     <h1>You're signed in</h1>
-    <p>Authentication complete. You can close this tab and return to Openprompt.</p>
-    <div class="brand">Openprompt</div>
+    <p>Authentication complete. You can close this tab and return to OpenPrompt.</p>
+    <div class="brand">OpenPrompt</div>
   </main>
 </body>
 </html>`,

@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Openprompt",
+  "productName": "OpenPrompt",
   "version": "0.1.0",
   "identifier": "com.shan.aipub-agent",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Openprompt",
+        "title": "OpenPrompt",
         "width": 1050,
         "height": 700,
         "minWidth": 720,

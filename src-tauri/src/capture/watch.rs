@@ -129,22 +129,28 @@ fn record_edits(source: &str, path: &Path, line: &Value) {
         return;
     }
     let Ok(conn) = crate::db::open() else { return };
+    let store = read_store();
     let from_line = extract_folder(source, path, line);
     for e in edits {
-        // Antigravity's transcript names no workspace — fall back to a folder
-        // we already track that contains the file, then to its repo root
+        // Antigravity's transcript names no workspace — find the watched folder
+        // containing the edited file instead. A file under no project's folder
+        // is not ours to record, so there is no git_root fallback any more:
+        // that used to invent a workspace nobody had configured.
         let Some(folder) = from_line
             .clone()
-            .or_else(|| crate::track::folder_for_path(&conn, &e.path))
-            .or_else(|| crate::track::git_root(&e.path))
+            .filter(|f| crate::store::project_for_folder(&store, f).is_some())
+            .or_else(|| crate::track::folder_for_path(&store, &e.path))
         else {
             log_line(&format!(
-                "transcript edit source={source} no folder {}",
+                "transcript edit source={source} no watched folder {}",
                 e.path
             ));
             continue;
         };
-        match crate::track::record_edit(&conn, &folder, source, &e) {
+        let Some(project) = crate::store::project_for_folder(&store, &folder) else {
+            continue;
+        };
+        match crate::track::record_edit(&conn, &folder, &project, source, &e) {
             Ok(()) => log_line(&format!("transcript edit source={source} {}", e.path)),
             Err(err) => log_line(&format!("transcript edit err={err}")),
         }

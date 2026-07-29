@@ -51,44 +51,21 @@ fn api_base() -> String {
     std::env::var("AIPUB_API_BASE").unwrap_or_else(|_| "https://www.aipub.io".into())
 }
 
-/// Top related prompts from the active project — a BM25 query against the
-/// FTS5 index in [`crate::db`].
-fn related_context(draft: &str) -> Vec<String> {
-    let store = crate::store::read_store();
-    let Some(active) = store["activeProjectId"].as_str().filter(|s| !s.is_empty()) else {
-        return vec![];
-    };
-    let Ok(conn) = crate::db::open() else {
-        return vec![];
-    };
-    crate::db::search_related(&conn, active, draft, 3)
-        .into_iter()
-        // cap each snippet so one giant pasted prompt can't bloat the request
-        .map(|t| t.chars().take(300).collect())
-        .collect()
-}
-
 fn call_api(prompt: &str) -> Result<String, String> {
-    // the /api/enhance endpoint ignores unknown fields, so project context is
-    // inlined into the prompt itself (verified it steers output without being
-    // echoed back)
-    let ctx = related_context(prompt);
-    let full = if ctx.is_empty() {
-        prompt.to_string()
-    } else {
-        format!(
-            "{prompt}\n\n(Background from my earlier prompts in this project, \
-             use only if relevant: {})",
-            ctx.join("; ")
-        )
-    };
+    // /api/desktop/enhance is this app's own endpoint: the draft and the active
+    // project's context ([`crate::context`] — instructions, related prompts,
+    // indexed files) stay separate fields, and the Lambda behind it puts the
+    // context in its own system block rather than in the user turn.
+    //
+    // targetWords stays at the free-tier ceiling (100): the desktop app carries
+    // no Cognito token, so asking for more would come back 401.
     let body = serde_json::json!({
-        "prompt": full,
-        "category": "General",
+        "prompt": prompt,
+        "context": crate::context::block(prompt),
         "language": "English",
         "targetWords": 100
     });
-    let url = format!("{}/api/enhance", api_base());
+    let url = format!("{}/api/desktop/enhance", api_base());
     let resp = ureq::post(&url)
         .header("Content-Type", "application/json")
         .send_json(&body)

@@ -32,8 +32,20 @@ pub fn open() -> Result<Connection, String> {
     let conn = Connection::open(&p).map_err(err)?;
     conn.busy_timeout(Duration::from_secs(3)).map_err(err)?;
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
-    init_schema(&conn)?;
-    migrate_from_json(&conn)?;
+    // Schema setup once per process instead of on every open. Measured: no-op
+    // DDL does *not* take a write lock, so this was never the source of a
+    // stall — but `migrate_from_json` re-reads and re-parses store.json on
+    // every call, and the dashboard polls 30 times a minute. Pure waste.
+    //
+    // Deliberately not a `Once`: a failed init must be retryable, and both
+    // halves are idempotent, so two threads racing here is harmless.
+    static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering::{Acquire, Release};
+    if !READY.load(Acquire) {
+        init_schema(&conn)?;
+        migrate_from_json(&conn)?;
+        READY.store(true, Release);
+    }
     Ok(conn)
 }
 
@@ -88,7 +100,16 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
             after TEXT,
             reverted INTEGER NOT NULL DEFAULT 0
         );
-        CREATE INDEX IF NOT EXISTS changes_prompt ON changes(prompt_id);",
+        CREATE INDEX IF NOT EXISTS changes_prompt ON changes(prompt_id);
+        -- files the user indexed into a project's context (see context.rs);
+        -- one row per (project, absolute path), refreshed by a context sync
+        CREATE TABLE IF NOT EXISTS context_files(
+            project_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            content TEXT NOT NULL,
+            at INTEGER NOT NULL,
+            PRIMARY KEY(project_id, path)
+        );",
     )
     .map_err(err)?;
     // older DBs: add columns; errors mean they already exist
@@ -263,6 +284,7 @@ pub fn set_favorite(conn: &Connection, prompt_id: i64, favorite: bool) -> Result
 pub fn delete_project_prompts(conn: &Connection, project_id: &str) {
     let _ = conn.execute("DELETE FROM prompts WHERE project_id = ?1", [project_id]);
     let _ = conn.execute("DELETE FROM changes WHERE project_id = ?1", [project_id]);
+    let _ = conn.execute("DELETE FROM context_files WHERE project_id = ?1", [project_id]);
     // baselines are per-folder, not per-project — they stay valid
 }
 

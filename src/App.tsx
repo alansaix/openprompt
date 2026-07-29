@@ -26,6 +26,7 @@ import { ContextView } from '@/components/context-view';
 import { googleSignOut, restoreSession, type AuthSession } from '@/lib/auth';
 import {
   createProject,
+  setProjectActive,
   getPrompts,
   getStore,
   scanProject,
@@ -112,8 +113,8 @@ function App() {
     }
     const stillThere = store.projects.some(p => p.id === selected);
     if (stillThere) return;
-    setSelected(store.activeProjectId ?? store.projects[0].id);
-  }, [store.projects, store.activeProjectId, selected]);
+    setSelected(store.projects[0].id);
+  }, [store.projects, selected]);
 
   // the AX engine needs the macOS Accessibility permission - poll while relevant
   const axEngineOn = store.settings?.engines?.ax !== false;
@@ -256,7 +257,6 @@ function App() {
         view={view}
         onView={setView}
         projects={store.projects}
-        activeProjectId={store.activeProjectId}
         selected={selected}
         user={{
           name: session.name,
@@ -272,22 +272,20 @@ function App() {
           try {
             const s = await createProject(name, folders);
             setStore(s);
-            const created =
-              s.projects.find(p => p.id === s.activeProjectId) ??
-              s.projects.find(p => p.name === name.trim());
+            const created = s.projects.find(p => p.name === name.trim());
             if (created) {
               setSelected(created.id);
               setView('prompts');
-              toast('Project created and set active');
+              toast('Project created — monitoring its folders');
             }
           } catch (e) {
             toast.error(String(e));
           }
         }}
-        onActivate={async id => {
+        onToggleActive={async (id, active) => {
           try {
-            setStore(await invoke<Store>('set_active_project', { id }));
-            toast('Active project changed');
+            setStore(await setProjectActive(id, active));
+            toast(active ? 'Monitoring resumed' : 'Monitoring paused');
           } catch (e) {
             toast.error(String(e));
           }
@@ -297,7 +295,7 @@ function App() {
             const s = await invoke<Store>('delete_project', { id });
             setStore(s);
             if (selected === id) {
-              setSelected(s.activeProjectId ?? s.projects[0]?.id ?? '');
+              setSelected(s.projects[0]?.id ?? '');
             }
           } catch (e) {
             toast.error(String(e));

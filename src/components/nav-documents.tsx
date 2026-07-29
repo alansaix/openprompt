@@ -25,41 +25,42 @@ import {
   SidebarGroup,
   SidebarGroupLabel,
   SidebarMenu,
-  SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
   useSidebar,
 } from '@/components/ui/sidebar';
 import { exportProjectPrompts } from '@/lib/export-prompts';
 import {
-  CheckIcon,
+  PauseIcon,
+  PlayIcon,
   DownloadIcon,
-  FolderIcon,
   MoreHorizontalIcon,
   PencilIcon,
   Settings2Icon,
   Trash2Icon,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { Project } from '@/store';
+import { isActive, type Project } from '@/store';
 import { Input } from '@/components/ui/input';
 import { MAX_PROJECT_NAME_LEN } from '@/components/nav-main';
+import { cn } from '@/lib/utils';
+
+const iconBtn =
+  'flex size-6 shrink-0 items-center justify-center rounded-md text-sidebar-foreground opacity-40 transition-opacity outline-none hover:bg-sidebar-accent hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-sidebar-ring aria-expanded:bg-sidebar-accent aria-expanded:opacity-100 [&_svg]:size-3.5';
 
 export function NavDocuments({
   projects,
-  activeProjectId,
   selected,
   onSelect,
-  onActivate,
+  onToggleActive,
   onDelete,
   onRename,
   onOpenContext,
 }: {
   projects: Project[];
-  activeProjectId?: string | null;
   selected: string;
   onSelect: (id: string) => void;
-  onActivate: (id: string) => void;
+  onToggleActive: (id: string, active: boolean) => void;
   onDelete: (id: string) => void;
   onRename: (id: string, name: string) => void;
   onOpenContext: (id: string) => void;
@@ -92,82 +93,110 @@ export function NavDocuments({
                 }}
               />
             ) : (
-              <SidebarMenuButton
-                size="lg"
-                className="h-10!"
-                isActive={selected === p.id}
-                onClick={() => {
-                  onSelect(p.id);
-                  // click = view + capture target (Set active was easy to miss)
-                  if (activeProjectId !== p.id) onActivate(p.id);
-                }}
-              >
-                <FolderIcon />
-                <span className="truncate">{p.name}</span>
-                {activeProjectId === p.id ? (
-                  <CheckIcon className="ml-auto size-3.5 shrink-0 text-primary group-hover/menu-item:opacity-0 group-focus-within/menu-item:opacity-0" />
-                ) : (
-                  <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground group-hover/menu-item:opacity-0 group-focus-within/menu-item:opacity-0">
-                    {p.prompts.length}
+              <>
+                <SidebarMenuButton
+                  size="lg"
+                  className="h-10! pr-28!"
+                  isActive={selected === p.id}
+                  onClick={() => onSelect(p.id)}
+                >
+                  <span
+                    className={
+                      isActive(p)
+                        ? 'size-2 shrink-0 rounded-full bg-emerald-500'
+                        : 'size-2 shrink-0 rounded-full border border-muted-foreground/50'
+                    }
+                    title={isActive(p) ? 'Monitoring' : 'Paused'}
+                  />
+                  <span className={isActive(p) ? 'truncate' : 'truncate text-muted-foreground'}>
+                    {p.name}
                   </span>
-                )}
-              </SidebarMenuButton>
+                </SidebarMenuButton>
+                <div className="absolute top-1/2 right-1 z-10 flex -translate-y-1/2 items-center gap-0.5">
+                  <button
+                    type="button"
+                    className={iconBtn}
+                    title={isActive(p) ? 'Pause monitoring' : 'Resume monitoring'}
+                    onClick={e => {
+                      e.stopPropagation();
+                      onToggleActive(p.id, !isActive(p));
+                    }}
+                  >
+                    {isActive(p) ? <PauseIcon /> : <PlayIcon />}
+                    <span className="sr-only">
+                      {isActive(p) ? 'Pause monitoring' : 'Resume monitoring'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={iconBtn}
+                    title="Rename"
+                    onClick={e => {
+                      e.stopPropagation();
+                      setRenaming({ id: p.id, name: p.name });
+                    }}
+                  >
+                    <PencilIcon />
+                    <span className="sr-only">Rename</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={iconBtn}
+                    title="Settings"
+                    onClick={e => {
+                      e.stopPropagation();
+                      onOpenContext(p.id);
+                    }}
+                  >
+                    <Settings2Icon />
+                    <span className="sr-only">Settings</span>
+                  </button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={<button type="button" className={cn(iconBtn)} title="More" />}
+                    >
+                      <MoreHorizontalIcon />
+                      <span className="sr-only">More</span>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      className="w-40"
+                      side={isMobile ? 'bottom' : 'right'}
+                      align={isMobile ? 'end' : 'start'}
+                    >
+                      <DropdownMenuSub>
+                        <DropdownMenuSubTrigger>
+                          <DownloadIcon />
+                          <span>Export prompt</span>
+                        </DropdownMenuSubTrigger>
+                        <DropdownMenuSubContent>
+                          <DropdownMenuItem
+                            onClick={() => {
+                              exportProjectPrompts(p, 'md');
+                              toast('Exported as Markdown');
+                            }}
+                          >
+                            Markdown (.md)
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onClick={() => {
+                              exportProjectPrompts(p, 'txt');
+                              toast('Exported as text');
+                            }}
+                          >
+                            Text (.txt)
+                          </DropdownMenuItem>
+                        </DropdownMenuSubContent>
+                      </DropdownMenuSub>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem variant="destructive" onClick={() => setPendingDelete(p)}>
+                        <Trash2Icon />
+                        <span>Delete</span>
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              </>
             )}
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={<SidebarMenuAction showOnHover className="aria-expanded:bg-muted" />}
-              >
-                <MoreHorizontalIcon />
-                <span className="sr-only">More</span>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                className="w-40"
-                side={isMobile ? 'bottom' : 'right'}
-                align={isMobile ? 'end' : 'start'}
-              >
-                <DropdownMenuItem onClick={() => onActivate(p.id)}>
-                  <CheckIcon />
-                  <span>Set active</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setRenaming({ id: p.id, name: p.name })}>
-                  <PencilIcon />
-                  <span>Rename</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onOpenContext(p.id)}>
-                  <Settings2Icon />
-                  <span>Settings</span>
-                </DropdownMenuItem>
-                <DropdownMenuSub>
-                  <DropdownMenuSubTrigger>
-                    <DownloadIcon />
-                    <span>Export</span>
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent>
-                    <DropdownMenuItem
-                      onClick={() => {
-                        exportProjectPrompts(p, 'md');
-                        toast('Exported as Markdown');
-                      }}
-                    >
-                      Markdown (.md)
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={() => {
-                        exportProjectPrompts(p, 'txt');
-                        toast('Exported as text');
-                      }}
-                    >
-                      Text (.txt)
-                    </DropdownMenuItem>
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem variant="destructive" onClick={() => setPendingDelete(p)}>
-                  <Trash2Icon />
-                  <span>Delete</span>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
           </SidebarMenuItem>
         ))}
       </SidebarMenu>

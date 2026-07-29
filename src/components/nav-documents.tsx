@@ -217,8 +217,9 @@ export function NavDocuments({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
             <AlertDialogAction
+              className="h-9"
               variant="destructive"
               onClick={() => {
                 if (pendingDelete) onDelete(pendingDelete.id);

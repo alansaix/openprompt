@@ -49,9 +49,36 @@ export type Settings = {
 export type Store = {
   projects: Project[];
   settings?: Settings;
+  /** Post-signup onboarding has run. Root-level on purpose: set_settings
+   * rewrites the whole settings object and would drop it. */
+  onboarded?: boolean;
 };
 
 export const getStore = () => invoke<Store>('get_store');
+
+/** The index (embedding) model row for Settings. */
+export type ModelStatus = {
+  which: 'index';
+  label: string;
+  detail: string;
+  downloaded: boolean;
+  /** Partial cache after an interrupted download — not usable yet. */
+  incomplete?: boolean;
+  sizeMb: number;
+  downloadMb: number;
+  path: string;
+};
+/** `model-download` event payload streamed while a download runs. */
+export type ModelDownloadEvent = {
+  which: 'index';
+  phase: 'downloading' | 'done' | 'error';
+  file?: string;
+  done?: number;
+  total?: number;
+  error?: string;
+};
+export const getModels = () => invoke<ModelStatus[]>('models_status');
+export const downloadModel = (which: string) => invoke('download_model', { which });
 
 /** Folders a project owns, tolerating the pre-multi-folder `path` field. */
 export const projectFolders = (p: Project): string[] =>

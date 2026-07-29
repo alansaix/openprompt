@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::store;
 
-/// One line per request into ~/.aipub-agent/mcp.log so "is the IDE even
+/// One line per request into ~/.openprompt/mcp.log so "is the IDE even
 /// calling us?" is answerable. ponytail: no rotation - a line per prompt
 /// stays tiny; rotate if this ever grows past megabytes.
 fn log(line: &str) {

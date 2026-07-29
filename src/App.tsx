@@ -1,12 +1,26 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { FileDiffIcon, LayoutGridIcon, ListIcon, RefreshCwIcon, StarIcon } from 'lucide-react';
+import {
+  FileDiffIcon,
+  FolderPlusIcon,
+  LayoutGridIcon,
+  ListIcon,
+  RefreshCwIcon,
+  StarIcon,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { AppSidebar, type View } from '@/components/app-sidebar';
 import { AuthPage } from '@/components/auth-page';
 import { SiteHeader } from '@/components/site-header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty';
 import {
   Card,
   CardAction,
@@ -21,15 +35,21 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { McpSetupGuide } from '@/components/mcp-setup-guide';
+import { Onboarding } from '@/components/onboarding';
 import { DiffSheet } from '@/components/diff-sheet';
 import { ContextView } from '@/components/context-view';
 import { googleSignOut, restoreSession, type AuthSession } from '@/lib/auth';
+import { listen } from '@tauri-apps/api/event';
 import {
   createProject,
   setProjectActive,
   getPrompts,
   getStore,
   scanProject,
+  getModels,
+  downloadModel,
+  type ModelDownloadEvent,
+  type ModelStatus,
   type PagedPrompt,
   type Prompt,
   type Settings,
@@ -62,6 +82,7 @@ const selectClass =
 
 function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
+  const [onboarding, setOnboarding] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [store, setStore] = useState<Store>({ projects: [] });
   const [view, setView] = useState<View>('prompts');
@@ -98,23 +119,33 @@ function App() {
   }, [selected]);
   useEffect(() => {
     if (!session) return;
-    const refresh = () => getStore().then(setStore);
+    const apply = (s: Store) => setStore({ ...s, projects: s.projects ?? [] });
+    const refresh = () =>
+      getStore()
+        .then(apply)
+        .catch(() => {});
     refresh();
     // ponytail: 2s poll picks up captured prompts + tray changes; file watching if it ever matters
     const t = setInterval(refresh, 2000);
     return () => clearInterval(t);
   }, [session]);
 
+  const projects = store.projects ?? [];
+  const projectIds = projects.map(p => p.id).join('\0');
+
   // Always have a concrete project selected (no "All projects" view).
   useEffect(() => {
-    if (store.projects.length === 0) {
-      if (selected) setSelected('');
+    if (projects.length === 0) {
+      setSelected(s => (s ? '' : s));
+      setView(v => (v === 'context' ? 'prompts' : v));
+      setDiffPrompt(p => (p ? null : p));
       return;
     }
-    const stillThere = store.projects.some(p => p.id === selected);
-    if (stillThere) return;
-    setSelected(store.projects[0].id);
-  }, [store.projects, selected]);
+    if (projects.some(p => p.id === selected)) return;
+    setSelected(projects[0]!.id);
+    // projectIds tracks membership without depending on the array identity from polling
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectIds, selected]);
 
   // the AX engine needs the macOS Accessibility permission - poll while relevant
   const axEngineOn = store.settings?.engines?.ax !== false;
@@ -139,10 +170,10 @@ function App() {
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const names = new Map(store.projects.map(p => [p.id, p.name]));
-    const base = store.projects
+    const names = new Map(projects.map(p => [p.id, p.name]));
+    const base = projects
       .filter(p => p.id === selected)
-      .flatMap(p => p.prompts.map(pr => ({ ...pr, project: p.name })));
+      .flatMap(p => (p.prompts ?? []).map(pr => ({ ...pr, project: p.name })));
     const seen = new Set(base.map(pr => pr.id));
     const extra = older
       .filter(pr => !seen.has(pr.id) && names.has(pr.projectId))
@@ -156,7 +187,7 @@ function App() {
         return !q || pr.text.toLowerCase().includes(q);
       })
       .sort((a, b) => (dateSort === 'newest' ? b.at - a.at : a.at - b.at));
-  }, [store, older, selected, query, sourceFilter, favOnly, dateSort]);
+  }, [projects, older, selected, query, sourceFilter, favOnly, dateSort]);
 
   const toggleFavorite = (id: string, favorite: boolean) => {
     invoke<Store>('set_favorite', { id, favorite })
@@ -170,7 +201,7 @@ function App() {
   const loadOlder = () => {
     // cursor = oldest already-loaded prompt for the current selection
     const all = [
-      ...store.projects.filter(p => p.id === selected).flatMap(p => p.prompts),
+      ...projects.filter(p => p.id === selected).flatMap(p => p.prompts ?? []),
       ...older,
     ];
     if (all.length === 0 || loadingOlder || !selected) return;
@@ -222,7 +253,7 @@ function App() {
       </Badge>
     ) : null;
 
-  const selectedProject = store.projects.find(p => p.id === selected);
+  const selectedProject = projects.find(p => p.id === selected);
 
   const title =
     view === 'settings'
@@ -238,7 +269,31 @@ function App() {
   }
 
   if (!session) {
-    return <AuthPage onSignedIn={setSession} />;
+    return (
+      <AuthPage
+        onSignedIn={async s => {
+          setSession(s);
+          // fresh sign-in on a machine that never ran onboarding → run it;
+          // restored sessions skip this entirely
+          try {
+            if (!(await getStore()).onboarded) setOnboarding(true);
+          } catch {
+            /* store unreadable — go straight to the app */
+          }
+        }}
+      />
+    );
+  }
+
+  if (onboarding) {
+    return (
+      <Onboarding
+        onDone={s => {
+          setStore(s);
+          setOnboarding(false);
+        }}
+      />
+    );
   }
 
   return (
@@ -256,7 +311,7 @@ function App() {
         variant="inset"
         view={view}
         onView={setView}
-        projects={store.projects}
+        projects={projects}
         selected={selected}
         user={{
           name: session.name,
@@ -271,8 +326,8 @@ function App() {
         onCreate={async (name, folders) => {
           try {
             const s = await createProject(name, folders);
-            setStore(s);
-            const created = s.projects.find(p => p.name === name.trim());
+            setStore({ ...s, projects: s.projects ?? [] });
+            const created = (s.projects ?? []).find(p => p.name === name.trim());
             if (created) {
               setSelected(created.id);
               setView('prompts');
@@ -284,7 +339,8 @@ function App() {
         }}
         onToggleActive={async (id, active) => {
           try {
-            setStore(await setProjectActive(id, active));
+            const s = await setProjectActive(id, active);
+            setStore({ ...s, projects: s.projects ?? [] });
             toast(active ? 'Monitoring resumed' : 'Monitoring paused');
           } catch (e) {
             toast.error(String(e));
@@ -293,9 +349,12 @@ function App() {
         onDelete={async id => {
           try {
             const s = await invoke<Store>('delete_project', { id });
-            setStore(s);
-            if (selected === id) {
-              setSelected(s.projects[0]?.id ?? '');
+            const next = s.projects ?? [];
+            setStore({ ...s, projects: next });
+            setDiffPrompt(null);
+            if (selected === id || !next.some(p => p.id === selected)) {
+              setSelected(next[0]?.id ?? '');
+              setView('prompts');
             }
           } catch (e) {
             toast.error(String(e));
@@ -444,18 +503,30 @@ function App() {
               selectedProject ? (
                 <ContextView project={selectedProject} onStore={setStore} />
               ) : (
-                <p className="p-4 text-sm text-muted-foreground">
-                  Pick a project in the sidebar to manage its settings.
-                </p>
+                <Empty className="border-0 py-16">
+                  <EmptyHeader>
+                    <EmptyTitle>No project selected</EmptyTitle>
+                    <EmptyDescription>
+                      Create a project in the sidebar to manage its settings.
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
               )
             ) : (
               <div className="flex flex-col gap-4 px-4 py-4 md:gap-6 md:py-6 lg:px-6">
                 {shown.length === 0 ? (
-                  <p className="p-4 text-sm text-muted-foreground">
-                    No prompts yet. Create a project and link folders in the sidebar, make it active
-                    from the OpenPrompt menu-bar icon, connect your IDE in Settings → “Connect an
-                    IDE via MCP”, then send prompts there.
-                  </p>
+                  <Empty className="border-0 py-16">
+                    <EmptyHeader>
+                      <EmptyMedia variant="icon">
+                        <FolderPlusIcon />
+                      </EmptyMedia>
+                      <EmptyTitle>No prompts yet</EmptyTitle>
+                      <EmptyDescription>
+                        Create a project in the sidebar, link at least one folder, then send prompts
+                        from your IDE.
+                      </EmptyDescription>
+                    </EmptyHeader>
+                  </Empty>
                 ) : layout === 'grid' ? (
                   <div className="columns-1 gap-4 @xl/main:columns-2 @5xl/main:columns-3">
                     {shown.map(pr => {
@@ -688,6 +759,99 @@ function ProfileView({ session }: { session: AuthSession }) {
   );
 }
 
+/** Index model: status and one-click download. Lives under
+ * ~/.openprompt/models; embedding runs on-device. */
+function ModelsCard() {
+  const [models, setModels] = useState<ModelStatus[]>([]);
+  // per-model download state; a missing key means idle
+  const [progress, setProgress] = useState<Record<string, ModelDownloadEvent>>({});
+  const refresh = () =>
+    getModels()
+      .then(setModels)
+      .catch(() => {});
+  useEffect(() => {
+    refresh();
+    const un = listen<ModelDownloadEvent>('model-download', e => {
+      setProgress(p => ({ ...p, [e.payload.which]: e.payload }));
+      if (e.payload.phase === 'done') {
+        toast('Model downloaded');
+        refresh();
+      }
+      if (e.payload.phase === 'error') toast.error(e.payload.error ?? 'Download failed');
+    });
+    return () => {
+      un.then(f => f());
+    };
+  }, []);
+  const start = async (which: string) => {
+    setProgress(p => ({ ...p, [which]: { which: which as 'index', phase: 'downloading' } }));
+    try {
+      await downloadModel(which);
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+  return (
+    <Card>
+      <CardHeader className="border-b">
+        <CardTitle>OpenPrompt index model</CardTitle>
+        <CardDescription>
+          Downloaded once; after that, semantic indexing runs on your machine with no API calls.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-5 pt-(--card-spacing)">
+        {models.map(m => {
+          const p = progress[m.which];
+          const busy = p?.phase === 'downloading';
+          const pct = busy && p.total ? Math.round(((p.done ?? 0) / p.total) * 100) : null;
+          const incomplete = !m.downloaded && (m.incomplete || m.sizeMb > 0);
+          return (
+            <div key={m.which} className="flex items-start justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  {m.downloaded ? (
+                    <Badge variant="secondary">Downloaded · {m.sizeMb} MB</Badge>
+                  ) : incomplete ? (
+                    <Badge variant="outline">
+                      Incomplete · {m.sizeMb} / {m.downloadMb} MB
+                    </Badge>
+                  ) : (
+                    <Badge variant="outline">Not downloaded · {m.downloadMb} MB</Badge>
+                  )}
+                </div>
+                <p className="text-sm text-muted-foreground">
+                  {incomplete && !busy
+                    ? 'The last download didn’t finish. Retry to clear the partial files and download again.'
+                    : m.detail}
+                </p>
+                {busy && (
+                  <div className="mt-2 space-y-1">
+                    <div className="h-1.5 w-56 overflow-hidden rounded-full bg-muted">
+                      <div
+                        className={`h-full rounded-full bg-primary transition-all ${pct === null ? 'w-1/3 animate-pulse' : ''}`}
+                        style={pct === null ? undefined : { width: `${pct}%` }}
+                      />
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {p.file ? `${p.file} — ` : ''}
+                      {pct !== null ? `${pct}%` : 'downloading…'}
+                    </p>
+                  </div>
+                )}
+              </div>
+              {!m.downloaded && (
+                <Button size="sm" disabled={busy} onClick={() => start(m.which)}>
+                  {busy ? 'Downloading…' : incomplete ? 'Retry' : 'Download'}
+                </Button>
+              )}
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+}
+
 function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s: Store) => void }) {
   const s: Settings = settings ?? { autostart: false, background: true };
   const [mcpCmd, setMcpCmd] = useState('aipub-agent');
@@ -803,6 +967,8 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
           </div>
         </CardContent>
       </Card>
+
+      <ModelsCard />
 
       {s.engines?.mcp === true && (
         <Card>

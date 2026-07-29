@@ -21,6 +21,7 @@ import { CirclePlusIcon, PlusIcon, XIcon } from 'lucide-react';
 
 /** Keep in sync with create_project max in src-tauri/src/commands.rs */
 export const MAX_PROJECT_NAME_LEN = 40;
+export const MAX_PROJECT_FOLDERS = 5;
 
 /**
  * A project is a name plus the folders it owns. The folders aren't optional —
@@ -42,10 +43,14 @@ export function NavMain({ onCreate }: { onCreate: (name: string, folders: string
   };
 
   const pick = async () => {
+    if (folders.length >= MAX_PROJECT_FOLDERS) return;
     const picked = await open({ directory: true, multiple: true, title: 'Select Folder(s)' });
     if (!picked) return;
     const list = Array.isArray(picked) ? picked : [picked];
-    setFolders(f => [...f, ...list.filter(p => !f.includes(p))]);
+    setFolders(f => {
+      const room = MAX_PROJECT_FOLDERS - f.length;
+      return [...f, ...list.filter(p => !f.includes(p)).slice(0, room)];
+    });
   };
 
   const canCreate =
@@ -101,7 +106,7 @@ export function NavMain({ onCreate }: { onCreate: (name: string, folders: string
               </label>
               <Input
                 id="new-project-name"
-                className="h-11"
+                className="h-9"
                 autoFocus
                 placeholder="e.g. OpenPrompt"
                 value={name}
@@ -114,11 +119,17 @@ export function NavMain({ onCreate }: { onCreate: (name: string, folders: string
             </div>
 
             <div className="space-y-2">
-              <p className="text-sm text-muted-foreground">Select Folder(s)</p>
+              <p className="text-sm text-muted-foreground">
+                Select Folder(s){' '}
+                <span className="tabular-nums">
+                  ({folders.length}/{MAX_PROJECT_FOLDERS})
+                </span>
+              </p>
               <button
                 type="button"
                 onClick={pick}
-                className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-muted text-sm font-medium text-foreground transition-colors hover:bg-muted/80"
+                disabled={folders.length >= MAX_PROJECT_FOLDERS}
+                className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-muted text-sm font-medium text-foreground transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-50"
               >
                 <PlusIcon className="size-4" />
                 Add Folder
@@ -128,7 +139,7 @@ export function NavMain({ onCreate }: { onCreate: (name: string, folders: string
                   {folders.map(f => (
                     <li
                       key={f}
-                      className="flex h-11 items-center gap-2 rounded-lg border bg-muted/40 px-3 text-sm"
+                      className="flex h-9 items-center gap-2 rounded-lg border bg-muted/40 px-3 text-sm"
                     >
                       <span className="truncate" title={f}>
                         {f}
@@ -149,10 +160,10 @@ export function NavMain({ onCreate }: { onCreate: (name: string, folders: string
           </div>
 
           <AlertDialogFooter>
-            <AlertDialogCancel className="h-11" onClick={close}>
+            <AlertDialogCancel className="h-9" onClick={close}>
               Cancel
             </AlertDialogCancel>
-            <AlertDialogAction className="h-11" disabled={!canCreate} onClick={create}>
+            <AlertDialogAction className="h-9" disabled={!canCreate} onClick={create}>
               Create
             </AlertDialogAction>
           </AlertDialogFooter>

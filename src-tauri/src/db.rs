@@ -1,4 +1,4 @@
-//! SQLite prompt store (`~/.aipub-agent/prompts.db`) with an FTS5 index.
+//! SQLite prompt store (`~/.openprompt/prompts.db`) with an FTS5 index.
 //!
 //! Replaces the per-project `prompts` arrays that used to live in store.json:
 //! a capture is one INSERT instead of a full-file rewrite, which stays fast at

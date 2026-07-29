@@ -41,6 +41,7 @@ import {
   type SkippedFile,
   type Store,
 } from '@/store';
+import { MAX_PROJECT_FOLDERS } from '@/components/nav-main';
 
 const textareaClass =
   'min-h-32 w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
@@ -313,7 +314,14 @@ export function ContextView({
           ))}
           <Button
             variant="outline"
+            disabled={folders.length >= MAX_PROJECT_FOLDERS}
+            title={
+              folders.length >= MAX_PROJECT_FOLDERS
+                ? `A project can have at most ${MAX_PROJECT_FOLDERS} folders`
+                : 'Add project folder'
+            }
             onClick={async () => {
+              if (folders.length >= MAX_PROJECT_FOLDERS) return;
               const picked = await open({
                 directory: true,
                 multiple: true,
@@ -321,11 +329,13 @@ export function ContextView({
               });
               if (!picked) return;
               const list = Array.isArray(picked) ? picked : [picked];
-              await saveFolders([...folders, ...list.filter(p => !folders.includes(p))]);
+              const room = MAX_PROJECT_FOLDERS - folders.length;
+              const next = [...folders, ...list.filter(p => !folders.includes(p)).slice(0, room)];
+              await saveFolders(next);
             }}
           >
             <FolderPlusIcon />
-            Add folder
+            Add folder ({folders.length}/{MAX_PROJECT_FOLDERS})
           </Button>
         </CardContent>
       </Card>

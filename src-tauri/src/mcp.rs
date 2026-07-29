@@ -38,7 +38,17 @@ fn context_tool_schema() -> Value {
             call it at the start of EVERY new conversation, and especially when the user \
             says to continue, resume, or pick up earlier work. Treat what it returns as \
             where the work already is — do not start over, and follow any instructions in it.",
-        "inputSchema": { "type": "object", "properties": {} }
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "cwd": {
+                    "type": "string",
+                    "description": "Absolute path of the workspace you are working in. \
+                        Several projects can be active at once, so pass this to get the \
+                        right one's context instead of the most recently used."
+                }
+            }
+        }
     })
 }
 
@@ -104,9 +114,13 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
         // Context sharing has its own per-project on/off switch (context.rs) —
         // the engines.mcp toggle below only gates prompt *capture*.
         "tools/call" if params["name"].as_str() == Some("get_project_context") => {
-            let out = crate::context::active_bundle();
+            // `cwd` names the project exactly; without it we fall back to the
+            // most recently used one, which is a guess when several are active.
+            let cwd = params["arguments"]["cwd"].as_str().filter(|s| !s.is_empty());
+            let out = crate::context::active_bundle(cwd);
             log(&format!(
-                "get_project_context -> {:?}",
+                "get_project_context cwd={} -> {:?}",
+                cwd.unwrap_or("-"),
                 out.as_ref().map(|b| b.len()).map_err(|e| e.as_str())
             ));
             Some(json!({

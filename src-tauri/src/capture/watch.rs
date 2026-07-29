@@ -151,7 +151,10 @@ fn record_edits(source: &str, path: &Path, line: &Value) {
             continue;
         };
         match crate::track::record_edit(&conn, &folder, &project, source, &e) {
-            Ok(()) => log_line(&format!("transcript edit source={source} {}", e.path)),
+            Ok(()) => {
+                crate::commands::mark_dirty(&project);
+                log_line(&format!("transcript edit source={source} {}", e.path));
+            }
             Err(err) => log_line(&format!("transcript edit err={err}")),
         }
     }

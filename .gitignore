@@ -137,3 +137,6 @@ dist
 
 .cursor
 .vscode
+.openprompt
+
+models/

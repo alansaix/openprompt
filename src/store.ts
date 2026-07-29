@@ -23,6 +23,12 @@ export type Project = {
   folders?: string[];
   /** Pre-multi-folder single path; read as `folders: [path]` if present. */
   path?: string;
+  /**
+   * Whether this project is being monitored. All projects run in parallel and
+   * a new one starts active; this is a per-project pause, not a selection.
+   * Missing means active, so projects created before this keep working.
+   */
+  active?: boolean;
   // per-project context (see src-tauri/src/context.rs); missing = "" / on
   instructions?: string;
   contextOn?: boolean;
@@ -42,7 +48,6 @@ export type Settings = {
 };
 export type Store = {
   projects: Project[];
-  activeProjectId?: string | null;
   settings?: Settings;
 };
 
@@ -56,6 +61,11 @@ export const createProject = (name: string, folders: string[]) =>
   invoke<Store>('create_project', { name, folders });
 export const setProjectFolders = (id: string, folders: string[]) =>
   invoke<Store>('set_project_folders', { id, folders });
+
+/** Missing `active` means monitored — keeps pre-existing projects working. */
+export const isActive = (p: Project) => p.active !== false;
+export const setProjectActive = (id: string, active: boolean) =>
+  invoke<Store>('set_project_active', { id, active });
 
 // "Load older" pagination: prompts strictly older than the cursor, newest
 // first, 200 per page; fewer than 200 back means there are no more.

@@ -1,11 +1,12 @@
 //! Per-project context: custom instructions, an indexed set of files, and the
-//! prompt history already in SQLite — assembled two ways.
+//! prompt history already in SQLite — surfaced three ways.
 //!
-//! - [`block`] is appended to an Enhance request so the rewrite knows the
-//!   project's rules, its earlier prompts, and its key files.
-//! - [`bundle`] is the same material as standalone markdown, handed to whatever
-//!   IDE the user moves to (clipboard, or the `get_project_context` MCP tool in
-//!   [`crate::mcp`]) so the codebase never has to be re-explained.
+//! - [`ide_digest`] is written to `OpenPrompt.context.mdc` in each project
+//!   folder, where every IDE picks it up at the start of a chat.
+//! - [`context_file_for`] reads that same file back for Enhance, so what
+//!   steers a rewrite is exactly the file sitting in the user's repo.
+//! - [`bundle`] is the fuller version (file contents included) handed over the
+//!   `get_project_context` MCP tool in [`crate::mcp`].
 //!
 //! Instructions and the on/off switch live on the project object in store.json;
 //! indexed files live in the `context_files` table (see [`crate::db`]).
@@ -24,11 +25,9 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 // ponytail: whole files as text in SQLite, same as track.rs's baseline.
 // Content-hash + blob dedupe only if someone indexes a whole monorepo.
 const MAX_FILE_BYTES: u64 = 256 * 1024;
-/// How much indexed-file text one Enhance request may carry.
-const ENHANCE_BUDGET: usize = 8_000;
 /// …and one cross-IDE bundle. Larger, because it replaces re-explaining.
 const BUNDLE_BUDGET: usize = 24_000;
-/// Recent prompts carried in a bundle (Enhance uses BM25-related ones instead).
+/// Recent prompts carried in a bundle and in the context file.
 const BUNDLE_PROMPTS: usize = 20;
 
 /// `(instructions, enabled)` for a project — both stored on the project object
@@ -77,7 +76,9 @@ fn upsert(conn: &Connection, project_id: &str, path: &str, text: &str) -> Result
         params![project_id, path, text, now_ms() as i64],
     )
     .map_err(err)?;
-    Ok(())
+    // the retrieval copy: ~50-line chunks, so ranking can point at the part
+    // of a big file that matches instead of its head
+    crate::db::replace_chunks(conn, project_id, path, text)
 }
 
 /// User-added roots (files or folders) for this project's index. Stored on the
@@ -204,6 +205,7 @@ pub fn remove_paths(
 /// Wipe user paths and materialized file contents. Prompts stay in SQLite.
 pub fn clear(conn: &Connection, project_id: &str) -> Result<usize, String> {
     write_user_paths(project_id, &[])?;
+    let _ = conn.execute("DELETE FROM context_chunks WHERE project_id = ?1", [project_id]);
     conn.execute("DELETE FROM context_files WHERE project_id = ?1", [project_id])
         .map_err(err)
 }
@@ -432,6 +434,8 @@ pub fn reindex(
     let done = (|| -> Result<(), String> {
         conn.execute("DELETE FROM context_files WHERE project_id = ?1", [project_id])
             .map_err(err)?;
+        conn.execute("DELETE FROM context_chunks WHERE project_id = ?1", [project_id])
+            .map_err(err)?;
         for (path, text) in files.iter() {
             upsert(conn, project_id, path, text)?;
         }
@@ -568,60 +572,168 @@ fn render_files(conn: &Connection, project_id: &str, budget: usize, draft: &str)
     out
 }
 
-/// The context sent alongside an Enhance request for the active project: the
-/// user's instructions, earlier prompts related to this draft, and the indexed
-/// files. Empty when the project has context switched off, or when there is
-/// nothing to add.
-///
-/// This travels as its own `context` field (see [`crate::enhance`]) and lands
-/// in its own system block server-side — never concatenated into the user's
-/// prompt, which is what makes models echo it back as if the user typed it.
-pub fn block(draft: &str) -> String {
-    let store = read_store();
-    let Some(active) = store["activeProjectId"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-    else {
-        return String::new();
-    };
-    let (instructions, enabled) = settings(&store, active);
-    if !enabled {
-        return String::new();
+
+/// Show a path relative to the project's folders — the IDE knows its own
+/// workspace; absolute prefixes are noise.
+fn rel<'a>(folders: &[String], path: &'a str) -> &'a str {
+    for f in folders {
+        if let Some(r) = path.strip_prefix(f.as_str()) {
+            return r.trim_start_matches('/');
+        }
     }
-    let Ok(conn) = crate::db::open() else {
-        return String::new();
-    };
-    let mut parts = vec![];
-    if !instructions.is_empty() {
-        parts.push(format!("Project instructions:\n{instructions}"));
+    path
+}
+
+/// Detected stack, from the indexed paths and manifests. Heuristic on purpose
+/// — the agent can open the manifests itself; this is orientation, not truth.
+fn tech_stack(conn: &Connection, project_id: &str) -> String {
+    let paths: Vec<String> = conn
+        .prepare("SELECT path FROM context_files WHERE project_id = ?1")
+        .and_then(|mut st| {
+            let r = st.query_map([project_id], |r| r.get(0))?;
+            r.collect()
+        })
+        .unwrap_or_default();
+    let mut langs: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for p in &paths {
+        let ext = Path::new(p).extension().and_then(|e| e.to_str()).unwrap_or("");
+        let lang = match ext {
+            "rs" => "Rust",
+            "ts" | "tsx" => "TypeScript",
+            "js" | "jsx" | "mjs" => "JavaScript",
+            "py" => "Python",
+            "go" => "Go",
+            "java" => "Java",
+            "kt" => "Kotlin",
+            "swift" => "Swift",
+            "rb" => "Ruby",
+            "php" => "PHP",
+            "cs" => "C#",
+            "c" | "h" => "C",
+            "cpp" | "cc" | "hpp" => "C++",
+            "vue" => "Vue",
+            "svelte" => "Svelte",
+            _ => continue,
+        };
+        *langs.entry(lang).or_default() += 1;
     }
-    // cap each snippet so one giant pasted prompt can't bloat the request
-    let related: Vec<String> = crate::db::search_related(&conn, active, draft, 3)
-        .into_iter()
-        .map(|t| t.chars().take(300).collect())
+    let mut ranked: Vec<(&str, usize)> = langs.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    ranked.truncate(5);
+
+    // needles are quoted/spaced to fit how each manifest writes dep names
+    // (plain "react" would also match preact); misses are fine — orientation
+    const FRAMEWORKS: [(&str, &str); 16] = [
+        ("\"react\"", "React"),
+        ("\"next\"", "Next.js"),
+        ("\"vue\"", "Vue"),
+        ("\"svelte\"", "Svelte"),
+        ("\"express\"", "Express"),
+        ("@angular", "Angular"),
+        ("@nestjs", "NestJS"),
+        ("@tauri-apps", "Tauri"),
+        ("\"electron\"", "Electron"),
+        ("\"vite\"", "Vite"),
+        ("tailwindcss", "Tailwind"),
+        ("tauri =", "Tauri"),
+        ("tokio", "Tokio"),
+        ("axum", "Axum"),
+        ("django", "Django"),
+        ("fastapi", "FastAPI"),
+    ];
+    let manifests: Vec<String> = conn
+        .prepare(
+            "SELECT content FROM context_files WHERE project_id = ?1
+             AND (path LIKE '%/package.json' OR path LIKE '%/Cargo.toml'
+                  OR path LIKE '%/pyproject.toml' OR path LIKE '%/go.mod'
+                  OR path LIKE '%/requirements.txt')",
+        )
+        .and_then(|mut st| {
+            let r = st.query_map([project_id], |r| r.get(0))?;
+            r.collect()
+        })
+        .unwrap_or_default();
+    let found: std::collections::BTreeSet<&str> = FRAMEWORKS
+        .iter()
+        .filter(|(needle, _)| manifests.iter().any(|m| m.contains(needle)))
+        .map(|(_, name)| *name)
         .collect();
-    if !related.is_empty() {
-        parts.push(format!(
-            "Background from my earlier prompts in this project, use only if relevant: {}",
-            related.join("; ")
-        ));
+
+    if ranked.is_empty() && found.is_empty() {
+        return String::new();
     }
-    // When context is on, instructions + work log + indexed files all ride along.
-    let log = render_work_log(&conn, active);
-    if !log.trim().is_empty() {
-        parts.push(log.trim().to_string());
+    let mut out = String::from("\n## Tech stack\n\n");
+    if !ranked.is_empty() {
+        let list: Vec<String> = ranked
+            .iter()
+            .map(|(l, n)| format!("{l} ({n} files)"))
+            .collect();
+        out.push_str(&format!("- Languages: {}\n", list.join(", ")));
     }
-    let files = render_files(&conn, active, ENHANCE_BUDGET, draft);
-    if !files.trim().is_empty() {
-        parts.push(format!("Project files for reference:{files}"));
+    if !found.is_empty() {
+        let list: Vec<&str> = found.into_iter().collect();
+        out.push_str(&format!("- Frameworks / key libs: {}\n", list.join(", ")));
     }
-    parts.join("\n\n")
+    out
+}
+
+/// The story so far, from captured history: how long, how much, and the files
+/// the work keeps returning to.
+fn evolution(conn: &Connection, project_id: &str, folders: &[String]) -> String {
+    let (n, first, last): (i64, i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(MIN(at),0), COALESCE(MAX(at),0)
+             FROM prompts WHERE project_id = ?1",
+            [project_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap_or((0, 0, 0));
+    if n == 0 {
+        return String::new();
+    }
+    let sources: Vec<String> = conn
+        .prepare("SELECT DISTINCT source FROM prompts WHERE project_id = ?1 ORDER BY source")
+        .and_then(|mut st| {
+            let r = st.query_map([project_id], |r| r.get(0))?;
+            r.collect()
+        })
+        .unwrap_or_default();
+    let now = now_ms() as i64;
+    let age = |ms: i64| match ((now - ms) / 86_400_000).max(0) {
+        0 => "today".to_string(),
+        1 => "1 day ago".to_string(),
+        d => format!("{d} days ago"),
+    };
+    let mut out = format!(
+        "\n## How this project has evolved\n\n{n} prompts captured — the first {}, \
+         the latest {} — via {}.\n",
+        age(first),
+        age(last),
+        sources.join(", ")
+    );
+    let hot: Vec<(String, i64)> = conn
+        .prepare(
+            "SELECT path, COUNT(*) c FROM changes WHERE project_id = ?1
+             GROUP BY path ORDER BY c DESC, path LIMIT 8",
+        )
+        .and_then(|mut st| {
+            let r = st.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            r.collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap_or_default();
+    if !hot.is_empty() {
+        out.push_str("\nFiles the work keeps coming back to (most-changed first):\n\n");
+        for (p, c) in &hot {
+            out.push_str(&format!("- {} ({c} changes)\n", rel(folders, p)));
+        }
+    }
+    out
 }
 
 /// The work log: recent prompts newest-first, each with the files it changed.
 /// This is what makes a fresh chat resumable — a prompt list says what was
 /// asked, but "asked X, and these four files moved" says where the work got to.
-fn render_work_log(conn: &Connection, project_id: &str) -> String {
+fn render_work_log(conn: &Connection, project_id: &str, folders: &[String]) -> String {
     let mut prompts = crate::db::recent_prompts(conn, project_id, BUNDLE_PROMPTS);
     prompts.reverse(); // recent_prompts is oldest-first; a resume reads newest-first
     if prompts.is_empty() {
@@ -643,7 +755,8 @@ fn render_work_log(conn: &Connection, project_id: &str) -> String {
             })
             .unwrap_or_default();
         if !paths.is_empty() {
-            out.push_str(&format!("  - changed: {}\n", paths.join(", ")));
+            let rels: Vec<&str> = paths.iter().map(|p| rel(folders, p)).collect();
+            out.push_str(&format!("  - changed: {}\n", rels.join(", ")));
         }
     }
     out
@@ -659,14 +772,17 @@ pub fn bundle(project_id: &str) -> Result<String, String> {
     let (instructions, _) = settings(&store, project_id);
     let conn = crate::db::open()?;
 
+    let folders = crate::store::project_folders(&store, project_id);
     let mut out = format!("# Project context: {name}\n");
     if let Some(path) = crate::store::project_path(&store, project_id) {
         out.push_str(&format!("\nWorkspace folder: `{path}`\n"));
     }
     if !instructions.is_empty() {
-        out.push_str(&format!("\n## Instructions\n\n{instructions}\n"));
+        out.push_str(&format!("\n## Goal & instructions\n\n{instructions}\n"));
     }
-    out.push_str(&render_work_log(&conn, project_id));
+    out.push_str(&tech_stack(&conn, project_id));
+    out.push_str(&evolution(&conn, project_id, &folders));
+    out.push_str(&render_work_log(&conn, project_id, &folders));
     let files = render_files(&conn, project_id, BUNDLE_BUDGET, "");
     if !files.trim().is_empty() {
         out.push_str(&format!("\n## Indexed files\n{files}"));
@@ -685,22 +801,142 @@ fn project_name(store: &Value, project_id: &str) -> Result<String, String> {
 
 // -- project context file (one file any IDE can read) --
 
-/// Written at the workspace root. One file for every IDE — not AGENTS.md /
-/// CLAUDE.md / Cursor-only rules.
-const CONTEXT_FILE: &str = "OpenPrompt.context.mdc";
+/// One file for every IDE — not AGENTS.md / CLAUDE.md / Cursor-only rules.
+///
+/// It lives in a dot-directory for a reason beyond tidiness: both tree walks
+/// (here and in [`crate::track`]) skip hidden entries, so rewriting the context
+/// can never register as a file change — which would re-index, which would
+/// rewrite the context, forever. At the workspace root it was inside its own
+/// input.
+const CONTEXT_DIR: &str = ".openprompt";
+const CONTEXT_FILE: &str = ".openprompt/OpenPrompt.context.mdc";
+/// Where it used to sit; cleaned up whenever the new one is written.
+const LEGACY_CONTEXT_FILE: &str = "OpenPrompt.context.mdc";
 
 /// Frontmatter so Cursor treats it as an always-on rule; other IDEs just read
 /// the markdown body.
 const MDC_HEADER: &str =
     "---\ndescription: OpenPrompt saved project context\nalwaysApply: true\n---\n\n";
 
-/// The slim digest written into the repo: instructions, the work log, and
-/// indexed files by *path only*. The contents are already on disk beside the
-/// agent — inlining them would bloat every single session for no gain.
+/// The workspace the user is currently typing in, as best we can tell from a
+/// menu-bar click: the folder of the newest prompt captured from `source` (the
+/// IDE the draft is sitting in), falling back to the newest from any IDE.
+///
+/// The tray hands us a process, not a workspace, so recent capture history is
+/// the signal available. Keying on the IDE first is what keeps two editors open
+/// on two projects apart.
+pub fn current_workspace(store: &Value, conn: &Connection, source: &str) -> Option<String> {
+    let newest = |src: Option<&str>| -> Option<String> {
+        let sql = "SELECT folder FROM prompts
+                   WHERE folder IS NOT NULL AND (?1 IS NULL OR source = ?1)
+                   ORDER BY at DESC, id DESC LIMIT 20";
+        let mut st = conn.prepare(sql).ok()?;
+        let folders: Vec<String> = st
+            .query_map([src], |r| r.get::<_, String>(0))
+            .ok()?
+            .filter_map(Result::ok)
+            .collect();
+        // the newest folder that still belongs to a monitored project — a
+        // deleted or paused project's folder is not where we are working now
+        folders.into_iter().find(|f| {
+            crate::store::project_for_folder(store, f)
+                .is_some_and(|p| crate::store::is_active(store, &p))
+        })
+    };
+    newest(Some(source).filter(|s| !s.is_empty())).or_else(|| newest(None))
+}
+
+/// The project context file for the workspace an IDE currently has open, read
+/// straight off disk — this is what Enhance sends.
+///
+/// Deliberately the file and not a freshly assembled digest: the file is what
+/// the user can see, edit, and version, so what steers Enhance is exactly what
+/// sits in their repo. No file means no context, and Enhance runs on the raw
+/// draft.
+pub fn context_file_for(source: &str) -> Option<(String, String)> {
+    let store = read_store();
+    let conn = crate::db::open().ok()?;
+    let folder = current_workspace(&store, &conn, source)?;
+    let project = crate::store::project_for_folder(&store, &folder)?;
+    if !settings(&store, &project).1 {
+        return None; // "Send with Enhance" is off for this project
+    }
+    let root = std::path::Path::new(&folder);
+    let body = std::fs::read_to_string(root.join(CONTEXT_FILE))
+        .or_else(|_| std::fs::read_to_string(root.join(LEGACY_CONTEXT_FILE)))
+        .ok()?;
+    // strip the Cursor frontmatter; it is plumbing, not context
+    let body = body.strip_prefix(MDC_HEADER).unwrap_or(&body).trim();
+    if body.is_empty() {
+        return None;
+    }
+    Some((folder, body.to_string()))
+}
+
+/// What Enhance sends: the workspace's context file, plus the contents of the
+/// indexed files that actually match this draft, up to `budget` chars.
+///
+/// The context file alone names the key files but carries none of their code —
+/// good for an IDE agent that can open them, useless to a rewrite endpoint that
+/// can't. So the draft picks a handful of files and their contents ride along.
+/// Retrieval only became worth doing once the request limit went from 8 KB to
+/// 40 KB; below that the digest already filled the budget on its own.
+pub fn enhance_context(source: &str, draft: &str, budget: usize) -> Option<(String, String)> {
+    let (folder, digest) = context_file_for(source)?;
+    let store = read_store();
+    let project = crate::store::project_for_folder(&store, &folder)?;
+    let mut out = digest;
+    if !index_on(&store, &project) {
+        return Some((folder, out)); // indexed files opted out for this project
+    }
+    let Ok(conn) = crate::db::open() else {
+        return Some((folder, out));
+    };
+
+    let mut left = budget.saturating_sub(out.chars().count());
+    if left < MIN_FILE_EXCERPT {
+        return Some((folder, out)); // the digest already fills the request
+    }
+    // None (model missing/offline) just narrows ranking to BM25 + recency
+    let query_vec = crate::embed::embed_query(draft);
+    let ranked =
+        crate::db::rank_context_files(&conn, &project, draft, query_vec.as_deref(), MAX_RELEVANT_FILES);
+    if ranked.is_empty() {
+        return Some((folder, out));
+    }
+    out.push_str("\n\n## Files relevant to this request\n");
+    for (path, content) in ranked {
+        if left < MIN_FILE_EXCERPT {
+            break;
+        }
+        // leave room for the header, and never emit a stub too small to read
+        let room = left.saturating_sub(path.chars().count() + 16);
+        let body: String = content.chars().take(room).collect();
+        let cut = body.chars().count() < content.chars().count();
+        left = left.saturating_sub(body.chars().count() + path.chars().count() + 16);
+        out.push_str(&format!(
+            "\n--- {path} ---\n{body}{}\n",
+            if cut { "\n… (truncated)" } else { "" }
+        ));
+    }
+    Some((folder, out))
+}
+
+/// Below this there is no point including a file — a 200-char stub of source
+/// tells the model less than the path already did.
+const MIN_FILE_EXCERPT: usize = 400;
+/// Even with room to spare, a rewrite doesn't improve past a handful of files.
+const MAX_RELEVANT_FILES: usize = 8;
+
+/// The digest written into the repo: the user's goal, the detected stack,
+/// how the work has evolved, and where it left off. No file contents and no
+/// path inventory — the agent is sitting in the repo and can explore it; what
+/// it can't see is the history, so the history is what this file carries.
 pub fn ide_digest(project_id: &str) -> Result<String, String> {
     let store = read_store();
     let name = project_name(&store, project_id)?;
     let (instructions, _) = settings(&store, project_id);
+    let folders = crate::store::project_folders(&store, project_id);
     let conn = crate::db::open()?;
 
     let mut out = format!(
@@ -709,23 +945,11 @@ pub fn ide_digest(project_id: &str) -> Result<String, String> {
          from it rather than starting over, and ask before redoing anything listed below.\n"
     );
     if !instructions.is_empty() {
-        out.push_str(&format!("\n## Instructions\n\n{instructions}\n"));
+        out.push_str(&format!("\n## Goal & instructions\n\n{instructions}\n"));
     }
-    out.push_str(&render_work_log(&conn, project_id));
-    let paths: Vec<String> = list(&conn, project_id)
-        .iter()
-        .filter_map(|f| f["path"].as_str().map(str::to_string))
-        .collect();
-    if !paths.is_empty() {
-        out.push_str(&format!(
-            "\n## Key files\n\nRead these before making changes:\n\n{}\n",
-            paths
-                .iter()
-                .map(|p| format!("- {p}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        ));
-    }
+    out.push_str(&tech_stack(&conn, project_id));
+    out.push_str(&evolution(&conn, project_id, &folders));
+    out.push_str(&render_work_log(&conn, project_id, &folders));
     Ok(out)
 }
 
@@ -784,45 +1008,165 @@ pub fn refresh_context_file_if_present(project_id: &str) -> Option<Value> {
     if !settings(&store, project_id).1 {
         return None;
     }
-    let folders = crate::store::project_folders(&store, project_id);
-    let present: Vec<String> = folders
-        .into_iter()
-        .filter(|f| std::path::Path::new(f).join(CONTEXT_FILE).exists())
-        .collect();
-    if present.is_empty() {
-        return None;
-    }
     let digest = ide_digest(project_id).ok()?;
     let mut written = vec![];
-    for folder in &present {
-        if let Ok(files) = write_context_file(std::path::Path::new(folder), Some(&digest)) {
+    // written into every folder unconditionally: the context file is now kept
+    // up to date for the user rather than opted into, because Enhance reads it
+    // and stale-or-absent is the failure they would never see coming
+    for folder in crate::store::project_folders(&store, project_id) {
+        if let Ok(files) = write_context_file(std::path::Path::new(&folder), Some(&digest)) {
             written.extend(files.into_iter().map(|f| format!("{folder}/{f}")));
         }
+    }
+    if written.is_empty() {
+        return None; // already current
     }
     Some(json!({ "written": written }))
 }
 
+/// Re-index a project and rewrite its context file. This is the automatic
+/// path: whatever marked the project dirty (a new prompt, a file change, a
+/// fresh project) ends here, so the `.mdc` Enhance reads is never behind the
+/// work it describes.
+pub fn autosync(conn: &Connection, project_id: &str) -> Result<Value, String> {
+    let mut out = reindex(conn, project_id, None)?;
+    if let Some(w) = refresh_context_file_if_present(project_id) {
+        out["contextFile"] = w;
+    }
+    Ok(out)
+}
+
 /// Put `digest` into [`CONTEXT_FILE`] under `root`, or delete it with `None`.
 /// Returns the files touched — unchanged content is skipped.
+/// Take our generated files out of a folder that is no longer ours — used when
+/// a folder is dropped from a project, or the project is deleted. Best effort:
+/// a folder the user already deleted is not an error.
+pub fn remove_context_file(root: &std::path::Path) {
+    let _ = write_context_file(root, None);
+}
+
+/// The files that make the context load automatically in a fresh chat. The
+/// `.mdc` in `.openprompt/` is auto-read by nothing — Cursor loads
+/// `.cursor/rules/`, Claude Code loads `CLAUDE.md`, Antigravity/Codex load
+/// `AGENTS.md` — so each of those gets a short pointer to it. The Cursor rule
+/// file is ours by name and freely rewritten; AGENTS.md / CLAUDE.md belong to
+/// the user, so they only ever get a marker-fenced block appended, and removal
+/// touches nothing outside the markers.
+const CURSOR_RULE: &str = ".cursor/rules/openprompt.mdc";
+const POINTER_HOSTS: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
+const POINTER_START: &str = "<!-- openprompt:start -->";
+const POINTER_END: &str = "<!-- openprompt:end -->";
+const POINTER_BODY: &str = "At the start of each session, read `.openprompt/OpenPrompt.context.mdc` \
+— OpenPrompt keeps this project's saved context there (goal, tech stack, how the work has \
+evolved, where it left off). Pick up from that file rather than starting over.";
+
+/// Append the pointer block unless already present. True = file changed.
+fn ensure_pointer(p: &std::path::Path) -> bool {
+    let cur = std::fs::read_to_string(p).unwrap_or_default();
+    if cur.contains(POINTER_START) {
+        return false;
+    }
+    let sep = if cur.is_empty() {
+        ""
+    } else if cur.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    std::fs::write(
+        p,
+        format!("{cur}{sep}{POINTER_START}\n{POINTER_BODY}\n{POINTER_END}\n"),
+    )
+    .is_ok()
+}
+
+/// Remove our block; delete the file when nothing else is in it. True =
+/// something was removed.
+fn strip_pointer(p: &std::path::Path) -> bool {
+    let Ok(cur) = std::fs::read_to_string(p) else {
+        return false;
+    };
+    let Some(s) = cur.find(POINTER_START) else {
+        return false;
+    };
+    let end = cur[s..]
+        .find(POINTER_END)
+        .map(|e| s + e + POINTER_END.len())
+        .unwrap_or(cur.len());
+    let rest = format!("{}{}", cur[..s].trim_end_matches('\n'), &cur[end..])
+        .trim()
+        .to_string();
+    if rest.is_empty() {
+        std::fs::remove_file(p).is_ok()
+    } else {
+        std::fs::write(p, rest + "\n").is_ok()
+    }
+}
+
 fn write_context_file(root: &std::path::Path, digest: Option<&str>) -> Result<Vec<String>, String> {
     let path = root.join(CONTEXT_FILE);
+    let legacy = root.join(LEGACY_CONTEXT_FILE);
     match digest {
         Some(d) => {
+            let mut touched = vec![];
             let body = format!("{MDC_HEADER}{d}");
-            let existing = std::fs::read_to_string(&path).unwrap_or_default();
-            if body == existing {
-                return Ok(vec![]);
+            if std::fs::read_to_string(&path).unwrap_or_default() != body {
+                let dir = path.parent().ok_or("bad context path")?;
+                std::fs::create_dir_all(dir).map_err(err)?;
+                // A file rewritten on every prompt has no business in someone's
+                // commits, and the folder ignoring itself beats editing their
+                // .gitignore. Written once; a user who deletes it means it.
+                let ignore = dir.join(".gitignore");
+                if !ignore.exists() {
+                    let _ = std::fs::write(&ignore, "# OpenPrompt-generated; regenerated on every sync\n*\n");
+                }
+                std::fs::write(&path, body).map_err(err)?;
+                let _ = std::fs::remove_file(&legacy); // superseded by the .openprompt copy
+                touched.push(CONTEXT_FILE.to_string());
             }
-            std::fs::write(&path, body).map_err(err)?;
-            Ok(vec![CONTEXT_FILE.to_string()])
+            let rule = root.join(CURSOR_RULE);
+            let rule_body = format!("{MDC_HEADER}{POINTER_BODY}\n");
+            if std::fs::read_to_string(&rule).ok().as_deref() != Some(rule_body.as_str()) {
+                if let Some(dir) = rule.parent() {
+                    std::fs::create_dir_all(dir).map_err(err)?;
+                }
+                std::fs::write(&rule, &rule_body).map_err(err)?;
+                touched.push(CURSOR_RULE.to_string());
+            }
+            for host in POINTER_HOSTS {
+                if ensure_pointer(&root.join(host)) {
+                    touched.push(host.to_string());
+                }
+            }
+            Ok(touched)
         }
         None => {
-            if path.exists() {
-                std::fs::remove_file(&path).map_err(err)?;
-                Ok(vec![CONTEXT_FILE.to_string()])
-            } else {
-                Ok(vec![])
+            let mut gone = vec![];
+            let rule = root.join(CURSOR_RULE);
+            for (p, name) in [
+                (&path, CONTEXT_FILE),
+                (&legacy, LEGACY_CONTEXT_FILE),
+                (&rule, CURSOR_RULE),
+            ] {
+                if p.exists() {
+                    std::fs::remove_file(p).map_err(err)?;
+                    gone.push(name.to_string());
+                }
             }
+            for host in POINTER_HOSTS {
+                if strip_pointer(&root.join(host)) {
+                    gone.push(host.to_string());
+                }
+            }
+            // take the folders with them when nothing but our own files is left
+            let dir = root.join(CONTEXT_DIR);
+            if dir.is_dir() {
+                let _ = std::fs::remove_file(dir.join(".gitignore"));
+                let _ = std::fs::remove_dir(&dir);
+            }
+            let _ = std::fs::remove_dir(root.join(".cursor/rules"));
+            let _ = std::fs::remove_dir(root.join(".cursor"));
+            Ok(gone)
         }
     }
 }
@@ -830,18 +1174,23 @@ fn write_context_file(root: &std::path::Path, digest: Option<&str>) -> Result<Ve
 /// [`bundle`] for whichever project is active — the entry point for IDEs, which
 /// have no idea which project the user picked. Honors the context on/off
 /// switch: off means the IDE gets nothing rather than stale material.
-pub fn active_bundle() -> Result<String, String> {
+pub fn active_bundle(cwd: Option<&str>) -> Result<String, String> {
     let store = read_store();
-    let active = store["activeProjectId"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("No active project - pick one from the OpenPrompt menu-bar icon")?
-        .to_string();
-    let (_, enabled) = settings(&store, &active);
-    if !enabled {
-        return Err("Context sharing is turned off for the active project.".into());
+    let conn = crate::db::open()?;
+    // An IDE that names its workspace gets that exact project; otherwise fall
+    // back to whichever active project saw the newest prompt.
+    let project = match cwd.and_then(|c| crate::store::project_for_folder(&store, c)) {
+        Some(id) => id,
+        None => crate::store::current_project(&store, &conn)
+            .ok_or("No active project — create one, or un-pause an existing one.")?,
+    };
+    if !crate::store::is_active(&store, &project) {
+        return Err("That project is paused in OpenPrompt.".into());
     }
-    bundle(&active)
+    if !settings(&store, &project).1 {
+        return Err("Context sharing is turned off for this project.".into());
+    }
+    bundle(&project)
 }
 
 #[cfg(test)]
@@ -940,7 +1289,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// One project context file: write, idempotent rewrite, remove.
+    /// One project context file: write, idempotent rewrite, remove — plus the
+    /// pointer files every IDE auto-reads.
     #[test]
     fn context_file_written_and_removed() {
         let root = std::env::temp_dir().join(format!("ctx-file-{}", std::process::id()));
@@ -949,25 +1299,220 @@ mod tests {
         let mdc = root.join(CONTEXT_FILE);
 
         let w = write_context_file(&root, Some("resume digest v1")).unwrap();
-        assert_eq!(w, vec![CONTEXT_FILE]);
+        for f in [CONTEXT_FILE, CURSOR_RULE, "AGENTS.md", "CLAUDE.md"] {
+            assert!(w.iter().any(|x| x == f), "missing {f} in {w:?}");
+        }
         let m = std::fs::read_to_string(&mdc).unwrap();
         assert!(m.starts_with("---\n") && m.contains("alwaysApply: true"));
         assert!(m.contains("resume digest v1"));
+        // every pointer names the real context file
+        for f in [CURSOR_RULE, "AGENTS.md", "CLAUDE.md"] {
+            let body = std::fs::read_to_string(root.join(f)).unwrap();
+            assert!(body.contains(CONTEXT_FILE), "{f} must point at the digest");
+        }
 
         assert!(write_context_file(&root, Some("resume digest v1")).unwrap().is_empty());
-        write_context_file(&root, Some("resume digest v2")).unwrap();
+        assert_eq!(
+            write_context_file(&root, Some("resume digest v2")).unwrap(),
+            vec![CONTEXT_FILE],
+            "a digest change rewrites only the digest"
+        );
         let m = std::fs::read_to_string(&mdc).unwrap();
         assert!(m.contains("v2") && !m.contains("v1"));
 
         write_context_file(&root, None).unwrap();
         assert!(!mdc.exists());
+        assert!(!root.join(".cursor").exists());
+        assert!(!root.join("AGENTS.md").exists(), "our own file goes with us");
+        assert!(!root.join("CLAUDE.md").exists());
         assert!(write_context_file(&root, None).unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A user's own AGENTS.md gets a fenced block appended, never rewritten —
+    /// and removal restores it byte-for-byte.
+    #[test]
+    fn pointer_respects_user_content() {
+        let root = std::env::temp_dir().join(format!("ctx-ptr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let agents = root.join("AGENTS.md");
+        let theirs = "# My rules\n\nuse pnpm\n";
+        std::fs::write(&agents, theirs).unwrap();
+
+        write_context_file(&root, Some("digest")).unwrap();
+        let body = std::fs::read_to_string(&agents).unwrap();
+        assert!(body.starts_with(theirs), "user text stays first and intact");
+        assert!(body.contains(POINTER_START) && body.contains(CONTEXT_FILE));
+        // idempotent: a second sync adds nothing
+        write_context_file(&root, Some("digest2")).unwrap();
+        assert_eq!(std::fs::read_to_string(&agents).unwrap(), body);
+
+        write_context_file(&root, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&agents).unwrap(),
+            theirs,
+            "removal restores the user's file exactly"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The digest's generated sections: detected stack, evolution narrative,
+    /// and workspace-relative paths.
+    #[test]
+    fn digest_stack_and_evolution() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let put = |path: &str, content: &str| {
+            conn.execute(
+                "INSERT INTO context_files(project_id, path, content, at) VALUES ('p1', ?1, ?2, 1)",
+                params![path, content],
+            )
+            .unwrap();
+        };
+        put("/w/src/App.tsx", "export {}");
+        put("/w/src/store.ts", "export {}");
+        put("/w/core/lib.rs", "fn main() {}");
+        put("/w/package.json", r#"{"dependencies":{"react":"18","vite":"5"}}"#);
+
+        let stack = tech_stack(&conn, "p1");
+        assert!(stack.contains("TypeScript (2 files)"), "{stack}");
+        assert!(stack.contains("Rust (1 files)"));
+        assert!(stack.contains("React") && stack.contains("Vite"));
+        assert!(!stack.contains("Django"), "no phantom frameworks");
+        assert_eq!(tech_stack(&conn, "empty"), "", "no files, no section");
+
+        let day = 86_400_000u64;
+        let now = crate::store::now_ms();
+        crate::db::insert(&conn, "p1", "build the login page", "cursor", now - 3 * day, None, None)
+            .unwrap();
+        crate::db::insert(&conn, "p1", "fix validation", "claude", now, None, None).unwrap();
+        for _ in 0..2 {
+            conn.execute(
+                "INSERT INTO changes(prompt_id, project_id, path, before, after)
+                 VALUES (1, 'p1', '/w/src/App.tsx', 'a', 'b')",
+                [],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO changes(prompt_id, project_id, path, before, after)
+             VALUES (2, 'p1', '/w/core/lib.rs', 'a', 'b')",
+            [],
+        )
+        .unwrap();
+
+        let evo = evolution(&conn, "p1", &["/w".to_string()]);
+        assert!(evo.contains("2 prompts captured"), "{evo}");
+        assert!(evo.contains("first 3 days ago") && evo.contains("latest today"));
+        assert!(evo.contains("claude, cursor"));
+        let hot = evo.find("src/App.tsx (2 changes)").expect("hotspot listed");
+        let cooler = evo.find("core/lib.rs (1 changes)").expect("second hotspot");
+        assert!(hot < cooler, "most-changed first");
+        assert!(!evo.contains("/w/src"), "paths are workspace-relative");
+        assert_eq!(evolution(&conn, "empty", &[]), "", "no prompts, no section");
+    }
+
     /// The on/off switch and the instructions both read off the project object,
     /// and both default to "on / none" for projects that never set them.
+    /// Which workspace Enhance reads its context file from: the IDE the draft
+    /// sits in decides, so two editors open on two projects stay apart.
+    #[test]
+    fn workspace_follows_the_ide() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let store = json!({ "projects": [
+            { "id": "web", "folders": ["/code/site"] },
+            { "id": "api", "folders": ["/code/api"] },
+            { "id": "off", "folders": ["/code/off"], "active": false }
+        ]});
+        let add = |project: &str, source: &str, folder: &str, at: u64| {
+            crate::db::insert(&conn, project, &format!("p{at}"), source, at, None, Some(folder))
+                .unwrap();
+        };
+        add("web", "cursor", "/code/site", 1);
+        add("api", "claude", "/code/api", 2); // newest overall
+
+        // the IDE holding the draft wins, not simply the newest prompt
+        assert_eq!(
+            current_workspace(&store, &conn, "cursor").as_deref(),
+            Some("/code/site")
+        );
+        assert_eq!(
+            current_workspace(&store, &conn, "claude").as_deref(),
+            Some("/code/api")
+        );
+        // an IDE with no history of its own falls back to the newest anywhere
+        assert_eq!(
+            current_workspace(&store, &conn, "antigravity").as_deref(),
+            Some("/code/api")
+        );
+
+        // a paused project is never "where we are working now" — it falls
+        // through to the newest folder that is still monitored
+        add("off", "antigravity", "/code/off", 3);
+        assert_eq!(
+            current_workspace(&store, &conn, "antigravity").as_deref(),
+            Some("/code/api")
+        );
+    }
+
+    /// The context file lives in a dot-directory so the auto-index can't chase
+    /// its own tail: writing it must never look like a file change. Also covers
+    /// the move off the old top-level location.
+    #[test]
+    fn context_file_is_invisible_to_the_scanners() {
+        let root = std::env::temp_dir().join(format!("ctx-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {}").unwrap();
+        // a project that had the old top-level file
+        std::fs::write(root.join(LEGACY_CONTEXT_FILE), "old").unwrap();
+
+        let w = write_context_file(&root, Some("digest v1")).unwrap();
+        assert!(w.iter().any(|f| f == CONTEXT_FILE));
+        let path = root.join(CONTEXT_FILE);
+        assert!(path.exists(), "written under .openprompt/");
+        assert!(!root.join(LEGACY_CONTEXT_FILE).exists(), "legacy copy removed");
+        // self-ignoring, so it never lands in the user's commits
+        assert_eq!(
+            std::fs::read_to_string(root.join(CONTEXT_DIR).join(".gitignore"))
+                .unwrap()
+                .lines()
+                .last(),
+            Some("*")
+        );
+
+        // neither walker sees it — this is what breaks the write→rescan→write loop
+        let indexed = collect_tree(&root);
+        assert!(
+            indexed.iter().all(|(p, _)| !p.contains("openprompt")),
+            "context file must not be indexed into itself: {indexed:?}"
+        );
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let folder = root.to_string_lossy().into_owned();
+        crate::track::scan(&conn, &folder).unwrap(); // seed
+        write_context_file(&root, Some("digest v2")).unwrap();
+        assert_eq!(
+            crate::track::scan(&conn, &folder).unwrap(),
+            0,
+            "rewriting the context file must not register as a change"
+        );
+
+        // unchanged content is not rewritten, and removal takes the folder too
+        assert!(write_context_file(&root, Some("digest v2")).unwrap().is_empty());
+        assert!(write_context_file(&root, None)
+            .unwrap()
+            .iter()
+            .any(|f| f == CONTEXT_FILE));
+        assert!(!root.join(CONTEXT_DIR).exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn settings_defaults() {
         let store = json!({ "projects": [

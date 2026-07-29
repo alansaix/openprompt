@@ -48,12 +48,11 @@ type AppSidebarProps = {
   onView: (v: View) => void;
   onCreate: (name: string, folders: string[]) => void;
   projects: Project[];
-  activeProjectId?: string | null;
   selected: string;
   user?: SidebarUser;
   onSignOut: () => void | Promise<void>;
   onSelectProject: (id: string) => void;
-  onActivate: (id: string) => void;
+  onToggleActive: (id: string, active: boolean) => void;
   onDelete: (id: string) => void;
   onRename: (id: string, name: string) => void;
   onOpenContext: (id: string) => void;
@@ -208,12 +207,11 @@ export function AppSidebar({
   onView,
   onCreate,
   projects,
-  activeProjectId,
   selected,
   user,
   onSignOut,
   onSelectProject,
-  onActivate,
+  onToggleActive,
   onDelete,
   onRename,
   onOpenContext,
@@ -237,13 +235,12 @@ export function AppSidebar({
         <NavMain onCreate={onCreate} />
         <NavDocuments
           projects={projects}
-          activeProjectId={activeProjectId}
           selected={view === 'prompts' || view === 'context' ? selected : ''}
           onSelect={id => {
             onSelectProject(id);
             onView('prompts');
           }}
-          onActivate={onActivate}
+          onToggleActive={onToggleActive}
           onDelete={onDelete}
           onRename={onRename}
           onOpenContext={onOpenContext}

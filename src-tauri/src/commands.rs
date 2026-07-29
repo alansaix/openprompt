@@ -36,13 +36,106 @@ pub fn spawn_scan_loop() {
     std::thread::spawn(|| loop {
         std::thread::sleep(std::time::Duration::from_secs(15));
         let store = read_store();
-        if let Ok(conn) = crate::db::open() {
-            for (folder, _project) in crate::store::all_watched_folders(&store) {
-                let _ = crate::track::scan(&conn, &folder);
+        let Ok(conn) = crate::db::open() else { continue };
+        for (folder, project) in crate::store::all_watched_folders(&store) {
+            // files moved in a watched folder → that project's index is stale
+            if crate::track::scan(&conn, &folder).unwrap_or(0) > 0 {
+                mark_dirty(&project);
             }
-            crate::store::purge_unassigned(&conn);
+        }
+        crate::store::purge_unassigned(&conn);
+        gc_orphans(&conn, &store);
+
+        // …then rebuild whatever went stale, and rewrite its context file so
+        // Enhance reads something current. Coalesced to one pass per tick: a
+        // burst of prompts costs one reindex, not one each.
+        for project in take_dirty() {
+            if !crate::store::is_active(&store, &project) {
+                continue;
+            }
+            // never fight a user-triggered index for the write lock
+            if INDEXING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                mark_dirty(&project); // try again next tick
+                break;
+            }
+            let done = crate::context::autosync(&conn, &project);
+            INDEXING.store(false, std::sync::atomic::Ordering::SeqCst);
+            match done {
+                // outside the INDEXING flag: embedding is slow (first run
+                // downloads the model) and must never block a user-triggered
+                // index; the rows it fills are per-chunk updates, not a rebuild
+                Ok(_) => crate::embed::embed_missing(&conn, &project),
+                Err(e) => log_line(&format!("autosync {project} failed: {e}")),
+            }
         }
     });
+}
+
+/// Projects whose index and context file no longer match reality. Written by
+/// capture, by transcript-reported edits, and by the folder scan; drained by
+/// the loop above.
+// ponytail: a set of ids, not a queue of events — the work is "rebuild this
+// project", which is idempotent and collapses naturally.
+static DIRTY: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Mark a project for automatic re-index + context-file refresh. Cheap and
+/// non-blocking: the real work happens on the scan loop's next tick.
+pub fn mark_dirty(project_id: &str) {
+    if project_id.is_empty() {
+        return; // unassigned prompts have no project to rebuild yet
+    }
+    if let Ok(mut d) = DIRTY.lock() {
+        d.insert(project_id.to_string());
+    }
+}
+
+fn take_dirty() -> Vec<String> {
+    DIRTY
+        .lock()
+        .map(|mut d| std::mem::take(&mut *d).into_iter().collect())
+        .unwrap_or_default()
+}
+
+fn log_line(msg: &str) {
+    use std::io::Write;
+    let p = crate::paths::app_data_dir().join("mcp.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let _ = writeln!(f, "{} {msg}", now_ms());
+    }
+}
+
+/// Drop baseline snapshots for folders no project owns any more.
+///
+/// Deleting a project cleans up its own rows, but folders also stop being owned
+/// when they're removed from a project, or when the app was closed while that
+/// happened. This is the sweep that catches all of it — and the only thing that
+/// reclaims the arrears of every folder ever pointed at a project.
+///
+/// A baseline row holds a file's full text, so the arrears are measured in
+/// hundreds of megabytes, not rows. After a large collection the space has to
+/// be handed back to the filesystem explicitly: SQLite keeps freed pages for
+/// reuse otherwise, and the file never shrinks.
+fn gc_orphans(conn: &rusqlite::Connection, store: &Value) {
+    let owned = crate::store::all_project_folders(store);
+    // an empty store means "nothing configured yet", not "delete everything" —
+    // refusing here keeps a transient unreadable store.json from wiping the DB
+    if owned.is_empty() && !store["projects"].as_array().is_some_and(|a| a.is_empty()) {
+        return;
+    }
+    let rows = crate::db::gc_baselines(conn, &owned);
+    if rows == 0 {
+        return;
+    }
+    log_line(&format!("gc: dropped {rows} orphaned baseline rows"));
+    // ponytail: VACUUM only after a big collection — it rewrites the whole file
+    // and needs room for a second copy, so it is not a per-tick operation.
+    if rows > 1_000 {
+        match conn.execute_batch("VACUUM") {
+            Ok(()) => log_line("gc: vacuumed"),
+            Err(e) => log_line(&format!("gc: vacuum failed: {e}")),
+        }
+    }
 }
 
 /// Every folder any project watches — the scan set. A project is its folders,
@@ -125,16 +218,18 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
         "name": name,
         "createdAt": now_ms(),
         "folders": folders,
+        // every project is monitored from the moment it exists; pausing is an
+        // explicit choice, not something a new project has to be promoted out of
+        "active": true,
         "prompts": []
     }));
-    // active still drives the tray and Enhance; capture routes by folder
-    store["activeProjectId"] = json!(id);
     write_store(&store)?;
     if let Ok(conn) = crate::db::open() {
         for f in crate::store::project_folders(&read_store(), &id) {
             let _ = crate::track::scan(&conn, &f); // seed the change baseline
         }
     }
+    mark_dirty(&id); // index it and write its context file without being asked
     Ok(get_store())
 }
 
@@ -170,6 +265,14 @@ pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, St
     if let Some(clash) = folder_owner(&store, &folders, &id) {
         return Err(clash);
     }
+    // folders being dropped: take our generated files back out of them before
+    // we forget they were ever ours. Their baselines go on the next GC pass.
+    for gone in crate::store::project_folders(&store, &id)
+        .iter()
+        .filter(|f| !folders.contains(f))
+    {
+        crate::context::remove_context_file(std::path::Path::new(gone));
+    }
     let proj = store["projects"]
         .as_array_mut()
         .ok_or("corrupt store")?
@@ -184,6 +287,7 @@ pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, St
             let _ = crate::track::scan(&conn, f);
         }
     }
+    mark_dirty(&id); // the folder set changed, so the index and context did too
     Ok(get_store())
 }
 
@@ -223,28 +327,58 @@ pub fn set_favorite(id: String, favorite: bool) -> Result<Value, String> {
     Ok(get_store())
 }
 
+/// Delete a project and everything it owns: its prompts, file-change history,
+/// index, folder baselines, and the `.openprompt` files written into its
+/// folders. Nothing of it should survive except the user's own source.
+///
+/// Order matters. The folders and the generated files have to be dealt with
+/// *before* the project leaves store.json, because everything that identifies
+/// them lives on the project object.
 #[tauri::command(async)]
 pub fn delete_project(id: String) -> Result<Value, String> {
     let mut store = read_store();
+    let folders = crate::store::project_folders(&store, &id);
+    // take our generated files back out of the user's repo
+    let _ = crate::context::sync_ide_files(&id, false);
+
     store["projects"]
         .as_array_mut()
         .ok_or("corrupt store")?
         .retain(|p| p["id"].as_str() != Some(id.as_str()));
     if let Ok(conn) = crate::db::open() {
-        crate::db::delete_project_prompts(&conn, &id);
-    }
-    if store["activeProjectId"].as_str() == Some(id.as_str()) {
-        store["activeProjectId"] = Value::Null;
+        let rows = crate::db::delete_project_data(&conn, &id, &folders);
+        log_line(&format!(
+            "deleted project {id}: {rows} rows, {} folders",
+            folders.len()
+        ));
     }
     write_store(&store)?;
     Ok(get_store())
 }
 
+/// Pause or resume monitoring for one project. Projects run in parallel, so
+/// this is a per-project switch — turning one on never turns another off.
+/// Resuming re-seeds the change baseline so the gap while it was paused isn't
+/// reported as one giant diff against the next prompt.
 #[tauri::command(async)]
-pub fn set_active_project(id: String) -> Result<Value, String> {
+pub fn set_project_active(id: String, active: bool) -> Result<Value, String> {
     let mut store = read_store();
-    store["activeProjectId"] = json!(id);
+    let proj = store["projects"]
+        .as_array_mut()
+        .ok_or("corrupt store")?
+        .iter_mut()
+        .find(|p| p["id"].as_str() == Some(id.as_str()))
+        .ok_or("Project not found")?;
+    proj["active"] = json!(active);
     write_store(&store)?;
+    if active {
+        if let Ok(conn) = crate::db::open() {
+            for f in crate::store::project_folders(&read_store(), &id) {
+                let _ = crate::track::scan(&conn, &f);
+            }
+        }
+        mark_dirty(&id); // catch up on whatever happened while it was paused
+    }
     Ok(get_store())
 }
 
@@ -454,6 +588,12 @@ fn start_index_job(
         })();
 
         INDEXING.store(false, Ordering::SeqCst);
+
+        if result.is_ok() {
+            if let Ok(conn) = crate::db::open() {
+                crate::embed::embed_missing(&conn, &project_id);
+            }
+        }
 
         match result {
             Ok(mut r) => {

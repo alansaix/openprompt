@@ -1,32 +1,17 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import {
-  FileDiffIcon,
-  FolderPlusIcon,
-  LayoutGridIcon,
-  ListIcon,
-  RefreshCwIcon,
-  StarIcon,
-} from 'lucide-react';
 import { toast } from 'sonner';
 import { AppSidebar, type View } from '@/components/app-sidebar';
 import { AuthPage } from '@/components/auth-page';
 import { SiteHeader } from '@/components/site-header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/components/ui/empty';
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import {
   Card,
   CardAction,
   CardContent,
   CardDescription,
-  CardFooter,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
@@ -36,8 +21,8 @@ import { Label } from '@/components/ui/label';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { McpSetupGuide } from '@/components/mcp-setup-guide';
 import { Onboarding } from '@/components/onboarding';
-import { DiffSheet } from '@/components/diff-sheet';
 import { ContextView } from '@/components/context-view';
+import { ProjectWorkspace, type WorkspaceTab } from '@/components/project-workspace';
 import { googleSignOut, restoreSession, type AuthSession } from '@/lib/auth';
 import { listen } from '@tauri-apps/api/event';
 import {
@@ -48,37 +33,19 @@ import {
   scanProject,
   getModels,
   downloadModel,
+  openUrl,
+  saveSettings,
   type ModelDownloadEvent,
   type ModelStatus,
   type PagedPrompt,
-  type Prompt,
   type Settings,
   type Store,
 } from './store';
+import { useGithubConnect } from '@/lib/use-github';
 import './App.css';
 
 type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity';
 type DateSort = 'newest' | 'oldest';
-type LayoutMode = 'grid' | 'list';
-
-const SOURCE_META: Record<string, { label: string; logo: string; invertDark?: boolean }> = {
-  claude: { label: 'Claude', logo: '/sources/claude.svg' },
-  cursor: { label: 'Cursor', logo: '/sources/cursor.svg', invertDark: true },
-  antigravity: { label: 'Antigravity', logo: '/sources/antigravity.svg' },
-};
-
-function sourceMeta(source: string) {
-  const key = source.trim().toLowerCase();
-  return (
-    SOURCE_META[key] ?? {
-      label: source || 'Unknown',
-      logo: '',
-    }
-  );
-}
-
-const selectClass =
-  'h-8 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
 
 function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
@@ -86,18 +53,13 @@ function App() {
   const [authReady, setAuthReady] = useState(false);
   const [store, setStore] = useState<Store>({ projects: [] });
   const [view, setView] = useState<View>('prompts');
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('prompts');
   const [selected, setSelected] = useState('');
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [favOnly, setFavOnly] = useState(false);
   const [dateSort, setDateSort] = useState<DateSort>('newest');
-  const [layout, setLayout] = useState<LayoutMode>(() => {
-    const saved = localStorage.getItem('aipub-prompt-layout');
-    return saved === 'list' ? 'list' : 'grid';
-  });
   const [platform, setPlatform] = useState('');
-  // prompt whose file changes are open in the diff panel
-  const [diffPrompt, setDiffPrompt] = useState<Prompt | null>(null);
   const [scanning, setScanning] = useState(false);
   const [trusted, setTrusted] = useState(true);
   const [wasUntrusted, setWasUntrusted] = useState(false);
@@ -138,7 +100,6 @@ function App() {
     if (projects.length === 0) {
       setSelected(s => (s ? '' : s));
       setView(v => (v === 'context' ? 'prompts' : v));
-      setDiffPrompt(p => (p ? null : p));
       return;
     }
     if (projects.some(p => p.id === selected)) return;
@@ -236,23 +197,6 @@ function App() {
       .finally(() => setScanning(false));
   };
 
-  const changesBadge = (pr: Prompt & { project: string }) =>
-    pr.changes ? (
-      <Badge
-        variant={pr.revertedChanges === pr.changes ? 'outline' : 'secondary'}
-        className="cursor-pointer"
-        title="View file changes"
-        onClick={e => {
-          e.stopPropagation();
-          setDiffPrompt(pr);
-        }}
-      >
-        <FileDiffIcon />
-        {pr.changes} file{pr.changes > 1 ? 's' : ''}
-        {pr.revertedChanges === pr.changes ? ' · reverted' : ''}
-      </Badge>
-    ) : null;
-
   const selectedProject = projects.find(p => p.id === selected);
 
   const title =
@@ -310,7 +254,10 @@ function App() {
       <AppSidebar
         variant="inset"
         view={view}
-        onView={setView}
+        onView={v => {
+          setView(v);
+          if (v === 'prompts') setWorkspaceTab('prompts');
+        }}
         projects={projects}
         selected={selected}
         user={{
@@ -322,7 +269,10 @@ function App() {
           await googleSignOut(session);
           setSession(null);
         }}
-        onSelectProject={setSelected}
+        onSelectProject={id => {
+          setSelected(id);
+          setWorkspaceTab('prompts');
+        }}
         onCreate={async (name, folders) => {
           try {
             const s = await createProject(name, folders);
@@ -331,6 +281,7 @@ function App() {
             if (created) {
               setSelected(created.id);
               setView('prompts');
+              setWorkspaceTab('prompts');
               toast('Project created — monitoring its folders');
             }
           } catch (e) {
@@ -351,10 +302,10 @@ function App() {
             const s = await invoke<Store>('delete_project', { id });
             const next = s.projects ?? [];
             setStore({ ...s, projects: next });
-            setDiffPrompt(null);
             if (selected === id || !next.some(p => p.id === selected)) {
               setSelected(next[0]?.id ?? '');
               setView('prompts');
+              setWorkspaceTab('prompts');
             }
           } catch (e) {
             toast.error(String(e));
@@ -404,272 +355,72 @@ function App() {
             )}
           </div>
         ) : null}
-        <SiteHeader
-          title={title}
-          left={
-            view === 'prompts' ? (
-              <>
-                <select
-                  className={`${selectClass} shrink-0`}
-                  value={sourceFilter}
-                  aria-label="Filter by source"
-                  onChange={e => setSourceFilter(e.target.value as SourceFilter)}
-                >
-                  <option value="all">All sources</option>
-                  <option value="claude">Claude</option>
-                  <option value="cursor">Cursor</option>
-                  <option value="antigravity">Antigravity</option>
-                </select>
-                <select
-                  className={`${selectClass} shrink-0`}
-                  value={dateSort}
-                  aria-label="Sort by date"
-                  onChange={e => setDateSort(e.target.value as DateSort)}
-                >
-                  <option value="newest">Newest first</option>
-                  <option value="oldest">Oldest first</option>
-                </select>
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="size-8 shrink-0"
-                  title={favOnly ? 'Show all prompts' : 'Show favorites only'}
-                  aria-pressed={favOnly}
-                  onClick={() => setFavOnly(v => !v)}
-                >
-                  <StarIcon className={favOnly ? 'fill-yellow-400 text-yellow-400' : undefined} />
-                  <span className="sr-only">Favorites only</span>
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-8 shrink-0"
-                  disabled={scanning || !selected}
-                  title="Check the recently used workspace folders for file changes"
-                  onClick={rescan}
-                >
-                  <RefreshCwIcon className={scanning ? 'animate-spin' : undefined} />
-                  Scan changes
-                </Button>
-                <div className="flex shrink-0 rounded-lg border border-input p-0.5">
-                  <Button
-                    type="button"
-                    variant={layout === 'grid' ? 'secondary' : 'ghost'}
-                    size="icon-sm"
-                    aria-label="Grid view"
-                    aria-pressed={layout === 'grid'}
-                    onClick={() => {
-                      setLayout('grid');
-                      localStorage.setItem('aipub-prompt-layout', 'grid');
-                    }}
-                  >
-                    <LayoutGridIcon />
-                  </Button>
-                  <Button
-                    type="button"
-                    variant={layout === 'list' ? 'secondary' : 'ghost'}
-                    size="icon-sm"
-                    aria-label="List view"
-                    aria-pressed={layout === 'list'}
-                    onClick={() => {
-                      setLayout('list');
-                      localStorage.setItem('aipub-prompt-layout', 'list');
-                    }}
-                  >
-                    <ListIcon />
-                  </Button>
-                </div>
-              </>
-            ) : undefined
-          }
-          actions={
-            view === 'prompts' ? (
-              <Input
-                className="h-8 w-44 shrink-0 sm:w-56"
-                value={query}
-                placeholder="Search prompts…"
-                onChange={e => setQuery(e.target.value)}
-              />
-            ) : undefined
-          }
-        />
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-          <div className="@container/main flex flex-1 flex-col gap-2">
-            {view === 'settings' ? (
-              <SettingsView settings={store.settings} onSaved={setStore} />
-            ) : view === 'profile' ? (
-              <ProfileView session={session} />
-            ) : view === 'context' ? (
-              selectedProject ? (
-                <ContextView project={selectedProject} onStore={setStore} />
-              ) : (
-                <Empty className="border-0 py-16">
-                  <EmptyHeader>
-                    <EmptyTitle>No project selected</EmptyTitle>
-                    <EmptyDescription>
-                      Create a project in the sidebar to manage its settings.
-                    </EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              )
+        {(view === 'settings' || view === 'profile' || view === 'context') && (
+          <SiteHeader title={title} />
+        )}
+        {view === 'settings' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+            {/* set_settings returns the store without prompts (get_store attaches
+                them), so only the settings are taken from its result. */}
+            <SettingsView
+              settings={store.settings}
+              onSaved={next => setStore(prev => ({ ...prev, settings: next.settings }))}
+            />
+          </div>
+        ) : view === 'profile' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+            <ProfileView session={session} />
+          </div>
+        ) : view === 'context' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+            {selectedProject ? (
+              <ContextView project={selectedProject} onStore={setStore} />
             ) : (
-              <div className="flex flex-col gap-4 px-4 py-4 md:gap-6 md:py-6 lg:px-6">
-                {shown.length === 0 ? (
-                  <Empty className="border-0 py-16">
-                    <EmptyHeader>
-                      <EmptyMedia variant="icon">
-                        <FolderPlusIcon />
-                      </EmptyMedia>
-                      <EmptyTitle>No prompts yet</EmptyTitle>
-                      <EmptyDescription>
-                        Create a project in the sidebar, link at least one folder, then send prompts
-                        from your IDE.
-                      </EmptyDescription>
-                    </EmptyHeader>
-                  </Empty>
-                ) : layout === 'grid' ? (
-                  <div className="columns-1 gap-4 @xl/main:columns-2 @5xl/main:columns-3">
-                    {shown.map(pr => {
-                      const src = sourceMeta(pr.source);
-                      return (
-                        <Card
-                          key={pr.id}
-                          className="mb-4 inline-block w-full break-inside-avoid cursor-pointer bg-linear-to-t from-primary/5 to-card shadow-xs transition-colors hover:from-primary/10 dark:bg-card"
-                          title="Click to view"
-                          onClick={() => setDiffPrompt(pr)}
-                        >
-                          <CardHeader className="items-center">
-                            {src.logo ? (
-                              <img
-                                src={src.logo}
-                                alt={src.label}
-                                title={src.label}
-                                className={
-                                  src.invertDark
-                                    ? 'size-3.5 shrink-0 dark:invert'
-                                    : 'size-3.5 shrink-0'
-                                }
-                              />
-                            ) : (
-                              <span className="text-xs text-muted-foreground">{src.label}</span>
-                            )}
-                            <CardAction className="flex items-center gap-1.5">
-                              {changesBadge(pr)}
-                              <Badge variant="outline">{pr.project}</Badge>
-                              <span
-                                role="button"
-                                tabIndex={0}
-                                title={pr.favorite ? 'Unfavorite' : 'Favorite'}
-                                className="cursor-pointer text-muted-foreground transition-colors hover:text-yellow-500"
-                                onClick={e => {
-                                  e.stopPropagation();
-                                  toggleFavorite(pr.id, !pr.favorite);
-                                }}
-                              >
-                                <StarIcon
-                                  className={
-                                    pr.favorite
-                                      ? 'size-3.5 fill-yellow-400 text-yellow-400'
-                                      : 'size-3.5'
-                                  }
-                                />
-                              </span>
-                            </CardAction>
-                          </CardHeader>
-                          <CardContent className="pb-3">
-                            <p className="line-clamp-[16] whitespace-pre-wrap text-sm">{pr.text}</p>
-                          </CardContent>
-                          <CardFooter className="mt-1 text-xs text-muted-foreground">
-                            {new Date(pr.at).toLocaleString()}
-                          </CardFooter>
-                        </Card>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-2">
-                    {shown.map(pr => {
-                      const src = sourceMeta(pr.source);
-                      return (
-                        <button
-                          key={pr.id}
-                          type="button"
-                          title="Click to view"
-                          className="flex w-full flex-col gap-1.5 rounded-lg border bg-card px-3 py-2.5 text-left shadow-xs transition-colors hover:bg-muted/50"
-                          onClick={() => setDiffPrompt(pr)}
-                        >
-                          <div className="flex items-center gap-2">
-                            {src.logo ? (
-                              <img
-                                src={src.logo}
-                                alt={src.label}
-                                title={src.label}
-                                className={
-                                  src.invertDark
-                                    ? 'size-3.5 shrink-0 dark:invert'
-                                    : 'size-3.5 shrink-0'
-                                }
-                              />
-                            ) : (
-                              <span className="w-3.5 shrink-0 text-[10px] text-muted-foreground">
-                                {src.label.slice(0, 1)}
-                              </span>
-                            )}
-                            <span className="ml-auto flex items-center gap-1.5">
-                              {changesBadge(pr)}
-                              <Badge variant="outline" className="max-w-40 truncate font-normal">
-                                {pr.project}
-                              </Badge>
-                            </span>
-                            <span
-                              role="button"
-                              tabIndex={0}
-                              title={pr.favorite ? 'Unfavorite' : 'Favorite'}
-                              className="cursor-pointer text-muted-foreground transition-colors hover:text-yellow-500"
-                              onClick={e => {
-                                e.stopPropagation();
-                                toggleFavorite(pr.id, !pr.favorite);
-                              }}
-                            >
-                              <StarIcon
-                                className={
-                                  pr.favorite
-                                    ? 'size-3.5 fill-yellow-400 text-yellow-400'
-                                    : 'size-3.5'
-                                }
-                              />
-                            </span>
-                          </div>
-                          <p className="line-clamp-2 whitespace-pre-wrap text-sm">{pr.text}</p>
-                          <span className="text-xs text-muted-foreground">
-                            {new Date(pr.at).toLocaleString()}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-                {hasOlder && shown.length > 0 && (
-                  <Button
-                    variant="outline"
-                    className="mx-auto"
-                    disabled={loadingOlder}
-                    onClick={loadOlder}
-                  >
-                    {loadingOlder ? 'Loading…' : 'Load older prompts'}
-                  </Button>
-                )}
-              </div>
+              <Empty className="border-0 py-16">
+                <EmptyHeader>
+                  <EmptyTitle>No project selected</EmptyTitle>
+                  <EmptyDescription>
+                    Create a project in the sidebar to manage its settings.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
             )}
           </div>
-        </div>
-        <DiffSheet
-          prompt={diffPrompt}
-          onOpenChange={open => {
-            if (!open) setDiffPrompt(null);
-          }}
-          onReverted={() => getStore().then(setStore)}
-        />
+        ) : selectedProject ? (
+          <ProjectWorkspace
+            project={selectedProject}
+            prompts={shown}
+            tab={workspaceTab}
+            onTab={setWorkspaceTab}
+            query={query}
+            onQuery={setQuery}
+            sourceFilter={sourceFilter}
+            onSourceFilter={setSourceFilter}
+            dateSort={dateSort}
+            onDateSort={setDateSort}
+            favOnly={favOnly}
+            onFavOnly={setFavOnly}
+            onToggleFavorite={toggleFavorite}
+            hasOlder={hasOlder}
+            loadingOlder={loadingOlder}
+            onLoadOlder={loadOlder}
+            scanning={scanning}
+            onRescan={rescan}
+            onPromptReverted={() => getStore().then(setStore)}
+          />
+        ) : (
+          <>
+            <SiteHeader title="Projects" />
+            <Empty className="border-0 py-16">
+              <EmptyHeader>
+                <EmptyTitle>No project yet</EmptyTitle>
+                <EmptyDescription>
+                  Create a project in the sidebar and link at least one folder.
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          </>
+        )}
       </SidebarInset>
     </SidebarProvider>
   );
@@ -791,6 +542,11 @@ function ModelsCard() {
       toast.error(String(e));
     }
   };
+  const model = models[0];
+  const headerProgress = model ? progress[model.which] : undefined;
+  const headerBusy = headerProgress?.phase === 'downloading';
+  const headerIncomplete = model && !model.downloaded && (model.incomplete || model.sizeMb > 0);
+
   return (
     <Card>
       <CardHeader className="border-b">
@@ -798,6 +554,21 @@ function ModelsCard() {
         <CardDescription>
           Downloaded once; after that, semantic indexing runs on your machine with no API calls.
         </CardDescription>
+        {model ? (
+          <CardAction>
+            {model.downloaded ? (
+              <Badge variant="secondary">Downloaded · {model.sizeMb} MB</Badge>
+            ) : headerIncomplete ? (
+              <Badge variant="outline">
+                Incomplete · {model.sizeMb} / {model.downloadMb} MB
+              </Badge>
+            ) : headerBusy ? (
+              <Badge variant="outline">Downloading…</Badge>
+            ) : (
+              <Badge variant="outline">Not downloaded · {model.downloadMb} MB</Badge>
+            )}
+          </CardAction>
+        ) : null}
       </CardHeader>
       <CardContent className="space-y-5 pt-(--card-spacing)">
         {models.map(m => {
@@ -808,17 +579,6 @@ function ModelsCard() {
           return (
             <div key={m.which} className="flex items-start justify-between gap-4">
               <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  {m.downloaded ? (
-                    <Badge variant="secondary">Downloaded · {m.sizeMb} MB</Badge>
-                  ) : incomplete ? (
-                    <Badge variant="outline">
-                      Incomplete · {m.sizeMb} / {m.downloadMb} MB
-                    </Badge>
-                  ) : (
-                    <Badge variant="outline">Not downloaded · {m.downloadMb} MB</Badge>
-                  )}
-                </div>
                 <p className="text-sm text-muted-foreground">
                   {incomplete && !busy
                     ? 'The last download didn’t finish. Retry to clear the partial files and download again.'
@@ -854,8 +614,23 @@ function ModelsCard() {
 
 function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s: Store) => void }) {
   const s: Settings = settings ?? { autostart: false, background: true };
+  // Stored settings can predate either key (onboarding writes only `sources`),
+  // so the displayed value falls back to the same defaults the backend uses.
+  const autostartOn = s.autostart === true;
+  const backgroundOn = s.background !== false;
   const [mcpCmd, setMcpCmd] = useState('aipub-agent');
   const [platform, setPlatform] = useState('');
+  const [ghToken, setGhToken] = useState('');
+  const [showToken, setShowToken] = useState(false);
+  const {
+    status: gh,
+    device,
+    busy: ghBusy,
+    startOauth,
+    cancelOauth,
+    connectToken,
+    disconnect: disconnectGithub,
+  } = useGithubConnect();
   useEffect(() => {
     invoke<string>('mcp_command')
       .then(setMcpCmd)
@@ -866,15 +641,154 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
   }, []);
   const save = async (patch: Partial<Settings>) => {
     try {
-      onSaved(await invoke<Store>('set_settings', { ...s, ...patch }));
+      onSaved(await saveSettings(patch));
       toast('Settings saved');
     } catch (e) {
       toast.error(String(e));
+      // the write may have landed before a later step failed — show what's on disk
+      getStore()
+        .then(onSaved)
+        .catch(() => {});
+    }
+  };
+
+  const connectGithubToken = async () => {
+    if (await connectToken(ghToken)) {
+      setGhToken('');
+      setShowToken(false);
     }
   };
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-4 md:gap-8 md:py-6 lg:px-6">
+      <Card>
+        <CardHeader className="border-b">
+          <CardTitle>GitHub</CardTitle>
+          <CardDescription>
+            Sign in so fetch and push can authenticate. GitHub stopped accepting passwords for git,
+            so without this a push fails with a permission error.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4 pt-(--card-spacing)">
+          {gh?.connected ? (
+            <div className="flex flex-wrap items-center gap-3">
+              {gh.avatar ? (
+                <img src={gh.avatar} alt="" className="size-9 rounded-full border border-border" />
+              ) : null}
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-medium">{gh.name || gh.login}</p>
+                <p className="truncate text-sm text-muted-foreground">
+                  {gh.login ? `@${gh.login}` : 'Connected'}
+                  {gh.method === 'token' ? ' · personal access token' : ' · browser sign-in'}
+                </p>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={ghBusy}
+                onClick={() => void disconnectGithub()}
+              >
+                Disconnect
+              </Button>
+            </div>
+          ) : device ? (
+            <div className="flex flex-col gap-3">
+              <div className="space-y-1">
+                <Label>Enter this code in your browser</Label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="rounded-lg border bg-muted px-3 py-2 font-mono text-lg tracking-[0.3em]">
+                    {device.userCode}
+                  </code>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      navigator.clipboard
+                        .writeText(device.userCode)
+                        .then(() => toast('Code copied'))
+                        .catch(() => {})
+                    }
+                  >
+                    Copy code
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void openUrl(device.verificationUri).catch(() => {})}
+                  >
+                    Reopen browser
+                  </Button>
+                </div>
+              </div>
+              <p className="text-sm text-muted-foreground">
+                Waiting for you to approve OpenPrompt at {device.verificationUri} — this page
+                updates itself once you do.
+              </p>
+              <div>
+                <Button variant="ghost" size="sm" onClick={cancelOauth}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" disabled={ghBusy} onClick={() => void startOauth()}>
+                  {ghBusy ? 'Opening browser…' : 'Connect with GitHub'}
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => setShowToken(v => !v)}>
+                  {showToken ? 'Hide token option' : 'Use a token instead'}
+                </Button>
+              </div>
+              <p className="text-sm text-muted-foreground">
+                Opens github.com in your browser to approve OpenPrompt. Nothing to copy in — the
+                token is stored only on this machine.
+              </p>
+              {showToken && (
+                <div className="space-y-1.5 border-t pt-3">
+                  <Label htmlFor="gh-token">Personal access token</Label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      id="gh-token"
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder="ghp_… or github_pat_…"
+                      className="max-w-md flex-1"
+                      value={ghToken}
+                      onChange={e => setGhToken(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') void connectGithubToken();
+                      }}
+                    />
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={ghBusy || !ghToken.trim()}
+                      onClick={() => void connectGithubToken()}
+                    >
+                      Save token
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Needs the <code className="text-xs">repo</code> scope — create one at{' '}
+                    <a
+                      href="https://github.com/settings/tokens"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-medium text-foreground underline-offset-4 hover:underline"
+                    >
+                      github.com/settings/tokens
+                    </a>
+                    .
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
       <Card>
         <CardHeader className="border-b">
           <CardTitle>App behavior</CardTitle>
@@ -884,7 +798,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
           <div className="flex items-start gap-3">
             <Checkbox
               id="autostart"
-              checked={s.autostart}
+              checked={autostartOn}
               onCheckedChange={v => save({ autostart: v === true })}
             />
             <div className="space-y-1">
@@ -897,7 +811,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
           <div className="flex items-start gap-3">
             <Checkbox
               id="background"
-              checked={s.background}
+              checked={backgroundOn}
               onCheckedChange={v => save({ background: v === true })}
             />
             <div className="space-y-1">
@@ -1005,18 +919,6 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
           ))}
         </CardContent>
       </Card>
-
-      <p className="pb-2 text-center text-xs text-muted-foreground">
-        OpenPrompt - powered by{' '}
-        <a
-          href="https://www.aipub.io"
-          target="_blank"
-          rel="noreferrer"
-          className="font-medium text-foreground underline-offset-4 hover:underline"
-        >
-          OpenPrompt
-        </a>
-      </p>
     </div>
   );
 }

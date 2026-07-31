@@ -440,6 +440,212 @@ pub fn revert_prompt(id: String) -> Result<Value, String> {
     crate::track::revert_prompt(&conn, &folder, prompt_id)
 }
 
+// -- git (see git.rs) --
+//
+// Prompt changes and repository changes are deliberately separate commands:
+// `get_changes` is "what this prompt did", `git_project` is "what is
+// uncommitted in this project right now". Neither is a subset of the other.
+
+/// Repository state of every folder a project watches, plus the totals the
+/// project header shows. Folders that aren't repositories are reported as
+/// `isRepo: false` rather than dropped — the UI says so.
+#[tauri::command(async)]
+pub fn git_project(project_id: String) -> Value {
+    let folders = crate::store::project_folders(&read_store(), &project_id);
+    let repos: Vec<Value> = folders.iter().map(|f| crate::git::info(f)).collect();
+    let sum = |k: &str| -> i64 { repos.iter().filter_map(|r| r[k].as_i64()).sum() };
+    json!({
+        "repos": repos,
+        "repoCount": repos.iter().filter(|r| r["isRepo"] == true).count(),
+        // aggregate working-tree changes across every folder of this project
+        "changed": sum("changed"),
+        "staged": sum("staged"),
+        "untracked": sum("untracked"),
+        "ahead": sum("ahead"),
+        "behind": sum("behind"),
+    })
+}
+
+/// One folder's repository state (branch, ahead/behind, changed files).
+#[tauri::command(async)]
+pub fn git_info(folder: String) -> Value {
+    crate::git::info(&folder)
+}
+
+/// Commit history for a folder, newest first.
+#[tauri::command(async)]
+pub fn git_log(folder: String, limit: Option<usize>) -> Result<Vec<Value>, String> {
+    crate::git::log(&folder, limit.unwrap_or(50))
+}
+
+/// Local + remote branches, the current one, and the default branch new
+/// feature branches should be cut from.
+#[tauri::command(async)]
+pub fn git_branches(folder: String) -> Result<Value, String> {
+    crate::git::branches(&folder)
+}
+
+/// Committed vs on-disk content of one working-tree file, for the diff view.
+#[tauri::command(async)]
+pub fn git_file_diff(folder: String, path: String) -> Result<Value, String> {
+    crate::git::file_diff(&folder, &path)
+}
+
+/// Write operations: branch, checkout, commit, pull, push, fetch, discard.
+/// All user-initiated from the repository panel.
+#[tauri::command(async)]
+pub fn git_action(
+    folder: String,
+    action: String,
+    name: Option<String>,
+    from: Option<String>,
+    message: Option<String>,
+    paths: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let paths = paths.unwrap_or_default();
+    crate::git::action(
+        &folder,
+        &action,
+        name.as_deref(),
+        from.as_deref(),
+        message.as_deref(),
+        &paths,
+    )
+}
+
+/// Whether GitHub is connected (Settings). Never returns the token itself.
+#[tauri::command(async)]
+pub fn github_status() -> Value {
+    crate::github::status()
+}
+
+/// Save a personal access token after verifying it with the GitHub API.
+#[tauri::command(async)]
+pub fn github_connect(token: String) -> Result<Value, String> {
+    crate::github::connect(&token, "token")
+}
+
+#[tauri::command(async)]
+pub fn github_disconnect() -> Result<Value, String> {
+    crate::github::disconnect()
+}
+
+/// Start the browser sign-in: returns the code to show and the URL to open.
+#[tauri::command(async)]
+pub fn github_device_authorize(client_id: Option<String>) -> Result<Value, String> {
+    crate::github::device_authorize(client_id.as_deref())
+}
+
+/// Poll until the user approves in the browser (`pending` until then).
+#[tauri::command(async)]
+pub fn github_device_poll(client_id: Option<String>, device_code: String) -> Result<Value, String> {
+    crate::github::device_poll(client_id.as_deref(), &device_code)
+}
+
+/// Open a URL in the user's default browser. Used by the GitHub sign-in flow.
+#[tauri::command(async)]
+pub fn open_url(url: String) -> Result<(), String> {
+    // ponytail: the OS opener instead of a plugin — three lines, no dependency
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Only http(s) links can be opened".into());
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(&url);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", &url]);
+        c
+    };
+    #[cfg(target_os = "linux")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(&url);
+        c
+    };
+    cmd.status()
+        .map_err(|e| format!("Couldn't open the browser: {e}"))?;
+    Ok(())
+}
+
+/// Suggest a commit message for the files about to be committed, from the
+/// prompts whose recorded changes touched them (the `changes` index that
+/// per-prompt tracking maintains — see track.rs).
+///
+/// Local and deterministic: the newest matching prompt becomes the summary,
+/// the rest become the description. No API call — the prompts *are* the intent.
+#[tauri::command(async)]
+pub fn suggest_commit(folder: String, paths: Vec<String>) -> Result<Value, String> {
+    let conn = crate::db::open()?;
+    // git paths are repo-root-relative; the changes index is folder-relative
+    let prefix = crate::git::info(&folder)["prefix"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    let rels: Vec<String> = paths
+        .iter()
+        .map(|p| p.strip_prefix(&prefix).unwrap_or(p).to_string())
+        .collect();
+    let mut texts: Vec<String> = vec![];
+    let mut st = conn
+        .prepare(
+            "SELECT DISTINCT p.text FROM prompts p
+             JOIN changes c ON c.prompt_id = p.id
+             WHERE c.folder = ?1 AND c.path = ?2
+             ORDER BY p.at DESC, p.id DESC LIMIT 5",
+        )
+        .map_err(|e| e.to_string())?;
+    for rel in &rels {
+        let rows = st
+            .query_map(rusqlite::params![folder, rel], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for t in rows.flatten() {
+            if !texts.contains(&t) {
+                texts.push(t);
+            }
+        }
+    }
+    // one line, git-subject length; the full prompts go in the body
+    let subject = |t: &str| -> String {
+        let line = t
+            .lines()
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if line.chars().count() <= 72 {
+            line
+        } else {
+            let cut: String = line.chars().take(69).collect();
+            format!("{}…", cut.trim_end())
+        }
+    };
+    let summary = match texts.first() {
+        Some(t) => subject(t),
+        None if paths.len() == 1 => format!("Update {}", paths[0]),
+        None => format!("Update {} files", paths.len()),
+    };
+    let description = if texts.len() > 1 {
+        texts
+            .iter()
+            .map(|t| format!("- {}", subject(t)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        String::new()
+    };
+    Ok(json!({
+        "summary": summary,
+        "description": description,
+        "prompts": texts.len(),
+    }))
+}
+
 // -- per-project context (see context.rs) --
 
 /// Custom instructions and the context / index on/off switches. Each field is
@@ -628,34 +834,77 @@ fn start_index_job(
     Ok(json!({ "started": true }))
 }
 
+/// Patch settings: every field is optional and anything omitted keeps its
+/// stored value.
+///
+/// This used to take `autostart: bool` / `background: bool` and rewrite the
+/// whole `settings` object. Onboarding writes `settings.sources` without those
+/// two keys, so the UI had nothing to send for them and the whole call failed
+/// to deserialize — both App-behavior checkboxes silently did nothing.
 #[tauri::command(async)]
 pub fn set_settings(
     app: tauri::AppHandle,
-    autostart: bool,
-    background: bool,
+    autostart: Option<bool>,
+    background: Option<bool>,
     sources: Option<HashMap<String, bool>>,
     engines: Option<HashMap<String, bool>>,
 ) -> Result<Value, String> {
-    let mut store = read_store();
-    store["settings"] = json!({
-        "autostart": autostart,
-        "background": background,
-        // per-IDE capture toggles; a missing key means "on"
-        "sources": sources.unwrap_or_default(),
-        // capture-engine toggles:
-        //   disk / ax — missing key means on
-        //   mcp — missing key means off (opt-in)
-        "engines": engines.unwrap_or_default()
-    });
-    write_store(&store)?;
+    let store = patch_settings(autostart, background, sources, engines)?;
+    let autostart = store["settings"]["autostart"].as_bool().unwrap_or(false);
     use tauri_plugin_autostart::ManagerExt;
     let launcher = app.autolaunch();
+    // The preference is already saved; a launcher failure must not read as
+    // "nothing happened", so it reports itself with the store still written.
     if autostart {
-        launcher.enable().map_err(|e| e.to_string())?;
+        launcher
+            .enable()
+            .map_err(|e| format!("Saved, but registering the login item failed: {e}"))?;
     } else {
         let _ = launcher.disable(); // fine if it was never registered
     }
     Ok(store)
+}
+
+/// Merge a settings patch into the stored settings and persist it.
+fn patch_settings(
+    autostart: Option<bool>,
+    background: Option<bool>,
+    sources: Option<HashMap<String, bool>>,
+    engines: Option<HashMap<String, bool>>,
+) -> Result<Value, String> {
+    let mut store = read_store();
+    store["settings"] = merge_settings(&store["settings"], autostart, background, sources, engines);
+    write_store(&store)?;
+    Ok(store)
+}
+
+/// The merge itself, kept pure so it can be tested without touching disk.
+/// Defaults match what the rest of the app assumes when a key is absent:
+/// autostart off, background on.
+fn merge_settings(
+    current: &Value,
+    autostart: Option<bool>,
+    background: Option<bool>,
+    sources: Option<HashMap<String, bool>>,
+    engines: Option<HashMap<String, bool>>,
+) -> Value {
+    let map = |patch: Option<HashMap<String, bool>>, key: &str| match patch {
+        Some(m) => json!(m),
+        // untouched toggles survive a patch that only carries the other group
+        None if current[key].is_object() => current[key].clone(),
+        None => json!({}),
+    };
+    json!({
+        "autostart": autostart.unwrap_or_else(|| current["autostart"].as_bool().unwrap_or(false)),
+        "background": background
+            .unwrap_or_else(|| current["background"].as_bool().unwrap_or(true)),
+        // per-IDE capture toggles; a missing key means "on"
+        "sources": map(sources, "sources"),
+        // capture-engine toggles:
+        //   disk / ax — missing key means on
+        //   mcp — missing key means off (opt-in)
+        "engines": map(engines, "engines")
+    })
 }
 
 /// Absolute path to invoke this binary as an MCP server - shown in Settings so
@@ -812,4 +1061,89 @@ pub fn open_accessibility_settings(app: tauri::AppHandle) {
 #[tauri::command]
 pub fn restart_app(app: tauri::AppHandle) {
     app.restart();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The shape onboarding leaves behind: capture sources, and neither
+    /// App-behavior key. This is what the Settings checkboxes actually meet.
+    fn onboarded() -> Value {
+        json!({ "sources": { "claude": true, "cursor": true } })
+    }
+
+    /// A patch carries one toggle and must not disturb anything else.
+    #[test]
+    fn patch_keeps_untouched_settings() {
+        let s = merge_settings(&onboarded(), None, Some(false), None, None);
+        assert_eq!(s["background"], false, "the toggled key is applied");
+        assert_eq!(s["autostart"], false, "absent autostart falls back to off");
+        assert_eq!(s["sources"]["cursor"], true, "capture sources survive");
+
+        // now flip autostart on the result: background must stay off
+        let s = merge_settings(&s, Some(true), None, None, None);
+        assert_eq!(s["autostart"], true);
+        assert_eq!(s["background"], false, "the other checkbox is not reset");
+        assert_eq!(s["sources"]["claude"], true);
+
+        // an engines-only patch leaves both checkboxes and sources alone
+        let s = merge_settings(
+            &s,
+            None,
+            None,
+            None,
+            Some(HashMap::from([("mcp".to_string(), true)])),
+        );
+        assert_eq!(s["engines"]["mcp"], true);
+        assert_eq!(s["autostart"], true);
+        assert_eq!(s["background"], false);
+        assert_eq!(s["sources"]["cursor"], true);
+    }
+
+    /// Defaults for a store that has no settings at all (first run).
+    #[test]
+    fn defaults_match_the_rest_of_the_app() {
+        let s = merge_settings(&Value::Null, None, None, None, None);
+        assert_eq!(s["autostart"], false);
+        assert_eq!(
+            s["background"], true,
+            "closing the window keeps capture running"
+        );
+    }
+
+    /// The regression itself: the command used to take `autostart: bool` /
+    /// `background: bool`, so a UI patch that omitted one (it had nothing to
+    /// send — the key wasn't in the store) failed to deserialize and the
+    /// checkbox silently did nothing. Every payload the UI sends must parse.
+    #[test]
+    fn partial_payloads_deserialize() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Args {
+            autostart: Option<bool>,
+            background: Option<bool>,
+            sources: Option<HashMap<String, bool>>,
+            engines: Option<HashMap<String, bool>>,
+        }
+        for payload in [
+            json!({ "autostart": true }),
+            json!({ "background": false }),
+            json!({ "sources": { "cursor": false } }),
+            json!({ "engines": { "mcp": true } }),
+            json!({}),
+        ] {
+            let args: Args = serde_json::from_value(payload.clone())
+                .unwrap_or_else(|e| panic!("{payload} should parse: {e}"));
+            // and the merge of that payload never drops a key
+            let s = merge_settings(
+                &onboarded(),
+                args.autostart,
+                args.background,
+                args.sources,
+                args.engines,
+            );
+            assert!(s["autostart"].is_boolean() && s["background"].is_boolean());
+        }
+    }
 }

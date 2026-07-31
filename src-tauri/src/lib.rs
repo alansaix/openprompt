@@ -4,6 +4,7 @@
 //! - [`capture`] — primary engine: watch Cursor/Claude/Antigravity transcripts (all OSes)
 //! - [`mcp`] — optional MCP server (`--mcp`)
 //! - [`enhance`] / [`platform`] — tray Enhance (AX / UI Automation / AT-SPI)
+//! - [`git`] — repository state and operations for the folders projects watch
 //! - [`store`] / [`tray`] / [`commands`] — app data + UI bridge
 
 mod capture;
@@ -12,6 +13,8 @@ mod context;
 mod db;
 mod embed;
 mod enhance;
+mod git;
+mod github;
 mod mcp;
 mod paths;
 mod platform;
@@ -58,6 +61,19 @@ pub fn run() {
             commands::scan_project,
             commands::get_changes,
             commands::revert_prompt,
+            commands::git_project,
+            commands::git_info,
+            commands::git_log,
+            commands::git_branches,
+            commands::git_file_diff,
+            commands::git_action,
+            commands::github_status,
+            commands::github_connect,
+            commands::github_disconnect,
+            commands::github_device_authorize,
+            commands::github_device_poll,
+            commands::open_url,
+            commands::suggest_commit,
             commands::set_project_context,
             commands::get_context,
             commands::add_context_files,
@@ -117,6 +133,10 @@ pub fn run() {
 
             // file-change scanning: its own thread, never the main one
             commands::spawn_scan_loop();
+
+            // a GitHub token revoked while the app was closed should read as
+            // disconnected, not as an account that works until the next push
+            std::thread::spawn(github::revalidate);
 
             // macOS Enhance helper (no-op on Windows/Linux)
             platform::spawn_helpers(app.handle().clone());

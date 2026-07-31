@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 
+import { GITHUB_CLIENT_ID } from './github-app';
+
 export type Prompt = {
   id: string;
   text: string;
@@ -9,6 +11,11 @@ export type Prompt = {
   // file-change tracking (projects with a linked folder)
   changes?: number;
   revertedChanges?: number;
+  /** Workspace folder the prompt was typed in. */
+  folder?: string;
+  /** Git branch and short commit at the moment it was captured (see git.rs). */
+  branch?: string;
+  commit?: string;
 };
 export type Project = {
   id: string;
@@ -55,6 +62,10 @@ export type Store = {
 };
 
 export const getStore = () => invoke<Store>('get_store');
+
+/** Patch app settings. Only the keys passed here change — the backend keeps
+ *  the rest, so a partial update can never drop the other toggles. */
+export const saveSettings = (patch: Partial<Settings>) => invoke<Store>('set_settings', patch);
 
 /** The index (embedding) model row for Settings. */
 export type ModelStatus = {
@@ -109,11 +120,147 @@ export type FileChange = {
   before: string | null;
   after: string | null;
   reverted: boolean;
+  /** Workspace folder the path is relative to (see track.rs). */
+  folder?: string | null;
 };
 export const scanProject = (id: string) => invoke<Store>('scan_project', { id });
 export const getChanges = (promptId: string) => invoke<FileChange[]>('get_changes', { promptId });
 export const revertPrompt = (id: string) =>
   invoke<{ reverted: string[]; skipped: string[] }>('revert_prompt', { id });
+
+// -- git: repository state of the folders a project watches (see src-tauri/src/git.rs) --
+//
+// Deliberately separate from FileChange above. A FileChange is what one prompt
+// did; a GitFile is what is uncommitted in the folder right now. A prompt's
+// change can already be committed, and the working tree holds edits no prompt
+// made — the UI never adds the two together.
+
+export type GitFile = {
+  /** Repo-root-relative, like `git status` reports it. */
+  path: string;
+  /** Previous path of a rename/copy. */
+  from?: string | null;
+  /** Raw porcelain index / worktree status letters. */
+  x: string;
+  y: string;
+  status: 'added' | 'modified' | 'deleted' | 'renamed';
+  staged: boolean;
+  untracked: boolean;
+  conflicted: boolean;
+};
+export type GitInfo = {
+  folder: string;
+  isRepo: boolean;
+  root?: string;
+  /** Path of `folder` inside the repo ('' when it is the root). */
+  prefix?: string;
+  branch?: string | null;
+  upstream?: string | null;
+  remote?: string | null;
+  ahead?: number;
+  behind?: number;
+  changed: number;
+  staged?: number;
+  untracked?: number;
+  conflicted?: number;
+  files: GitFile[];
+  lastCommit?: string | null;
+  error?: string;
+};
+/** Per-folder repository state plus the project's aggregate totals. */
+export type GitProject = {
+  repos: GitInfo[];
+  repoCount: number;
+  changed: number;
+  staged: number;
+  untracked: number;
+  ahead: number;
+  behind: number;
+};
+export type GitCommit = {
+  hash: string;
+  short: string;
+  author: string;
+  email: string;
+  at: number;
+  refs: string;
+  /** Full parent hashes, first-parent first — what the branch graph is drawn from. */
+  parents: string[];
+  subject: string;
+  files: number;
+  added: number;
+  removed: number;
+  changes: { path: string; added: number | null; removed: number | null }[];
+};
+export type GitBranch = { name: string; upstream?: string; at: string; subject: string };
+export type GitBranches = {
+  current?: string | null;
+  /** Where GitHub Flow feature branches should be cut from. */
+  default?: string | null;
+  local: GitBranch[];
+  remote: GitBranch[];
+};
+export type GitAction = 'branch' | 'checkout' | 'commit' | 'pull' | 'push' | 'fetch' | 'discard';
+
+export const gitProject = (projectId: string) => invoke<GitProject>('git_project', { projectId });
+export const gitInfo = (folder: string) => invoke<GitInfo>('git_info', { folder });
+export const gitLog = (folder: string, limit = 50) =>
+  invoke<GitCommit[]>('git_log', { folder, limit });
+export const gitBranches = (folder: string) => invoke<GitBranches>('git_branches', { folder });
+/** Committed vs on-disk content of one working-tree file. */
+export const gitFileDiff = (folder: string, path: string) =>
+  invoke<{ path: string; before: string | null; after: string | null }>('git_file_diff', {
+    folder,
+    path,
+  });
+/** Commit message suggested from the prompts whose tracked changes touched
+ *  the selected files. Local — built from the prompt/changes index, no API. */
+export const suggestCommit = (folder: string, paths: string[]) =>
+  invoke<{ summary: string; description: string; prompts: number }>('suggest_commit', {
+    folder,
+    paths,
+  });
+export const gitAction = (
+  folder: string,
+  action: GitAction,
+  opts: { name?: string; from?: string; message?: string; paths?: string[] } = {}
+) => invoke<Record<string, unknown>>('git_action', { folder, action, ...opts });
+
+/** GitHub connection used for HTTPS fetch/push (Settings). */
+export type GitHubStatus = {
+  connected: boolean;
+  login?: string | null;
+  name?: string | null;
+  avatar?: string | null;
+  /** How the token was obtained: browser sign-in or a pasted token. */
+  method?: 'oauth' | 'token' | null;
+};
+/** A device-flow sign-in in progress: show the code, open the URL, poll. */
+export type GitHubDevice = {
+  clientId: string;
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  interval: number;
+  expiresIn: number;
+};
+export const githubStatus = () => invoke<GitHubStatus>('github_status');
+export const githubConnect = (token: string) => invoke<GitHubStatus>('github_connect', { token });
+export const githubDisconnect = () => invoke<GitHubStatus>('github_disconnect');
+
+const githubClientId = () =>
+  (import.meta.env.VITE_GITHUB_CLIENT_ID as string | undefined)?.trim() ||
+  GITHUB_CLIENT_ID ||
+  undefined;
+export const githubDeviceAuthorize = () =>
+  invoke<GitHubDevice>('github_device_authorize', { clientId: githubClientId() });
+/** `pending` while the user is still in the browser. */
+export const githubDevicePoll = (deviceCode: string) =>
+  invoke<{ status: 'pending' | 'connected'; interval?: number; github?: GitHubStatus }>(
+    'github_device_poll',
+    { clientId: githubClientId(), deviceCode }
+  );
+export const openUrl = (url: string) => invoke('open_url', { url });
 
 // -- per-project context: instructions + index (prompts/changes + user paths) --
 

@@ -82,6 +82,7 @@ What gets carried is a _resume point_: instructions, then recent prompts with th
 
 ## App settings
 
+- **GitHub** — sign in so fetch/push can authenticate (GitHub no longer accepts passwords for git, so an unauthenticated push fails with a permission error). **Connect with GitHub** runs the OAuth device flow: the browser opens, you approve a short code, and the token is stored in `~/.openprompt/github.json` — never in `store.json`. Needs `VITE_GITHUB_CLIENT_ID` (see `.env.example`); a personal access token with the `repo` scope works as a fallback. Git ops send the token only to `github.com`, so other remotes keep using the OS credential helper.
 - **Run on boot** — start OpenPrompt at login.
 - **Keep running in background** (default on) — closing the window keeps capture and the tray alive; quit from the menu-bar item.
 
@@ -94,6 +95,23 @@ npm run tauri build   # release bundle
 ```
 
 On first launch macOS may ask for **Accessibility** permission (System Settings → Privacy & Security → Accessibility) — required for Claude Desktop capture and Enhance. The dashboard shows a warning until it's granted.
+
+## Shipping a build (GitHub sign-in)
+
+Register the OAuth app **once**, as the developer. Every user then signs in with their own GitHub account through it, and their token stays on their own machine.
+
+1. [github.com/settings/developers](https://github.com/settings/developers) → **OAuth Apps** → **New OAuth App**.
+2. **Application name** is what users see on the consent screen. **Homepage URL** and **Authorization callback URL** are required fields but unused by the device flow — the homepage URL works for both.
+3. Tick **Enable Device Flow**. It is off by default, and without it GitHub answers the sign-in request with `device_flow_disabled`.
+4. **Register application**, then copy the **Client ID** into `GITHUB_CLIENT_ID` in `src/github-app.ts`. Don't generate a client secret; the device flow has no use for one.
+
+That's it — `npm run tauri build` now produces a build where sign-in works for every user, with no per-machine configuration. The client ID is public by design and compiled into the bundle, the way `gh` ships its own. `.env`'s `VITE_GITHUB_CLIENT_ID` overrides it for forks or a staging app, and the build refuses to run when neither is set (`ALLOW_NO_GITHUB_OAUTH=1` overrides, shipping token-only auth) because a release missing it hands every user a broken button.
+
+An OAuth App rather than a GitHub App on purpose: OAuth app tokens are long-lived, while GitHub App user tokens expire after 8 hours and need refresh-token handling this app doesn't implement.
+
+Per user, at runtime: the token lives in `~/.openprompt/github.json`, `0600`, never in `store.json`, and is re-checked at startup so an account revoked from github.com shows as disconnected. Tokens are sent only to `github.com`.
+
+**Organization repos.** If a user's repo belongs to an org with OAuth app access restrictions enabled, an org owner has to approve the app once before pushes to it work. Personal repos are unaffected, and Settings → _Use a token instead_ is the way around a locked-down org.
 
 ## Known limits
 

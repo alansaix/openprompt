@@ -238,7 +238,7 @@ export function AppSidebar({
         <NavMain onCreate={onCreate} />
         <NavDocuments
           projects={projects}
-          selected={view === 'prompts' || view === 'context' ? selected : ''}
+          selected={view === 'settings' || view === 'profile' ? '' : selected}
           onSelect={id => {
             onSelectProject(id);
             onView('prompts');

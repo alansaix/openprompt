@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { useGithubConnect } from '@/lib/use-github';
 import { getModels, downloadModel, type ModelDownloadEvent, type Store } from '../store';
 
 const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[] = [
@@ -11,13 +12,22 @@ const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[]
   { key: 'antigravity', label: 'Antigravity', logo: '/sources/antigravity.svg' },
 ];
 
-type Step = 'ides' | 'model' | 'done';
+type Step = 'ides' | 'github' | 'model' | 'done';
 
-/** Post-signup setup: pick the detected IDEs to capture from, fetch the index
- * model if it's missing, celebrate, hand back to the app. Everything here can
- * be changed later in Settings. */
+function GithubMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden className={className}>
+      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+    </svg>
+  );
+}
+
+/** Post-signup setup: pick the detected IDEs to capture from, offer to connect
+ * GitHub, fetch the index model if it's missing, celebrate, hand back to the
+ * app. Everything here can be changed later in Settings. */
 export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
   const [step, setStep] = useState<Step>('ides');
+  const gh = useGithubConnect();
   const [detected, setDetected] = useState<Record<string, boolean> | null>(null);
   const [chosen, setChosen] = useState<Record<string, boolean>>({});
   const [modelState, setModelState] = useState<'checking' | 'downloading' | 'error' | 'ready'>(
@@ -41,6 +51,15 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
       })
       .catch(() => setDetected({}));
   }, []);
+
+  // Nothing left to ask once GitHub is connected — whether it happened just
+  // now or on an earlier run. The pause lets the confirmation register.
+  const connected = gh.status?.connected === true;
+  useEffect(() => {
+    if (step !== 'github' || !connected) return;
+    const t = setTimeout(() => setStep('model'), 1200);
+    return () => clearTimeout(t);
+  }, [step, connected]);
 
   // model step: skip if present, otherwise download right here
   useEffect(() => {
@@ -151,7 +170,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
               <Button
                 className="min-w-40"
                 disabled={detected === null}
-                onClick={() => setStep('model')}
+                onClick={() => setStep('github')}
               >
                 Continue
               </Button>
@@ -159,6 +178,84 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
                 You can change this anytime in Settings → Capture sources.
               </p>
             </div>
+          </div>
+        )}
+
+        {step === 'github' && (
+          <div className="flex flex-col items-center gap-6 text-center">
+            {connected ? (
+              <>
+                <div className="grid size-14 place-items-center rounded-full bg-green-500/10 text-green-600 animate-in zoom-in-50 duration-300 dark:text-green-400">
+                  <GithubMark className="size-7" />
+                </div>
+                <div className="space-y-1.5">
+                  <h1 className="text-xl font-semibold tracking-tight">GitHub connected</h1>
+                  <p className="text-sm text-muted-foreground">
+                    Signed in as {gh.status?.login ? `@${gh.status.login}` : 'your account'}. Push
+                    and fetch will just work.
+                  </p>
+                </div>
+              </>
+            ) : gh.device ? (
+              <>
+                <div className="space-y-1.5">
+                  <h1 className="text-xl font-semibold tracking-tight">
+                    Enter this code in your browser
+                  </h1>
+                  <p className="text-sm text-muted-foreground">
+                    Waiting for you to approve OpenPrompt — this screen moves on by itself once you
+                    do.
+                  </p>
+                </div>
+                <code className="rounded-lg border bg-muted px-4 py-2.5 font-mono text-xl tracking-[0.3em]">
+                  {gh.device.userCode}
+                </code>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      navigator.clipboard
+                        .writeText(gh.device!.userCode)
+                        .then(() => toast('Code copied'))
+                        .catch(() => {})
+                    }
+                  >
+                    Copy code
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={gh.cancelOauth}>
+                    Cancel
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="grid size-14 place-items-center rounded-full bg-muted">
+                  <GithubMark className="size-7" />
+                </div>
+                <div className="space-y-1.5">
+                  <h1 className="text-xl font-semibold tracking-tight">Connect GitHub</h1>
+                  <p className="text-sm text-muted-foreground">
+                    Connect your account so OpenPrompt can fetch and push for you.
+                  </p>
+                </div>
+                <div className="flex flex-col items-center gap-3">
+                  <Button
+                    className="min-w-40"
+                    disabled={gh.busy}
+                    onClick={() => void gh.startOauth()}
+                  >
+                    {gh.busy ? 'Opening browser…' : 'Connect with GitHub'}
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => setStep('model')}>
+                    Skip for now
+                  </Button>
+                  <p className="text-center text-xs text-muted-foreground">
+                    You can connect anytime in Settings → GitHub.
+                  </p>
+                </div>
+              </>
+            )}
           </div>
         )}
 

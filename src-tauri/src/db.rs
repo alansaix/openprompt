@@ -204,6 +204,10 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
     );
     let _ = conn.execute("ALTER TABLE prompts ADD COLUMN folder TEXT", []);
     let _ = conn.execute("ALTER TABLE changes ADD COLUMN folder TEXT", []);
+    // the git branch and commit the prompt was typed on (see git.rs); NULL for
+    // prompts captured before this, and for folders that aren't repositories
+    let _ = conn.execute("ALTER TABLE prompts ADD COLUMN branch TEXT", []);
+    let _ = conn.execute("ALTER TABLE prompts ADD COLUMN commit_sha TEXT", []);
     Ok(())
 }
 
@@ -243,6 +247,10 @@ fn migrate_from_json(conn: &Connection) -> Result<(), String> {
 
 /// Insert one prompt; Ok(false) means it was dropped as a duplicate
 /// (same dedupe rules as the old JSON path).
+///
+/// The branch and commit are read here rather than passed in: "which branch was
+/// this typed on" is only true at capture time, and every capture path (IDE
+/// transcripts, MCP, Enhance) goes through this one function.
 pub fn insert(
     conn: &Connection,
     project_id: &str,
@@ -255,13 +263,18 @@ pub fn insert(
     if text.is_empty() {
         return Ok(false);
     }
+    let (branch, sha) = match folder {
+        Some(f) => crate::git::head(f),
+        None => (None, None),
+    };
     if let Some(did) = dedupe_id {
         // same transcript event seen again → UNIQUE(dedupe_id) drops it
         let n = conn
             .execute(
-                "INSERT OR IGNORE INTO prompts(project_id, text, source, at, dedupe_id, folder)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![project_id, text, source, at as i64, did, folder],
+                "INSERT OR IGNORE INTO prompts(project_id, text, source, at, dedupe_id, folder,
+                     branch, commit_sha)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![project_id, text, source, at as i64, did, folder, branch, sha],
             )
             .map_err(err)?;
         return Ok(n > 0);
@@ -279,8 +292,9 @@ pub fn insert(
         return Ok(false);
     }
     conn.execute(
-        "INSERT INTO prompts(project_id, text, source, at, folder) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![project_id, text, source, at as i64, folder],
+        "INSERT INTO prompts(project_id, text, source, at, folder, branch, commit_sha)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![project_id, text, source, at as i64, folder, branch, sha],
     )
     .map_err(err)?;
     Ok(true)
@@ -293,7 +307,8 @@ pub fn recent_prompts(conn: &Connection, project_id: &str, limit: usize) -> Vec<
             "SELECT id, text, source, at, favorite,
                     (SELECT COUNT(*) FROM changes c WHERE c.prompt_id = prompts.id),
                     (SELECT COUNT(*) FROM changes c
-                      WHERE c.prompt_id = prompts.id AND c.reverted = 1)
+                      WHERE c.prompt_id = prompts.id AND c.reverted = 1),
+                    folder, branch, commit_sha
              FROM prompts
              WHERE project_id = ?1 ORDER BY at DESC, id DESC LIMIT ?2",
         )
@@ -307,6 +322,9 @@ pub fn recent_prompts(conn: &Connection, project_id: &str, limit: usize) -> Vec<
                     "favorite": r.get::<_, i64>(4)? != 0,
                     "changes": r.get::<_, i64>(5)?,
                     "revertedChanges": r.get::<_, i64>(6)?,
+                    "folder": r.get::<_, Option<String>>(7)?,
+                    "branch": r.get::<_, Option<String>>(8)?,
+                    "commit": r.get::<_, Option<String>>(9)?,
                 }))
             })?;
             rows.collect()
@@ -330,7 +348,8 @@ pub fn prompts_page(
         "SELECT id, project_id, text, source, at, favorite,
                 (SELECT COUNT(*) FROM changes c WHERE c.prompt_id = prompts.id),
                 (SELECT COUNT(*) FROM changes c
-                  WHERE c.prompt_id = prompts.id AND c.reverted = 1)
+                  WHERE c.prompt_id = prompts.id AND c.reverted = 1),
+                folder, branch, commit_sha
          FROM prompts
          WHERE (?1 IS NULL OR project_id = ?1)
            AND (at < ?2 OR (at = ?2 AND id < ?3))
@@ -349,6 +368,9 @@ pub fn prompts_page(
                     "favorite": r.get::<_, i64>(5)? != 0,
                     "changes": r.get::<_, i64>(6)?,
                     "revertedChanges": r.get::<_, i64>(7)?,
+                    "folder": r.get::<_, Option<String>>(8)?,
+                    "branch": r.get::<_, Option<String>>(9)?,
+                    "commit": r.get::<_, Option<String>>(10)?,
                 }))
             },
         )?;

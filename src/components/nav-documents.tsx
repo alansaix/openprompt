@@ -96,7 +96,7 @@ export function NavDocuments({
               <>
                 <SidebarMenuButton
                   size="lg"
-                  className="h-10! pr-28!"
+                  className="h-10! pr-24!"
                   isActive={selected === p.id}
                   onClick={() => onSelect(p.id)}
                 >
@@ -130,18 +130,6 @@ export function NavDocuments({
                   <button
                     type="button"
                     className={iconBtn}
-                    title="Rename"
-                    onClick={e => {
-                      e.stopPropagation();
-                      setRenaming({ id: p.id, name: p.name });
-                    }}
-                  >
-                    <PencilIcon />
-                    <span className="sr-only">Rename</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={iconBtn}
                     title="Settings"
                     onClick={e => {
                       e.stopPropagation();
@@ -163,6 +151,10 @@ export function NavDocuments({
                       side={isMobile ? 'bottom' : 'right'}
                       align={isMobile ? 'end' : 'start'}
                     >
+                      <DropdownMenuItem onClick={() => setRenaming({ id: p.id, name: p.name })}>
+                        <PencilIcon />
+                        <span>Rename</span>
+                      </DropdownMenuItem>
                       <DropdownMenuSub>
                         <DropdownMenuSubTrigger>
                           <DownloadIcon />

@@ -5,8 +5,10 @@
 //! - [`mcp`] — optional MCP server (`--mcp`)
 //! - [`enhance`] / [`platform`] — tray Enhance (AX / UI Automation / AT-SPI)
 //! - [`git`] — repository state and operations for the folders projects watch
+//! - [`acp`] — the local Claude CLI over the Agent Client Protocol (commit messages)
 //! - [`store`] / [`tray`] / [`commands`] — app data + UI bridge
 
+mod acp;
 mod capture;
 mod commands;
 mod context;
@@ -73,6 +75,9 @@ pub fn run() {
             commands::github_device_authorize,
             commands::github_device_poll,
             commands::open_url,
+            commands::acp_status,
+            commands::acp_bind,
+            commands::acp_unbind,
             commands::suggest_commit,
             commands::set_project_context,
             commands::get_context,

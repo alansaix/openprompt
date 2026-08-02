@@ -302,7 +302,16 @@ export function ProjectWorkspace({
       const s = await suggestCommit(folder, selected);
       setSummary(s.summary);
       setDescription(s.description);
-      if (s.prompts === 0) toast('No tracked prompts touch these files — used the file names');
+      if (s.source === 'prompts') {
+        // Could be "not connected" (the user disconnected it) or a real
+        // failure — the backend's reason is the honest thing to show.
+        toast.message(
+          s.prompts === 0
+            ? 'Wrote the message from the file names'
+            : 'Wrote the message from the prompts that changed these files',
+          { description: s.error }
+        );
+      }
     });
 
   const revertSelectedPrompt = () => {
@@ -1112,7 +1121,7 @@ function ChangesPane({
             size="icon"
             className="size-10 shrink-0"
             disabled={selected.length === 0 || !!busy}
-            title="Generate the message from the prompts that changed these files"
+            title="Write the message with Claude, from the diff of the selected files"
             onClick={onGenerate}
           >
             <SparklesIcon className={busy === 'generate' ? 'animate-pulse' : undefined} />

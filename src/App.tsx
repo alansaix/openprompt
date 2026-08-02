@@ -691,9 +691,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
                   <SunIcon className="size-4 text-amber-500" />
                   Light
                 </div>
-                {mounted && theme === 'light' && (
-                  <CheckIcon className="size-4 text-primary" />
-                )}
+                {mounted && theme === 'light' && <CheckIcon className="size-4 text-primary" />}
               </div>
               <p className="mt-3 text-xs text-muted-foreground">
                 Clean bright interface with soft light tones.
@@ -714,9 +712,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
                   <MoonIcon className="size-4 text-sky-400" />
                   Dark
                 </div>
-                {mounted && theme === 'dark' && (
-                  <CheckIcon className="size-4 text-primary" />
-                )}
+                {mounted && theme === 'dark' && <CheckIcon className="size-4 text-primary" />}
               </div>
               <p className="mt-3 text-xs text-muted-foreground">
                 Sleek dark theme optimized for low light environments.
@@ -737,9 +733,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
                   <MonitorIcon className="size-4 text-emerald-500" />
                   System
                 </div>
-                {mounted && theme === 'system' && (
-                  <CheckIcon className="size-4 text-primary" />
-                )}
+                {mounted && theme === 'system' && <CheckIcon className="size-4 text-primary" />}
               </div>
               <p className="mt-3 text-xs text-muted-foreground">
                 Automatically match your operating system theme setting.

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
+
+import { AgentSetup } from '@/components/agent-setup';
 import { Button } from '@/components/ui/button';
 import { useGithubConnect } from '@/lib/use-github';
 import { getModels, downloadModel, type ModelDownloadEvent, type Store } from '../store';
@@ -12,7 +14,7 @@ const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[]
   { key: 'antigravity', label: 'Antigravity', logo: '/sources/antigravity.svg' },
 ];
 
-type Step = 'ides' | 'github' | 'model' | 'done';
+type Step = 'ides' | 'agent' | 'github' | 'model' | 'done';
 
 function GithubMark({ className }: { className?: string }) {
   return (
@@ -170,12 +172,37 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
               <Button
                 className="min-w-40"
                 disabled={detected === null}
-                onClick={() => setStep('github')}
+                onClick={() => setStep('agent')}
               >
                 Continue
               </Button>
               <p className="text-center text-xs text-muted-foreground">
                 You can change this anytime in Settings → Capture sources.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {step === 'agent' && (
+          <div className="flex flex-col gap-6">
+            <div className="space-y-1.5 text-center">
+              <h1 className="text-xl font-semibold tracking-tight">Connect a coding agent</h1>
+              <p className="text-sm text-muted-foreground">
+                OpenPrompt writes commit messages with an agent CLI on this machine. Connecting one
+                now means it is ready the first time you commit.
+              </p>
+            </div>
+            <div className="rounded-xl border border-border/60 p-4 text-left">
+              {/* Same component as Settings → Coding agent: one detect-and-
+                  connect implementation, so what is proven here runs later. */}
+              <AgentSetup compact />
+            </div>
+            <div className="flex flex-col items-center gap-3">
+              <Button className="min-w-40" onClick={() => setStep('github')}>
+                Continue
+              </Button>
+              <p className="text-center text-xs text-muted-foreground">
+                Skippable — Settings → Coding agent can do this later.
               </p>
             </div>
           </div>

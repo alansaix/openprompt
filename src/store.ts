@@ -52,6 +52,40 @@ export type Settings = {
   // capture-engine toggles (disk/ax default on; mcp default off);
   // a missing key means "on"
   engines?: Record<string, boolean>;
+  /** The agent binding written by `connectAgent` once its handshake
+   *  succeeded. Its presence is what makes later runs skip setup. */
+  agent?: AgentBinding;
+};
+export type AgentBinding = {
+  /** The validated command, e.g. `npx -y @agentclientprotocol/claude-agent-acp`. */
+  command: string;
+  /** Which row of the agent table this is — `claude`, `gemini`, `codex`… */
+  agentId: string;
+  label?: string | null;
+  /** ACP protocol version the agent negotiated. */
+  protocol: number;
+  /** What the agent called itself during `initialize`. */
+  agent?: string | null;
+  agentVersion?: string | null;
+  /** Version of the underlying CLI, when it is on PATH. */
+  cliVersion?: string | null;
+  /** When the handshake last succeeded. */
+  at: number;
+};
+/** One agent OpenPrompt knows how to launch. Commands come from the official
+ *  ACP registry, and are proven by the handshake before anything is stored. */
+export type AgentRow = {
+  id: string;
+  label: string;
+  /** The CLI it fronts — what you install and sign in to. */
+  cli: string;
+  cliFound: boolean;
+  cliPath: string | null;
+  cliVersion?: string | null;
+  /** How it would start here, or null when there is no way to. */
+  command: string | null;
+  via: 'path' | 'npx' | null;
+  connected: boolean;
 };
 export type Store = {
   projects: Project[];
@@ -213,13 +247,37 @@ export const gitFileDiff = (folder: string, path: string) =>
     folder,
     path,
   });
-/** Commit message suggested from the prompts whose tracked changes touched
- *  the selected files. Local — built from the prompt/changes index, no API. */
+/** Agent setup on this machine: which agents can run here, which one is
+ *  connected, and what is stored. */
+export type AgentStatus = {
+  /** A validated command is stored — setup can be skipped. */
+  bound: boolean;
+  /** The stored binding, or `{}` when nothing is connected yet. */
+  binding: Partial<AgentBinding>;
+  /** Every agent OpenPrompt can launch, and its state on this machine. */
+  agents: AgentRow[];
+  /** npx is available, so adapters can be fetched on demand. */
+  npx: boolean;
+};
+export const agentStatus = () => invoke<AgentStatus>('acp_status');
+/** Run the ACP handshake for one agent and store it only if the agent answers.
+ *  Rejects with the reason when it doesn't. */
+export const connectAgent = (agent: string) =>
+  invoke<AgentStatus>('acp_bind', { agent, command: null });
+export const disconnectAgent = () => invoke<AgentStatus>('acp_unbind');
+
+/** Commit message for the selected files, written by the connected agent's CLI
+ *  from their diff (staged + unstaged + new files). Falls back to the prompts
+ *  whose tracked changes touched them — `source` says which one answered, and on
+ *  the fallback `error` says why the agent didn't. Nothing leaves the machine. */
 export const suggestCommit = (folder: string, paths: string[]) =>
-  invoke<{ summary: string; description: string; prompts: number }>('suggest_commit', {
-    folder,
-    paths,
-  });
+  invoke<{
+    summary: string;
+    description: string;
+    prompts: number;
+    source: 'agent' | 'prompts';
+    error?: string;
+  }>('suggest_commit', { folder, paths });
 export const gitAction = (
   folder: string,
   action: GitAction,

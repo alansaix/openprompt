@@ -572,14 +572,85 @@ pub fn open_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Suggest a commit message for the files about to be committed, from the
-/// prompts whose recorded changes touched them (the `changes` index that
-/// per-prompt tracking maintains — see track.rs).
+// -- Claude CLI setup (see acp.rs) --
+
+/// What the Settings page shows: what is installed, what is bound, and what
+/// would run. Cheap enough to call on every render — one `claude --version`.
+#[tauri::command(async)]
+pub fn acp_status() -> Value {
+    crate::acp::detect_fresh()
+}
+
+/// Bind the Claude CLI to the app: run the ACP handshake against `command`
+/// (or whatever discovery finds), and persist it only if the agent answered.
 ///
-/// Local and deterministic: the newest matching prompt becomes the summary,
-/// the rest become the description. No API call — the prompts *are* the intent.
+/// Persisting the *validated* command is what lets later runs skip setup —
+/// `acp_status().bound` stays true until the user changes or clears it, and the
+/// commit path reads the same stored command without probing anything.
+#[tauri::command(async)]
+pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value, String> {
+    let binding = crate::acp::check(agent.as_deref(), command.as_deref())?;
+    let mut store = read_store();
+    store["settings"]["agent"] = binding;
+    // the pre-multi-agent key, so a stale one can't win on the next read
+    if let Some(s) = store["settings"].as_object_mut() {
+        s.remove("claude");
+    }
+    write_store(&store)?;
+    Ok(crate::acp::detect_fresh())
+}
+
+/// Disconnect: forget the binding, and with it the commit path's only way to
+/// reach Claude. Generating a commit message falls back to the local
+/// prompt-based suggestion until the user connects again.
+#[tauri::command(async)]
+pub fn acp_unbind() -> Result<Value, String> {
+    let mut store = read_store();
+    if let Some(s) = store["settings"].as_object_mut() {
+        s.remove("agent");
+        s.remove("claude");
+    }
+    write_store(&store)?;
+    Ok(crate::acp::detect_fresh())
+}
+
+/// Suggest a commit message for the files about to be committed.
+///
+/// The diff is the source of truth, so the first attempt hands it to the user's
+/// own Claude CLI over ACP (see acp.rs) — staged and unstaged changes together,
+/// plus files git has never seen. That works on a project added a minute ago
+/// with a working tree full of changes, which the prompt-based path below
+/// cannot: it has no captured prompts to draw on yet.
+///
+/// If the agent isn't installed, isn't signed in, or fails, this falls back to
+/// the prompts whose recorded changes touched these files (see track.rs) rather
+/// than leaving the button dead. `source` says which one answered.
 #[tauri::command(async)]
 pub fn suggest_commit(folder: String, paths: Vec<String>) -> Result<Value, String> {
+    let from_agent = crate::git::diff(&folder, &paths)
+        .and_then(|diff| crate::acp::commit_message(&folder, &diff));
+    let err = match from_agent {
+        Ok((summary, description)) if !summary.is_empty() => {
+            return Ok(json!({
+                "summary": summary,
+                "description": description,
+                "source": "agent",
+                "prompts": 0,
+            }))
+        }
+        Ok(_) => "The agent returned no summary.".to_string(),
+        Err(e) => e,
+    };
+    let mut fallback = suggest_from_prompts(&folder, &paths)?;
+    fallback["source"] = json!("prompts");
+    fallback["error"] = json!(err);
+    Ok(fallback)
+}
+
+/// The pre-agent suggestion: the newest prompt that touched these files becomes
+/// the summary, the rest become the description. Local, deterministic, offline.
+fn suggest_from_prompts(folder: &str, paths: &[String]) -> Result<Value, String> {
+    let (folder, paths) = (folder.to_string(), paths.to_vec());
     let conn = crate::db::open()?;
     // git paths are repo-root-relative; the changes index is folder-relative
     let prefix = crate::git::info(&folder)["prefix"]
@@ -894,7 +965,7 @@ fn merge_settings(
         None if current[key].is_object() => current[key].clone(),
         None => json!({}),
     };
-    json!({
+    let mut out = json!({
         "autostart": autostart.unwrap_or_else(|| current["autostart"].as_bool().unwrap_or(false)),
         "background": background
             .unwrap_or_else(|| current["background"].as_bool().unwrap_or(true)),
@@ -904,7 +975,16 @@ fn merge_settings(
         //   disk / ax — missing key means on
         //   mcp — missing key means off (opt-in)
         "engines": map(engines, "engines")
-    })
+    });
+    // This rebuilds the settings object from scratch, so anything it doesn't
+    // name is dropped — and the Claude binding is written by acp_bind, not by
+    // any of these toggles. Ticking "Run on boot" must not un-bind the CLI.
+    for key in ["agent", "claude"] {
+        if current[key].is_object() {
+            out[key] = current[key].clone();
+        }
+    }
+    out
 }
 
 /// Absolute path to invoke this binary as an MCP server - shown in Settings so
@@ -1099,6 +1179,19 @@ mod tests {
         assert_eq!(s["autostart"], true);
         assert_eq!(s["background"], false);
         assert_eq!(s["sources"]["cursor"], true);
+    }
+
+    /// The Claude binding is written by `acp_bind`, and every checkbox on the
+    /// Settings page rewrites this same object. If it didn't survive, ticking
+    /// "Run on boot" would silently send the user back through setup.
+    #[test]
+    fn a_toggle_does_not_unbind_the_claude_cli() {
+        let mut bound = onboarded();
+        bound["agent"] = json!({ "command": "claude-agent-acp", "agentId": "claude" });
+        let s = merge_settings(&bound, Some(true), None, None, None);
+        assert_eq!(s["agent"]["command"], "claude-agent-acp");
+        // and a store that never connected anything gains no empty binding
+        assert!(merge_settings(&onboarded(), None, None, None, None)["agent"].is_null());
     }
 
     /// Defaults for a store that has no settings at all (first run).

@@ -388,6 +388,88 @@ pub fn file_diff(folder: &str, path: &str) -> Result<Value, String> {
     Ok(json!({ "path": rel, "before": before, "after": after }))
 }
 
+/// How much of a patch is worth sending to a model. Past this the summary stops
+/// improving and the round-trip just gets slower.
+const MAX_DIFF: usize = 48_000;
+/// Per untracked file, so one generated lockfile can't eat the whole budget.
+const MAX_NEW_FILE: usize = 4_000;
+
+/// Everything that would go into a commit of `paths` (all changed files when
+/// empty), as one patch: staged changes, unstaged changes, and the contents of
+/// files git has never seen.
+///
+/// `git diff HEAD` covers staged *and* unstaged in one pass, which is the whole
+/// point — a file edited after staging must reach the model as its final state,
+/// not as two halves. Untracked files appear in no diff at all, so they are
+/// appended as new-file patches.
+pub fn diff(folder: &str, paths: &[String]) -> Result<String, String> {
+    let info = info(folder);
+    if info["isRepo"] != true {
+        return Err(format!("Not a git repository: {folder}"));
+    }
+    let wanted = |p: &str| paths.is_empty() || paths.iter().any(|w| w == p);
+    let files: Vec<&Value> = info["files"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|f| wanted(f["path"].as_str().unwrap_or("")))
+                .collect()
+        })
+        .unwrap_or_default();
+    if files.is_empty() {
+        return Err("No changes to describe".into());
+    }
+
+    let (untracked, tracked): (Vec<&Value>, Vec<&Value>) =
+        files.iter().partition(|f| f["untracked"] == true);
+    let root = info["root"].as_str().unwrap_or(folder).to_string();
+
+    let mut out = String::new();
+    if !tracked.is_empty() {
+        let rels: Vec<String> = tracked
+            .iter()
+            .map(|f| safe_rel(f["path"].as_str().unwrap_or("")).map(|r| pathspec(&r)))
+            .collect::<Result<_, _>>()?;
+        // an unborn branch has no HEAD to diff against — only the index exists
+        let born = git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
+        let base = if born { "HEAD" } else { "--cached" };
+        let mut args = vec!["diff", "--no-color", base, "--"];
+        args.extend(rels.iter().map(String::as_str));
+        out.push_str(&git(folder, &args)?);
+    }
+    for f in untracked {
+        let path = f["path"].as_str().unwrap_or("");
+        let rel = safe_rel(path)?;
+        let body = std::fs::read_to_string(Path::new(&root).join(&rel)).unwrap_or_default();
+        let (body, cut) = truncate(&body, MAX_NEW_FILE);
+        out.push_str(&format!(
+            "diff --git a/{rel} b/{rel}\nnew file\n--- /dev/null\n+++ b/{rel}\n"
+        ));
+        for line in body.lines() {
+            out.push('+');
+            out.push_str(line);
+            out.push('\n');
+        }
+        if cut {
+            out.push_str("+… (new file truncated)\n");
+        }
+    }
+    let (out, cut) = truncate(&out, MAX_DIFF);
+    let mut out = out.to_string();
+    if cut {
+        out.push_str("\n… (diff truncated)\n");
+    }
+    Ok(out)
+}
+
+/// Cut to `max` chars on a char boundary; true when anything was dropped.
+fn truncate(s: &str, max: usize) -> (&str, bool) {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => (&s[..i], true),
+        None => (s, false),
+    }
+}
+
 /// Paths come from `git status` output, but they cross the IPC boundary and
 /// come back — a `..` or an absolute path must never reach the filesystem or
 /// git's pathspec.
@@ -586,6 +668,45 @@ mod tests {
         assert!(action(&f, "discard", None, None, None, &[]).is_err());
         assert!(action(&f, "branch", Some("bad name"), None, None, &[]).is_err());
         assert!(action(&f, "commit", None, None, Some("empty"), &[]).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What gets handed to the agent has to be the *whole* change: a file
+    /// staged, a file edited after staging, and a file git has never seen must
+    /// all show up in one patch, or the commit message describes half the work.
+    #[test]
+    fn diff_covers_staged_unstaged_and_new_files() {
+        let dir = std::env::temp_dir().join(format!("git-test-diff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.to_string_lossy().into_owned();
+        run(&dir, &["init", "-b", "main"]);
+        run(&dir, &["config", "user.email", "t@example.com"]);
+        run(&dir, &["config", "user.name", "Test"]);
+
+        // before the first commit there is no HEAD to diff against
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        run(&dir, &["add", "-A"]);
+        assert!(diff(&f, &[]).unwrap().contains("+one"));
+        run(&dir, &["commit", "-m", "first"]);
+
+        std::fs::write(dir.join("a.txt"), "staged\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        std::fs::write(dir.join("a.txt"), "staged then edited\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "brand new\n").unwrap();
+        let d = diff(&f, &[]).unwrap();
+        assert!(
+            d.contains("+staged then edited"),
+            "final state, not the staged half: {d}"
+        );
+        assert!(d.contains("+brand new"), "untracked file missing: {d}");
+
+        // and a selection only describes what was selected
+        let only_new = diff(&f, &["new.txt".into()]).unwrap();
+        assert!(only_new.contains("+brand new"));
+        assert!(!only_new.contains("staged then edited"));
+        assert!(diff(&f, &["nothing.txt".into()]).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

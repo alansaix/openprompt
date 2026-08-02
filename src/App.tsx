@@ -3,7 +3,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import { AppSidebar, type View } from '@/components/app-sidebar';
 import { AuthPage } from '@/components/auth-page';
+import { AgentSetup } from '@/components/agent-setup';
 import { SiteHeader } from '@/components/site-header';
+import { ModeToggle } from '@/components/mode-toggle';
+import { useTheme } from 'next-themes';
+import { CheckIcon, MonitorIcon, MoonIcon, SunIcon } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
@@ -356,7 +360,7 @@ function App() {
           </div>
         ) : null}
         {(view === 'settings' || view === 'profile' || view === 'context') && (
-          <SiteHeader title={title} />
+          <SiteHeader title={title} actions={<ModeToggle />} />
         )}
         {view === 'settings' ? (
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
@@ -410,7 +414,7 @@ function App() {
           />
         ) : (
           <>
-            <SiteHeader title="Projects" />
+            <SiteHeader title="Projects" actions={<ModeToggle />} />
             <Empty className="border-0 py-16">
               <EmptyHeader>
                 <EmptyTitle>No project yet</EmptyTitle>
@@ -614,6 +618,8 @@ function ModelsCard() {
 
 function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s: Store) => void }) {
   const s: Settings = settings ?? { autostart: false, background: true };
+  const { theme, setTheme } = useTheme();
+  const [mounted, setMounted] = useState(false);
   // Stored settings can predate either key (onboarding writes only `sources`),
   // so the displayed value falls back to the same defaults the backend uses.
   const autostartOn = s.autostart === true;
@@ -632,6 +638,7 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
     disconnect: disconnectGithub,
   } = useGithubConnect();
   useEffect(() => {
+    setMounted(true);
     invoke<string>('mcp_command')
       .then(setMcpCmd)
       .catch(() => {});
@@ -661,6 +668,99 @@ function SettingsView({ settings, onSaved }: { settings?: Settings; onSaved: (s:
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-4 md:gap-8 md:py-6 lg:px-6">
+      <Card>
+        <CardHeader className="border-b">
+          <CardTitle>Appearance</CardTitle>
+          <CardDescription>
+            Customize the theme and visual experience of OpenPrompt.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="pt-(--card-spacing)">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <button
+              type="button"
+              onClick={() => setTheme('light')}
+              className={`group relative flex flex-col justify-between rounded-xl border-2 p-4 text-left transition-all hover:border-primary focus:outline-none ${
+                mounted && theme === 'light'
+                  ? 'border-primary bg-accent/50'
+                  : 'border-border bg-card'
+              }`}
+            >
+              <div className="flex w-full items-center justify-between">
+                <div className="flex items-center gap-2 text-sm font-medium">
+                  <SunIcon className="size-4 text-amber-500" />
+                  Light
+                </div>
+                {mounted && theme === 'light' && (
+                  <CheckIcon className="size-4 text-primary" />
+                )}
+              </div>
+              <p className="mt-3 text-xs text-muted-foreground">
+                Clean bright interface with soft light tones.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTheme('dark')}
+              className={`group relative flex flex-col justify-between rounded-xl border-2 p-4 text-left transition-all hover:border-primary focus:outline-none ${
+                mounted && theme === 'dark'
+                  ? 'border-primary bg-accent/50'
+                  : 'border-border bg-card'
+              }`}
+            >
+              <div className="flex w-full items-center justify-between">
+                <div className="flex items-center gap-2 text-sm font-medium">
+                  <MoonIcon className="size-4 text-sky-400" />
+                  Dark
+                </div>
+                {mounted && theme === 'dark' && (
+                  <CheckIcon className="size-4 text-primary" />
+                )}
+              </div>
+              <p className="mt-3 text-xs text-muted-foreground">
+                Sleek dark theme optimized for low light environments.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTheme('system')}
+              className={`group relative flex flex-col justify-between rounded-xl border-2 p-4 text-left transition-all hover:border-primary focus:outline-none ${
+                mounted && theme === 'system'
+                  ? 'border-primary bg-accent/50'
+                  : 'border-border bg-card'
+              }`}
+            >
+              <div className="flex w-full items-center justify-between">
+                <div className="flex items-center gap-2 text-sm font-medium">
+                  <MonitorIcon className="size-4 text-emerald-500" />
+                  System
+                </div>
+                {mounted && theme === 'system' && (
+                  <CheckIcon className="size-4 text-primary" />
+                )}
+              </div>
+              <p className="mt-3 text-xs text-muted-foreground">
+                Automatically match your operating system theme setting.
+              </p>
+            </button>
+          </div>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader className="border-b">
+          <CardTitle>Coding agent</CardTitle>
+          <CardDescription>
+            Writes your commit messages from the diff, using a CLI you already have signed in.
+            Connect one — nothing is uploaded, the CLI runs on this machine.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="pt-(--card-spacing)">
+          <AgentSetup />
+        </CardContent>
+      </Card>
+
       <Card>
         <CardHeader className="border-b">
           <CardTitle>GitHub</CardTitle>

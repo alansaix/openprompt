@@ -78,10 +78,11 @@ fn login_path() -> Option<&'static str> {
     None // Windows GUI processes inherit the real PATH
 }
 
-/// A coding agent that speaks ACP on stdio.
+/// A coding agent OpenPrompt can drive — over ACP on stdio, or, when the CLI
+/// has no ACP support, through its non-interactive print mode.
 ///
-/// ACP is the whole point of the exercise: nothing below this table is
-/// Claude-specific, so supporting another agent is a row, not a code path.
+/// The two routes end at the same place: one prompt in, one text answer out,
+/// which is all enhance and commit messages need.
 pub struct Agent {
     pub id: &'static str,
     pub label: &'static str,
@@ -94,12 +95,15 @@ pub struct Agent {
     /// one. Unpinned on purpose: the handshake decides whether it works, and a
     /// pinned version rots.
     pub npx: Option<(&'static str, &'static [&'static str])>,
+    /// One-shot print-mode args, for CLIs that don't speak ACP: the CLI is run
+    /// as `<cli> <args…> <prompt>` and its stdout is the answer.
+    pub print: Option<&'static [&'static str]>,
 }
 
-/// Launch commands come from the official ACP registry
-/// (cdn.agentclientprotocol.com/registry), not from guesswork. An agent missing
-/// from there is left out rather than approximated — a wrong flag would look
-/// like the user's CLI is broken.
+/// The three tools OpenPrompt captures from are the three it connects to.
+/// Claude's launch command comes from the official ACP registry; Cursor and
+/// Antigravity don't speak ACP, so their rows use the print flags their own
+/// `--help` documents.
 pub const AGENTS: &[Agent] = &[
     Agent {
         id: "claude",
@@ -108,47 +112,28 @@ pub const AGENTS: &[Agent] = &[
         bin: "claude-agent-acp",
         bin_args: &[],
         npx: Some(("@agentclientprotocol/claude-agent-acp", &[])),
+        print: None,
     },
     Agent {
-        id: "gemini",
-        label: "Gemini CLI",
-        cli: "gemini",
-        bin: "gemini",
-        bin_args: &["--acp"],
-        npx: Some(("@google/gemini-cli", &["--acp"])),
-    },
-    Agent {
-        id: "codex",
-        label: "Codex",
-        cli: "codex",
-        bin: "codex-acp",
+        id: "cursor",
+        label: "Cursor",
+        cli: "cursor-agent",
+        bin: "cursor-agent",
         bin_args: &[],
-        npx: Some(("@agentclientprotocol/codex-acp", &[])),
-    },
-    Agent {
-        id: "copilot",
-        label: "GitHub Copilot",
-        cli: "copilot",
-        bin: "copilot",
-        bin_args: &["--acp"],
-        npx: Some(("@github/copilot", &["--acp"])),
-    },
-    Agent {
-        id: "qwen",
-        label: "Qwen Code",
-        cli: "qwen",
-        bin: "qwen",
-        bin_args: &["--acp", "--experimental-skills"],
-        npx: Some(("@qwen-code/qwen-code", &["--acp", "--experimental-skills"])),
-    },
-    Agent {
-        // ships as a downloaded binary, so there is no npx route to offer
-        id: "kimi",
-        label: "Kimi CLI",
-        cli: "kimi",
-        bin: "kimi",
-        bin_args: &["acp"],
         npx: None,
+        // --trust: without it, print mode stops at a "Workspace Trust
+        // Required" prompt no one can answer. Trust only — never --force,
+        // which would let the ask run commands; an answer needs none.
+        print: Some(&["-p", "--output-format", "text", "--trust"]),
+    },
+    Agent {
+        id: "antigravity",
+        label: "Antigravity",
+        cli: "agy",
+        bin: "agy",
+        bin_args: &[],
+        npx: None,
+        print: Some(&["--print"]),
     },
 ];
 
@@ -163,6 +148,10 @@ fn argv(cmd: &str) -> Vec<String> {
 /// How this agent would be started here, and by which route — its own binary if
 /// present, else `npx`. `None` when neither is available.
 fn command_for(a: &Agent) -> Option<(&'static str, String)> {
+    // a print-mode agent is its CLI, full stop — no adapter, no npx
+    if a.print.is_some() {
+        return locate(a.cli).map(|p| ("cli", p));
+    }
     let join = |first: &str, rest: &[&str]| {
         std::iter::once(first.to_string())
             .chain(rest.iter().map(|s| s.to_string()))
@@ -215,6 +204,35 @@ fn runtime_command(env: Option<String>, bound: Option<String>) -> Option<(&'stat
 /// [`runtime_command`] against the real environment and store.
 fn resolved() -> Option<(&'static str, String)> {
     runtime_command(std::env::var("OPENPROMPT_ACP_CMD").ok(), bound_command())
+}
+
+/// Whether an agent is connected, i.e. whether the local path is available at
+/// all. The rest of the app asks this before offering it.
+pub fn connected() -> bool {
+    resolved().is_some()
+}
+
+/// Whether the connected agent should do this job, or the hosted API should.
+///
+/// Connecting an agent opts you into both jobs — that is the point of
+/// connecting one — but an explicit choice in Settings always wins, in either
+/// direction. So the key stays absent until the user touches the checkbox, and
+/// absent means "follow the connection".
+fn agent_does(key: &str) -> bool {
+    match crate::store::read_store()["settings"][key].as_bool() {
+        Some(explicit) => explicit,
+        None => connected(),
+    }
+}
+
+/// Rewrite tray drafts with the agent rather than the aipub.io API.
+pub fn enhance_on() -> bool {
+    agent_does("enhanceAgent")
+}
+
+/// Write commit messages with the agent rather than the aipub.io API.
+pub fn commit_on() -> bool {
+    agent_does("commitAgent")
 }
 
 /// What Connect should launch for `agent_id`.
@@ -281,7 +299,7 @@ fn version_of(path: &str) -> Option<String> {
 /// the Settings page can describe the situation before anything is bound.
 pub fn detect() -> Value {
     let bound = binding();
-    let connected = bound["agentId"].as_str().unwrap_or("claude").to_string();
+    let connected_id = bound["agentId"].as_str().unwrap_or("claude").to_string();
     let agents: Vec<Value> = AGENTS
         .iter()
         .map(|a| {
@@ -299,16 +317,21 @@ pub fn detect() -> Value {
                 // "how would this start", or null when it can't
                 "command": run.as_ref().map(|(_, c)| c.clone()),
                 "via": run.as_ref().map(|(s, _)| *s),
-                "connected": bound["command"].is_string() && connected == a.id,
+                "connected": bound["command"].is_string() && connected_id == a.id,
             })
         })
         .collect();
     json!({
         // The presence of a stored binding is what lets later runs skip setup,
         // and its absence is what stops the commit path using any agent at all.
-        "bound": resolved().is_some(),
+        "bound": connected(),
         "binding": bound,
         "agents": agents,
+        // effective values of the two feature toggles, which follow the
+        // connection until the user overrides them — one source of truth for
+        // the checkboxes
+        "enhanceAgent": enhance_on(),
+        "commitAgent": commit_on(),
         "npx": locate("npx").is_some(),
     })
 }
@@ -541,6 +564,23 @@ fn connect(command: &str, cwd: &Path) -> Result<(Conn, i64, Value), String> {
 /// also what makes the agent table safe — a wrong command fails here, loudly,
 /// instead of being stored.
 pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, String> {
+    // A print-mode CLI has no handshake to run: located + answering --version
+    // is as connected as it gets. Sign-in problems surface at first use, in
+    // the CLI's own words.
+    if let Some(a) = agent_id.and_then(agent).filter(|a| a.print.is_some()) {
+        let path = locate(a.cli)
+            .ok_or_else(|| format!("{} isn't on your PATH — install it, then connect.", a.label))?;
+        let version = version_of(&path);
+        return Ok(json!({
+            "command": path,
+            "agentId": a.id,
+            "label": a.label,
+            "agent": a.label,
+            "agentVersion": version,
+            "cliVersion": version,
+            "at": crate::store::now_ms(),
+        }));
+    }
     let cmd = setup_command(agent_id, command)?;
     let home = crate::paths::home_dir();
     let (_, _, mut meta) = connect(&cmd, &home)?;
@@ -559,6 +599,18 @@ pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, Str
 /// `cwd` is the repository folder: the agent resolves its own config and
 /// permissions against it, even though this prompt asks it to read nothing.
 pub fn prompt(cwd: &str, text: &str) -> Result<String, String> {
+    // A connected print-mode CLI answers with one subprocess, no protocol.
+    let b = binding();
+    if let Some(a) = b["agentId"].as_str().and_then(agent) {
+        if let Some(args) = a.print {
+            let bin = b["command"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| locate(a.cli))
+                .ok_or_else(|| format!("{} isn't connected — connect it in Settings.", a.label))?;
+            return print_prompt(&bin, args, cwd, text, a.label);
+        }
+    }
     // Not connected means not used. The caller falls back to its own local
     // suggestion, so this is the switch that Disconnect actually flips.
     let (_, command) = resolved().ok_or("Claude isn't connected — connect it in Settings.")?;
@@ -595,11 +647,74 @@ pub fn prompt(cwd: &str, text: &str) -> Result<String, String> {
     Ok(text)
 }
 
+/// One prompt through a CLI's print mode: `<bin> <args…> <text>` in `cwd`,
+/// stdout is the answer. The same job the ACP path does, minus the protocol.
+fn print_prompt(
+    bin: &str,
+    args: &[&str],
+    cwd: &str,
+    text: &str,
+    label: &str,
+) -> Result<String, String> {
+    use std::io::Read;
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .arg(text)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(path) = login_path() {
+        cmd.env("PATH", path);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("Couldn't start {label}: {e}"))?;
+    // drain the pipes off-thread so a chatty CLI can't deadlock on a full pipe
+    let drain = |mut r: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = r.read_to_end(&mut buf);
+            buf
+        })
+    };
+    let out_h = drain(Box::new(child.stdout.take().ok_or("no stdout")?));
+    let err_h = drain(Box::new(child.stderr.take().ok_or("no stderr")?));
+    let deadline = Instant::now() + TIMEOUT;
+    let status = loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(s) => break s,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                return Err(format!("{label} didn't answer within {}s.", TIMEOUT.as_secs()));
+            }
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    let stdout = String::from_utf8_lossy(&out_h.join().unwrap_or_default()).trim().to_string();
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&err_h.join().unwrap_or_default()).trim().to_string();
+        let why = if stderr.is_empty() { stdout.clone() } else { stderr };
+        return Err(format!(
+            "{label} failed: {}",
+            why.chars().take(300).collect::<String>()
+        ));
+    }
+    if stdout.is_empty() {
+        return Err(format!("{label} returned nothing."));
+    }
+    Ok(stdout)
+}
+
+/// Opening line of the commit-message ask. Shared with capture::parse, which
+/// drops transcript turns containing it — the CLI logs everything we send as a
+/// `user` turn, so without this our own instructions come back as the user's
+/// prompts. Keep it in the `format!` below rather than inlining the text.
+pub const COMMIT_ASK_HEAD: &str = "Write a git commit message for the changes below.";
+
 /// Ask the agent for a commit message covering `diff`, and split its reply into
 /// the summary and description fields the commit form has.
 pub fn commit_message(cwd: &str, diff: &str) -> Result<(String, String), String> {
     let ask = format!(
-        "Write a git commit message for the changes below.\n\n\
+        "{COMMIT_ASK_HEAD}\n\n\
          Rules:\n\
          - First line: imperative summary, under 72 characters, no trailing period.\n\
          - Then a blank line, then 1-4 bullet points starting with \"- \", each one \
@@ -685,9 +800,15 @@ mod tests {
             .contains("Unknown agent"));
         for a in AGENTS {
             match setup_command(Some(a.id), None) {
-                // whatever we would launch has to start with something real
+                // whatever we would launch has to start with something real —
+                // a print-mode CLI resolves to its located path, which carries
+                // the binary name rather than starting with it
                 Ok(cmd) => {
-                    assert!(cmd.starts_with("npx ") || cmd.starts_with(a.bin), "{}: {cmd}", a.id);
+                    assert!(
+                        cmd.starts_with("npx ") || cmd.contains(a.bin),
+                        "{}: {cmd}",
+                        a.id
+                    );
                     if cmd.starts_with("npx ") {
                         let (pkg, _) = a.npx.expect("npx route implies an npx package");
                         assert!(cmd.contains(pkg), "{}: {cmd}", a.id);

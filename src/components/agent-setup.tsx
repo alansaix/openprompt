@@ -3,6 +3,8 @@ import { CheckCircle2Icon, CircleAlertIcon } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
+import { Label } from '@/components/ui/label';
+import { cn } from '@/lib/utils';
 import {
   agentStatus,
   connectAgent,
@@ -27,9 +29,12 @@ import {
 export function AgentSetup({
   compact = false,
   onConnected,
+  onFeature,
 }: {
   compact?: boolean;
   onConnected?: (status: AgentStatus) => void;
+  /** Settings only: which jobs the connected agent should do. */
+  onFeature?: (patch: { enhanceAgent?: boolean; commitAgent?: boolean }) => void;
 }) {
   const [status, setStatus] = React.useState<AgentStatus | null>(null);
   const [busy, setBusy] = React.useState('');
@@ -47,7 +52,7 @@ export function AgentSetup({
     try {
       const next = await connectAgent(id);
       setStatus(next);
-      toast(`Connected — ${next.binding.agent ?? next.binding.label ?? id} is ready`);
+      toast(`${next.binding.label ?? id} connected`);
       onConnected?.(next);
     } catch (e) {
       setError(String(e));
@@ -60,14 +65,18 @@ export function AgentSetup({
     setError('');
     try {
       setStatus(await disconnectAgent());
-      toast('Disconnected — commit messages fall back to your prompts');
+      toast('Agent disconnected');
     } catch (e) {
       toast.error(String(e));
     }
   };
 
   if (!status) {
-    return <p className="text-sm text-muted-foreground">Looking for agent CLIs…</p>;
+    return (
+      <p className="text-sm text-muted-foreground">
+        {compact ? 'Scanning for installed agent CLIs…' : 'Looking for agent CLIs on this machine…'}
+      </p>
+    );
   }
 
   // Onboarding shows only what can actually be connected right now; Settings
@@ -90,10 +99,37 @@ export function AgentSetup({
         ))}
         {rows.length === 0 && (
           <p className="p-4 text-sm text-muted-foreground">
-            No agent CLI found. Install one — Claude, Gemini, Codex — then connect it here.
+            {compact
+              ? 'No supported agent CLI found on this machine. Install Claude, Cursor, or Antigravity — or skip for now.'
+              : 'No agent CLI found. Install Claude, Cursor, or Antigravity, then connect it here.'}
           </p>
         )}
       </div>
+
+      {!compact && onFeature && status.bound && (
+        <div className="divide-y rounded-xl border">
+          <FeatureToggle
+            id="commit-agent"
+            label="Write commit messages"
+            description="Generate commit messages from staged changes."
+            on={status.commitAgent}
+            onChange={v => {
+              setStatus({ ...status, commitAgent: v });
+              onFeature({ commitAgent: v });
+            }}
+          />
+          <FeatureToggle
+            id="enhance-agent"
+            label="Improve prompts (Enhance)"
+            description="Rewrite tray drafts with project context."
+            on={status.enhanceAgent}
+            onChange={v => {
+              setStatus({ ...status, enhanceAgent: v });
+              onFeature({ enhanceAgent: v });
+            }}
+          />
+        </div>
+      )}
 
       {error && (
         <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
@@ -101,6 +137,63 @@ export function AgentSetup({
         </p>
       )}
     </div>
+  );
+}
+
+function FeatureToggle({
+  id,
+  label,
+  description,
+  on,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  description: string;
+  on: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4 px-4 py-3">
+      <div className="min-w-0 space-y-0.5">
+        <Label htmlFor={id} className="font-medium">
+          {label}
+        </Label>
+        <p className="text-xs text-muted-foreground">{description}</p>
+      </div>
+      <SwitchToggle id={id} checked={on} onCheckedChange={onChange} />
+    </div>
+  );
+}
+
+function SwitchToggle({
+  id,
+  checked,
+  onCheckedChange,
+}: {
+  id: string;
+  checked: boolean;
+  onCheckedChange: (checked: boolean) => void;
+}) {
+  return (
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onCheckedChange(!checked)}
+      className={cn(
+        'relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
+        checked ? 'bg-primary' : 'bg-input dark:bg-input/80'
+      )}
+    >
+      <span
+        className={cn(
+          'pointer-events-none block size-4 rounded-full bg-background shadow-sm ring-1 ring-foreground/10 transition-transform',
+          checked ? 'translate-x-4' : 'translate-x-0'
+        )}
+      />
+    </button>
   );
 }
 
@@ -121,17 +214,12 @@ function AgentLine({
 }) {
   const working = busy === agent.id;
   const detail = binding
-    ? // connected: what actually answered the handshake, not what we guessed
-      [binding.agent, binding.agentVersion, `ACP v${binding.protocol ?? 1}`]
-        .filter(Boolean)
-        .join(' · ')
+    ? `Connected · ${[binding.agent, binding.agentVersion].filter(Boolean).join(' ')}`
     : agent.cliVersion
       ? agent.cliVersion
       : agent.command
-        ? agent.via === 'npx'
-          ? 'Fetched with npx on first use — that run is slower'
-          : agent.command
-        : `Not installed — install ${agent.cli}, then connect`;
+        ? 'Ready to connect'
+        : `Install ${agent.cli} first`;
 
   return (
     <div className="flex flex-wrap items-center gap-3 p-3">
@@ -152,7 +240,7 @@ function AgentLine({
               what you press after upgrading the CLI or its adapter. */}
           {!compact && (
             <Button variant="outline" size="sm" disabled={!!busy} onClick={onConnect}>
-              {working ? 'Checking…' : 'Update'}
+              {working ? 'Reconnecting…' : 'Update'}
             </Button>
           )}
           <Button variant="ghost" size="sm" disabled={!!busy} onClick={onDisconnect}>

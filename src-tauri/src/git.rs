@@ -15,24 +15,17 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 
 /// Run one git command in `folder`; non-zero exit becomes `Err(stderr)`.
-///
-/// `GIT_TERMINAL_PROMPT=0` matters: a `push` that wants a username would
-/// otherwise block on a terminal this GUI process doesn't have, forever.
-/// When the user connected GitHub in Settings, the token is injected as an
-/// HTTPS auth header for `github.com` only (see `github.rs`).
-fn git(folder: &str, args: &[&str]) -> Result<String, String> {
-    // ponytail: no timeout — commands run on Tauri's async pool, so a stalled
-    // network op costs a thread, not the window. Add one if that ever bites.
+fn git_output(folder: &str, args: &[&str]) -> Result<std::process::Output, String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(folder)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0");
-    // Scoped to github.com so other remotes keep using the OS credential helper.
     if let Some(token) = crate::github::token() {
         cmd.env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "http.https://github.com/.extraheader")
@@ -53,7 +46,82 @@ fn git(folder: &str, args: &[&str]) -> Result<String, String> {
         };
         return Err(friendly_error(&msg));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(out)
+}
+
+/// Run one git command in `folder`; non-zero exit becomes `Err(stderr)`.
+///
+/// `GIT_TERMINAL_PROMPT=0` matters: a `push` that wants a username would
+/// otherwise block on a terminal this GUI process doesn't have, forever.
+/// When the user connected GitHub in Settings, the token is injected as an
+/// HTTPS auth header for `github.com` only (see `github.rs`).
+fn git(folder: &str, args: &[&str]) -> Result<String, String> {
+    // ponytail: no timeout — commands run on Tauri's async pool, so a stalled
+    // network op costs a thread, not the window. Add one if that ever bites.
+    Ok(String::from_utf8_lossy(&git_output(folder, args)?.stdout).into_owned())
+}
+
+fn git_bytes(folder: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    Ok(git_output(folder, args)?.stdout)
+}
+
+const IMAGE_EXT: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "svg"];
+
+fn is_image_path(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| IMAGE_EXT.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+fn mime_for(path: &str) -> &'static str {
+    match Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("ico") => "image/x-icon",
+        Some("bmp") => "image/bmp",
+        Some("svg") => "image/svg+xml",
+        _ => "image/png",
+    }
+}
+
+fn is_binary_bytes(bytes: Option<&[u8]>) -> bool {
+    bytes.is_some_and(|b| b.contains(&0))
+}
+
+fn b64(bytes: Option<Vec<u8>>) -> Option<String> {
+    bytes.map(|b| STANDARD.encode(b))
+}
+
+fn blob_diff_json(path: &str, before: Option<Vec<u8>>, after: Option<Vec<u8>>) -> Value {
+    if is_image_path(path) {
+        return json!({
+            "path": path,
+            "binary": "image",
+            "mime": mime_for(path),
+            "beforeB64": b64(before),
+            "afterB64": b64(after),
+        });
+    }
+    if is_binary_bytes(before.as_deref()) || is_binary_bytes(after.as_deref()) {
+        return json!({
+            "path": path,
+            "binary": true,
+            "beforeSize": before.as_ref().map(|b| b.len()),
+            "afterSize": after.as_ref().map(|b| b.len()),
+        });
+    }
+    json!({
+        "path": path,
+        "before": before.as_ref().and_then(|b| std::str::from_utf8(b).ok()),
+        "after": after.as_ref().and_then(|b| std::str::from_utf8(b).ok()),
+    })
 }
 
 fn is_auth_error(lower: &str) -> bool {
@@ -383,9 +451,21 @@ fn default_branch(folder: &str) -> Option<String> {
 pub fn file_diff(folder: &str, path: &str) -> Result<Value, String> {
     let root = root(folder).ok_or_else(|| format!("Not a git repository: {folder}"))?;
     let rel = safe_rel(path)?;
-    let before = git(folder, &["show", &format!("HEAD:{rel}")]).ok();
-    let after = std::fs::read_to_string(Path::new(&root).join(&rel)).ok();
-    Ok(json!({ "path": rel, "before": before, "after": after }))
+    let before = git_bytes(folder, &["show", &format!("HEAD:{rel}")]).ok();
+    let after = std::fs::read(Path::new(&root).join(&rel)).ok();
+    Ok(blob_diff_json(&rel, before, after))
+}
+
+/// Parent vs commit content of one file, for the history diff view.
+pub fn commit_file_diff(folder: &str, commit: &str, path: &str) -> Result<Value, String> {
+    root(folder).ok_or_else(|| format!("Not a git repository: {folder}"))?;
+    let rel = safe_rel(path)?;
+    let before = git_bytes(folder, &["show", &format!("{commit}^:{rel}")]).ok();
+    let after = git_bytes(folder, &["show", &format!("{commit}:{rel}")]).ok();
+    if before.is_none() && after.is_none() {
+        return Err(format!("No content for {rel} in this commit"));
+    }
+    Ok(blob_diff_json(&rel, before, after))
 }
 
 /// How much of a patch is worth sending to a model. Past this the summary stops
@@ -654,6 +734,10 @@ mod tests {
         assert_eq!(l[0]["subject"], "second");
         assert_eq!(l[0]["files"], 2);
         assert!(l[0]["added"].as_i64().unwrap() >= 2);
+        let hash = l[0]["hash"].as_str().unwrap();
+        let cd = commit_file_diff(&f, hash, "a.txt").unwrap();
+        assert_eq!(cd["before"], "one\n");
+        assert_eq!(cd["after"], "two\n");
 
         // discard takes named files back to HEAD, and only those
         std::fs::write(dir.join("a.txt"), "three\n").unwrap();

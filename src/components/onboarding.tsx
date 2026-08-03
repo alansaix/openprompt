@@ -36,6 +36,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
     'checking'
   );
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [agentConnected, setAgentConnected] = useState(false);
   const finished = useRef(false);
 
   useEffect(() => {
@@ -188,21 +189,29 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
             <div className="space-y-1.5 text-center">
               <h1 className="text-xl font-semibold tracking-tight">Connect a coding agent</h1>
               <p className="text-sm text-muted-foreground">
-                OpenPrompt writes commit messages with an agent CLI on this machine. Connecting one
-                now means it is ready the first time you commit.
+                Optional. Connect a local agent CLI to write commit messages and improve prompts on
+                your machine.
               </p>
             </div>
             <div className="rounded-xl border border-border/60 p-4 text-left">
               {/* Same component as Settings → Coding agent: one detect-and-
                   connect implementation, so what is proven here runs later. */}
-              <AgentSetup compact />
+              <AgentSetup compact onConnected={() => setAgentConnected(true)} />
             </div>
             <div className="flex flex-col items-center gap-3">
-              <Button className="min-w-40" onClick={() => setStep('github')}>
-                Continue
-              </Button>
+              {agentConnected ? (
+                <Button className="min-w-40" onClick={() => setStep('github')}>
+                  Continue
+                </Button>
+              ) : (
+                <Button variant="outline" className="min-w-40" onClick={() => setStep('github')}>
+                  Skip for now
+                </Button>
+              )}
               <p className="text-center text-xs text-muted-foreground">
-                Skippable — Settings → Coding agent can do this later.
+                {agentConnected
+                  ? 'Change this anytime in Settings → Coding agent.'
+                  : 'Skip if you prefer — connect one anytime in Settings → Coding agent.'}
               </p>
             </div>
           </div>

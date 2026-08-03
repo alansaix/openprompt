@@ -319,6 +319,10 @@ pub fn info(folder: &str) -> Value {
         "conflicted": count(|v| v["conflicted"] == true),
         "files": files,
         "lastCommit": line(folder, &["log", "-1", "--pretty=format:%h %s"]),
+        // how many stashes exist, so the UI can offer "restore stash"
+        "stashes": git(folder, &["stash", "list", "--format=%H"])
+            .map(|s| s.lines().count())
+            .unwrap_or(0),
     })
 }
 
@@ -572,6 +576,68 @@ fn pathspec(rel: &str) -> String {
     format!(":/{rel}")
 }
 
+/// Turn what the user typed — `owner/repo`, an HTTPS URL, or an SSH URL — into
+/// the HTTPS clone URL plus the directory name the clone will take. Always
+/// HTTPS regardless of the input form, because that's the transport the
+/// connected GitHub token authenticates (see `github.rs`).
+fn parse_github_repo(input: &str) -> Result<(String, String), String> {
+    let s = input.trim().trim_end_matches('/');
+    let rest = s
+        .strip_prefix("git@github.com:")
+        .or_else(|| s.strip_prefix("https://github.com/"))
+        .or_else(|| s.strip_prefix("http://github.com/"))
+        .or_else(|| s.strip_prefix("github.com/"))
+        .unwrap_or(s);
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let seg_ok = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    let mut parts = rest.split('/');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(owner), Some(repo), None) if seg_ok(owner) && seg_ok(repo) => Ok((
+            format!("https://github.com/{owner}/{repo}.git"),
+            repo.to_string(),
+        )),
+        _ => Err("Enter a GitHub repository as owner/repo or paste its URL".into()),
+    }
+}
+
+/// Clone a GitHub repository into `dest_dir/<repo>`. The connected GitHub
+/// token is injected the same way fetch/push get it (via [`git_output`]), so
+/// private repositories work when the user signed in — and public ones clone
+/// anonymously without it. Returns `{ path, name }` for the create-project
+/// flow to attach.
+pub fn clone_github(repo: &str, dest_dir: &str) -> Result<Value, String> {
+    let (url, name) = parse_github_repo(repo)?;
+    let dest = Path::new(dest_dir);
+    if !dest.is_dir() {
+        return Err(format!("Folder not found: {dest_dir}"));
+    }
+    let target = dest.join(&name);
+    if target.exists() {
+        return Err(format!(
+            "\"{name}\" already exists in that folder — pick another destination"
+        ));
+    }
+    // `-C dest` only sets the working directory; clone itself doesn't need a repo
+    git(dest_dir, &["clone", "--", &url, &name]).map_err(|e| {
+        // friendly_error speaks fetch/push; for a clone, "not found" usually
+        // means a private repo seen without (working) credentials
+        if e.contains("Connect GitHub in Settings") || e.contains("reconnect in Settings") {
+            "Repository not found — if it's private, connect GitHub in Settings first.".into()
+        } else {
+            e
+        }
+    })?;
+    let path = target
+        .canonicalize()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| target.to_string_lossy().into_owned());
+    Ok(json!({ "path": path, "name": name }))
+}
+
 /// The write operations, one entry point. Every one of these is user-initiated
 /// from a button in the repository panel.
 pub fn action(
@@ -648,6 +714,77 @@ pub fn action(
                 git(folder, &["push", "-u", "origin", &branch])?
             };
             Ok(json!({ "output": out.trim(), "branch": branch }))
+        }
+        // Merge another local branch into the current one. A conflicted merge
+        // is left in place on purpose — the conflicts show up in the Changes
+        // tab where the user resolves and commits them, like GitHub Desktop.
+        "merge" => {
+            let name = named()?;
+            match git(folder, &["merge", "--no-edit", name]) {
+                Ok(out) => Ok(json!({ "output": out.trim() })),
+                // a failed merge that left MERGE_HEAD behind is a conflicted
+                // one — that's a state to resolve, not an error to relay raw
+                Err(e) => {
+                    if line(folder, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_some() {
+                        Err(format!(
+                            "Merge conflicts with {name} — resolve them in the Changes tab, then commit"
+                        ))
+                    } else {
+                        Err(e)
+                    }
+                }
+            }
+        }
+        // Park everything (untracked included) so the working tree is clean.
+        "stash" => {
+            let out = git(folder, &["stash", "push", "--include-untracked"])?;
+            if out.contains("No local changes") {
+                return Err("No local changes to stash".into());
+            }
+            Ok(json!({ "stashed": true }))
+        }
+        "stash-pop" => {
+            git(folder, &["stash", "pop"])?;
+            Ok(json!({ "restored": true }))
+        }
+        // GitHub Desktop's "Undo": the commit's changes go back to being
+        // staged. Refused once the commit is on the upstream — undoing it
+        // then would rewrite history the remote already has.
+        "undo-commit" => {
+            if line(folder, &["rev-parse", "--verify", "--quiet", "HEAD^"]).is_none() {
+                return Err("The first commit of a repository can't be undone".into());
+            }
+            if line(folder, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_some()
+                && git_output(folder, &["merge-base", "--is-ancestor", "HEAD", "@{upstream}"])
+                    .is_ok()
+            {
+                return Err("This commit was already pushed — undoing it would rewrite shared history".into());
+            }
+            // hand the message back so the commit form can be refilled with it
+            let message = git(folder, &["log", "-1", "--pretty=format:%B"]).unwrap_or_default();
+            git(folder, &["reset", "--soft", "HEAD~1"])?;
+            Ok(json!({ "message": message.trim() }))
+        }
+        "rename-branch" => {
+            let name = named()?;
+            git(folder, &["check-ref-format", "--branch", name])
+                .map_err(|_| format!("\"{name}\" is not a valid branch name"))?;
+            git(folder, &["branch", "-m", name])?;
+            Ok(json!({ "branch": name }))
+        }
+        // Deleting the checked-out branch hops to the default branch first,
+        // like GitHub Desktop. `-D` because the UI confirms beforehand and an
+        // unmerged feature branch is exactly what one usually deletes.
+        "delete-branch" => {
+            let name = named()?;
+            if line(folder, &["symbolic-ref", "--short", "HEAD"]).as_deref() == Some(name) {
+                let def = default_branch(folder)
+                    .filter(|d| d != name)
+                    .ok_or_else(|| format!("Check out another branch before deleting {name}"))?;
+                git(folder, &["checkout", &def])?;
+            }
+            git(folder, &["branch", "-D", name])?;
+            Ok(json!({ "deleted": name }))
         }
         // Destructive and irreversible, so it never runs on an implicit "all":
         // the UI has to name every file it wants thrown away.
@@ -857,6 +994,109 @@ mod tests {
             friendly_error(raw),
             "pathspec 'nope' did not match any file(s) known to git"
         );
+    }
+
+    /// The GitHub Desktop-style extras in one pass: rename, merge, undo,
+    /// stash/pop, delete — and the guard rails on each.
+    #[test]
+    fn merge_stash_undo_rename_delete() {
+        let dir = std::env::temp_dir().join(format!("git-test-extra-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.to_string_lossy().into_owned();
+        run(&dir, &["init", "-b", "main"]);
+        run(&dir, &["config", "user.email", "t@example.com"]);
+        run(&dir, &["config", "user.name", "Test"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        run(&dir, &["add", "-A"]);
+        run(&dir, &["commit", "-m", "first"]);
+
+        // the very first commit can't be undone
+        assert!(action(&f, "undo-commit", None, None, None, &[]).is_err());
+
+        // feature work, renamed mid-flight
+        action(&f, "branch", Some("feature/x"), Some("main"), None, &[]).unwrap();
+        std::fs::write(dir.join("b.txt"), "feature\n").unwrap();
+        action(&f, "commit", None, None, Some("feature work"), &[]).unwrap();
+        action(&f, "rename-branch", Some("feature/y"), None, None, &[]).unwrap();
+        assert_eq!(branches(&f).unwrap()["current"], "feature/y");
+        assert!(action(&f, "rename-branch", Some("bad name"), None, None, &[]).is_err());
+
+        // undo puts the commit's changes back (staged) and returns the message
+        let undone = action(&f, "undo-commit", None, None, None, &[]).unwrap();
+        assert_eq!(undone["message"], "feature work");
+        assert_eq!(info(&f)["changed"], 1);
+        action(&f, "commit", None, None, Some("feature work again"), &[]).unwrap();
+
+        // stash parks everything (untracked too), pop brings it back
+        std::fs::write(dir.join("c.txt"), "wip\n").unwrap();
+        action(&f, "stash", None, None, None, &[]).unwrap();
+        let i = info(&f);
+        assert_eq!(i["changed"], 0);
+        assert_eq!(i["stashes"], 1);
+        assert!(action(&f, "stash", None, None, None, &[]).is_err()); // nothing left
+        action(&f, "stash-pop", None, None, None, &[]).unwrap();
+        let i = info(&f);
+        assert_eq!(i["changed"], 1);
+        assert_eq!(i["stashes"], 0);
+        std::fs::remove_file(dir.join("c.txt")).unwrap();
+
+        // merge the feature into main, then the branch can go
+        action(&f, "checkout", Some("main"), None, None, &[]).unwrap();
+        action(&f, "merge", Some("feature/y"), None, None, &[]).unwrap();
+        assert!(dir.join("b.txt").exists());
+        action(&f, "delete-branch", Some("feature/y"), None, None, &[]).unwrap();
+        assert!(!branches(&f).unwrap()["local"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["name"] == "feature/y"));
+
+        // deleting the checked-out branch hops to the default branch first…
+        action(&f, "branch", Some("feature/z"), Some("main"), None, &[]).unwrap();
+        action(&f, "delete-branch", Some("feature/z"), None, None, &[]).unwrap();
+        assert_eq!(branches(&f).unwrap()["current"], "main");
+        // …and the default branch itself stays put
+        assert!(action(&f, "delete-branch", Some("main"), None, None, &[]).is_err());
+
+        // a conflicting merge reads as conflicts, not git noise
+        action(&f, "branch", Some("clash"), Some("main"), None, &[]).unwrap();
+        std::fs::write(dir.join("a.txt"), "theirs\n").unwrap();
+        action(&f, "commit", None, None, Some("theirs"), &[]).unwrap();
+        action(&f, "checkout", Some("main"), None, None, &[]).unwrap();
+        std::fs::write(dir.join("a.txt"), "ours\n").unwrap();
+        action(&f, "commit", None, None, Some("ours"), &[]).unwrap();
+        let err = action(&f, "merge", Some("clash"), None, None, &[]).unwrap_err();
+        assert!(err.contains("conflict"), "unexpected: {err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn github_repo_parsing() {
+        for input in [
+            "owner/repo",
+            "https://github.com/owner/repo",
+            "https://github.com/owner/repo.git",
+            "https://github.com/owner/repo/",
+            "github.com/owner/repo",
+            "git@github.com:owner/repo.git",
+        ] {
+            let (url, name) = parse_github_repo(input).unwrap_or_else(|e| panic!("{input}: {e}"));
+            assert_eq!(url, "https://github.com/owner/repo.git", "{input}");
+            assert_eq!(name, "repo", "{input}");
+        }
+        assert_eq!(parse_github_repo("o/repo.js").unwrap().1, "repo.js");
+        for bad in [
+            "",
+            "repo",
+            "owner/repo/tree/main",
+            "https://gitlab.com/owner/repo",
+            "owner/re po",
+            "-flag/$(rm)",
+        ] {
+            assert!(parse_github_repo(bad).is_err(), "should reject {bad}");
+        }
     }
 
     #[test]

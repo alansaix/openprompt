@@ -112,6 +112,14 @@ pub fn github_device_poll(client_id: Option<String>, device_code: String) -> Res
     crate::github::device_poll(client_id.as_deref(), &device_code)
 }
 
+/// Clone a GitHub repository (`owner/repo` or a URL) into `dest_dir`, for the
+/// create-project flow. Uses the connected token when there is one, so private
+/// repositories clone too. Returns `{ path, name }` of the new folder.
+#[tauri::command(async)]
+pub fn github_clone(repo: String, dest_dir: String) -> Result<Value, String> {
+    crate::git::clone_github(&repo, &dest_dir)
+}
+
 /// Suggest a commit message for the files about to be committed.
 ///
 /// Three sources, tried in order, because each fails in a way the next one

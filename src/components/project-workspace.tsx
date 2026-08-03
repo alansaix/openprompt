@@ -1,6 +1,17 @@
 import * as React from 'react';
 import { toast } from 'sonner';
-import { GitBranchIcon, HistoryIcon, PlusIcon, RefreshCwIcon, UploadIcon } from 'lucide-react';
+import {
+  ArrowDownToLineIcon,
+  GitBranchIcon,
+  GitMergeIcon,
+  GitPullRequestIcon,
+  HistoryIcon,
+  PencilIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  Trash2Icon,
+  UploadIcon,
+} from 'lucide-react';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -41,6 +52,7 @@ import {
   gitInfo,
   gitLog,
   githubStatus,
+  openUrl,
   projectFolders,
   revertPrompt,
   suggestCommit,
@@ -57,6 +69,9 @@ import {
 export type WorkspaceTab = 'prompts' | 'changes' | 'history';
 
 const BRANCH_PREFIXES = ['feature', 'fix', 'chore', 'dev', 'release', ''] as const;
+
+/** Top git toolbar — one height, one text size, matches folder/branch selects (h-9). */
+const gitToolbarBtn = 'h-9 shrink-0 whitespace-nowrap';
 
 type Props = {
   project: Project;
@@ -125,6 +140,10 @@ export function ProjectWorkspace({
     from: string;
   } | null>(null);
   const [confirmDiscard, setConfirmDiscard] = React.useState<string[] | null>(null);
+  // branch-menu dialogs: null / false = closed
+  const [renameTo, setRenameTo] = React.useState<string | null>(null);
+  const [mergeFrom, setMergeFrom] = React.useState<string | null>(null);
+  const [confirmDeleteBranch, setConfirmDeleteBranch] = React.useState(false);
   const [gh, setGh] = React.useState<GitHubStatus | null>(null);
 
   React.useEffect(() => {
@@ -240,6 +259,7 @@ export function ProjectWorkspace({
   const unstaged = files.filter(f => !f.staged || f.untracked);
   const selected = files.map(f => f.path).filter(p => !unticked.has(p));
   const isGithubRemote = /github\.com/i.test(info?.remote ?? '');
+  const canPull = !!info?.isRepo && (info.behind ?? 0) > 0 && !!info.upstream;
   // ahead, or a branch that has never been published
   const canPush = !!info?.isRepo && ((info.ahead ?? 0) > 0 || (!!info.branch && !info.upstream));
   const needsGithub = canPush && isGithubRemote && !gh?.connected;
@@ -321,6 +341,28 @@ export function ProjectWorkspace({
   const branch = info?.branch ?? branches?.current ?? null;
   const isRepo = info?.isRepo === true;
 
+  // GitHub Desktop's Create Pull Request: a published feature branch on a
+  // GitHub remote gets a button that opens the PR form in the browser.
+  const prUrl = React.useMemo(() => {
+    const m = /github\.com[/:]([^/]+)\/(.+?)(?:\.git)?$/i.exec(info?.remote ?? '');
+    if (!m || !branch || !info?.upstream) return null;
+    if (branches?.default && branch === branches.default) return null;
+    return `https://github.com/${m[1]}/${m[2]}/pull/new/${encodeURIComponent(branch)}`;
+  }, [info?.remote, info?.upstream, branch, branches?.default]);
+
+  const undoCommit = () =>
+    run(
+      'undo',
+      async () => {
+        const r = await gitAction(folder, 'undo-commit');
+        // refill the commit form with the undone message, like GitHub Desktop
+        const [first = '', ...rest] = String(r.message ?? '').split('\n');
+        setSummary(first);
+        setDescription(rest.join('\n').trim());
+      },
+      'Commit undone — its changes are back in the working tree'
+    );
+
   const tabBtn = (id: WorkspaceTab, label: React.ReactNode) => (
     <button
       type="button"
@@ -353,8 +395,8 @@ export function ProjectWorkspace({
                 render={
                   <Button
                     variant="outline"
-                    size="sm"
-                    className="h-9 gap-2"
+                    size="lg"
+                    className={`${gitToolbarBtn} gap-2`}
                     title="Current branch"
                   />
                 }
@@ -375,6 +417,27 @@ export function ProjectWorkspace({
                   <PlusIcon />
                   New branch…
                 </DropdownMenuItem>
+                {branch && (
+                  <>
+                    <DropdownMenuItem onClick={() => setRenameTo(branch)}>
+                      <PencilIcon />
+                      Rename {branch}…
+                    </DropdownMenuItem>
+                    {(branches?.local ?? []).some(b => b.name !== branch) && (
+                      <DropdownMenuItem onClick={() => setMergeFrom('')}>
+                        <GitMergeIcon />
+                        Merge into {branch}…
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuItem
+                      variant="destructive"
+                      onClick={() => setConfirmDeleteBranch(true)}
+                    >
+                      <Trash2Icon />
+                      Delete {branch}…
+                    </DropdownMenuItem>
+                  </>
+                )}
                 <DropdownMenuSeparator />
                 {/* Base UI requires labels inside a Group — a bare
                     DropdownMenuLabel throws and blanks the whole app */}
@@ -429,8 +492,8 @@ export function ProjectWorkspace({
 
             <Button
               variant="outline"
-              size="sm"
-              className="h-9"
+              size="lg"
+              className={gitToolbarBtn}
               disabled={!!busy}
               title="git fetch --all --prune"
               onClick={() => run('fetch', () => gitAction(folder, 'fetch'), 'Fetched')}
@@ -438,11 +501,24 @@ export function ProjectWorkspace({
               <RefreshCwIcon className={busy === 'fetch' ? 'animate-spin' : undefined} />
               Fetch origin
             </Button>
+            {canPull && (
+              <Button
+                variant="outline"
+                size="lg"
+                className={gitToolbarBtn}
+                disabled={!!busy}
+                title={`Pull ${info.behind ?? 0} commit(s) from origin`}
+                onClick={() => run('pull', () => gitAction(folder, 'pull'), 'Pulled')}
+              >
+                <ArrowDownToLineIcon />
+                Pull{(info.behind ?? 0) > 0 ? ` ${info.behind}` : ''}
+              </Button>
+            )}
             {canPush && (
               <Button
                 variant={needsGithub ? 'outline' : 'default'}
-                size="sm"
-                className="h-9"
+                size="lg"
+                className={gitToolbarBtn}
                 disabled={!!busy}
                 title={
                   needsGithub
@@ -474,7 +550,24 @@ export function ProjectWorkspace({
                     : 'Publish branch'}
               </Button>
             )}
-            <Badge variant="outline" className="ml-auto shrink-0" title="Uncommitted files">
+            {prUrl && !canPush && (
+              <Button
+                variant="outline"
+                size="lg"
+                className={gitToolbarBtn}
+                disabled={!!busy}
+                title={`Open a pull request for ${branch} on GitHub`}
+                onClick={() => openUrl(prUrl).catch(e => toast.error(String(e)))}
+              >
+                <GitPullRequestIcon />
+                Create Pull Request
+              </Button>
+            )}
+            <Badge
+              variant="outline"
+              className="ml-auto h-9 shrink-0 px-2.5 text-sm"
+              title="Uncommitted files"
+            >
               {info?.changed ?? 0} uncommitted
             </Badge>
           </>
@@ -539,6 +632,13 @@ export function ProjectWorkspace({
               onCommit={commit}
               onGenerate={generateMessage}
               onDiscard={() => setConfirmDiscard(selected)}
+              stashes={info?.stashes ?? 0}
+              onStash={() => run('stash', () => gitAction(folder, 'stash'), 'Changes stashed')}
+              onStashPop={() =>
+                run('stash-pop', () => gitAction(folder, 'stash-pop'), 'Stash restored')
+              }
+              lastCommit={info?.lastCommit ?? null}
+              onUndoCommit={undoCommit}
               isRepo={isRepo}
               hasFolder={folders.length > 0}
             />
@@ -680,6 +780,124 @@ export function ProjectWorkspace({
               }}
             >
               Create branch
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={renameTo !== null} onOpenChange={o => !o && setRenameTo(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Rename branch</AlertDialogTitle>
+            <AlertDialogDescription>
+              Rename {branch} locally. If it was already published, the remote branch keeps the old
+              name.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <Input
+            autoFocus
+            className="h-9"
+            placeholder="new-branch-name"
+            value={renameTo ?? ''}
+            onChange={e => setRenameTo(e.target.value)}
+          />
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="h-9"
+              disabled={!renameTo?.trim() || renameTo.trim() === branch}
+              onClick={() => {
+                const name = renameTo?.trim();
+                setRenameTo(null);
+                if (!name) return;
+                run(
+                  'rename',
+                  () => gitAction(folder, 'rename-branch', { name }),
+                  `Renamed to ${name}`
+                );
+              }}
+            >
+              Rename
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={mergeFrom !== null} onOpenChange={o => !o && setMergeFrom(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Merge into {branch}</AlertDialogTitle>
+            <AlertDialogDescription>
+              Bring another branch's commits into {branch}. Conflicts, if any, appear in the Changes
+              tab to resolve and commit.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <select
+            className={selectClass}
+            aria-label="Branch to merge"
+            value={mergeFrom ?? ''}
+            onChange={e => setMergeFrom(e.target.value)}
+          >
+            <option value="" disabled>
+              Select a branch…
+            </option>
+            {(branches?.local ?? [])
+              .filter(b => b.name !== branch)
+              .map(b => (
+                <option key={b.name} value={b.name}>
+                  {b.name}
+                </option>
+              ))}
+          </select>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="h-9"
+              disabled={!mergeFrom}
+              onClick={() => {
+                const name = mergeFrom;
+                setMergeFrom(null);
+                if (!name) return;
+                run(
+                  'merge',
+                  () => gitAction(folder, 'merge', { name }),
+                  `Merged ${name} into ${branch}`
+                );
+              }}
+            >
+              <GitMergeIcon />
+              Merge
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={confirmDeleteBranch} onOpenChange={setConfirmDeleteBranch}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {branch}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The local branch is deleted, unmerged commits included — this cannot be undone. You'll
+              be switched to {branches?.default ?? 'the default branch'} first. A published copy on
+              GitHub is not touched.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="h-9"
+              variant="destructive"
+              onClick={() => {
+                setConfirmDeleteBranch(false);
+                if (!branch) return;
+                run(
+                  'delete-branch',
+                  () => gitAction(folder, 'delete-branch', { name: branch }),
+                  `Deleted ${branch}`
+                );
+              }}
+            >
+              Delete branch
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

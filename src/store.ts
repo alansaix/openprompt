@@ -348,6 +348,12 @@ export const githubDevicePoll = (deviceCode: string) =>
   );
 export const openUrl = (url: string) => invoke('open_url', { url });
 
+/** Clone a GitHub repo (`owner/repo` or a URL) into `destDir`, using the
+ *  connected token when present so private repos work. Returns the path of
+ *  the new clone, ready to attach as a project folder. */
+export const githubClone = (repo: string, destDir: string) =>
+  invoke<{ path: string; name: string }>('github_clone', { repo, destDir });
+
 // -- per-project context: instructions + index (prompts/changes + user paths) --
 
 export type IndexPath = { path: string; kind: 'file' | 'folder' };

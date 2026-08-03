@@ -2,7 +2,14 @@
 // the commit form itself.
 
 import * as React from 'react';
-import { GitCommitVerticalIcon, SparklesIcon, Trash2Icon } from 'lucide-react';
+import {
+  ArchiveIcon,
+  ArchiveRestoreIcon,
+  GitCommitVerticalIcon,
+  SparklesIcon,
+  Trash2Icon,
+  Undo2Icon,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
@@ -136,6 +143,11 @@ export function ChangesPane({
   onCommit,
   onGenerate,
   onDiscard,
+  stashes,
+  onStash,
+  onStashPop,
+  lastCommit,
+  onUndoCommit,
   isRepo,
   hasFolder,
 }: {
@@ -156,6 +168,12 @@ export function ChangesPane({
   onCommit: () => void;
   onGenerate: () => void;
   onDiscard: () => void;
+  stashes: number;
+  onStash: () => void;
+  onStashPop: () => void;
+  /** `hash subject` of HEAD, shown next to the Undo button. */
+  lastCommit: string | null;
+  onUndoCommit: () => void;
   isRepo: boolean;
   hasFolder: boolean;
 }) {
@@ -212,17 +230,43 @@ export function ChangesPane({
             ? '0 changed files'
             : `${selected.length} of ${files.length} selected`}
         </Label>
-        {selected.length > 0 && (
-          <button
-            type="button"
-            className="ml-auto flex items-center gap-1.5 text-sm text-destructive hover:underline"
-            title="Discard the selected files' changes"
-            onClick={onDiscard}
-          >
-            <Trash2Icon className="size-4" />
-            Discard
-          </button>
-        )}
+        <div className="ml-auto flex items-center gap-3">
+          {stashes > 0 && (
+            <button
+              type="button"
+              className="flex items-center gap-1.5 text-sm hover:underline disabled:opacity-50"
+              disabled={!!busy}
+              title="git stash pop — bring the stashed changes back"
+              onClick={onStashPop}
+            >
+              <ArchiveRestoreIcon className="size-4" />
+              Restore stash{stashes > 1 ? ` (${stashes})` : ''}
+            </button>
+          )}
+          {files.length > 0 && (
+            <button
+              type="button"
+              className="flex items-center gap-1.5 text-sm hover:underline disabled:opacity-50"
+              disabled={!!busy}
+              title="git stash — park all changes (untracked files too) and clean the working tree"
+              onClick={onStash}
+            >
+              <ArchiveIcon className="size-4" />
+              Stash
+            </button>
+          )}
+          {selected.length > 0 && (
+            <button
+              type="button"
+              className="flex items-center gap-1.5 text-sm text-destructive hover:underline"
+              title="Discard the selected files' changes"
+              onClick={onDiscard}
+            >
+              <Trash2Icon className="size-4" />
+              Discard
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -315,6 +359,18 @@ export function ChangesPane({
             ? 'Committing…'
             : `Commit ${selected.length} file${selected.length === 1 ? '' : 's'} to ${branch ?? 'HEAD'}`}
         </Button>
+        {lastCommit && (
+          <button
+            type="button"
+            className="flex w-full min-w-0 items-center justify-center gap-1.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+            disabled={!!busy}
+            title="Undo the last commit — its changes return to the working tree (refused once pushed)"
+            onClick={onUndoCommit}
+          >
+            <Undo2Icon className="size-3.5 shrink-0" />
+            <span className="truncate">Undo last commit · {lastCommit}</span>
+          </button>
+        )}
       </div>
     </div>
   );

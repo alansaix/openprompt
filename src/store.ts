@@ -204,6 +204,8 @@ export type GitInfo = {
   conflicted?: number;
   files: GitFile[];
   lastCommit?: string | null;
+  /** How many `git stash` entries exist, so the UI can offer a restore. */
+  stashes?: number;
   error?: string;
 };
 /** Per-folder repository state plus the project's aggregate totals. */
@@ -239,7 +241,20 @@ export type GitBranches = {
   local: GitBranch[];
   remote: GitBranch[];
 };
-export type GitAction = 'branch' | 'checkout' | 'commit' | 'pull' | 'push' | 'fetch' | 'discard';
+export type GitAction =
+  | 'branch'
+  | 'checkout'
+  | 'commit'
+  | 'pull'
+  | 'push'
+  | 'fetch'
+  | 'discard'
+  | 'merge'
+  | 'stash'
+  | 'stash-pop'
+  | 'undo-commit'
+  | 'rename-branch'
+  | 'delete-branch';
 
 export const gitProject = (projectId: string) => invoke<GitProject>('git_project', { projectId });
 export const gitInfo = (folder: string) => invoke<GitInfo>('git_info', { folder });

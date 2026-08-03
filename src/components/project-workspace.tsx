@@ -563,7 +563,11 @@ export function ProjectWorkspace({
                 Create Pull Request
               </Button>
             )}
-            <Badge variant="outline" className="ml-auto h-9 shrink-0 px-2.5 text-sm" title="Uncommitted files">
+            <Badge
+              variant="outline"
+              className="ml-auto h-9 shrink-0 px-2.5 text-sm"
+              title="Uncommitted files"
+            >
               {info?.changed ?? 0} uncommitted
             </Badge>
           </>
@@ -786,8 +790,8 @@ export function ProjectWorkspace({
           <AlertDialogHeader>
             <AlertDialogTitle>Rename branch</AlertDialogTitle>
             <AlertDialogDescription>
-              Rename {branch} locally. If it was already published, the remote branch keeps the
-              old name.
+              Rename {branch} locally. If it was already published, the remote branch keeps the old
+              name.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <Input
@@ -824,8 +828,8 @@ export function ProjectWorkspace({
           <AlertDialogHeader>
             <AlertDialogTitle>Merge into {branch}</AlertDialogTitle>
             <AlertDialogDescription>
-              Bring another branch's commits into {branch}. Conflicts, if any, appear in the
-              Changes tab to resolve and commit.
+              Bring another branch's commits into {branch}. Conflicts, if any, appear in the Changes
+              tab to resolve and commit.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <select
@@ -873,9 +877,9 @@ export function ProjectWorkspace({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete {branch}?</AlertDialogTitle>
             <AlertDialogDescription>
-              The local branch is deleted, unmerged commits included — this cannot be undone.
-              You'll be switched to {branches?.default ?? 'the default branch'} first. A published
-              copy on GitHub is not touched.
+              The local branch is deleted, unmerged commits included — this cannot be undone. You'll
+              be switched to {branches?.default ?? 'the default branch'} first. A published copy on
+              GitHub is not touched.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

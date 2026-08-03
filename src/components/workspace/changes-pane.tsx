@@ -321,15 +321,23 @@ export function ChangesPane({
         ref={commitFormRef}
         className="relative z-10 shrink-0 space-y-3 border-t bg-background p-4"
       >
-        <div className="flex min-w-0 items-start gap-2">
-          <ScrollableTextarea
-            value={summary}
-            onChange={onSummary}
-            placeholder={selected.length === 1 ? `Update ${selected[0]}` : 'Summary (required)'}
-            minClassName="min-h-10"
-            maxClassName="max-h-24 min-w-0 flex-1"
-            rows={1}
-          />
+        <ScrollableTextarea
+          value={summary}
+          onChange={onSummary}
+          placeholder={selected.length === 1 ? `Update ${selected[0]}` : 'Summary (required)'}
+          minClassName="min-h-10"
+          maxClassName="max-h-24"
+          rows={1}
+        />
+        <ScrollableTextarea
+          value={description}
+          onChange={onDescription}
+          placeholder="Description"
+          minClassName="min-h-24"
+          maxClassName="max-h-48"
+          rows={4}
+        />
+        <div className="flex items-center gap-2">
           <Button
             variant="outline"
             size="icon"
@@ -340,25 +348,17 @@ export function ChangesPane({
           >
             <SparklesIcon className={busy === 'generate' ? 'animate-pulse' : undefined} />
           </Button>
+          <Button
+            className="h-10 min-w-0 flex-1"
+            disabled={!summary.trim() || selected.length === 0 || !!busy}
+            onClick={onCommit}
+          >
+            <GitCommitVerticalIcon />
+            {busy === 'commit'
+              ? 'Committing…'
+              : `Commit ${selected.length} file${selected.length === 1 ? '' : 's'} to ${branch ?? 'HEAD'}`}
+          </Button>
         </div>
-        <ScrollableTextarea
-          value={description}
-          onChange={onDescription}
-          placeholder="Description"
-          minClassName="min-h-24"
-          maxClassName="max-h-48"
-          rows={4}
-        />
-        <Button
-          className="h-10 w-full"
-          disabled={!summary.trim() || selected.length === 0 || !!busy}
-          onClick={onCommit}
-        >
-          <GitCommitVerticalIcon />
-          {busy === 'commit'
-            ? 'Committing…'
-            : `Commit ${selected.length} file${selected.length === 1 ? '' : 's'} to ${branch ?? 'HEAD'}`}
-        </Button>
         {lastCommit && (
           <button
             type="button"

@@ -572,6 +572,68 @@ fn pathspec(rel: &str) -> String {
     format!(":/{rel}")
 }
 
+/// Turn what the user typed — `owner/repo`, an HTTPS URL, or an SSH URL — into
+/// the HTTPS clone URL plus the directory name the clone will take. Always
+/// HTTPS regardless of the input form, because that's the transport the
+/// connected GitHub token authenticates (see `github.rs`).
+fn parse_github_repo(input: &str) -> Result<(String, String), String> {
+    let s = input.trim().trim_end_matches('/');
+    let rest = s
+        .strip_prefix("git@github.com:")
+        .or_else(|| s.strip_prefix("https://github.com/"))
+        .or_else(|| s.strip_prefix("http://github.com/"))
+        .or_else(|| s.strip_prefix("github.com/"))
+        .unwrap_or(s);
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let seg_ok = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    let mut parts = rest.split('/');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(owner), Some(repo), None) if seg_ok(owner) && seg_ok(repo) => Ok((
+            format!("https://github.com/{owner}/{repo}.git"),
+            repo.to_string(),
+        )),
+        _ => Err("Enter a GitHub repository as owner/repo or paste its URL".into()),
+    }
+}
+
+/// Clone a GitHub repository into `dest_dir/<repo>`. The connected GitHub
+/// token is injected the same way fetch/push get it (via [`git_output`]), so
+/// private repositories work when the user signed in — and public ones clone
+/// anonymously without it. Returns `{ path, name }` for the create-project
+/// flow to attach.
+pub fn clone_github(repo: &str, dest_dir: &str) -> Result<Value, String> {
+    let (url, name) = parse_github_repo(repo)?;
+    let dest = Path::new(dest_dir);
+    if !dest.is_dir() {
+        return Err(format!("Folder not found: {dest_dir}"));
+    }
+    let target = dest.join(&name);
+    if target.exists() {
+        return Err(format!(
+            "\"{name}\" already exists in that folder — pick another destination"
+        ));
+    }
+    // `-C dest` only sets the working directory; clone itself doesn't need a repo
+    git(dest_dir, &["clone", "--", &url, &name]).map_err(|e| {
+        // friendly_error speaks fetch/push; for a clone, "not found" usually
+        // means a private repo seen without (working) credentials
+        if e.contains("Connect GitHub in Settings") || e.contains("reconnect in Settings") {
+            "Repository not found — if it's private, connect GitHub in Settings first.".into()
+        } else {
+            e
+        }
+    })?;
+    let path = target
+        .canonicalize()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| target.to_string_lossy().into_owned());
+    Ok(json!({ "path": path, "name": name }))
+}
+
 /// The write operations, one entry point. Every one of these is user-initiated
 /// from a button in the repository panel.
 pub fn action(
@@ -857,6 +919,33 @@ mod tests {
             friendly_error(raw),
             "pathspec 'nope' did not match any file(s) known to git"
         );
+    }
+
+    #[test]
+    fn github_repo_parsing() {
+        for input in [
+            "owner/repo",
+            "https://github.com/owner/repo",
+            "https://github.com/owner/repo.git",
+            "https://github.com/owner/repo/",
+            "github.com/owner/repo",
+            "git@github.com:owner/repo.git",
+        ] {
+            let (url, name) = parse_github_repo(input).unwrap_or_else(|e| panic!("{input}: {e}"));
+            assert_eq!(url, "https://github.com/owner/repo.git", "{input}");
+            assert_eq!(name, "repo", "{input}");
+        }
+        assert_eq!(parse_github_repo("o/repo.js").unwrap().1, "repo.js");
+        for bad in [
+            "",
+            "repo",
+            "owner/repo/tree/main",
+            "https://gitlab.com/owner/repo",
+            "owner/re po",
+            "-flag/$(rm)",
+        ] {
+            assert!(parse_github_repo(bad).is_err(), "should reject {bad}");
+        }
     }
 
     #[test]

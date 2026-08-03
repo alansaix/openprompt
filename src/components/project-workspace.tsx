@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { toast } from 'sonner';
-import { GitBranchIcon, HistoryIcon, PlusIcon, RefreshCwIcon, UploadIcon } from 'lucide-react';
+import { ArrowDownToLineIcon, GitBranchIcon, HistoryIcon, PlusIcon, RefreshCwIcon, UploadIcon } from 'lucide-react';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -57,6 +57,9 @@ import {
 export type WorkspaceTab = 'prompts' | 'changes' | 'history';
 
 const BRANCH_PREFIXES = ['feature', 'fix', 'chore', 'dev', 'release', ''] as const;
+
+/** Top git toolbar — one height, one text size, matches folder/branch selects (h-9). */
+const gitToolbarBtn = 'h-9 shrink-0 whitespace-nowrap';
 
 type Props = {
   project: Project;
@@ -240,6 +243,7 @@ export function ProjectWorkspace({
   const unstaged = files.filter(f => !f.staged || f.untracked);
   const selected = files.map(f => f.path).filter(p => !unticked.has(p));
   const isGithubRemote = /github\.com/i.test(info?.remote ?? '');
+  const canPull = !!info?.isRepo && (info.behind ?? 0) > 0 && !!info.upstream;
   // ahead, or a branch that has never been published
   const canPush = !!info?.isRepo && ((info.ahead ?? 0) > 0 || (!!info.branch && !info.upstream));
   const needsGithub = canPush && isGithubRemote && !gh?.connected;
@@ -353,8 +357,8 @@ export function ProjectWorkspace({
                 render={
                   <Button
                     variant="outline"
-                    size="sm"
-                    className="h-9 gap-2"
+                    size="lg"
+                    className={`${gitToolbarBtn} gap-2`}
                     title="Current branch"
                   />
                 }
@@ -429,8 +433,8 @@ export function ProjectWorkspace({
 
             <Button
               variant="outline"
-              size="sm"
-              className="h-9"
+              size="lg"
+              className={gitToolbarBtn}
               disabled={!!busy}
               title="git fetch --all --prune"
               onClick={() => run('fetch', () => gitAction(folder, 'fetch'), 'Fetched')}
@@ -438,11 +442,24 @@ export function ProjectWorkspace({
               <RefreshCwIcon className={busy === 'fetch' ? 'animate-spin' : undefined} />
               Fetch origin
             </Button>
+            {canPull && (
+              <Button
+                variant="outline"
+                size="lg"
+                className={gitToolbarBtn}
+                disabled={!!busy}
+                title={`Pull ${info.behind ?? 0} commit(s) from origin`}
+                onClick={() => run('pull', () => gitAction(folder, 'pull'), 'Pulled')}
+              >
+                <ArrowDownToLineIcon />
+                Pull{(info.behind ?? 0) > 0 ? ` ${info.behind}` : ''}
+              </Button>
+            )}
             {canPush && (
               <Button
                 variant={needsGithub ? 'outline' : 'default'}
-                size="sm"
-                className="h-9"
+                size="lg"
+                className={gitToolbarBtn}
                 disabled={!!busy}
                 title={
                   needsGithub
@@ -474,7 +491,7 @@ export function ProjectWorkspace({
                     : 'Publish branch'}
               </Button>
             )}
-            <Badge variant="outline" className="ml-auto shrink-0" title="Uncommitted files">
+            <Badge variant="outline" className="ml-auto h-9 shrink-0 px-2.5 text-sm" title="Uncommitted files">
               {info?.changed ?? 0} uncommitted
             </Badge>
           </>

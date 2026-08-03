@@ -5,10 +5,12 @@
 //! - [`mcp`] — optional MCP server (`--mcp`)
 //! - [`enhance`] / [`platform`] — tray Enhance (AX / UI Automation / AT-SPI)
 //! - [`git`] — repository state and operations for the folders projects watch
-//! - [`acp`] — the local Claude CLI over the Agent Client Protocol (commit messages)
+//! - [`acp`] — the connected agent CLI over the Agent Client Protocol
+//! - [`aipub`] — this app's hosted API, the fallback when the local agent can't run
 //! - [`store`] / [`tray`] / [`commands`] — app data + UI bridge
 
 mod acp;
+mod aipub;
 mod capture;
 mod commands;
 mod context;
@@ -68,6 +70,7 @@ pub fn run() {
             commands::git_log,
             commands::git_branches,
             commands::git_file_diff,
+            commands::git_commit_file_diff,
             commands::git_action,
             commands::github_status,
             commands::github_connect,
@@ -126,7 +129,8 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_main_window(app),
                     "quit" => app.exit(0),
-                    "enhance" => enhance::run(app.clone()),
+                    "enhance" => enhance::run(app.clone(), enhance::Mode::Full),
+                    "enhance_wording" => enhance::run(app.clone(), enhance::Mode::Wording),
                     _ => {}
                 });
             tray_b.build(app)?;

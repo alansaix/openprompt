@@ -1,4 +1,7 @@
-//! Extract a user prompt from one JSONL line for each IDE format.
+//! Dispatch one JSONL line to the right tool module, plus the shared types
+//! and filters every tool goes through. Format knowledge lives per tool in
+//! [`super::claude`], [`super::cursor`], [`super::antigravity`] — adding a
+//! tool means adding a module and one arm to each dispatcher here.
 
 use serde_json::Value;
 
@@ -14,64 +17,50 @@ pub fn source_for(path: &std::path::Path) -> Option<&'static str> {
     if s.contains("/subagents/") {
         return None;
     }
-    if s.contains("/.cursor/projects/") && s.contains("/agent-transcripts/") {
+    if super::cursor::matches(&s) {
         return Some("cursor");
     }
-    if s.contains("/.claude/projects/") {
+    if super::claude::matches(&s) {
         return Some("claude");
     }
-    if s.contains("/.gemini/antigravity/brain/") && s.ends_with("/logs/transcript.jsonl") {
+    if super::antigravity::matches(&s) {
         return Some("antigravity");
     }
     None
 }
 
-/// Remove Cursor's element-selection context from a user query. The block is
-/// "DOM Path:" / "Position:" / "React Component:" lines plus an
-/// "HTML Element: <tag …>…</tag>" whose flattened markup can run for lines —
-/// the user's typed text starts right after the closing tag. Repeats are
-/// handled (one block per selected element); everything else is kept.
-fn strip_cursor_element_context(t: &str) -> String {
-    let mut kept = String::new();
-    let mut rest = t;
-    while !rest.is_empty() {
-        let (line, tail) = rest.split_once('\n').unwrap_or((rest, ""));
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("DOM Path:")
-            || trimmed.starts_with("Position:")
-            || trimmed.starts_with("React Component:")
-        {
-            rest = tail;
-            continue;
-        }
-        if let Some(after) = trimmed.strip_prefix("HTML Element: <") {
-            let tag: String = after
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric())
-                .collect();
-            let close = format!("</{tag}>");
-            if let Some(pos) = rest.find(&close) {
-                rest = &rest[pos + close.len()..];
-            } else {
-                rest = tail; // malformed element — drop just this line
-            }
-            continue;
-        }
-        kept.push_str(line);
-        kept.push('\n');
-        rest = tail;
-    }
-    kept.trim().to_string()
+/// What an agent did to one file. `Replace` is resolved against the tracked
+/// baseline in track.rs — Cursor reports only the substitution, not the file.
+pub enum Change {
+    Write(String),
+    Replace {
+        old: String,
+        new: String,
+        all: bool,
+    },
+    Delete,
+    /// "this file just changed" — content is re-read from disk. Antigravity
+    /// logs only a truncated diff, which names the file but can't rebuild it.
+    Touch,
 }
 
-fn strip_tag<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+/// One file operation reported in a transcript line. `path` is absolute (as
+/// the IDE wrote it); `before` is the pre-edit content when the IDE recorded
+/// it (Claude does, Cursor doesn't).
+pub struct Edit {
+    pub path: String,
+    pub before: Option<String>,
+    pub change: Change,
+}
+
+pub(super) fn strip_tag<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
     let start = text.find(open)? + open.len();
     let rest = &text[start..];
     let end = rest.find(close)?;
     Some(rest[..end].trim())
 }
 
-fn text_from_content(content: &Value) -> String {
+pub(super) fn text_from_content(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(parts) => parts
@@ -89,79 +78,133 @@ fn text_from_content(content: &Value) -> String {
     }
 }
 
-/// Workspace folder a prompt belongs to, when the transcript reveals it:
-/// Claude lines carry `cwd`; Cursor encodes the folder in its per-project
-/// transcript directory name. None → capture falls back to the project's
-/// manually set path.
+/// Workspace folder a prompt belongs to, when the transcript reveals it.
+/// None → capture falls back to the workspace an earlier edit proved, then to
+/// the project's manually set path.
 pub fn extract_folder(source: &str, path: &std::path::Path, line: &Value) -> Option<String> {
     match source {
-        "claude" => line["cwd"].as_str().map(str::to_string),
-        "cursor" => {
-            // ~/.cursor/projects/<dash-encoded-folder>/agent-transcripts/…
-            let s = path_slash(path);
-            let enc = s.split("/.cursor/projects/").nth(1)?.split('/').next()?;
-            decode_dashed_path(enc)
-        }
+        "claude" => super::claude::folder(line),
+        "cursor" => super::cursor::folder(path),
         _ => None,
     }
 }
 
-/// Cursor's project dir name is the workspace path with every separator (and
-/// space) turned into '-': "Users-alice-code-my-app". That is
-/// ambiguous ('-' may be part of a real name), so decode by walking the real
-/// filesystem: try token joins (longest first, '-' and ' ' variants) and keep
-/// whatever actually exists as a directory. Non-folder workspaces (temp
-/// "workspace.json" multi-root setups) simply fail to resolve → None.
-/// Nothing here is machine-specific: decoding only ever *probes the local
-/// filesystem* of whatever machine the app runs on, starting from that OS's
-/// root — "/" on macOS/Linux, "<drive>:\" on Windows (Cursor puts the drive
-/// letter first in the encoded name, e.g. "c-Users-…"). If the encoded name
-/// doesn't resolve to a real directory on this machine, we return None and
-/// tracking falls back to the project's manually set folder.
-fn decode_dashed_path(enc: &str) -> Option<String> {
-    if cfg!(windows) {
-        let (drive, rest) = enc.split_once('-')?;
-        if drive.len() == 1 && drive.chars().all(|c| c.is_ascii_alphabetic()) {
-            let root = format!("{}:\\", drive.to_uppercase());
-            return decode_dashed_path_from(std::path::Path::new(&root), rest);
-        }
-        return None;
+/// File operations the agent itself reported in this line — authoritative,
+/// unlike the disk diff in track.rs, which only sees the net result later and
+/// has to guess which prompt caused it. Sources without such a record return
+/// nothing and fall back to the scan.
+// ponytail: shell-driven changes (`rm`, `sed`, a build step) and Cursor's
+// ApplyPatch leave no usable record — the disk scan still catches those.
+pub fn extract_edits(source: &str, line: &Value) -> Vec<Edit> {
+    match source {
+        "claude" => super::claude::edits(line),
+        "cursor" => super::cursor::edits(line),
+        "antigravity" => super::antigravity::edits(line),
+        _ => vec![],
     }
-    decode_dashed_path_from(std::path::Path::new("/"), enc)
 }
 
-fn decode_dashed_path_from(root: &std::path::Path, enc: &str) -> Option<String> {
-    fn go(base: std::path::PathBuf, toks: &[&str]) -> Option<std::path::PathBuf> {
-        if toks.is_empty() {
-            return Some(base);
-        }
-        for k in (1..=toks.len().min(5)).rev() {
-            for mask in 0u32..(1 << (k - 1)) {
-                let mut name = String::from(toks[0]);
-                for (i, t) in toks[1..k].iter().enumerate() {
-                    name.push(if mask >> i & 1 == 1 { ' ' } else { '-' });
-                    name.push_str(t);
-                }
-                let p = base.join(&name);
-                if p.is_dir() {
-                    if let Some(hit) = go(p, &toks[k..]) {
-                        return Some(hit);
-                    }
-                }
-            }
-        }
+/// Text that means "OpenPrompt itself wrote this, not the user".
+///
+/// Commit-message and Enhance asks go to the Claude CLI over ACP (see acp.rs),
+/// the CLI logs them into ~/.claude/projects, and the watcher reads that back —
+/// so our own instructions land in the work log and in the generated context
+/// file, exactly where the user's real prompts should be.
+///
+/// Filtering here rather than muting the watcher while a call is in flight: the
+/// CLI writes the transcript in its own process on its own schedule, so there
+/// is no window to mute that is both wide enough to catch the write and narrow
+/// enough not to swallow a prompt the user typed meanwhile.
+// ponytail: substring match on the first line of each ask. It costs one scan
+// per captured turn and can't drift, because the asks are built from these same
+// consts. If a user ever types one of these sentences verbatim we drop it —
+// that prompt is indistinguishable from ours, so dropping is the right call.
+fn is_generated(t: &str) -> bool {
+    // control markers the CLI writes as user turns when a turn is cut short
+    if t.starts_with("[Request interrupted by user") {
+        return true;
+    }
+    t.contains(crate::acp::COMMIT_ASK_HEAD) || t.contains(crate::enhance::ENHANCE_ASK_HEAD)
+}
+
+/// Pull the user-visible prompt out of a parsed JSONL object.
+pub fn extract_prompt(source: &str, line: &Value) -> Option<String> {
+    let raw = match source {
+        "cursor" => super::cursor::prompt(line)?,
+        "claude" => super::claude::prompt(line)?,
+        "antigravity" => super::antigravity::prompt(line)?,
+        _ => return None,
+    };
+    let t = raw.trim();
+    if t.is_empty() || t.starts_with('/') || is_generated(t) {
         None
+    } else {
+        Some(t.to_string())
     }
-    let toks: Vec<&str> = enc.split('-').filter(|t| !t.is_empty()).collect();
-    if toks.is_empty() {
-        return None;
-    }
-    go(root.to_path_buf(), &toks).map(|p| p.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    /// Every surface of every tool must be recognized: Antigravity keeps a
+    /// separate data dir per surface (manager / CLI / IDE), and Claude Cowork
+    /// writes a sandboxed ~/.claude/projects inside its own session dir —
+    /// exactly the paths that used to fall through and capture nothing.
+    #[test]
+    fn source_recognized_for_every_surface() {
+        let s = |p: &str| source_for(Path::new(p));
+        assert_eq!(
+            s("/h/.cursor/projects/Users-x-app/agent-transcripts/t.jsonl"),
+            Some("cursor")
+        );
+        assert_eq!(s("/h/.claude/projects/-Users-x-app/abc.jsonl"), Some("claude"));
+        // Cowork: the same format inside the sandbox session dir
+        assert_eq!(
+            s("/h/Library/Application Support/Claude/local-agent-mode-sessions/a/b/local_c/.claude/projects/-outputs/d.jsonl"),
+            Some("claude")
+        );
+        for dir in ["antigravity", "antigravity-cli", "antigravity-ide"] {
+            assert_eq!(
+                s(&format!(
+                    "/h/.gemini/{dir}/brain/uuid/.system_generated/logs/transcript.jsonl"
+                )),
+                Some("antigravity"),
+                "{dir} transcripts must be captured"
+            );
+            // the _full variant duplicates the same turns — one copy is enough
+            assert_eq!(
+                s(&format!(
+                    "/h/.gemini/{dir}/brain/uuid/.system_generated/logs/transcript_full.jsonl"
+                )),
+                None
+            );
+        }
+        // sub-transcripts and non-jsonl never match
+        assert_eq!(s("/h/.claude/projects/x/subagents/a.jsonl"), None);
+        assert_eq!(s("/h/.claude/projects/x/notes.txt"), None);
+    }
+
+    /// Cowork's `cwd` is its own sandbox, not a workspace: it must not become
+    /// the prompt's folder, so the edit-proves-the-workspace path applies.
+    #[test]
+    fn cowork_sandbox_cwd_is_not_a_folder() {
+        let line = |cwd: &str| serde_json::json!({ "type": "user", "cwd": cwd });
+        let p = Path::new("/h/.claude/projects/x/a.jsonl");
+        assert_eq!(
+            extract_folder("claude", p, &line("/w/real-project")).as_deref(),
+            Some("/w/real-project")
+        );
+        assert_eq!(
+            extract_folder(
+                "claude",
+                p,
+                &line("/h/Library/Application Support/Claude/local-agent-mode-sessions/a/b/local_c/outputs")
+            ),
+            None
+        );
+    }
 
     /// Shape taken from a real Cursor "select element" transcript line: the
     /// DOM context lives inside <user_query>, typed text follows the closing
@@ -324,277 +367,55 @@ mod tests {
         );
     }
 
-    /// No machine-specific paths: the test builds its own throwaway tree
-    /// under the OS temp dir, so it runs the same on any macOS/Windows/Linux
-    /// box. The dir names are arbitrary — they only exercise the two tricky
-    /// cases (a real '-' and a real ' ' inside a folder name).
+    /// OpenPrompt's own asks go to the Claude CLI over ACP, which logs them as
+    /// `user` turns we then read back — so the work log and the generated
+    /// context file filled up with our instructions instead of the user's
+    /// prompts. The heads are the real consts the asks are built from, so this
+    /// keeps failing if someone reworks a prompt and forgets the filter.
     #[test]
-    fn decode_cursor_project_dir() {
-        let root = std::env::temp_dir().join(format!("decode-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("home/dev/My Projects/demo-app")).unwrap();
-        std::fs::create_dir_all(root.join("home/dev/demo-app")).unwrap();
-        std::fs::create_dir_all(root.join("home/dev/demo/app")).unwrap();
-        let dec = |enc: &str| decode_dashed_path_from(&root, enc);
+    fn openprompt_generated_turns_ignored() {
+        let user_turn = |body: &str| {
+            serde_json::json!({
+                "type": "user", "userType": "external",
+                "message": { "content": body }
+            })
+        };
+        let dropped = |body: &str| extract_prompt("claude", &user_turn(body)).is_none();
+
+        // the commit-message ask, as acp::commit_message assembles it
+        assert!(dropped(&format!(
+            "{}\n\nRules:\n- First line: imperative summary, under 72 characters.\n\ndiff --git",
+            crate::acp::COMMIT_ASK_HEAD
+        )));
+        // the Enhance ask, both branches of enhance::call_agent
+        assert!(dropped(&format!(
+            "{} specific, unambiguous.\n\n---\nfix the login bug\n---",
+            crate::enhance::ENHANCE_ASK_HEAD
+        )));
+        assert!(dropped(&format!(
+            "{} specific, unambiguous.\n\nProject context:\n---\n# Saved context\n---\n\n\
+             Prompt:\n---\nfix the login bug\n---",
+            crate::enhance::ENHANCE_ASK_HEAD
+        )));
+        // the wording-only ask opens with the same head, so it is dropped too
+        assert!(dropped(&format!(
+            "{} fix ONLY grammar, spelling and awkward phrasing.\n\nPrompt:\n---\nhi\n---",
+            crate::enhance::ENHANCE_ASK_HEAD
+        )));
+        // …and still dropped when the CLI prefixes a reminder part, which
+        // text_from_content joins ahead of our text
+        assert!(dropped(&format!(
+            "<system-reminder>be careful</system-reminder>\n{}",
+            crate::acp::COMMIT_ASK_HEAD
+        )));
+        // transcript control markers, both spellings
+        assert!(dropped("[Request interrupted by user]"));
+        assert!(dropped("[Request interrupted by user for tool use]"));
+
+        // a real prompt that merely talks *about* committing still comes through
         assert_eq!(
-            dec("home-dev-My-Projects-demo-app").unwrap(),
-            root.join("home/dev/My Projects/demo-app").to_string_lossy()
+            extract_prompt("claude", &user_turn("write a commit for this and push")).unwrap(),
+            "write a commit for this and push"
         );
-        // both "demo-app" and "demo/app" exist → longest single name wins
-        assert_eq!(
-            dec("home-dev-demo-app").unwrap(),
-            root.join("home/dev/demo-app").to_string_lossy()
-        );
-        assert_eq!(dec("home-dev-nope"), None);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-}
-
-/// What an agent did to one file. `Replace` is resolved against the tracked
-/// baseline in track.rs — Cursor reports only the substitution, not the file.
-pub enum Change {
-    Write(String),
-    Replace {
-        old: String,
-        new: String,
-        all: bool,
-    },
-    Delete,
-    /// "this file just changed" — content is re-read from disk. Antigravity
-    /// logs only a truncated diff, which names the file but can't rebuild it.
-    Touch,
-}
-
-/// One file operation reported in a transcript line. `path` is absolute (as
-/// the IDE wrote it); `before` is the pre-edit content when the IDE recorded
-/// it (Claude does, Cursor doesn't).
-pub struct Edit {
-    pub path: String,
-    pub before: Option<String>,
-    pub change: Change,
-}
-
-/// Rebuild both sides of Antigravity's `[diff_block_start] … [diff_block_end]`
-/// hunk — ' ' context, '-' removed, '+' added, '\' no-newline marker — so the
-/// truncated diff becomes a plain substitution, which the recorder can reverse
-/// off the file on disk to recover its pre-edit content.
-// ponytail: one hunk only. Reversing several independently would rebuild a
-// state the file never had, and a wrong `before` is a wrong revert — so a
-// multi-hunk step falls back to Touch (no diff on that one step, exact after).
-fn hunk_to_change(content: &str) -> Option<Change> {
-    let block = strip_tag(content, "[diff_block_start]", "[diff_block_end]")?;
-    let (mut old, mut new) = (Vec::new(), Vec::new());
-    let mut hunks = 0;
-    for l in block.lines() {
-        // the header is "@@ -a,b +c,d @@", so only a line start delimits hunks
-        if l.starts_with("@@") {
-            hunks += 1;
-            if hunks > 1 {
-                return None;
-            }
-            continue;
-        }
-        if hunks == 0 {
-            continue; // preamble before the first hunk
-        }
-        match l.chars().next() {
-            Some('-') => old.push(&l[1..]),
-            Some('+') => new.push(&l[1..]),
-            Some(' ') => {
-                old.push(&l[1..]);
-                new.push(&l[1..]);
-            }
-            _ => {} // "\ No newline at end of file", blank separators
-        }
-    }
-    if old == new || old.is_empty() || new.is_empty() {
-        return None;
-    }
-    Some(Change::Replace {
-        old: old.join("\n"),
-        new: new.join("\n"),
-        all: false,
-    })
-}
-
-/// File operations the agent itself reported in this line — authoritative,
-/// unlike the disk diff in track.rs, which only sees the net result later and
-/// has to guess which prompt caused it.
-///
-/// Claude records the outcome in `toolUseResult` (`originalFile` plus either
-/// the whole new `content` or the `oldString`/`newString` it replaced);
-/// Cursor records the call itself as a `tool_use` part; Antigravity writes a
-/// prose CODE_ACTION step naming the file. Sources without such a record
-/// return nothing and fall back to the scan.
-// ponytail: shell-driven changes (`rm`, `sed`, a build step) and Cursor's
-// ApplyPatch leave no usable record — the disk scan still catches those.
-pub fn extract_edits(source: &str, line: &Value) -> Vec<Edit> {
-    match source {
-        "claude" => {
-            let r = &line["toolUseResult"];
-            // Read results nest their path under "file" — only writes have it
-            // at the top level
-            let Some(path) = r["filePath"].as_str() else {
-                return vec![];
-            };
-            let change = match r["content"].as_str() {
-                Some(c) => Change::Write(c.to_string()),
-                None => {
-                    let (Some(old), Some(new)) = (r["oldString"].as_str(), r["newString"].as_str())
-                    else {
-                        return vec![];
-                    };
-                    Change::Replace {
-                        old: old.to_string(),
-                        new: new.to_string(),
-                        all: r["replaceAll"].as_bool() == Some(true),
-                    }
-                }
-            };
-            vec![Edit {
-                path: path.to_string(),
-                before: r["originalFile"].as_str().map(str::to_string),
-                change,
-            }]
-        }
-        "cursor" => {
-            if line["role"].as_str() != Some("assistant") {
-                return vec![];
-            }
-            let Some(parts) = line["message"]["content"].as_array() else {
-                return vec![];
-            };
-            parts
-                .iter()
-                .filter(|p| p["type"].as_str() == Some("tool_use"))
-                .filter_map(|p| {
-                    let inp = &p["input"];
-                    let path = inp["path"].as_str()?.to_string();
-                    let change = match p["name"].as_str()? {
-                        "Write" => Change::Write(inp["contents"].as_str()?.to_string()),
-                        "StrReplace" => Change::Replace {
-                            old: inp["old_string"].as_str()?.to_string(),
-                            new: inp["new_string"].as_str()?.to_string(),
-                            all: false,
-                        },
-                        "Delete" => Change::Delete,
-                        _ => return None,
-                    };
-                    Some(Edit {
-                        path,
-                        before: None,
-                        change,
-                    })
-                })
-                .collect()
-        }
-        "antigravity" => {
-            if line["type"].as_str() != Some("CODE_ACTION") {
-                return vec![];
-            }
-            let Some(c) = line["content"].as_str() else {
-                return vec![];
-            };
-            // the diff block is only there once the write completed, and it is
-            // truncated to the changed hunks — enough to know *which* file
-            // changed, not enough to rebuild it
-            if !c.contains("[diff_block_start]") {
-                return vec![];
-            }
-            // "The following changes were made by the <tool> tool to: <path>.
-            //  If relevant, proactively run…"
-            let Some(rest) = c.split(" tool to: ").nth(1) else {
-                return vec![];
-            };
-            let path = rest
-                .split(". If relevant")
-                .next()
-                .unwrap_or(rest)
-                .lines()
-                .next()
-                .unwrap_or("")
-                .trim()
-                .trim_end_matches('.');
-            if path.is_empty() {
-                return vec![];
-            }
-            vec![Edit {
-                path: path.to_string(),
-                before: None,
-                change: hunk_to_change(c).unwrap_or(Change::Touch),
-            }]
-        }
-        _ => vec![],
-    }
-}
-
-/// Openers of a Claude Code slash-command turn — the echo of the command and
-/// its printed output, neither of which the user typed.
-const HARNESS_TAGS: [&str; 2] = ["<command-name>", "<local-command-stdout>"];
-
-/// Pull the user-visible prompt out of a parsed JSONL object.
-pub fn extract_prompt(source: &str, line: &Value) -> Option<String> {
-    let raw = match source {
-        "cursor" => {
-            if line["role"].as_str() != Some("user") {
-                return None;
-            }
-            let t = text_from_content(&line["message"]["content"]);
-            if t.is_empty() {
-                return None;
-            }
-            let t = strip_tag(&t, "<user_query>", "</user_query>")
-                .map(str::to_string)
-                .unwrap_or(t);
-            // "select element" attachments put DOM context inside user_query,
-            // before the typed text — drop it so only the prompt is saved
-            if t.contains("HTML Element:") || t.contains("DOM Path:") {
-                strip_cursor_element_context(&t)
-            } else {
-                t
-            }
-        }
-        "claude" => {
-            if line["type"].as_str() != Some("user") {
-                return None;
-            }
-            if let Some(kind) = line["origin"]["kind"].as_str() {
-                if kind != "human" {
-                    return None;
-                }
-            }
-            // Claude Code injects its own scaffolding as `user` turns: hook and
-            // reminder text is flagged `isMeta`, while a slash command lands as
-            // an untagged turn wrapped in <command-name>/<local-command-stdout>.
-            // None of it is something the user typed, and all of it drowns out
-            // the real prompts in search and in the project context.
-            if line["isMeta"].as_bool() == Some(true) {
-                return None;
-            }
-            let t = text_from_content(&line["message"]["content"]);
-            if t.is_empty() || HARNESS_TAGS.iter().any(|tag| t.trim_start().starts_with(tag)) {
-                return None;
-            }
-            t
-        }
-        "antigravity" => {
-            if line["type"].as_str() != Some("USER_INPUT") {
-                return None;
-            }
-            if line["source"].as_str() != Some("USER_EXPLICIT") {
-                return None;
-            }
-            let t = line["content"].as_str()?;
-            strip_tag(t, "<USER_REQUEST>", "</USER_REQUEST>")
-                .map(str::to_string)
-                .filter(|s| !s.is_empty())?
-        }
-        _ => return None,
-    };
-    let t = raw.trim();
-    if t.is_empty() || t.starts_with('/') {
-        None
-    } else {
-        Some(t.to_string())
     }
 }

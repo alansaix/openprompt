@@ -197,6 +197,29 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         }
         conn.pragma_update(None, "user_version", 2).map_err(err)?;
     }
+    if version < 3 {
+        // Until capture::parse learned to drop them, OpenPrompt's own asks to
+        // the Claude CLI came back through the transcript watcher as user
+        // prompts. Delete what already landed, so the work log and the
+        // generated context file stop quoting our instructions at the user.
+        // Their `changes` rows go too — the file edits belong to whatever the
+        // agent did for that ask, not to anything the user asked for.
+        let like = |head: &str| format!("%{head}%");
+        for pat in [
+            like(crate::acp::COMMIT_ASK_HEAD),
+            like(crate::enhance::ENHANCE_ASK_HEAD),
+            "[Request interrupted by user%".to_string(),
+        ] {
+            let _ = conn.execute(
+                "DELETE FROM changes WHERE prompt_id IN
+                     (SELECT id FROM prompts WHERE text LIKE ?1)",
+                [&pat],
+            );
+            // the prompts_ad trigger keeps the FTS index in step
+            let _ = conn.execute("DELETE FROM prompts WHERE text LIKE ?1", [&pat]);
+        }
+        conn.pragma_update(None, "user_version", 3).map_err(err)?;
+    }
     // older DBs: add columns; errors mean they already exist
     let _ = conn.execute(
         "ALTER TABLE prompts ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0",

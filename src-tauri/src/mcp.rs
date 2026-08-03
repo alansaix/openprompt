@@ -154,12 +154,12 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
                 "save_prompt source={source} cwd={} chars={} -> {:?}",
                 cwd.unwrap_or("-"),
                 text.len(),
-                outcome.as_ref().map(|_| "ok").map_err(|e| e.as_str())
+                outcome.as_ref().map_err(|e| e.as_str())
             ));
             // ponytail: never isError on save_prompt - clients treat that as a
             // hard tool failure and skip every later tool in the same turn
             Some(match outcome {
-                Ok(()) => json!({ "content": [{ "type": "text", "text": "Prompt saved." }] }),
+                Ok(_) => json!({ "content": [{ "type": "text", "text": "Prompt saved." }] }),
                 Err(e) => json!({
                     "content": [{ "type": "text", "text": format!("Could not save prompt: {e}") }]
                 }),

@@ -80,6 +80,46 @@ What gets carried is a _resume point_: instructions, then recent prompts with th
 - **React 19 + Vite + Tailwind v4 + shadcn/ui** — dashboard.
 - **SQLite (FTS5)** — prompt history; JSON store for projects/settings.
 
+## Code layout
+
+One module per concern; the split follows what the UI asks for, not what the
+backend happens to own.
+
+**Rust — `src-tauri/src/`**
+
+| module                              | responsibility                                                                                                                                                                                                                                       |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `commands/`                         | the Tauri bridge, one file per surface: `projects`, `repo` (git + GitHub + commit messages), `agent`, `context`, `settings`, `system`, plus `scan` (the background loop — not a command). Re-exported flat, so `commands::get_store` still resolves. |
+| `acp.rs`                            | coding-agent CLIs over the [Agent Client Protocol](https://agentclientprotocol.com): detect, connect, prompt. Agent list is a table, not a code path.                                                                                                |
+| `aipub.rs`                          | this app's hosted API (`/api/desktop/enhance`, `/api/desktop/commit`) — the fallback when no agent is connected or the local one fails.                                                                                                              |
+| `enhance.rs`                        | the tray Enhance state machine, and the choice between the two paths above.                                                                                                                                                                          |
+| `git.rs`                            | repository state and operations for watched folders.                                                                                                                                                                                                 |
+| `context.rs` / `embed.rs` / `db.rs` | per-project context, embeddings, SQLite.                                                                                                                                                                                                             |
+| `capture/` / `platform/`            | transcript watching, and the per-OS Accessibility work.                                                                                                                                                                                              |
+
+**React — `src/`**
+
+`App.tsx` is the shell: routing, the prompt list, polling. Each settings card is
+its own component (`settings-view`, `agent-setup`, `github-card`, `models-card`,
+`profile-view`) so none of them has to know about the others. The workspace is
+its orchestrator plus one file per pane under `components/workspace/`
+(`prompts-pane`, `changes-pane`, `history-pane`, `detail-panes`, `shared`).
+`store.ts` is the single typed boundary to Tauri — no component calls `invoke`
+directly.
+
+### Where model calls go
+
+Both AI features try the local agent first and fall back to aipub.io, so
+neither can leave a dead button:
+
+```
+commit message   agent CLI  →  POST /api/desktop/commit  →  prompts that touched the files
+enhance          agent CLI  →  POST /api/desktop/enhance
+```
+
+Connecting an agent opts you into both. Each has its own checkbox under the
+agent, so you can hand one job back to AI Pub and keep the other local.
+
 ## App settings
 
 - **GitHub** — sign in so fetch/push can authenticate (GitHub no longer accepts passwords for git, so an unauthenticated push fails with a permission error). **Connect with GitHub** runs the OAuth device flow: the browser opens, you approve a short code, and the token is stored in `~/.openprompt/github.json` — never in `store.json`. Needs `VITE_GITHUB_CLIENT_ID` (see `.env.example`); a personal access token with the `repo` scope works as a fallback. Git ops send the token only to `github.com`, so other remotes keep using the OS credential helper.

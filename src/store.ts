@@ -55,6 +55,11 @@ export type Settings = {
   /** The agent binding written by `connectAgent` once its handshake
    *  succeeded. Its presence is what makes later runs skip setup. */
   agent?: AgentBinding;
+  /** Which jobs the connected agent does. Absent means "follow the
+   *  connection": connecting opts you into both. The aipub.io API takes over
+   *  whichever one is switched off — and covers the other if the agent fails. */
+  enhanceAgent?: boolean;
+  commitAgent?: boolean;
 };
 export type AgentBinding = {
   /** The validated command, e.g. `npx -y @agentclientprotocol/claude-agent-acp`. */
@@ -241,10 +246,29 @@ export const gitInfo = (folder: string) => invoke<GitInfo>('git_info', { folder 
 export const gitLog = (folder: string, limit = 50) =>
   invoke<GitCommit[]>('git_log', { folder, limit });
 export const gitBranches = (folder: string) => invoke<GitBranches>('git_branches', { folder });
+export type GitFileDiffResult = {
+  path: string;
+  before?: string | null;
+  after?: string | null;
+  binary?: boolean | 'image';
+  mime?: string;
+  beforeB64?: string | null;
+  afterB64?: string | null;
+  beforeSize?: number;
+  afterSize?: number;
+};
+
 /** Committed vs on-disk content of one working-tree file. */
 export const gitFileDiff = (folder: string, path: string) =>
-  invoke<{ path: string; before: string | null; after: string | null }>('git_file_diff', {
+  invoke<GitFileDiffResult>('git_file_diff', {
     folder,
+    path,
+  });
+/** Parent vs commit content of one file, for the history diff view. */
+export const gitCommitFileDiff = (folder: string, commit: string, path: string) =>
+  invoke<GitFileDiffResult>('git_commit_file_diff', {
+    folder,
+    commit,
     path,
   });
 /** Agent setup on this machine: which agents can run here, which one is
@@ -256,6 +280,10 @@ export type AgentStatus = {
   binding: Partial<AgentBinding>;
   /** Every agent OpenPrompt can launch, and its state on this machine. */
   agents: AgentRow[];
+  /** Effective values of the feature toggles: connecting an agent turns both
+   *  on unless the user has explicitly turned one off. */
+  enhanceAgent: boolean;
+  commitAgent: boolean;
   /** npx is available, so adapters can be fetched on demand. */
   npx: boolean;
 };

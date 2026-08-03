@@ -111,11 +111,8 @@ function DiffRow({ line }: { line: Line }) {
   return (
     <div
       className={
-        line.type === 'add'
-          ? 'flex bg-emerald-500/15'
-          : line.type === 'del'
-            ? 'flex bg-red-500/15'
-            : 'flex'
+        'flex w-full ' +
+        (line.type === 'add' ? 'bg-emerald-500/15' : line.type === 'del' ? 'bg-red-500/15' : '')
       }
     >
       <span className="w-10 shrink-0 select-none pr-1 text-right text-muted-foreground/70 tabular-nums">
@@ -141,19 +138,55 @@ function DiffRow({ line }: { line: Line }) {
   );
 }
 
+type DiffChange = {
+  path: string;
+  before?: string | null;
+  after?: string | null;
+  reverted?: boolean;
+  binary?: boolean | 'image';
+  mime?: string;
+  beforeB64?: string | null;
+  afterB64?: string | null;
+  beforeSize?: number;
+  afterSize?: number;
+};
+
+function ImagePane({ label, b64, mime }: { label: string; b64?: string | null; mime?: string }) {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-2">
+      <p className="text-xs font-medium text-muted-foreground">{label}</p>
+      {b64 ? (
+        <div className="overflow-auto rounded-lg border bg-[repeating-conic-gradient(#80808020_0%_25%,transparent_0%_50%)_50%/16px_16px] p-3">
+          <img
+            src={`data:${mime ?? 'image/png'};base64,${b64}`}
+            alt={label}
+            className="mx-auto max-h-80 max-w-full object-contain"
+          />
+        </div>
+      ) : (
+        <p className="rounded-lg border border-dashed px-3 py-8 text-center text-sm text-muted-foreground">
+          {label === 'Before' ? 'File did not exist' : 'File removed'}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** One file's before/after as a GitHub-style split diff. Used for a prompt's
  *  recorded changes and, in the repository panel, for uncommitted files. */
 export function FileDiff({
   change,
   uncommitted,
 }: {
-  change: { path: string; before: string | null; after: string | null; reverted?: boolean };
+  change: DiffChange;
   /** Shown only where it's known: whether this file is still uncommitted. */
   uncommitted?: boolean;
 }) {
+  const isImage = change.binary === 'image';
+  const isBinary = change.binary === true;
   const lines = React.useMemo(
-    () => diffLines(change.before ?? '', change.after ?? ''),
-    [change.before, change.after]
+    () => (isImage || isBinary ? [] : diffLines(change.before ?? '', change.after ?? '')),
+    [change.before, change.after, isImage, isBinary]
   );
   // gap indices the user has expanded back to full content
   const [expanded, setExpanded] = React.useState<ReadonlySet<number>>(new Set());
@@ -166,16 +199,32 @@ export function FileDiff({
     <div className="shrink-0 overflow-hidden rounded-lg border">
       <div className="flex items-center gap-2.5 border-b bg-muted/50 px-4 py-2.5">
         <span className="truncate font-mono text-sm">{change.path}</span>
-        <Badge variant="outline" className="ml-auto shrink-0 gap-1.5 font-mono text-xs">
-          <span className="text-emerald-600 dark:text-emerald-400">+{added}</span>
-          <span className="text-red-600 dark:text-red-400">-{removed}</span>
-        </Badge>
-        {change.before === null && (
+        {!isImage && !isBinary ? (
+          <Badge variant="outline" className="ml-auto shrink-0 gap-1.5 font-mono text-xs">
+            <span className="text-emerald-600 dark:text-emerald-400">+{added}</span>
+            <span className="text-red-600 dark:text-red-400">-{removed}</span>
+          </Badge>
+        ) : (
+          <Badge variant="outline" className="ml-auto shrink-0 text-xs">
+            {isImage ? 'image' : 'binary'}
+          </Badge>
+        )}
+        {isImage && !change.beforeB64 && (
           <Badge variant="secondary" className="shrink-0 text-xs">
             new file
           </Badge>
         )}
-        {change.after === null && (
+        {isImage && !change.afterB64 && (
+          <Badge variant="destructive" className="shrink-0 text-xs">
+            deleted
+          </Badge>
+        )}
+        {!isImage && change.before === null && (
+          <Badge variant="secondary" className="shrink-0 text-xs">
+            new file
+          </Badge>
+        )}
+        {!isImage && change.after === null && (
           <Badge variant="destructive" className="shrink-0 text-xs">
             deleted
           </Badge>
@@ -199,23 +248,39 @@ export function FileDiff({
           </Badge>
         )}
       </div>
-      <div className="overflow-x-auto font-mono text-[13px] leading-6">
-        {lines.map((l, i) => {
-          if (l.type !== 'gap') return <DiffRow key={i} line={l} />;
-          if (expanded.has(i))
-            return (l.hidden ?? []).map((h, j) => <DiffRow key={`${i}-${j}`} line={h} />);
-          return (
-            <button
-              key={i}
-              type="button"
-              className="block w-full cursor-pointer bg-muted/40 px-3 py-0.5 text-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-              onClick={() => setExpanded(prev => new Set(prev).add(i))}
-            >
-              ⋯ show {l.hidden?.length ?? 0} unchanged lines ⋯
-            </button>
-          );
-        })}
-      </div>
+      {isImage ? (
+        <div className="flex flex-col gap-4 p-4 sm:flex-row">
+          <ImagePane label="Before" b64={change.beforeB64} mime={change.mime} />
+          <ImagePane label="After" b64={change.afterB64} mime={change.mime} />
+        </div>
+      ) : isBinary ? (
+        <p className="px-4 py-8 text-center text-sm text-muted-foreground">
+          Binary file — text diff not shown
+          {change.beforeSize != null || change.afterSize != null
+            ? ` (${change.beforeSize ?? 0} → ${change.afterSize ?? 0} bytes)`
+            : ''}
+        </p>
+      ) : (
+        <div className="overflow-x-auto font-mono text-[13px] leading-6">
+          <div className="min-w-full w-max">
+            {lines.map((l, i) => {
+              if (l.type !== 'gap') return <DiffRow key={i} line={l} />;
+              if (expanded.has(i))
+                return (l.hidden ?? []).map((h, j) => <DiffRow key={`${i}-${j}`} line={h} />);
+              return (
+                <button
+                  key={i}
+                  type="button"
+                  className="block w-full cursor-pointer bg-muted/40 px-3 py-0.5 text-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  onClick={() => setExpanded(prev => new Set(prev).add(i))}
+                >
+                  ⋯ show {l.hidden?.length ?? 0} unchanged lines ⋯
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

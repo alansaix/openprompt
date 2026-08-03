@@ -8,16 +8,23 @@
 //! closed and an IDE is fullscreen.
 
 pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::MenuBuilder;
+    use tauri::menu::{MenuBuilder, MenuItemBuilder};
     let mut b = MenuBuilder::new(app);
     // Top of the menu when a draft is ready — don't bury it under Open.
     if crate::enhance::available() {
-        let label = if crate::enhance::busy() {
-            "Enhancing…"
+        // the draft itself, dimmed: what the actions below will rewrite,
+        // so picking one is never a guess
+        let preview = MenuItemBuilder::with_id("draft", crate::enhance::draft_preview())
+            .enabled(false)
+            .build(app)?;
+        b = b.item(&preview);
+        b = if crate::enhance::busy() {
+            b.text("enhance", "⏳ Enhancing…")
         } else {
-            "Enhance prompt"
+            b.text("enhance", "✨ Smart Enhance")
+                .text("enhance_wording", "✍️ Fix wording")
         };
-        b = b.text("enhance", label).separator();
+        b = b.separator();
     }
     b.text("open", "Open OpenPrompt")
         .separator()

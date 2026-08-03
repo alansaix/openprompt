@@ -1,0 +1,212 @@
+//! The project index: which files and prompts are in it, and the rows behind
+//! them. Everything here is store + SQLite; nothing walks the filesystem.
+
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+use std::path::Path;
+
+use crate::store::{now_ms, read_store};
+
+use super::walk::reindex;
+use super::{err, MAX_FILE_BYTES};
+
+/// `(instructions, enabled)` for a project — both stored on the project object
+/// in store.json. Missing means no instructions and context on.
+pub fn settings(store: &Value, project_id: &str) -> (String, bool) {
+    let Some(p) = store["projects"]
+        .as_array()
+        .and_then(|a| a.iter().find(|p| p["id"].as_str() == Some(project_id)))
+    else {
+        return (String::new(), true);
+    };
+    (
+        p["instructions"].as_str().unwrap_or("").trim().to_string(),
+        p["contextOn"].as_bool().unwrap_or(true),
+    )
+}
+
+/// Whether indexed files are fed into Enhance. Off leaves instructions and
+/// prompts alone — same idea as Cursor's codebase-index toggle. Default on.
+pub fn index_on(store: &Value, project_id: &str) -> bool {
+    store["projects"]
+        .as_array()
+        .and_then(|a| a.iter().find(|p| p["id"].as_str() == Some(project_id)))
+        .and_then(|p| p["indexOn"].as_bool())
+        .unwrap_or(true)
+}
+
+/// A file that can go in a prompt: readable, UTF-8, and small enough. The Err
+/// string is shown to the user, so it says why rather than how it failed.
+pub(super) fn read_text(p: &Path) -> Result<String, String> {
+    let meta = std::fs::metadata(p).map_err(|_| "not found".to_string())?;
+    if meta.is_dir() {
+        return Err("is a folder".into());
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(format!("larger than {} KB", MAX_FILE_BYTES / 1024));
+    }
+    let bytes = std::fs::read(p).map_err(err)?;
+    String::from_utf8(bytes).map_err(|_| "not a text file".to_string())
+}
+
+pub(super) fn upsert(conn: &Connection, project_id: &str, path: &str, text: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR REPLACE INTO context_files(project_id, path, content, at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![project_id, path, text, now_ms() as i64],
+    )
+    .map_err(err)?;
+    // the retrieval copy: ~50-line chunks, so ranking can point at the part
+    // of a big file that matches instead of its head
+    crate::db::replace_chunks(conn, project_id, path, text)
+}
+
+/// User-added roots (files or folders) for this project's index. Stored on the
+/// project object so the UI can show / delete them without scanning the DB.
+pub fn user_paths(store: &Value, project_id: &str) -> Vec<String> {
+    store["projects"]
+        .as_array()
+        .and_then(|a| a.iter().find(|p| p["id"].as_str() == Some(project_id)))
+        .and_then(|p| p["indexPaths"].as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn write_user_paths(project_id: &str, paths: &[String]) -> Result<(), String> {
+    let mut store = read_store();
+    let proj = store["projects"]
+        .as_array_mut()
+        .ok_or("corrupt store")?
+        .iter_mut()
+        .find(|p| p["id"].as_str() == Some(project_id))
+        .ok_or("Project not found")?;
+    proj["indexPaths"] = json!(paths);
+    crate::store::write_store(&store)
+}
+
+/// Absolute paths of files changed by this project's prompts (deduped).
+pub(super) fn prompt_change_paths(conn: &Connection, project_id: &str) -> Vec<String> {
+    conn.prepare(
+        "SELECT DISTINCT c.path FROM changes c
+         JOIN prompts p ON p.id = c.prompt_id
+         WHERE p.project_id = ?1
+         ORDER BY c.path",
+    )
+    .and_then(|mut st| {
+        let rows = st.query_map([project_id], |r| r.get::<_, String>(0))?;
+        rows.collect()
+    })
+    .unwrap_or_default()
+}
+
+pub(super) fn prompt_count(conn: &Connection, project_id: &str) -> usize {
+    conn.query_row(
+        "SELECT COUNT(*) FROM prompts WHERE project_id = ?1",
+        [project_id],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap_or(0) as usize
+}
+
+/// Summary the Context panel shows: prompts, user paths, materialized files.
+pub fn summary(conn: &Connection, store: &Value, project_id: &str) -> Value {
+    let roots = user_paths(store, project_id);
+    let paths: Vec<Value> = roots
+        .iter()
+        .map(|p| {
+            json!({
+                "path": p,
+                "kind": if Path::new(p).is_dir() { "folder" } else { "file" },
+            })
+        })
+        .collect();
+    json!({
+        "promptCount": prompt_count(conn, project_id),
+        "changeFileCount": prompt_change_paths(conn, project_id).len(),
+        "paths": paths,
+        "fileCount": list(conn, project_id).len(),
+    })
+}
+
+/// Add user file/folder roots, then rebuild the index (prompts + paths).
+pub fn add_paths(
+    conn: &Connection,
+    project_id: &str,
+    paths: &[String],
+    on_progress: Option<&mut dyn FnMut(Value)>,
+) -> Result<Value, String> {
+    let mut roots = user_paths(&read_store(), project_id);
+    let mut skipped = vec![];
+    for p in paths {
+        let path = p.trim();
+        if path.is_empty() {
+            continue;
+        }
+        if !Path::new(path).exists() {
+            skipped.push(json!({ "path": path, "why": "not found" }));
+            continue;
+        }
+        if !roots.iter().any(|r| r == path) {
+            roots.push(path.to_string());
+        }
+    }
+    write_user_paths(project_id, &roots)?;
+    let mut out = reindex(conn, project_id, on_progress)?;
+    out["skipped"] = json!(skipped);
+    Ok(out)
+}
+
+/// Remove user roots (empty = clear all user paths), then rebuild.
+pub fn remove_paths(
+    conn: &Connection,
+    project_id: &str,
+    paths: &[String],
+    on_progress: Option<&mut dyn FnMut(Value)>,
+) -> Result<Value, String> {
+    if paths.is_empty() {
+        write_user_paths(project_id, &[])?;
+    } else {
+        let drop: std::collections::HashSet<&str> =
+            paths.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        let roots: Vec<String> = user_paths(&read_store(), project_id)
+            .into_iter()
+            .filter(|r| !drop.contains(r.as_str()))
+            .collect();
+        write_user_paths(project_id, &roots)?;
+    }
+    reindex(conn, project_id, on_progress)
+}
+
+/// Wipe user paths and materialized file contents. Prompts stay in SQLite.
+pub fn clear(conn: &Connection, project_id: &str) -> Result<usize, String> {
+    write_user_paths(project_id, &[])?;
+    let _ = conn.execute("DELETE FROM context_chunks WHERE project_id = ?1", [project_id]);
+    conn.execute("DELETE FROM context_files WHERE project_id = ?1", [project_id])
+        .map_err(err)
+}
+
+// -- walking a user-chosen folder (not the whole project by default) --
+
+/// The indexed files of a project, newest-added first, for the Context panel.
+pub fn list(conn: &Connection, project_id: &str) -> Vec<Value> {
+    conn.prepare(
+        "SELECT path, LENGTH(content), at FROM context_files
+         WHERE project_id = ?1 ORDER BY at DESC, path",
+    )
+    .and_then(|mut st| {
+        let rows = st.query_map([project_id], |r| {
+            Ok(json!({
+                "path": r.get::<_, String>(0)?,
+                "chars": r.get::<_, i64>(1)?,
+                "at": r.get::<_, i64>(2)?,
+            }))
+        })?;
+        rows.collect()
+    })
+    .unwrap_or_default()
+}

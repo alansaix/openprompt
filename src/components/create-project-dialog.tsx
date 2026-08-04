@@ -10,6 +10,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { GitBranchIcon, Loader2Icon, PlusIcon, XIcon } from 'lucide-react';
 import { githubClone, githubStatus, type GitHubStatus } from '@/store';
 
@@ -119,10 +120,10 @@ export function CreateProjectDialog({
         </AlertDialogHeader>
 
         <div className="flex w-full flex-col gap-4 text-left">
-          <div className="space-y-2">
-            <label htmlFor="new-project-name" className="text-sm text-muted-foreground">
+          <div className="flex flex-col gap-4">
+            <Label htmlFor="new-project-name" className="font-normal text-muted-foreground">
               Project Name
-            </label>
+            </Label>
             <Input
               id="new-project-name"
               className="h-9"
@@ -137,93 +138,95 @@ export function CreateProjectDialog({
             />
           </div>
 
-          <div className="space-y-2">
-            <p className="text-sm text-muted-foreground">
+          <div className="flex flex-col gap-4">
+            <Label className="font-normal text-muted-foreground">
               Select Folder(s){' '}
               <span className="tabular-nums">
                 ({folders.length}/{MAX_PROJECT_FOLDERS})
               </span>
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={pick}
-                disabled={folders.length >= MAX_PROJECT_FOLDERS || cloning}
-                className="flex h-9 items-center justify-center gap-2 rounded-lg bg-muted text-sm font-medium text-foreground transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-50"
-              >
-                <PlusIcon className="size-4" />
-                Add Folder
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowClone(s => !s);
-                  setCloneError('');
-                }}
-                disabled={folders.length >= MAX_PROJECT_FOLDERS || cloning}
-                className="flex h-9 items-center justify-center gap-2 rounded-lg bg-muted text-sm font-medium text-foreground transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-50"
-              >
-                <GitBranchIcon className="size-4" />
-                Clone from GitHub
-              </button>
-            </div>
-            {showClone && (
-              <div className="space-y-2 rounded-lg border bg-muted/40 p-3">
-                <Input
-                  className="h-9"
-                  placeholder="owner/repo or https://github.com/owner/repo"
-                  value={repo}
-                  disabled={cloning}
-                  onChange={e => setRepo(e.target.value)}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter') void clone();
-                  }}
-                />
+            </Label>
+            <div className="flex flex-col gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => void clone()}
-                  disabled={!repo.trim() || cloning}
-                  className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-primary text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
+                  onClick={pick}
+                  disabled={folders.length >= MAX_PROJECT_FOLDERS || cloning}
+                  className="flex h-9 items-center justify-center gap-2 rounded-lg bg-muted text-sm font-medium text-foreground transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-50"
                 >
-                  {cloning ? (
-                    <>
-                      <Loader2Icon className="size-4 animate-spin" />
-                      Cloning…
-                    </>
-                  ) : (
-                    'Choose folder & clone'
-                  )}
+                  <PlusIcon className="size-4" />
+                  Add Folder
                 </button>
-                {cloneError && <p className="text-sm text-destructive">{cloneError}</p>}
-                <p className="text-xs text-muted-foreground">
-                  {gh?.connected
-                    ? `Cloning as @${gh.login} — private repositories work.`
-                    : 'Public repositories only — connect GitHub in Settings for private ones.'}
-                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowClone(s => !s);
+                    setCloneError('');
+                  }}
+                  disabled={folders.length >= MAX_PROJECT_FOLDERS || cloning}
+                  className="flex h-9 items-center justify-center gap-2 rounded-lg bg-muted text-sm font-medium text-foreground transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-50"
+                >
+                  <GitBranchIcon className="size-4" />
+                  Clone from GitHub
+                </button>
               </div>
-            )}
-            {folders.length > 0 && (
-              <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto">
-                {folders.map(f => (
-                  <li
-                    key={f}
-                    className="flex h-9 items-center gap-2 rounded-lg border bg-muted/40 px-3 text-sm"
+              {showClone && (
+                <div className="space-y-2 rounded-lg border bg-muted/40 p-3">
+                  <Input
+                    className="h-9"
+                    placeholder="owner/repo or https://github.com/owner/repo"
+                    value={repo}
+                    disabled={cloning}
+                    onChange={e => setRepo(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') void clone();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void clone()}
+                    disabled={!repo.trim() || cloning}
+                    className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-primary text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
                   >
-                    <span className="truncate" title={f}>
-                      {f}
-                    </span>
-                    <button
-                      type="button"
-                      className="ml-auto shrink-0 text-muted-foreground hover:text-foreground"
-                      title="Remove"
-                      onClick={() => setFolders(list => list.filter(x => x !== f))}
+                    {cloning ? (
+                      <>
+                        <Loader2Icon className="size-4 animate-spin" />
+                        Cloning…
+                      </>
+                    ) : (
+                      'Choose folder & clone'
+                    )}
+                  </button>
+                  {cloneError && <p className="text-sm text-destructive">{cloneError}</p>}
+                  <p className="text-xs text-muted-foreground">
+                    {gh?.connected
+                      ? `Cloning as @${gh.login} — private repositories work.`
+                      : 'Public repositories only — connect GitHub in Settings for private ones.'}
+                  </p>
+                </div>
+              )}
+              {folders.length > 0 && (
+                <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto">
+                  {folders.map(f => (
+                    <li
+                      key={f}
+                      className="flex h-9 items-center gap-2 rounded-lg border bg-muted/40 px-3 text-sm"
                     >
-                      <XIcon className="size-3.5" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
+                      <span className="truncate" title={f}>
+                        {f}
+                      </span>
+                      <button
+                        type="button"
+                        className="ml-auto shrink-0 text-muted-foreground hover:text-foreground"
+                        title="Remove"
+                        onClick={() => setFolders(list => list.filter(x => x !== f))}
+                      >
+                        <XIcon className="size-3.5" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </div>
         </div>
 

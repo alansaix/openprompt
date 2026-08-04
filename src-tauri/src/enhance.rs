@@ -58,16 +58,40 @@ pub fn busy() -> bool {
     BUSY.load(Ordering::Acquire)
 }
 
-/// The armed draft shortened to one quoted line — the tray menu's header, so
-/// the user sees exactly which text the enhance actions will rewrite.
-pub fn draft_preview() -> String {
+/// Full draft for the enhance popup — enough to read, not the whole novel.
+pub fn draft_text() -> String {
     let d = DRAFT.lock().ok().map(|d| d.clone()).unwrap_or_default();
-    let one = d.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut p: String = one.chars().take(46).collect();
-    if one.chars().count() > 46 {
-        p.push('…');
+    if d.chars().count() <= 220 {
+        return d;
     }
-    format!("“{p}”")
+    d.chars().take(217).collect::<String>() + "…"
+}
+
+/// Which IDE the armed draft is in, title-cased for the popup badge.
+pub fn source_name() -> String {
+    let s = SOURCE.lock().ok().map(|s| s.clone()).unwrap_or_default();
+    match s.as_str() {
+        "cursor" => "Cursor".into(),
+        "claude" => "Claude".into(),
+        "antigravity" => "Antigravity".into(),
+        "" => String::new(),
+        other => {
+            let mut c = other.chars();
+            c.next()
+                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                .unwrap_or_default()
+        }
+    }
+}
+
+/// What the enhance popup polls — never includes secrets.
+pub fn status() -> serde_json::Value {
+    serde_json::json!({
+        "available": available(),
+        "busy": busy(),
+        "draft": draft_text(),
+        "source": source_name(),
+    })
 }
 
 fn engine_on() -> bool {

@@ -203,7 +203,6 @@ export type GitInfo = {
   untracked?: number;
   conflicted?: number;
   files: GitFile[];
-  lastCommit?: string | null;
   /** How many `git stash` entries exist, so the UI can offer a restore. */
   stashes?: number;
   error?: string;
@@ -252,7 +251,6 @@ export type GitAction =
   | 'merge'
   | 'stash'
   | 'stash-pop'
-  | 'undo-commit'
   | 'rename-branch'
   | 'delete-branch';
 
@@ -368,6 +366,18 @@ export const openUrl = (url: string) => invoke('open_url', { url });
  *  the new clone, ready to attach as a project folder. */
 export const githubClone = (repo: string, destDir: string) =>
   invoke<{ path: string; name: string }>('github_clone', { repo, destDir });
+
+/** Tray enhance popup state — polled while the panel is open. */
+export type EnhanceStatus = {
+  available: boolean;
+  busy: boolean;
+  draft: string;
+  source: string;
+};
+export const enhanceStatus = () => invoke<EnhanceStatus>('enhance_status');
+export const enhanceTrigger = (mode: 'full' | 'wording') =>
+  invoke<void>('enhance_trigger', { mode });
+export const enhancePopupHide = () => invoke<void>('enhance_popup_hide');
 
 // -- per-project context: instructions + index (prompts/changes + user paths) --
 

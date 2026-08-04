@@ -350,19 +350,6 @@ export function ProjectWorkspace({
     return `https://github.com/${m[1]}/${m[2]}/pull/new/${encodeURIComponent(branch)}`;
   }, [info?.remote, info?.upstream, branch, branches?.default]);
 
-  const undoCommit = () =>
-    run(
-      'undo',
-      async () => {
-        const r = await gitAction(folder, 'undo-commit');
-        // refill the commit form with the undone message, like GitHub Desktop
-        const [first = '', ...rest] = String(r.message ?? '').split('\n');
-        setSummary(first);
-        setDescription(rest.join('\n').trim());
-      },
-      'Commit undone — its changes are back in the working tree'
-    );
-
   const tabBtn = (id: WorkspaceTab, label: React.ReactNode) => (
     <button
       type="button"
@@ -637,8 +624,6 @@ export function ProjectWorkspace({
               onStashPop={() =>
                 run('stash-pop', () => gitAction(folder, 'stash-pop'), 'Stash restored')
               }
-              lastCommit={info?.lastCommit ?? null}
-              onUndoCommit={undoCommit}
               isRepo={isRepo}
               hasFolder={folders.length > 0}
             />

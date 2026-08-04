@@ -99,9 +99,18 @@ pub fn run() {
             commands::complete_onboarding,
             commands::ax_trusted,
             commands::open_accessibility_settings,
-            commands::restart_app
+            commands::restart_app,
+            commands::enhance_status,
+            commands::enhance_trigger,
+            commands::enhance_popup_hide,
         ])
         .on_window_event(|window, event| {
+            if window.label() == "enhance-popup" {
+                if let tauri::WindowEvent::Focused(false) = event {
+                    let _ = window.hide();
+                }
+                return;
+            }
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     let background = read_store()["settings"]["background"]
@@ -126,13 +135,23 @@ pub fn run() {
                 .menu(&menu)
                 .icon(tray_icon)
                 .icon_as_template(true)
-                .show_menu_on_left_click(true)
+                .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_main_window(app),
                     "quit" => app.exit(0),
-                    "enhance" => enhance::run(app.clone(), enhance::Mode::Full),
-                    "enhance_wording" => enhance::run(app.clone(), enhance::Mode::Wording),
                     _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        rect,
+                        ..
+                    } = event
+                    {
+                        tray::on_left_click(tray.app_handle(), &rect);
+                    }
                 });
             tray_b.build(app)?;
             tray::refresh(app.handle());

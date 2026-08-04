@@ -318,8 +318,6 @@ pub fn info(folder: &str) -> Value {
         "untracked": count(|v| v["untracked"] == true),
         "conflicted": count(|v| v["conflicted"] == true),
         "files": files,
-        "lastCommit": line(folder, &["log", "-1", "--pretty=format:%h %s"]),
-        // how many stashes exist, so the UI can offer "restore stash"
         "stashes": git(folder, &["stash", "list", "--format=%H"])
             .map(|s| s.lines().count())
             .unwrap_or(0),
@@ -747,24 +745,6 @@ pub fn action(
             git(folder, &["stash", "pop"])?;
             Ok(json!({ "restored": true }))
         }
-        // GitHub Desktop's "Undo": the commit's changes go back to being
-        // staged. Refused once the commit is on the upstream — undoing it
-        // then would rewrite history the remote already has.
-        "undo-commit" => {
-            if line(folder, &["rev-parse", "--verify", "--quiet", "HEAD^"]).is_none() {
-                return Err("The first commit of a repository can't be undone".into());
-            }
-            if line(folder, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_some()
-                && git_output(folder, &["merge-base", "--is-ancestor", "HEAD", "@{upstream}"])
-                    .is_ok()
-            {
-                return Err("This commit was already pushed — undoing it would rewrite shared history".into());
-            }
-            // hand the message back so the commit form can be refilled with it
-            let message = git(folder, &["log", "-1", "--pretty=format:%B"]).unwrap_or_default();
-            git(folder, &["reset", "--soft", "HEAD~1"])?;
-            Ok(json!({ "message": message.trim() }))
-        }
         "rename-branch" => {
             let name = named()?;
             git(folder, &["check-ref-format", "--branch", name])
@@ -996,10 +976,9 @@ mod tests {
         );
     }
 
-    /// The GitHub Desktop-style extras in one pass: rename, merge, undo,
-    /// stash/pop, delete — and the guard rails on each.
+    /// rename, merge, stash/pop, delete — and the guard rails on each.
     #[test]
-    fn merge_stash_undo_rename_delete() {
+    fn merge_stash_rename_delete() {
         let dir = std::env::temp_dir().join(format!("git-test-extra-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1011,9 +990,6 @@ mod tests {
         run(&dir, &["add", "-A"]);
         run(&dir, &["commit", "-m", "first"]);
 
-        // the very first commit can't be undone
-        assert!(action(&f, "undo-commit", None, None, None, &[]).is_err());
-
         // feature work, renamed mid-flight
         action(&f, "branch", Some("feature/x"), Some("main"), None, &[]).unwrap();
         std::fs::write(dir.join("b.txt"), "feature\n").unwrap();
@@ -1021,12 +997,6 @@ mod tests {
         action(&f, "rename-branch", Some("feature/y"), None, None, &[]).unwrap();
         assert_eq!(branches(&f).unwrap()["current"], "feature/y");
         assert!(action(&f, "rename-branch", Some("bad name"), None, None, &[]).is_err());
-
-        // undo puts the commit's changes back (staged) and returns the message
-        let undone = action(&f, "undo-commit", None, None, None, &[]).unwrap();
-        assert_eq!(undone["message"], "feature work");
-        assert_eq!(info(&f)["changed"], 1);
-        action(&f, "commit", None, None, Some("feature work again"), &[]).unwrap();
 
         // stash parks everything (untracked too), pop brings it back
         std::fs::write(dir.join("c.txt"), "wip\n").unwrap();

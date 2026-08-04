@@ -8,7 +8,6 @@ import {
   GitCommitVerticalIcon,
   SparklesIcon,
   Trash2Icon,
-  Undo2Icon,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -146,8 +145,6 @@ export function ChangesPane({
   stashes,
   onStash,
   onStashPop,
-  lastCommit,
-  onUndoCommit,
   isRepo,
   hasFolder,
 }: {
@@ -171,9 +168,6 @@ export function ChangesPane({
   stashes: number;
   onStash: () => void;
   onStashPop: () => void;
-  /** `hash subject` of HEAD, shown next to the Undo button. */
-  lastCommit: string | null;
-  onUndoCommit: () => void;
   isRepo: boolean;
   hasFolder: boolean;
 }) {
@@ -359,18 +353,6 @@ export function ChangesPane({
               : `Commit ${selected.length} file${selected.length === 1 ? '' : 's'} to ${branch ?? 'HEAD'}`}
           </Button>
         </div>
-        {lastCommit && (
-          <button
-            type="button"
-            className="flex w-full min-w-0 items-center justify-center gap-1.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
-            disabled={!!busy}
-            title="Undo the last commit — its changes return to the working tree (refused once pushed)"
-            onClick={onUndoCommit}
-          >
-            <Undo2Icon className="size-3.5 shrink-0" />
-            <span className="truncate">Undo last commit · {lastCommit}</span>
-          </button>
-        )}
       </div>
     </div>
   );

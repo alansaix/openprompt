@@ -1,15 +1,14 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
-import { AppSidebar, type View } from '@/components/app-sidebar';
+import { type View } from '@/components/app-sidebar';
 import { AuthPage } from '@/components/auth-page';
+import { CreateProjectDialog } from '@/components/create-project-dialog';
 import { ProfileView } from '@/components/profile-view';
 import { SettingsView } from '@/components/settings-view';
 import { SiteHeader } from '@/components/site-header';
-import { ModeToggle } from '@/components/mode-toggle';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
-import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { Onboarding } from '@/components/onboarding';
 import { ContextView } from '@/components/context-view';
 import { ProjectWorkspace, type WorkspaceTab } from '@/components/project-workspace';
@@ -49,6 +48,7 @@ function App() {
   const [older, setOlder] = useState<PagedPrompt[]>([]);
   const [hasOlder, setHasOlder] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
 
   useEffect(() => {
     restoreSession()
@@ -221,138 +221,75 @@ function App() {
     );
   }
 
-  return (
-    <SidebarProvider
-      className="h-full min-h-0 overflow-hidden"
-      style={
-        {
-          '--sidebar-width': 'calc(var(--spacing) * 72)',
-          '--header-height': 'calc(var(--spacing) * 12)',
-          minWidth: 0,
-        } as CSSProperties
+  const goPrompts = () => {
+    setView('prompts');
+    setWorkspaceTab('prompts');
+  };
+
+  const handleCreate = async (name: string, folders: string[]) => {
+    try {
+      const s = await createProject(name, folders);
+      setStore({ ...s, projects: s.projects ?? [] });
+      const created = (s.projects ?? []).find(p => p.name === name.trim());
+      if (created) {
+        setSelected(created.id);
+        goPrompts();
+        toast('Project created — monitoring its folders');
       }
-    >
-      <AppSidebar
-        variant="inset"
-        view={view}
-        onView={v => {
-          setView(v);
-          if (v === 'prompts') setWorkspaceTab('prompts');
-        }}
-        projects={projects}
-        selected={selected}
-        user={{
-          name: session.name,
-          email: session.email,
-          picture: session.picture,
-        }}
-        onSignOut={async () => {
-          await googleSignOut(session);
-          setSession(null);
-        }}
-        onSelectProject={id => {
-          setSelected(id);
-          setWorkspaceTab('prompts');
-        }}
-        onCreate={async (name, folders) => {
-          try {
-            const s = await createProject(name, folders);
-            setStore({ ...s, projects: s.projects ?? [] });
-            const created = (s.projects ?? []).find(p => p.name === name.trim());
-            if (created) {
-              setSelected(created.id);
-              setView('prompts');
-              setWorkspaceTab('prompts');
-              toast('Project created — monitoring its folders');
-            }
-          } catch (e) {
-            toast.error(String(e));
-          }
-        }}
-        onToggleActive={async (id, active) => {
-          try {
-            const s = await setProjectActive(id, active);
-            setStore({ ...s, projects: s.projects ?? [] });
-            toast(active ? 'Monitoring resumed' : 'Monitoring paused');
-          } catch (e) {
-            toast.error(String(e));
-          }
-        }}
-        onDelete={async id => {
-          try {
-            const s = await invoke<Store>('delete_project', { id });
-            const next = s.projects ?? [];
-            setStore({ ...s, projects: next });
-            if (selected === id || !next.some(p => p.id === selected)) {
-              setSelected(next[0]?.id ?? '');
-              setView('prompts');
-              setWorkspaceTab('prompts');
-            }
-          } catch (e) {
-            toast.error(String(e));
-          }
-        }}
-        onRename={async (id, name) => {
-          try {
-            setStore(await invoke<Store>('rename_project', { id, name }));
-            toast('Project renamed');
-          } catch (e) {
-            toast.error(String(e));
-          }
-        }}
-        onOpenContext={id => {
-          setSelected(id);
-          setView('context');
-        }}
-      />
-      <SidebarInset className="min-h-0 overflow-hidden overscroll-none">
-        {platform === 'macos' && axEngineOn && !trusted ? (
-          <div className="z-50 flex shrink-0 items-center gap-3 border-b border-destructive/30 bg-destructive/15 px-4 py-2 text-sm">
-            <p className="flex-1 text-destructive">
-              Accessibility permission is needed for the tray Enhance action (not for saving
-              prompts).
-              {import.meta.env.DEV && ' Dev mode: grant it to Cursor/your terminal.'}
-            </p>
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={() =>
-                invoke('open_accessibility_settings').catch(e => toast.error(String(e)))
-              }
-            >
-              Grant permission
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+      {platform === 'macos' && axEngineOn && !trusted ? (
+        <div className="z-50 flex shrink-0 items-center gap-3 border-b border-destructive/30 bg-destructive/15 px-4 py-2 text-sm">
+          <p className="flex-1 text-destructive">
+            Accessibility permission is needed for the tray Enhance action (not for saving prompts).
+            {import.meta.env.DEV && ' Dev mode: grant it to Cursor/your terminal.'}
+          </p>
+          <Button
+            variant="destructive"
+            size="sm"
+            onClick={() => invoke('open_accessibility_settings').catch(e => toast.error(String(e)))}
+          >
+            Grant permission
+          </Button>
+        </div>
+      ) : platform === 'macos' && axEngineOn && wasUntrusted ? (
+        <div className="z-50 flex shrink-0 items-center gap-3 border-b bg-muted px-4 py-2 text-sm">
+          <p className="flex-1">
+            Permission granted - restart {import.meta.env.DEV ? 'tauri dev' : 'the app'} so Enhance
+            can run.
+          </p>
+          {!import.meta.env.DEV && (
+            <Button size="sm" onClick={() => invoke('restart_app').catch(() => {})}>
+              Restart app
             </Button>
-          </div>
-        ) : platform === 'macos' && axEngineOn && wasUntrusted ? (
-          <div className="z-50 flex shrink-0 items-center gap-3 border-b bg-muted px-4 py-2 text-sm">
-            <p className="flex-1">
-              Permission granted - restart {import.meta.env.DEV ? 'tauri dev' : 'the app'} so
-              Enhance can run.
-            </p>
-            {!import.meta.env.DEV && (
-              <Button size="sm" onClick={() => invoke('restart_app').catch(() => {})}>
-                Restart app
-              </Button>
-            )}
-          </div>
-        ) : null}
-        {(view === 'settings' || view === 'profile' || view === 'context') && (
-          <SiteHeader title={title} actions={<ModeToggle />} />
-        )}
-        {view === 'settings' ? (
+          )}
+        </div>
+      ) : null}
+      {view === 'settings' ? (
+        <>
+          <SiteHeader title={title} onBack={goPrompts} />
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-            {/* set_settings returns the store without prompts (get_store attaches
-                them), so only the settings are taken from its result. */}
             <SettingsView
               settings={store.settings}
               onSaved={next => setStore(prev => ({ ...prev, settings: next.settings }))}
             />
           </div>
-        ) : view === 'profile' ? (
+        </>
+      ) : view === 'profile' ? (
+        <>
+          <SiteHeader title={title} onBack={goPrompts} />
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
             <ProfileView session={session} />
           </div>
-        ) : view === 'context' ? (
+        </>
+      ) : view === 'context' ? (
+        <>
+          <SiteHeader title={title} onBack={goPrompts} />
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
             {selectedProject ? (
               <ContextView project={selectedProject} onStore={setStore} />
@@ -361,49 +298,110 @@ function App() {
                 <EmptyHeader>
                   <EmptyTitle>No project selected</EmptyTitle>
                   <EmptyDescription>
-                    Create a project in the sidebar to manage its settings.
+                    Create a project from the toolbar to manage its settings.
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
             )}
           </div>
-        ) : selectedProject ? (
-          <ProjectWorkspace
-            project={selectedProject}
-            prompts={shown}
-            tab={workspaceTab}
-            onTab={setWorkspaceTab}
-            query={query}
-            onQuery={setQuery}
-            sourceFilter={sourceFilter}
-            onSourceFilter={setSourceFilter}
-            dateSort={dateSort}
-            onDateSort={setDateSort}
-            favOnly={favOnly}
-            onFavOnly={setFavOnly}
-            onToggleFavorite={toggleFavorite}
-            hasOlder={hasOlder}
-            loadingOlder={loadingOlder}
-            onLoadOlder={loadOlder}
-            scanning={scanning}
-            onRescan={rescan}
-            onPromptReverted={() => getStore().then(setStore)}
+        </>
+      ) : selectedProject ? (
+        <ProjectWorkspace
+          project={selectedProject}
+          projects={projects}
+          user={{
+            name: session.name,
+            email: session.email,
+            picture: session.picture,
+          }}
+          onView={v => {
+            setView(v);
+            if (v === 'prompts') setWorkspaceTab('prompts');
+          }}
+          onSignOut={async () => {
+            await googleSignOut(session);
+            setSession(null);
+          }}
+          onSelectProject={id => {
+            setSelected(id);
+            setWorkspaceTab('prompts');
+          }}
+          onCreateProject={handleCreate}
+          onToggleActive={async (id, active) => {
+            try {
+              const s = await setProjectActive(id, active);
+              setStore({ ...s, projects: s.projects ?? [] });
+              toast(active ? 'Monitoring resumed' : 'Monitoring paused');
+            } catch (e) {
+              toast.error(String(e));
+            }
+          }}
+          onDeleteProject={async id => {
+            try {
+              const s = await invoke<Store>('delete_project', { id });
+              const next = s.projects ?? [];
+              setStore({ ...s, projects: next });
+              if (selected === id || !next.some(p => p.id === selected)) {
+                setSelected(next[0]?.id ?? '');
+                goPrompts();
+              }
+            } catch (e) {
+              toast.error(String(e));
+            }
+          }}
+          onRenameProject={async (id, name) => {
+            try {
+              setStore(await invoke<Store>('rename_project', { id, name }));
+              toast('Project renamed');
+            } catch (e) {
+              toast.error(String(e));
+            }
+          }}
+          onOpenContext={id => {
+            setSelected(id);
+            setView('context');
+          }}
+          prompts={shown}
+          tab={workspaceTab}
+          onTab={setWorkspaceTab}
+          query={query}
+          onQuery={setQuery}
+          sourceFilter={sourceFilter}
+          onSourceFilter={setSourceFilter}
+          dateSort={dateSort}
+          onDateSort={setDateSort}
+          favOnly={favOnly}
+          onFavOnly={setFavOnly}
+          onToggleFavorite={toggleFavorite}
+          hasOlder={hasOlder}
+          loadingOlder={loadingOlder}
+          onLoadOlder={loadOlder}
+          scanning={scanning}
+          onRescan={rescan}
+          onPromptReverted={() => getStore().then(setStore)}
+        />
+      ) : (
+        <>
+          <SiteHeader title="OpenPrompt" />
+          <Empty className="border-0 py-16">
+            <EmptyHeader>
+              <EmptyTitle>No project yet</EmptyTitle>
+              <EmptyDescription>
+                Create a project and link at least one folder to start capturing prompts.
+              </EmptyDescription>
+              <Button className="mt-4" onClick={() => setCreateOpen(true)}>
+                Create project
+              </Button>
+            </EmptyHeader>
+          </Empty>
+          <CreateProjectDialog
+            open={createOpen}
+            onOpenChange={setCreateOpen}
+            onCreate={handleCreate}
           />
-        ) : (
-          <>
-            <SiteHeader title="Projects" actions={<ModeToggle />} />
-            <Empty className="border-0 py-16">
-              <EmptyHeader>
-                <EmptyTitle>No project yet</EmptyTitle>
-                <EmptyDescription>
-                  Create a project in the sidebar and link at least one folder.
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          </>
-        )}
-      </SidebarInset>
-    </SidebarProvider>
+        </>
+      )}
+    </div>
   );
 }
 

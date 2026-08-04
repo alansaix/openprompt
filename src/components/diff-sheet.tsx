@@ -108,32 +108,34 @@ function diffLines(beforeText: string, afterText: string): Line[] {
 }
 
 function DiffRow({ line }: { line: Line }) {
+  const isAdd = line.type === 'add';
+  const isDel = line.type === 'del';
+  const gutterBg = isAdd ? 'bg-diff-add-gutter' : isDel ? 'bg-diff-del-gutter' : '';
   return (
     <div
       className={
-        'flex w-full ' +
-        (line.type === 'add' ? 'bg-emerald-500/15' : line.type === 'del' ? 'bg-red-500/15' : '')
+        'flex w-full ' + (isAdd ? 'bg-diff-add-bg' : isDel ? 'bg-diff-del-bg' : 'bg-diff-canvas')
       }
     >
-      <span className="w-10 shrink-0 select-none pr-1 text-right text-muted-foreground/70 tabular-nums">
+      <span
+        className={`w-10 shrink-0 select-none pr-1 text-right text-xs tabular-nums text-diff-line-num ${gutterBg}`}
+      >
         {line.oldN ?? ''}
       </span>
-      <span className="w-10 shrink-0 select-none pr-2 text-right text-muted-foreground/70 tabular-nums">
+      <span
+        className={`w-10 shrink-0 select-none pr-2 text-right text-xs tabular-nums text-diff-line-num ${gutterBg}`}
+      >
         {line.newN ?? ''}
       </span>
       <span
         className={
-          'w-4 shrink-0 select-none ' +
-          (line.type === 'add'
-            ? 'text-emerald-600 dark:text-emerald-400'
-            : line.type === 'del'
-              ? 'text-red-600 dark:text-red-400'
-              : 'text-transparent')
+          'w-4 shrink-0 select-none text-xs font-medium ' +
+          (isAdd ? 'text-diff-add-fg' : isDel ? 'text-diff-del-fg' : 'text-transparent')
         }
       >
-        {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}
+        {isAdd ? '+' : isDel ? '-' : ' '}
       </span>
-      <span className="whitespace-pre pr-3">{line.text}</span>
+      <span className="whitespace-pre pr-4 text-xs text-diff-code">{line.text}</span>
     </div>
   );
 }
@@ -196,13 +198,18 @@ export function FileDiff({
     // shrink-0: without it the flex-col scroll parent squeezes each file card
     // to fit and overflow-hidden clips the rows — diffs must keep their full
     // height and let the parent scroll instead
-    <div className="shrink-0 overflow-hidden rounded-lg border">
-      <div className="flex items-center gap-2.5 border-b bg-muted/50 px-4 py-2.5">
-        <span className="truncate font-mono text-sm">{change.path}</span>
+    <div className="shrink-0 overflow-hidden border-b border-border bg-diff-canvas">
+      <div className="flex items-center gap-2 border-b border-border bg-diff-panel px-3 py-2.5">
+        <span className="min-w-0 truncate text-sm font-normal leading-relaxed text-foreground">
+          {change.path}
+        </span>
         {!isImage && !isBinary ? (
-          <Badge variant="outline" className="ml-auto shrink-0 gap-1.5 font-mono text-xs">
-            <span className="text-emerald-600 dark:text-emerald-400">+{added}</span>
-            <span className="text-red-600 dark:text-red-400">-{removed}</span>
+          <Badge
+            variant="outline"
+            className="ml-auto shrink-0 gap-1.5 border-border font-mono text-[11px]"
+          >
+            <span className="text-diff-add-fg">+{added}</span>
+            <span className="text-diff-del-fg">-{removed}</span>
           </Badge>
         ) : (
           <Badge variant="outline" className="ml-auto shrink-0 text-xs">
@@ -261,7 +268,7 @@ export function FileDiff({
             : ''}
         </p>
       ) : (
-        <div className="overflow-x-auto font-mono text-[13px] leading-6">
+        <div className="overflow-x-auto font-mono text-xs leading-5">
           <div className="min-w-full w-max">
             {lines.map((l, i) => {
               if (l.type !== 'gap') return <DiffRow key={i} line={l} />;
@@ -271,7 +278,7 @@ export function FileDiff({
                 <button
                   key={i}
                   type="button"
-                  className="block w-full cursor-pointer bg-muted/40 px-3 py-0.5 text-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  className="block w-full cursor-pointer bg-diff-hunk px-3 py-0.5 text-center text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   onClick={() => setExpanded(prev => new Set(prev).add(i))}
                 >
                   ⋯ show {l.hidden?.length ?? 0} unchanged lines ⋯

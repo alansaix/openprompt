@@ -5,6 +5,11 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  settingsCardDescriptionClass,
+  settingsCardTitleClass,
+  settingsFieldLabelClass,
+} from '@/components/workspace/shared';
 import { useGithubConnect } from '@/lib/use-github';
 import { openUrl } from '@/store';
 
@@ -33,8 +38,8 @@ export function GithubCard() {
   return (
     <Card>
       <CardHeader className="border-b">
-        <CardTitle>GitHub</CardTitle>
-        <CardDescription>
+        <CardTitle className={settingsCardTitleClass}>GitHub</CardTitle>
+        <CardDescription className={settingsCardDescriptionClass}>
           Sign in so fetch and push can authenticate. GitHub stopped accepting passwords for git, so
           without this a push fails with a permission error.
         </CardDescription>
@@ -43,11 +48,11 @@ export function GithubCard() {
         {gh?.connected ? (
           <div className="flex flex-wrap items-center gap-3">
             {gh.avatar ? (
-              <img src={gh.avatar} alt="" className="size-9 rounded-full border border-border" />
+              <img src={gh.avatar} alt="" className="size-8 rounded-full border border-border" />
             ) : null}
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium">{gh.name || gh.login}</p>
-              <p className="truncate text-sm text-muted-foreground">
+              <p className="truncate text-sm font-normal leading-relaxed">{gh.name || gh.login}</p>
+              <p className="truncate text-xs text-muted-foreground sm:text-sm">
                 {gh.login ? `@${gh.login}` : 'Connected'}
                 {gh.method === 'token' ? ' · personal access token' : ' · browser sign-in'}
               </p>
@@ -64,9 +69,9 @@ export function GithubCard() {
         ) : device ? (
           <div className="flex flex-col gap-3">
             <div className="space-y-1">
-              <Label>Enter this code in your browser</Label>
+              <Label className={settingsFieldLabelClass}>Enter this code in your browser</Label>
               <div className="flex flex-wrap items-center gap-2">
-                <code className="rounded-lg border bg-muted px-3 py-2 font-mono text-lg tracking-[0.3em]">
+                <code className="rounded-lg border bg-muted px-3 py-2 font-mono text-sm tracking-[0.25em]">
                   {device.userCode}
                 </code>
                 <Button
@@ -116,7 +121,9 @@ export function GithubCard() {
             </p>
             {showToken && (
               <div className="space-y-1.5 border-t pt-3">
-                <Label htmlFor="gh-token">Personal access token</Label>
+                <Label htmlFor="gh-token" className={settingsFieldLabelClass}>
+                  Personal access token
+                </Label>
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
                     id="gh-token"

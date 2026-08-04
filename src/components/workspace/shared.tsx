@@ -6,7 +6,26 @@ export type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity';
 export type DateSort = 'newest' | 'oldest';
 
 export const selectClass =
-  'h-9 rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
+  'h-9 shrink-0 rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
+
+/** Horizontal toolbar row — matches Changes / Prompts filter bars. */
+export const paneToolbarClass =
+  'flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain border-b px-3 py-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden';
+
+/** Settings / profile / project context — same scale as workspace UI. */
+export const settingsPageClass =
+  'mx-auto flex w-full max-w-5xl flex-col gap-4 px-4 py-4 md:gap-5 md:py-5 lg:px-6';
+
+export const settingsCardTitleClass = 'text-sm font-medium leading-snug';
+
+export const settingsCardDescriptionClass =
+  'text-xs leading-relaxed text-muted-foreground sm:text-sm';
+
+export const settingsSectionTitleClass = 'text-xs font-medium sm:text-sm';
+
+export const settingsFieldLabelClass = 'text-sm font-normal';
+
+export const settingsBodyTextClass = 'text-sm font-normal leading-relaxed text-muted-foreground';
 
 export const SOURCE_META: Record<string, { label: string; logo: string; invertDark?: boolean }> = {
   claude: { label: 'Claude', logo: '/sources/claude.svg' },
@@ -23,8 +42,8 @@ export const STATUS_MARK: Record<
   GitFile['status'],
   { mark: string; className: string; label: string }
 > = {
-  added: { mark: 'A', className: 'text-emerald-600 dark:text-emerald-400', label: 'Added' },
-  modified: { mark: 'M', className: 'text-amber-600 dark:text-amber-400', label: 'Modified' },
-  deleted: { mark: 'D', className: 'text-red-600 dark:text-red-400', label: 'Deleted' },
-  renamed: { mark: 'R', className: 'text-sky-600 dark:text-sky-400', label: 'Renamed' },
+  added: { mark: 'A', className: 'text-gh-added', label: 'Added' },
+  modified: { mark: 'M', className: 'text-gh-modified', label: 'Modified' },
+  deleted: { mark: 'D', className: 'text-gh-deleted', label: 'Deleted' },
+  renamed: { mark: 'R', className: 'text-gh-accent', label: 'Renamed' },
 };

@@ -1,4 +1,9 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  settingsCardDescriptionClass,
+  settingsCardTitleClass,
+  settingsPageClass,
+} from '@/components/workspace/shared';
 import { type AuthSession } from '@/lib/auth';
 
 /** The signed-in Google account, and the only place to sign out. */
@@ -29,14 +34,16 @@ export function ProfileView({ session }: { session: AuthSession }) {
   ];
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-4 md:gap-8 md:py-6 lg:px-6">
+    <div className={settingsPageClass}>
       <Card>
         <CardHeader className="border-b">
-          <CardTitle>Profile</CardTitle>
-          <CardDescription>Account details from your Google sign-in.</CardDescription>
+          <CardTitle className={settingsCardTitleClass}>Profile</CardTitle>
+          <CardDescription className={settingsCardDescriptionClass}>
+            Account details from your Google sign-in.
+          </CardDescription>
         </CardHeader>
-        <CardContent className="flex flex-col items-start gap-4 pt-(--card-spacing) sm:flex-row sm:items-center sm:gap-5">
-          <div className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted text-lg font-medium sm:size-20 sm:text-xl">
+        <CardContent className="flex flex-col items-start gap-3 pt-(--card-spacing) sm:flex-row sm:items-center sm:gap-4">
+          <div className="flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted text-sm font-normal sm:size-12">
             {session.picture ? (
               <img
                 src={session.picture}
@@ -48,11 +55,11 @@ export function ProfileView({ session }: { session: AuthSession }) {
               initials
             )}
           </div>
-          <div className="min-w-0 flex-1 space-y-1">
-            <p className="truncate text-lg font-medium tracking-tight sm:text-xl">
-              {session.name || '—'}
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="truncate text-sm font-normal leading-relaxed">{session.name || '—'}</p>
+            <p className="truncate text-xs text-muted-foreground sm:text-sm">
+              {session.email || '—'}
             </p>
-            <p className="truncate text-sm text-muted-foreground">{session.email || '—'}</p>
             {session.hd ? (
               <p className="truncate text-xs text-muted-foreground">Workspace · {session.hd}</p>
             ) : null}
@@ -62,15 +69,17 @@ export function ProfileView({ session }: { session: AuthSession }) {
 
       <Card>
         <CardHeader className="border-b">
-          <CardTitle>Google account</CardTitle>
-          <CardDescription>Fields returned by Google OpenID / userinfo.</CardDescription>
+          <CardTitle className={settingsCardTitleClass}>Google account</CardTitle>
+          <CardDescription className={settingsCardDescriptionClass}>
+            Fields returned by Google OpenID / userinfo.
+          </CardDescription>
         </CardHeader>
         <CardContent className="pt-(--card-spacing)">
-          <div className="grid gap-4 sm:grid-cols-2 sm:gap-x-10 sm:gap-y-5 lg:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2 sm:gap-x-10 sm:gap-y-4 lg:grid-cols-3">
             {rows.map(row => (
               <div key={row.label} className="min-w-0 space-y-1">
                 <span className="text-xs text-muted-foreground sm:text-sm">{row.label}</span>
-                <p className="break-all text-sm font-medium">{row.value}</p>
+                <p className="break-all text-sm font-normal leading-relaxed">{row.value}</p>
               </div>
             ))}
           </div>

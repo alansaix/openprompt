@@ -12,6 +12,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
+import {
+  settingsBodyTextClass,
+  settingsCardDescriptionClass,
+  settingsCardTitleClass,
+  settingsFieldLabelClass,
+  settingsPageClass,
+} from '@/components/workspace/shared';
 import { getStore, saveSettings, type Settings, type Store } from '@/store';
 
 /**
@@ -67,11 +74,11 @@ export function SettingsView({
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-4 md:gap-8 md:py-6 lg:px-6">
+    <div className={settingsPageClass}>
       <Card>
         <CardHeader className="border-b">
-          <CardTitle>Appearance</CardTitle>
-          <CardDescription>
+          <CardTitle className={settingsCardTitleClass}>Appearance</CardTitle>
+          <CardDescription className={settingsCardDescriptionClass}>
             Customize the theme and visual experience of OpenPrompt.
           </CardDescription>
         </CardHeader>
@@ -103,8 +110,8 @@ export function SettingsView({
       </Card>
       <Card>
         <CardHeader className="border-b">
-          <CardTitle>Coding agent</CardTitle>
-          <CardDescription>
+          <CardTitle className={settingsCardTitleClass}>Coding agent</CardTitle>
+          <CardDescription className={settingsCardDescriptionClass}>
             Writes commit messages and can improve prompts, using a CLI on your machine. If none is
             connected, OpenPrompt cloud does it instead.
           </CardDescription>
@@ -118,10 +125,12 @@ export function SettingsView({
 
       <Card>
         <CardHeader className="border-b">
-          <CardTitle>App behavior</CardTitle>
-          <CardDescription>How OpenPrompt runs on your computer.</CardDescription>
+          <CardTitle className={settingsCardTitleClass}>App behavior</CardTitle>
+          <CardDescription className={settingsCardDescriptionClass}>
+            How OpenPrompt runs on your computer.
+          </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-5 pt-(--card-spacing)">
+        <CardContent className="space-y-4 pt-(--card-spacing)">
           <div className="flex items-start gap-3">
             <Checkbox
               id="autostart"
@@ -129,8 +138,10 @@ export function SettingsView({
               onCheckedChange={v => save({ autostart: v === true })}
             />
             <div className="space-y-1">
-              <Label htmlFor="autostart">Run on boot</Label>
-              <p className="text-sm text-muted-foreground">
+              <Label htmlFor="autostart" className={settingsFieldLabelClass}>
+                Run on boot
+              </Label>
+              <p className={settingsBodyTextClass}>
                 Start OpenPrompt automatically when you log in.
               </p>
             </div>
@@ -142,8 +153,10 @@ export function SettingsView({
               onCheckedChange={v => save({ background: v === true })}
             />
             <div className="space-y-1">
-              <Label htmlFor="background">Keep running in background</Label>
-              <p className="text-sm text-muted-foreground">
+              <Label htmlFor="background" className={settingsFieldLabelClass}>
+                Keep running in background
+              </Label>
+              <p className={settingsBodyTextClass}>
                 Closing this window keeps prompt capture and the <strong>OpenPrompt</strong>{' '}
                 menu-bar item running. Quit the app from the menu-bar item. When off, closing the
                 window quits the app.
@@ -155,13 +168,13 @@ export function SettingsView({
 
       <Card>
         <CardHeader className="border-b">
-          <CardTitle>Capture engines</CardTitle>
-          <CardDescription>
+          <CardTitle className={settingsCardTitleClass}>Capture engines</CardTitle>
+          <CardDescription className={settingsCardDescriptionClass}>
             Transcript capture is the primary path (parallel-safe). MCP is optional. Accessibility
             is only for the tray Enhance action.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-5 pt-(--card-spacing)">
+        <CardContent className="space-y-4 pt-(--card-spacing)">
           <div className="flex items-start gap-3">
             <Checkbox
               id="engine-disk"
@@ -169,8 +182,10 @@ export function SettingsView({
               onCheckedChange={v => save({ engines: { ...s.engines, disk: v === true } })}
             />
             <div className="space-y-1">
-              <Label htmlFor="engine-disk">IDE transcripts</Label>
-              <p className="text-sm text-muted-foreground">
+              <Label htmlFor="engine-disk" className={settingsFieldLabelClass}>
+                IDE transcripts
+              </Label>
+              <p className={settingsBodyTextClass}>
                 Watches each IDE&apos;s on-disk chat logs (Cursor, Claude, Antigravity) on macOS,
                 Windows, and Linux. Works for parallel chats and needs no Accessibility permission.
               </p>
@@ -183,8 +198,10 @@ export function SettingsView({
               onCheckedChange={v => save({ engines: { ...s.engines, mcp: v === true } })}
             />
             <div className="space-y-1">
-              <Label htmlFor="engine-mcp">MCP server</Label>
-              <p className="text-sm text-muted-foreground">
+              <Label htmlFor="engine-mcp" className={settingsFieldLabelClass}>
+                MCP server
+              </Label>
+              <p className={settingsBodyTextClass}>
                 Optional backup: IDEs can also forward prompts through a local MCP server. Off by
                 default — turn on to see setup steps.
               </p>
@@ -197,8 +214,10 @@ export function SettingsView({
               onCheckedChange={v => save({ engines: { ...s.engines, ax: v === true } })}
             />
             <div className="space-y-1">
-              <Label htmlFor="engine-ax">Enhance (accessibility)</Label>
-              <p className="text-sm text-muted-foreground">
+              <Label htmlFor="engine-ax" className={settingsFieldLabelClass}>
+                Enhance (accessibility)
+              </Label>
+              <p className={settingsBodyTextClass}>
                 Tray Enhance prompt via macOS Accessibility, Windows UI Automation, or Linux AT-SPI.
                 Not used for saving prompts.
                 {platform === 'macos' && ' Needs Accessibility permission on this Mac.'}
@@ -214,8 +233,8 @@ export function SettingsView({
       {s.engines?.mcp === true && (
         <Card>
           <CardHeader className="border-b">
-            <CardTitle>Connect an IDE (MCP)</CardTitle>
-            <CardDescription>
+            <CardTitle className={settingsCardTitleClass}>Connect an IDE (MCP)</CardTitle>
+            <CardDescription className={settingsCardDescriptionClass}>
               Add OpenPrompt as an MCP server in your IDE. Same setup on macOS, Windows, and Linux.
             </CardDescription>
           </CardHeader>
@@ -227,8 +246,8 @@ export function SettingsView({
 
       <Card>
         <CardHeader className="border-b">
-          <CardTitle>Capture sources</CardTitle>
-          <CardDescription>
+          <CardTitle className={settingsCardTitleClass}>Capture sources</CardTitle>
+          <CardDescription className={settingsCardDescriptionClass}>
             All apps are on by default. Turn one off to stop saving its prompts to the active
             project.
           </CardDescription>
@@ -241,7 +260,9 @@ export function SettingsView({
                 checked={s.sources?.[key] !== false}
                 onCheckedChange={v => save({ sources: { ...s.sources, [key]: v === true } })}
               />
-              <Label htmlFor={`src-${key}`}>{label}</Label>
+              <Label htmlFor={`src-${key}`} className={settingsFieldLabelClass}>
+                {label}
+              </Label>
             </div>
           ))}
         </CardContent>
@@ -268,18 +289,18 @@ function ThemeOption({
       type="button"
       onClick={onClick}
       className={cn(
-        'flex flex-col justify-between rounded-xl p-4 text-left transition-all outline-none ring-1 ring-foreground/10 hover:bg-muted/50 focus-visible:ring-ring/50',
+        'flex flex-col justify-between rounded-xl p-3 text-left transition-all outline-none ring-1 ring-foreground/10 hover:bg-muted/50 focus-visible:ring-ring/50',
         active && 'bg-muted/40 ring-primary/40'
       )}
     >
       <div className="flex w-full items-center justify-between">
-        <div className="flex items-center gap-2 text-sm font-medium">
+        <div className="flex items-center gap-2 text-sm font-normal">
           {icon}
           {title}
         </div>
         {active && <CheckIcon className="size-4 text-primary" aria-hidden />}
       </div>
-      <p className="mt-3 text-xs text-muted-foreground">{description}</p>
+      <p className="mt-2 text-xs leading-relaxed text-muted-foreground sm:text-sm">{description}</p>
     </button>
   );
 }

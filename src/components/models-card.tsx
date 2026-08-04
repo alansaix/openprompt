@@ -13,6 +13,10 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { downloadModel, getModels, type ModelDownloadEvent, type ModelStatus } from '@/store';
+import {
+  settingsCardDescriptionClass,
+  settingsCardTitleClass,
+} from '@/components/workspace/shared';
 
 /** The local embedding model used to index project files: size, state, and the
  *  download, which streams progress as `model-download` events. */
@@ -54,8 +58,8 @@ export function ModelsCard() {
   return (
     <Card>
       <CardHeader className="border-b">
-        <CardTitle>OpenPrompt index model</CardTitle>
-        <CardDescription>
+        <CardTitle className={settingsCardTitleClass}>OpenPrompt index model</CardTitle>
+        <CardDescription className={settingsCardDescriptionClass}>
           Downloaded once; after that, semantic indexing runs on your machine with no API calls.
         </CardDescription>
         {model ? (

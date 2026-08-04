@@ -10,7 +10,7 @@ import {
 } from '@/lib/commit-graph';
 import { type GitCommit } from '@/store';
 
-const ROW_H = 62;
+const ROW_H = 68;
 const LANE_W = 16;
 const RAIL_PAD = 10;
 const NODE_R = 4;
@@ -119,32 +119,31 @@ export function HistoryPane({
             type="button"
             style={{ height: ROW_H }}
             className={
-              'flex w-full items-stretch rounded-r-lg text-left text-sm ' +
-              (openHash === c.hash ? 'bg-muted' : 'hover:bg-muted/50')
+              'flex w-full items-stretch text-left text-sm ' +
+              (openHash === c.hash ? 'bg-row-selected' : 'hover:bg-muted/80')
             }
             onClick={() => onSelect(c)}
           >
             {row ? (
               <CommitRail row={row} lanes={graph.lanes} selected={openHash === c.hash} />
             ) : null}
-            <span className="flex min-w-0 flex-1 flex-col justify-center gap-1 pl-2 pr-3">
+            <span className="flex min-w-0 flex-1 flex-col justify-center gap-1 py-2 pl-2 pr-3">
               <span className="flex min-w-0 items-center gap-1.5">
                 {refs.slice(0, 2).map(r => (
                   <span
                     key={r.kind + r.label}
                     className={
-                      'shrink-0 rounded border px-1.5 py-px text-[11px] leading-4 ' +
-                      REF_STYLE[r.kind]
+                      'shrink-0 rounded border px-1.5 py-px text-xs leading-4 ' + REF_STYLE[r.kind]
                     }
                     title={r.kind === 'tag' ? `tag ${r.label}` : r.label}
                   >
                     {r.label}
                   </span>
                 ))}
-                <span className="truncate font-medium leading-snug">{c.subject}</span>
+                <span className="truncate font-normal leading-relaxed">{c.subject}</span>
               </span>
               <span className="flex items-center gap-2.5 text-xs text-muted-foreground">
-                <span className="font-mono">{c.short}</span>
+                <span>{c.short}</span>
                 <span className="truncate">{c.author}</span>
                 {row?.merge ? <span className="shrink-0">merge</span> : null}
                 <span className="ml-auto shrink-0">{new Date(c.at).toLocaleDateString()}</span>

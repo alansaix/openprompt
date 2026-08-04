@@ -42,6 +42,14 @@ import {
   type Store,
 } from '@/store';
 import { MAX_PROJECT_FOLDERS } from '@/components/nav-main';
+import {
+  settingsBodyTextClass,
+  settingsCardDescriptionClass,
+  settingsCardTitleClass,
+  settingsFieldLabelClass,
+  settingsPageClass,
+  settingsSectionTitleClass,
+} from '@/components/workspace/shared';
 
 const textareaClass =
   'min-h-32 w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
@@ -275,14 +283,14 @@ export function ContextView({
 
   return (
     <div
-      className={`mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-4 md:gap-8 md:py-6 lg:px-6 ${
+      className={`${settingsPageClass} ${
         dropping ? 'outline-2 outline-dashed outline-primary' : ''
       }`}
     >
       <Card>
         <CardHeader className="border-b">
-          <CardTitle>Project folders</CardTitle>
-          <CardDescription>
+          <CardTitle className={settingsCardTitleClass}>Project folders</CardTitle>
+          <CardDescription className={settingsCardDescriptionClass}>
             These decide what belongs to {project.name}. A prompt typed in an IDE is filed here only
             if its workspace is one of these folders — prompts from anywhere else are not saved,
             even while this project is active.
@@ -292,7 +300,7 @@ export function ContextView({
           {folders.map(f => (
             <div key={f} className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2">
               <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
-              <span className="truncate text-sm" title={f}>
+              <span className="truncate text-sm font-normal leading-relaxed" title={f}>
                 {f}
               </span>
               <Button
@@ -342,13 +350,13 @@ export function ContextView({
 
       <Card>
         <CardHeader className="border-b">
-          <CardTitle>Settings for {project.name}</CardTitle>
-          <CardDescription>
+          <CardTitle className={settingsCardTitleClass}>Settings for {project.name}</CardTitle>
+          <CardDescription className={settingsCardDescriptionClass}>
             Instructions, this project&apos;s saved prompts (with change files), and any paths you
             add — shareable with any IDE.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-6 pt-(--card-spacing)">
+        <CardContent className="space-y-5 pt-(--card-spacing)">
           <div className="flex items-start gap-3">
             <Checkbox
               id="context-on"
@@ -363,8 +371,10 @@ export function ContextView({
               }}
             />
             <div className="space-y-1">
-              <Label htmlFor="context-on">Send with Enhance</Label>
-              <p className="text-sm text-muted-foreground">
+              <Label htmlFor="context-on" className={settingsFieldLabelClass}>
+                Send with Enhance
+              </Label>
+              <p className={settingsBodyTextClass}>
                 When on, your instructions, saved prompts, and indexed files go with every Enhance
                 and can be shared to other IDEs. Turn off to pause — nothing is deleted.
               </p>
@@ -373,13 +383,13 @@ export function ContextView({
 
           <div className="space-y-3">
             <div>
-              <h3 className="text-sm font-medium">Instructions</h3>
-              <p className="text-sm text-muted-foreground">
+              <h3 className={settingsSectionTitleClass}>Instructions</h3>
+              <p className={settingsBodyTextClass}>
                 Standing rules — stack, conventions, things never to do.
               </p>
             </div>
             <textarea
-              className={textareaClass}
+              className={`${textareaClass} font-normal`}
               value={draft}
               placeholder={
                 'e.g. TypeScript strict mode, pnpm not npm, never edit files under generated/.'
@@ -398,17 +408,17 @@ export function ContextView({
             </div>
           </div>
 
-          <div className="space-y-3 border-t pt-6">
+          <div className="space-y-3 border-t pt-5">
             <div>
-              <h3 className="text-sm font-medium">Project index</h3>
-              <p className="text-sm text-muted-foreground">
+              <h3 className={settingsSectionTitleClass}>Project index</h3>
+              <p className={settingsBodyTextClass}>
                 Indexes saved prompts and their change files first. Optionally add files or folders.
                 Sync picks up new prompts and refreshes paths.
               </p>
             </div>
 
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 text-sm">
+              <div className="flex items-center justify-between gap-2 text-sm font-normal">
                 {progress ? (
                   <>
                     <span className="truncate text-muted-foreground">{progress.label}</span>
@@ -503,14 +513,14 @@ export function ContextView({
                 {paths.map(p => (
                   <li
                     key={p.path}
-                    className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2 text-sm"
+                    className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2 text-sm font-normal"
                   >
                     {p.kind === 'folder' ? (
-                      <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
                     ) : (
-                      <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      <FileIcon className="size-4 shrink-0 text-muted-foreground" />
                     )}
-                    <span className="truncate" title={p.path}>
+                    <span className="truncate leading-relaxed" title={p.path}>
                       {p.path}
                     </span>
                     <Badge variant="outline" className="ml-auto shrink-0">
@@ -534,10 +544,10 @@ export function ContextView({
             )}
           </div>
 
-          <div className="space-y-3 border-t pt-6">
+          <div className="space-y-3 border-t pt-5">
             <div>
-              <h3 className="text-sm font-medium">Project context file</h3>
-              <p className="text-sm text-muted-foreground">
+              <h3 className={settingsSectionTitleClass}>Project context file</h3>
+              <p className={settingsBodyTextClass}>
                 Saves instructions, prompts, and indexed paths into{' '}
                 <code className="rounded bg-muted px-1 py-0.5 text-xs">OpenPrompt.context.mdc</code>{' '}
                 in this project&apos;s folder — one file every IDE can read. Sync keeps it up to
@@ -592,7 +602,7 @@ export function ContextView({
                 Remove from project
               </Button>
             </div>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">
               Uses the folder from your latest IDE prompt. MCP:{' '}
               <code className="rounded bg-muted px-1 py-0.5">get_project_context</code>.
             </p>

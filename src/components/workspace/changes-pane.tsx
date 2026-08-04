@@ -6,14 +6,21 @@ import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   GitCommitVerticalIcon,
+  MoreHorizontalIcon,
   SparklesIcon,
   Trash2Icon,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Label } from '@/components/ui/label';
 import { type GitFile } from '@/store';
-import { STATUS_MARK } from '@/components/workspace/shared';
+import { STATUS_MARK, paneToolbarClass } from '@/components/workspace/shared';
 
 function ScrollableTextarea({
   value,
@@ -62,16 +69,87 @@ function ScrollableTextarea({
     <div
       ref={scrollRef}
       data-commit-scroll=""
-      className={`overflow-y-auto overscroll-y-contain rounded-lg border border-input bg-transparent focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30 ${maxClassName}`}
+      className={`overflow-y-auto overscroll-y-contain rounded-md border border-border bg-input focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40 ${maxClassName}`}
     >
       <textarea
         ref={textareaRef}
-        className={`block w-full resize-none border-0 bg-transparent px-3 py-2.5 text-sm leading-relaxed whitespace-pre-wrap outline-none focus-visible:outline-none ${minClassName}`}
+        className={`block w-full resize-none border-0 bg-transparent px-2.5 py-2 text-sm font-normal leading-relaxed whitespace-pre-wrap outline-none focus-visible:outline-none ${minClassName}`}
         placeholder={placeholder}
         rows={rows}
         value={value}
         onChange={e => onChange(e.target.value)}
       />
+    </div>
+  );
+}
+
+function ChangesSectionHeader({
+  label,
+  count,
+  showActions,
+  busy,
+  filesCount,
+  selectedCount,
+  stashes,
+  onStash,
+  onStashPop,
+  onDiscard,
+}: {
+  label: string;
+  count: number;
+  showActions: boolean;
+  busy: string;
+  filesCount: number;
+  selectedCount: number;
+  stashes: number;
+  onStash: () => void;
+  onStashPop: () => void;
+  onDiscard: () => void;
+}) {
+  const hasMenu = showActions && (stashes > 0 || filesCount > 0 || selectedCount > 0);
+
+  return (
+    <div className="sticky top-0 z-10 flex items-center gap-2 border-b bg-card px-3 py-2">
+      <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground sm:text-sm">
+        {label} · {count}
+      </span>
+      {hasMenu ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-7 shrink-0 text-muted-foreground"
+                title="File actions"
+                disabled={!!busy}
+              />
+            }
+          >
+            <MoreHorizontalIcon className="size-4" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-52">
+            {stashes > 0 && (
+              <DropdownMenuItem disabled={!!busy} onClick={onStashPop}>
+                <ArchiveRestoreIcon />
+                Restore stash{stashes > 1 ? ` (${stashes})` : ''}
+              </DropdownMenuItem>
+            )}
+            {filesCount > 0 && (
+              <DropdownMenuItem disabled={!!busy} onClick={onStash}>
+                <ArchiveIcon />
+                Stash all changes
+              </DropdownMenuItem>
+            )}
+            {selectedCount > 0 && (
+              <DropdownMenuItem variant="destructive" onClick={onDiscard}>
+                <Trash2Icon />
+                Discard selected ({selectedCount})
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
     </div>
   );
 }
@@ -93,7 +171,8 @@ export function FileRow({
   return (
     <div
       className={
-        'flex items-center gap-3 px-4 py-2.5 text-sm ' + (active ? 'bg-muted' : 'hover:bg-muted/50')
+        'flex items-center gap-2 py-2 pr-3 pl-3 text-sm ' +
+        (active ? 'bg-row-selected' : 'hover:bg-muted/80')
       }
     >
       <Checkbox
@@ -103,11 +182,11 @@ export function FileRow({
       />
       <button
         type="button"
-        className="min-w-0 flex-1 truncate text-left"
+        className="min-w-0 flex-1 truncate text-left font-normal"
         title={file.from ? `${file.from} → ${file.path}` : file.path}
         onClick={onOpen}
       >
-        <span className="truncate font-mono text-sm">{file.path}</span>
+        <span className="truncate text-sm leading-relaxed">{file.path}</span>
       </button>
       {file.conflicted && (
         <span className="shrink-0 text-sm text-destructive" title="Conflicted">
@@ -115,7 +194,7 @@ export function FileRow({
         </span>
       )}
       <span
-        className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-xs font-semibold ${s.className} bg-current/10`}
+        className={`shrink-0 font-mono text-[10px] font-semibold ${s.className}`}
         title={file.untracked ? 'Untracked' : s.label}
       >
         {s.mark}
@@ -195,72 +274,43 @@ export function ChangesPane({
 
   if (!hasFolder) {
     return (
-      <p className="p-6 text-sm leading-relaxed text-muted-foreground">
-        This project has no folders. Add one in project settings.
-      </p>
+      <div className="flex min-h-0 flex-1 flex-col">
+        <p className="p-6 text-sm leading-relaxed text-muted-foreground">
+          This project has no folders. Add one in project settings.
+        </p>
+      </div>
     );
   }
   if (!isRepo) {
     return (
-      <p className="p-6 text-sm leading-relaxed text-muted-foreground">
-        This folder is not a git repository, so there are no uncommitted changes to show.
-      </p>
+      <div className="flex min-h-0 flex-1 flex-col">
+        <p className="p-6 text-sm leading-relaxed text-muted-foreground">
+          This folder is not a git repository, so there are no uncommitted changes to show.
+        </p>
+      </div>
     );
   }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center gap-3 border-b px-4 py-3 text-sm text-muted-foreground">
+      <div className={`${paneToolbarClass} text-xs text-muted-foreground sm:text-sm`}>
         <Checkbox
           id="select-all-files"
+          className="shrink-0"
           checked={files.length > 0 && selected.length === files.length}
           disabled={files.length === 0}
           onCheckedChange={v =>
             setUnticked(v === true ? new Set() : new Set(files.map(f => f.path)))
           }
         />
-        <Label htmlFor="select-all-files" className="text-sm font-normal">
+        <Label
+          htmlFor="select-all-files"
+          className="shrink-0 whitespace-nowrap text-xs font-normal sm:text-sm"
+        >
           {files.length === 0
             ? '0 changed files'
             : `${selected.length} of ${files.length} selected`}
         </Label>
-        <div className="ml-auto flex items-center gap-3">
-          {stashes > 0 && (
-            <button
-              type="button"
-              className="flex items-center gap-1.5 text-sm hover:underline disabled:opacity-50"
-              disabled={!!busy}
-              title="git stash pop — bring the stashed changes back"
-              onClick={onStashPop}
-            >
-              <ArchiveRestoreIcon className="size-4" />
-              Restore stash{stashes > 1 ? ` (${stashes})` : ''}
-            </button>
-          )}
-          {files.length > 0 && (
-            <button
-              type="button"
-              className="flex items-center gap-1.5 text-sm hover:underline disabled:opacity-50"
-              disabled={!!busy}
-              title="git stash — park all changes (untracked files too) and clean the working tree"
-              onClick={onStash}
-            >
-              <ArchiveIcon className="size-4" />
-              Stash
-            </button>
-          )}
-          {selected.length > 0 && (
-            <button
-              type="button"
-              className="flex items-center gap-1.5 text-sm text-destructive hover:underline"
-              title="Discard the selected files' changes"
-              onClick={onDiscard}
-            >
-              <Trash2Icon className="size-4" />
-              Discard
-            </button>
-          )}
-        </div>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -275,9 +325,18 @@ export function ChangesPane({
           <>
             {staged.length > 0 && (
               <div>
-                <div className="sticky top-0 z-10 border-b bg-background/95 px-4 py-2 text-xs font-medium tracking-wide text-muted-foreground uppercase backdrop-blur">
-                  Staged · {staged.length}
-                </div>
+                <ChangesSectionHeader
+                  label="Staged"
+                  count={staged.length}
+                  showActions={unstaged.length === 0}
+                  busy={busy}
+                  filesCount={files.length}
+                  selectedCount={selected.length}
+                  stashes={stashes}
+                  onStash={onStash}
+                  onStashPop={onStashPop}
+                  onDiscard={onDiscard}
+                />
                 {staged.map(f => (
                   <FileRow
                     key={`s-${f.path}`}
@@ -292,9 +351,18 @@ export function ChangesPane({
             )}
             {unstaged.length > 0 && (
               <div>
-                <div className="sticky top-0 z-10 border-b bg-background/95 px-4 py-2 text-xs font-medium tracking-wide text-muted-foreground uppercase backdrop-blur">
-                  {staged.length > 0 ? 'Changes' : 'Changed files'} · {unstaged.length}
-                </div>
+                <ChangesSectionHeader
+                  label={staged.length > 0 ? 'Changes' : 'Changed files'}
+                  count={unstaged.length}
+                  showActions
+                  busy={busy}
+                  filesCount={files.length}
+                  selectedCount={selected.length}
+                  stashes={stashes}
+                  onStash={onStash}
+                  onStashPop={onStashPop}
+                  onDiscard={onDiscard}
+                />
                 {unstaged.map(f => (
                   <FileRow
                     key={`u-${f.path}`}
@@ -311,31 +379,28 @@ export function ChangesPane({
         )}
       </div>
 
-      <div
-        ref={commitFormRef}
-        className="relative z-10 shrink-0 space-y-3 border-t bg-background p-4"
-      >
+      <div ref={commitFormRef} className="relative z-10 shrink-0 space-y-2 border-t bg-card p-3">
         <ScrollableTextarea
           value={summary}
           onChange={onSummary}
           placeholder={selected.length === 1 ? `Update ${selected[0]}` : 'Summary (required)'}
-          minClassName="min-h-10"
-          maxClassName="max-h-24"
+          minClassName="min-h-9"
+          maxClassName="max-h-20"
           rows={1}
         />
         <ScrollableTextarea
           value={description}
           onChange={onDescription}
           placeholder="Description"
-          minClassName="min-h-24"
-          maxClassName="max-h-48"
-          rows={4}
+          minClassName="min-h-16"
+          maxClassName="max-h-32"
+          rows={3}
         />
         <div className="flex items-center gap-2">
           <Button
             variant="outline"
             size="icon"
-            className="size-10 shrink-0"
+            className="size-9 shrink-0"
             disabled={selected.length === 0 || !!busy}
             title="Write the message with Claude, from the diff of the selected files"
             onClick={onGenerate}
@@ -343,7 +408,7 @@ export function ChangesPane({
             <SparklesIcon className={busy === 'generate' ? 'animate-pulse' : undefined} />
           </Button>
           <Button
-            className="h-10 min-w-0 flex-1"
+            className="h-9 min-w-0 flex-1 text-sm font-normal"
             disabled={!summary.trim() || selected.length === 0 || !!busy}
             onClick={onCommit}
           >

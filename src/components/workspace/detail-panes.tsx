@@ -29,8 +29,8 @@ export function PromptDiffPane({
   const revertable = changes.some(c => !c.reverted);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="shrink-0 space-y-3 border-b px-6 py-5">
-        <p className="max-h-40 overflow-y-auto whitespace-pre-wrap text-sm leading-relaxed">
+      <div className="shrink-0 space-y-2 border-b bg-diff-panel px-4 py-3">
+        <p className="max-h-32 overflow-y-auto whitespace-pre-wrap text-sm font-normal leading-relaxed text-foreground">
           {prompt.text}
         </p>
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
@@ -46,9 +46,9 @@ export function PromptDiffPane({
             </Badge>
           ) : null}
         </div>
-        <div className="flex items-center gap-2.5 pt-1">
+        <div className="flex items-center gap-2 pt-0.5">
           <span className="text-sm text-muted-foreground">
-            <span className="font-medium text-foreground">{changes.length}</span> file
+            <span className="text-foreground">{changes.length}</span> file
             {changes.length === 1 ? '' : 's'} changed by this prompt
           </span>
           <Button variant="outline" size="sm" className="ml-auto shrink-0" onClick={onCopy}>
@@ -68,9 +68,11 @@ export function PromptDiffPane({
           )}
         </div>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-6">
+      <div className="flex min-h-0 flex-1 flex-col gap-0 overflow-y-auto bg-diff-canvas">
         {changes.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No file changes recorded for this prompt.</p>
+          <p className="px-4 pt-4 text-sm text-muted-foreground">
+            No file changes recorded for this prompt.
+          </p>
         ) : (
           changes.map(c => <FileDiff key={c.id} change={c} />)
         )}
@@ -101,38 +103,33 @@ export function CommitDetailPane({
     <div className="min-h-0 flex-1 overflow-y-auto p-6">
       <div className="space-y-5">
         <div className="space-y-2">
-          <h2 className="text-lg font-medium leading-snug">{commit.subject}</h2>
+          <h2 className="text-sm font-normal leading-relaxed">{commit.subject}</h2>
           <p className="text-sm text-muted-foreground">
-            <span className="font-mono">{commit.short}</span> · {commit.author} ·{' '}
-            {new Date(commit.at).toLocaleString()}
+            {commit.short} · {commit.author} · {new Date(commit.at).toLocaleString()}
           </p>
           {commit.refs ? <p className="text-sm text-muted-foreground">{commit.refs}</p> : null}
         </div>
         <div className="flex items-center gap-3 text-sm">
-          <Badge variant="outline">
+          <Badge variant="outline" className="font-normal">
             {commit.files} file{commit.files === 1 ? '' : 's'}
           </Badge>
-          <span className="text-emerald-600 dark:text-emerald-400">+{commit.added}</span>
-          <span className="text-red-600 dark:text-red-400">-{commit.removed}</span>
+          <span className="text-diff-add-fg">+{commit.added}</span>
+          <span className="text-diff-del-fg">-{commit.removed}</span>
         </div>
-        <div className="overflow-hidden rounded-lg border">
+        <div className="overflow-hidden border bg-card">
           {commit.changes.map(f => (
             <button
               key={f.path}
               type="button"
               className={
-                'flex w-full items-center gap-3 border-b px-4 py-2.5 text-left text-sm last:border-b-0 ' +
-                (openPath === f.path ? 'bg-muted' : 'hover:bg-muted/50')
+                'flex w-full items-center gap-2 border-b py-2 pr-3 pl-3 text-left text-sm last:border-b-0 ' +
+                (openPath === f.path ? 'bg-row-selected' : 'hover:bg-muted/80')
               }
               onClick={() => onOpenPath(f.path)}
             >
-              <span className="truncate font-mono">{f.path}</span>
-              <span className="ml-auto shrink-0 font-mono text-emerald-600 dark:text-emerald-400">
-                +{f.added ?? '—'}
-              </span>
-              <span className="shrink-0 font-mono text-red-600 dark:text-red-400">
-                -{f.removed ?? '—'}
-              </span>
+              <span className="min-w-0 flex-1 truncate font-normal leading-relaxed">{f.path}</span>
+              <span className="ml-auto shrink-0 text-xs text-diff-add-fg">+{f.added ?? '—'}</span>
+              <span className="shrink-0 text-xs text-diff-del-fg">-{f.removed ?? '—'}</span>
             </button>
           ))}
         </div>

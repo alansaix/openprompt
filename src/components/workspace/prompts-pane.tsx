@@ -4,6 +4,8 @@
 import { toast } from 'sonner';
 import * as React from 'react';
 import {
+  ChevronDownIcon,
+  CheckIcon,
   CopyIcon,
   FileDiffIcon,
   GitBranchIcon,
@@ -14,6 +16,12 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
   Empty,
   EmptyDescription,
   EmptyHeader,
@@ -23,11 +31,75 @@ import {
 import { Input } from '@/components/ui/input';
 import { type Prompt } from '@/store';
 import {
-  selectClass,
+  paneToolbarClass,
   sourceMeta,
   type DateSort,
   type SourceFilter,
 } from '@/components/workspace/shared';
+
+const SOURCE_LABELS: Record<SourceFilter, string> = {
+  all: 'All sources',
+  claude: 'Claude',
+  cursor: 'Cursor',
+  antigravity: 'Antigravity',
+};
+
+const SOURCE_OPTIONS: SourceFilter[] = ['all', 'claude', 'cursor', 'antigravity'];
+
+const SORT_LABELS: Record<DateSort, string> = {
+  newest: 'Newest',
+  oldest: 'Oldest',
+};
+
+const SORT_OPTIONS: DateSort[] = ['newest', 'oldest'];
+
+function FilterDropdown<T extends string>({
+  value,
+  options,
+  labels,
+  onChange,
+  ariaLabel,
+  renderOptionIcon,
+}: {
+  value: T;
+  options: T[];
+  labels: Record<T, string>;
+  onChange: (v: T) => void;
+  ariaLabel: string;
+  renderOptionIcon?: (option: T) => React.ReactNode;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            variant="outline"
+            className="h-9 shrink-0 gap-1.5 px-2.5 text-sm font-normal"
+            aria-label={ariaLabel}
+          />
+        }
+      >
+        {labels[value]}
+        <ChevronDownIcon className="size-3.5 shrink-0 opacity-50" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-44">
+        {options.map(option => (
+          <DropdownMenuItem
+            key={option}
+            className="flex items-center justify-between"
+            onClick={() => onChange(option)}
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              {renderOptionIcon?.(option)}
+              {labels[option]}
+            </span>
+            {value === option ? <CheckIcon className="size-3.5 shrink-0" /> : null}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 function promptGroupKey(pr: Prompt) {
   return `${pr.branch ?? ''}\0${pr.commit ?? ''}`;
@@ -77,8 +149,8 @@ function PromptCard({
     <button
       type="button"
       className={
-        'flex w-full flex-col gap-2 rounded-lg px-4 py-3.5 text-left transition-colors ' +
-        (active ? 'bg-muted' : 'hover:bg-muted/50')
+        'flex w-full flex-col gap-1.5 px-3 py-2 text-left text-xs transition-colors ' +
+        (active ? 'bg-row-selected' : 'hover:bg-muted/80')
       }
       onClick={() => onSelect(pr)}
     >
@@ -199,27 +271,32 @@ export function PromptsPane({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2.5">
-        <select
-          className={`${selectClass} shrink-0`}
+      <div className={paneToolbarClass}>
+        <FilterDropdown
           value={sourceFilter}
-          aria-label="Filter by source"
-          onChange={e => onSourceFilter(e.target.value as SourceFilter)}
-        >
-          <option value="all">All sources</option>
-          <option value="claude">Claude</option>
-          <option value="cursor">Cursor</option>
-          <option value="antigravity">Antigravity</option>
-        </select>
-        <select
-          className={`${selectClass} shrink-0`}
+          options={SOURCE_OPTIONS}
+          labels={SOURCE_LABELS}
+          ariaLabel="Filter by source"
+          onChange={onSourceFilter}
+          renderOptionIcon={option => {
+            if (option === 'all') return null;
+            const meta = sourceMeta(option);
+            return meta.logo ? (
+              <img
+                src={meta.logo}
+                alt=""
+                className={meta.invertDark ? 'size-4 shrink-0 dark:invert' : 'size-4 shrink-0'}
+              />
+            ) : null;
+          }}
+        />
+        <FilterDropdown
           value={dateSort}
-          aria-label="Sort by date"
-          onChange={e => onDateSort(e.target.value as DateSort)}
-        >
-          <option value="newest">Newest</option>
-          <option value="oldest">Oldest</option>
-        </select>
+          options={SORT_OPTIONS}
+          labels={SORT_LABELS}
+          ariaLabel="Sort by date"
+          onChange={onDateSort}
+        />
         <Button
           variant="outline"
           size="icon"
@@ -241,11 +318,12 @@ export function PromptsPane({
           <RefreshCwIcon className={scanning ? 'animate-spin' : undefined} />
         </Button>
       </div>
-      <div className="shrink-0 border-b px-3 py-2.5">
+      <div className="shrink-0 border-b px-3 py-2">
         <Input
-          className="h-9"
+          className="h-9 w-full"
           value={query}
           placeholder="Filter prompts…"
+          aria-label="Filter prompts"
           onChange={e => onQuery(e.target.value)}
         />
       </div>
@@ -265,7 +343,7 @@ export function PromptsPane({
         ) : (
           <div className="flex flex-col gap-2 p-2">
             {groups.map(group => (
-              <div key={promptGroupKey(group.prompts[0]!)} className="flex flex-col gap-1">
+              <div key={promptGroupKey(group.prompts[0]!)} className="flex flex-col gap-2">
                 <PromptGroupHeader
                   branch={group.branch}
                   commit={group.commit}

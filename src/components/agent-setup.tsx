@@ -156,10 +156,10 @@ function FeatureToggle({
   return (
     <div className="flex items-center justify-between gap-4 px-4 py-3">
       <div className="min-w-0 space-y-0.5">
-        <Label htmlFor={id} className="font-medium">
+        <Label htmlFor={id} className="font-normal">
           {label}
         </Label>
-        <p className="text-xs text-muted-foreground">{description}</p>
+        <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">{description}</p>
       </div>
       <SwitchToggle id={id} checked={on} onCheckedChange={onChange} />
     </div>
@@ -231,8 +231,8 @@ function AgentLine({
         <CircleAlertIcon className="size-5 shrink-0 text-muted-foreground/60" />
       )}
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium">{agent.label}</p>
-        <p className="truncate text-sm text-muted-foreground">{detail}</p>
+        <p className="truncate text-sm font-normal leading-relaxed">{agent.label}</p>
+        <p className="truncate text-xs text-muted-foreground sm:text-sm">{detail}</p>
       </div>
       {binding ? (
         <div className="flex gap-2">

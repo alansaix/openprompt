@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::store;
 
-/// One line per request into ~/.aipub-agent/mcp.log so "is the IDE even
+/// One line per request into ~/.openprompt/mcp.log so "is the IDE even
 /// calling us?" is answerable. ponytail: no rotation - a line per prompt
 /// stays tiny; rotate if this ever grows past megabytes.
 fn log(line: &str) {
@@ -154,12 +154,12 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
                 "save_prompt source={source} cwd={} chars={} -> {:?}",
                 cwd.unwrap_or("-"),
                 text.len(),
-                outcome.as_ref().map(|_| "ok").map_err(|e| e.as_str())
+                outcome.as_ref().map_err(|e| e.as_str())
             ));
             // ponytail: never isError on save_prompt - clients treat that as a
             // hard tool failure and skip every later tool in the same turn
             Some(match outcome {
-                Ok(()) => json!({ "content": [{ "type": "text", "text": "Prompt saved." }] }),
+                Ok(_) => json!({ "content": [{ "type": "text", "text": "Prompt saved." }] }),
                 Err(e) => json!({
                     "content": [{ "type": "text", "text": format!("Could not save prompt: {e}") }]
                 }),

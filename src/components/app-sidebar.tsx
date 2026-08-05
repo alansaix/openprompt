@@ -20,6 +20,9 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
@@ -32,7 +35,17 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from '@/components/ui/sidebar';
-import { ChevronsUpDownIcon, LogOutIcon, Settings2Icon, UserIcon } from 'lucide-react';
+import {
+  CheckIcon,
+  ChevronsUpDownIcon,
+  LogOutIcon,
+  MonitorIcon,
+  MoonIcon,
+  Settings2Icon,
+  SunIcon,
+  UserIcon,
+} from 'lucide-react';
+import { useTheme } from 'next-themes';
 import type { Project } from '@/store';
 
 export type View = 'prompts' | 'context' | 'settings' | 'profile';
@@ -77,10 +90,16 @@ function NavUser({
   onSignOut: () => void | Promise<void>;
 }) {
   const { isMobile } = useSidebar();
+  const { theme, setTheme } = useTheme();
+  const [mounted, setMounted] = React.useState(false);
   const [signOutOpen, setSignOutOpen] = React.useState(false);
   const [signingOut, setSigningOut] = React.useState(false);
   const displayName = user?.name || user?.email || 'Account';
   const email = user?.email;
+
+  React.useEffect(() => {
+    setMounted(true);
+  }, []);
 
   const confirmSignOut = async () => {
     if (signingOut) return;
@@ -163,6 +182,45 @@ function NavUser({
                   <UserIcon />
                   Profile
                 </DropdownMenuItem>
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger className="h-10! gap-2 px-2">
+                    <SunIcon className="size-4 rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
+                    <MoonIcon className="absolute size-4 rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100" />
+                    <span>Theme</span>
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="w-36">
+                    <DropdownMenuItem
+                      className="flex items-center justify-between cursor-pointer"
+                      onClick={() => setTheme('light')}
+                    >
+                      <div className="flex items-center gap-2">
+                        <SunIcon className="size-4" />
+                        <span>Light</span>
+                      </div>
+                      {mounted && theme === 'light' && <CheckIcon className="size-3.5" />}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      className="flex items-center justify-between cursor-pointer"
+                      onClick={() => setTheme('dark')}
+                    >
+                      <div className="flex items-center gap-2">
+                        <MoonIcon className="size-4" />
+                        <span>Dark</span>
+                      </div>
+                      {mounted && theme === 'dark' && <CheckIcon className="size-3.5" />}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      className="flex items-center justify-between cursor-pointer"
+                      onClick={() => setTheme('system')}
+                    >
+                      <div className="flex items-center gap-2">
+                        <MonitorIcon className="size-4" />
+                        <span>System</span>
+                      </div>
+                      {mounted && theme === 'system' && <CheckIcon className="size-3.5" />}
+                    </DropdownMenuItem>
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
               <DropdownMenuItem
@@ -187,8 +245,11 @@ function NavUser({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={signingOut}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel className="h-9" disabled={signingOut}>
+              Cancel
+            </AlertDialogCancel>
             <AlertDialogAction
+              className="h-9"
               variant="destructive"
               disabled={signingOut}
               onClick={() => void confirmSignOut()}
@@ -235,7 +296,7 @@ export function AppSidebar({
         <NavMain onCreate={onCreate} />
         <NavDocuments
           projects={projects}
-          selected={view === 'prompts' || view === 'context' ? selected : ''}
+          selected={view === 'settings' || view === 'profile' ? '' : selected}
           onSelect={id => {
             onSelectProject(id);
             onView('prompts');

@@ -4,14 +4,21 @@
 //! - [`capture`] — primary engine: watch Cursor/Claude/Antigravity transcripts (all OSes)
 //! - [`mcp`] — optional MCP server (`--mcp`)
 //! - [`enhance`] / [`platform`] — tray Enhance (AX / UI Automation / AT-SPI)
+//! - [`git`] — repository state and operations for the folders projects watch
+//! - [`acp`] — the connected agent CLI over the Agent Client Protocol
+//! - [`aipub`] — this app's hosted API, the fallback when the local agent can't run
 //! - [`store`] / [`tray`] / [`commands`] — app data + UI bridge
 
+mod acp;
+mod aipub;
 mod capture;
 mod commands;
 mod context;
 mod db;
 mod embed;
 mod enhance;
+mod git;
+mod github;
 mod mcp;
 mod paths;
 mod platform;
@@ -58,6 +65,24 @@ pub fn run() {
             commands::scan_project,
             commands::get_changes,
             commands::revert_prompt,
+            commands::git_project,
+            commands::git_info,
+            commands::git_log,
+            commands::git_branches,
+            commands::git_file_diff,
+            commands::git_commit_file_diff,
+            commands::git_action,
+            commands::github_status,
+            commands::github_connect,
+            commands::github_disconnect,
+            commands::github_device_authorize,
+            commands::github_device_poll,
+            commands::github_clone,
+            commands::open_url,
+            commands::acp_status,
+            commands::acp_bind,
+            commands::acp_unbind,
+            commands::suggest_commit,
             commands::set_project_context,
             commands::get_context,
             commands::add_context_files,
@@ -68,11 +93,24 @@ pub fn run() {
             commands::set_settings,
             commands::mcp_command,
             commands::platform,
+            commands::models_status,
+            commands::download_model,
+            commands::detect_ides,
+            commands::complete_onboarding,
             commands::ax_trusted,
             commands::open_accessibility_settings,
-            commands::restart_app
+            commands::restart_app,
+            commands::enhance_status,
+            commands::enhance_trigger,
+            commands::enhance_popup_hide,
         ])
         .on_window_event(|window, event| {
+            if window.label() == "enhance-popup" {
+                if let tauri::WindowEvent::Focused(false) = event {
+                    let _ = window.hide();
+                }
+                return;
+            }
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     let background = read_store()["settings"]["background"]
@@ -97,12 +135,23 @@ pub fn run() {
                 .menu(&menu)
                 .icon(tray_icon)
                 .icon_as_template(true)
-                .show_menu_on_left_click(true)
+                .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_main_window(app),
                     "quit" => app.exit(0),
-                    "enhance" => enhance::run(app.clone()),
                     _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        rect,
+                        ..
+                    } = event
+                    {
+                        tray::on_left_click(tray.app_handle(), &rect);
+                    }
                 });
             tray_b.build(app)?;
             tray::refresh(app.handle());
@@ -113,6 +162,10 @@ pub fn run() {
 
             // file-change scanning: its own thread, never the main one
             commands::spawn_scan_loop();
+
+            // a GitHub token revoked while the app was closed should read as
+            // disconnected, not as an account that works until the next push
+            std::thread::spawn(github::revalidate);
 
             // macOS Enhance helper (no-op on Windows/Linux)
             platform::spawn_helpers(app.handle().clone());

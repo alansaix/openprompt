@@ -1,0 +1,383 @@
+import { useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { toast } from 'sonner';
+
+import { AgentSetup } from '@/components/agent-setup';
+import { Button } from '@/components/ui/button';
+import { useGithubConnect } from '@/lib/use-github';
+import { getModels, downloadModel, type ModelDownloadEvent, type Store } from '../store';
+
+const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[] = [
+  { key: 'claude', label: 'Claude', logo: '/sources/claude.svg' },
+  { key: 'cursor', label: 'Cursor', logo: '/sources/cursor.svg', invertDark: true },
+  { key: 'antigravity', label: 'Antigravity', logo: '/sources/antigravity.svg' },
+];
+
+type Step = 'ides' | 'agent' | 'github' | 'model' | 'done';
+
+function GithubMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden className={className}>
+      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+    </svg>
+  );
+}
+
+/** Post-signup setup: pick the detected IDEs to capture from, offer to connect
+ * GitHub, fetch the index model if it's missing, celebrate, hand back to the
+ * app. Everything here can be changed later in Settings. */
+export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
+  const [step, setStep] = useState<Step>('ides');
+  const gh = useGithubConnect();
+  const [detected, setDetected] = useState<Record<string, boolean> | null>(null);
+  const [chosen, setChosen] = useState<Record<string, boolean>>({});
+  const [modelState, setModelState] = useState<'checking' | 'downloading' | 'error' | 'ready'>(
+    'checking'
+  );
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [agentConnected, setAgentConnected] = useState(false);
+  const finished = useRef(false);
+
+  useEffect(() => {
+    invoke<Record<string, boolean>>('detect_ides')
+      .then(d => {
+        setDetected(d);
+        // everything installed starts selected — one click through is the norm
+        setChosen(
+          Object.fromEntries(
+            Object.entries(d)
+              .filter(([, v]) => v)
+              .map(([k]) => [k, true])
+          )
+        );
+      })
+      .catch(() => setDetected({}));
+  }, []);
+
+  // Nothing left to ask once GitHub is connected — whether it happened just
+  // now or on an earlier run. The pause lets the confirmation register.
+  const connected = gh.status?.connected === true;
+  useEffect(() => {
+    if (step !== 'github' || !connected) return;
+    const t = setTimeout(() => setStep('model'), 1200);
+    return () => clearTimeout(t);
+  }, [step, connected]);
+
+  // model step: skip if present, otherwise download right here
+  useEffect(() => {
+    if (step !== 'model') return;
+    let un: (() => void) | undefined;
+    listen<ModelDownloadEvent>('model-download', e => {
+      const { phase, done, total } = e.payload;
+      if (typeof done === 'number' && typeof total === 'number' && total > 0) {
+        setProgress({ done, total });
+      }
+      if (phase === 'done') setModelState('ready');
+      if (phase === 'error') {
+        setModelState('error');
+        toast.error(e.payload.error ?? 'Download failed');
+      }
+    }).then(f => {
+      un = f;
+    });
+    getModels()
+      .then(ms => {
+        if (ms[0]?.downloaded) setModelState('ready');
+        else {
+          setModelState('downloading');
+          setProgress({ done: 0, total: (ms[0]?.downloadMb ?? 45) * 1024 * 1024 });
+          downloadModel('index').catch(() => setModelState('error'));
+        }
+      })
+      .catch(() => setModelState('error'));
+    return () => un?.();
+  }, [step]);
+
+  // once the model resolves (ready or skipped), persist choices and celebrate
+  const finish = async () => {
+    if (finished.current) return;
+    finished.current = true;
+    setStep('done');
+    try {
+      const sources = Object.fromEntries(IDES.map(i => [i.key, chosen[i.key] === true]));
+      const store = await invoke<Store>('complete_onboarding', { sources });
+      setTimeout(() => onDone(store), 1600); // let the checkmark land
+    } catch (e) {
+      toast.error(String(e));
+      finished.current = false;
+      setStep('model');
+    }
+  };
+  useEffect(() => {
+    if (step === 'model' && modelState === 'ready') void finish();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, modelState]);
+
+  const anyInstalled = detected !== null && Object.values(detected).some(Boolean);
+  // installed IDEs shown at full brightness; uninstalled hidden — unless
+  // nothing was detected, then show all dimmed so the step isn't empty
+  const shown = IDES.filter(i => !detected || !anyInstalled || detected[i.key]);
+  const pct =
+    progress && progress.total > 0
+      ? Math.min(100, Math.round((progress.done / progress.total) * 100))
+      : null;
+
+  return (
+    <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-background px-6">
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_0%,oklch(0.7_0.02_250_/_0.18),transparent_55%),radial-gradient(ellipse_at_80%_100%,oklch(0.65_0.03_80_/_0.12),transparent_45%)] dark:bg-[radial-gradient(ellipse_at_50%_0%,oklch(0.45_0.04_250_/_0.35),transparent_55%),radial-gradient(ellipse_at_20%_100%,oklch(0.35_0.03_80_/_0.25),transparent_45%)]"
+      />
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 opacity-[0.35] dark:opacity-[0.2] [background-image:linear-gradient(to_right,oklch(0.5_0_0_/_0.06)_1px,transparent_1px),linear-gradient(to_bottom,oklch(0.5_0_0_/_0.06)_1px,transparent_1px)] [background-size:48px_48px] [mask-image:radial-gradient(ellipse_at_center,black_20%,transparent_70%)]"
+      />
+
+      <div className="relative w-full max-w-md animate-in fade-in-0 zoom-in-95 duration-500">
+        {step === 'ides' && (
+          <div className="flex flex-col gap-6">
+            <div className="space-y-1.5 text-center">
+              <h1 className="text-xl font-semibold tracking-tight">Where do you prompt?</h1>
+              <p className="text-sm text-muted-foreground">
+                {anyInstalled
+                  ? 'We found these IDEs on your machine. Pick the ones OpenPrompt should capture from.'
+                  : 'No supported IDE detected yet — pick the ones you plan to use.'}
+              </p>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              {shown.map(ide => {
+                const on = chosen[ide.key] === true;
+                return (
+                  <button
+                    key={ide.key}
+                    type="button"
+                    onClick={() => setChosen(c => ({ ...c, [ide.key]: !on }))}
+                    className={`flex flex-col items-center gap-2 rounded-xl border p-4 transition-all ${
+                      on
+                        ? 'border-primary bg-primary/5 shadow-sm'
+                        : 'border-border/60 hover:border-border'
+                    } ${anyInstalled ? '' : 'opacity-50'}`}
+                  >
+                    <img
+                      src={ide.logo}
+                      alt=""
+                      className={ide.invertDark ? 'size-8 dark:invert' : 'size-8'}
+                    />
+                    <span className="text-xs font-medium">{ide.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex flex-col items-center gap-3">
+              <Button
+                className="min-w-40"
+                disabled={detected === null}
+                onClick={() => setStep('agent')}
+              >
+                Continue
+              </Button>
+              <p className="text-center text-xs text-muted-foreground">
+                You can change this anytime in Settings → Capture sources.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {step === 'agent' && (
+          <div className="flex flex-col gap-6">
+            <div className="space-y-1.5 text-center">
+              <h1 className="text-xl font-semibold tracking-tight">Connect a coding agent</h1>
+              <p className="text-sm text-muted-foreground">
+                Optional. Connect a local agent CLI to write commit messages and improve prompts on
+                your machine.
+              </p>
+            </div>
+            <div className="rounded-xl border border-border/60 p-4 text-left">
+              {/* Same component as Settings → Coding agent: one detect-and-
+                  connect implementation, so what is proven here runs later. */}
+              <AgentSetup compact onConnected={() => setAgentConnected(true)} />
+            </div>
+            <div className="flex flex-col items-center gap-3">
+              {agentConnected ? (
+                <Button className="min-w-40" onClick={() => setStep('github')}>
+                  Continue
+                </Button>
+              ) : (
+                <Button variant="outline" className="min-w-40" onClick={() => setStep('github')}>
+                  Skip for now
+                </Button>
+              )}
+              <p className="text-center text-xs text-muted-foreground">
+                {agentConnected
+                  ? 'Change this anytime in Settings → Coding agent.'
+                  : 'Skip if you prefer — connect one anytime in Settings → Coding agent.'}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {step === 'github' && (
+          <div className="flex flex-col items-center gap-6 text-center">
+            {connected ? (
+              <>
+                <div className="grid size-14 place-items-center rounded-full bg-green-500/10 text-green-600 animate-in zoom-in-50 duration-300 dark:text-green-400">
+                  <GithubMark className="size-7" />
+                </div>
+                <div className="space-y-1.5">
+                  <h1 className="text-xl font-semibold tracking-tight">GitHub connected</h1>
+                  <p className="text-sm text-muted-foreground">
+                    Signed in as {gh.status?.login ? `@${gh.status.login}` : 'your account'}. Push
+                    and fetch will just work.
+                  </p>
+                </div>
+              </>
+            ) : gh.device ? (
+              <>
+                <div className="space-y-1.5">
+                  <h1 className="text-xl font-semibold tracking-tight">
+                    Enter this code in your browser
+                  </h1>
+                  <p className="text-sm text-muted-foreground">
+                    Waiting for you to approve OpenPrompt — this screen moves on by itself once you
+                    do.
+                  </p>
+                </div>
+                <code className="rounded-lg border bg-muted px-4 py-2.5 font-mono text-xl tracking-[0.3em]">
+                  {gh.device.userCode}
+                </code>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      navigator.clipboard
+                        .writeText(gh.device!.userCode)
+                        .then(() => toast('Code copied'))
+                        .catch(() => {})
+                    }
+                  >
+                    Copy code
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={gh.cancelOauth}>
+                    Cancel
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="grid size-14 place-items-center rounded-full bg-muted">
+                  <GithubMark className="size-7" />
+                </div>
+                <div className="space-y-1.5">
+                  <h1 className="text-xl font-semibold tracking-tight">Connect GitHub</h1>
+                  <p className="text-sm text-muted-foreground">
+                    Connect your account so OpenPrompt can fetch and push for you.
+                  </p>
+                </div>
+                <div className="flex flex-col items-center gap-3">
+                  <Button
+                    className="min-w-40"
+                    disabled={gh.busy}
+                    onClick={() => void gh.startOauth()}
+                  >
+                    {gh.busy ? 'Opening browser…' : 'Connect with GitHub'}
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => setStep('model')}>
+                    Skip for now
+                  </Button>
+                  <p className="text-center text-xs text-muted-foreground">
+                    You can connect anytime in Settings → GitHub.
+                  </p>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {step === 'model' && (
+          <div className="flex flex-col items-center gap-5 py-4 text-center">
+            <h1 className="text-xl font-semibold tracking-tight">
+              Setting up the OpenPrompt index model
+            </h1>
+            {modelState !== 'error' ? (
+              <>
+                <div className="space-y-1.5">
+                  <div className="h-1.5 w-56 overflow-hidden rounded-full bg-muted">
+                    <div
+                      className={`h-full rounded-full bg-primary transition-all ${
+                        pct === null || modelState === 'checking' ? 'w-1/3 animate-pulse' : ''
+                      }`}
+                      style={
+                        pct === null || modelState === 'checking' ? undefined : { width: `${pct}%` }
+                      }
+                    />
+                  </div>
+                  <p className="text-xs tabular-nums text-muted-foreground">
+                    {modelState === 'checking'
+                      ? 'Checking…'
+                      : pct !== null
+                        ? `${pct}%`
+                        : 'Starting download…'}
+                  </p>
+                </div>
+                <p className="text-sm text-muted-foreground">
+                  {modelState === 'checking'
+                    ? 'Looking for an existing OpenPrompt index model…'
+                    : 'Downloading the OpenPrompt index model (~45 MB). It embeds your code on-device so retrieval understands meaning, not just keywords.'}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-sm text-muted-foreground">
+                  The download didn&apos;t finish. You can retry now, or skip — search falls back to
+                  keywords and the model downloads later in Settings.
+                </p>
+                <div className="flex gap-2">
+                  <Button
+                    onClick={() => {
+                      setModelState('downloading');
+                      setProgress({ done: 0, total: 45 * 1024 * 1024 });
+                      downloadModel('index').catch(() => setModelState('error'));
+                    }}
+                  >
+                    Retry
+                  </Button>
+                  <Button variant="outline" onClick={() => void finish()}>
+                    Skip for now
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {step === 'done' && (
+          <div className="flex flex-col items-center gap-4 py-6 text-center">
+            <style>{`@keyframes op-draw { to { stroke-dashoffset: 0; } }`}</style>
+            <div className="grid size-16 place-items-center rounded-full bg-green-500/10 text-green-600 animate-in zoom-in-50 duration-300 dark:text-green-400">
+              <svg width="34" height="34" viewBox="0 0 24 24" fill="none">
+                <path
+                  d="M20 6L9 17l-5-5"
+                  stroke="currentColor"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeDasharray="24"
+                  strokeDashoffset="24"
+                  style={{ animation: 'op-draw 0.5s ease-out 0.25s forwards' }}
+                />
+              </svg>
+            </div>
+            <div className="space-y-1">
+              <h1 className="text-xl font-semibold tracking-tight">You&apos;re all set</h1>
+              <p className="text-sm text-muted-foreground">
+                OpenPrompt is capturing in the background.
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

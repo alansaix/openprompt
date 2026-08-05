@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { toast } from 'sonner';
-import { CopyIcon, Undo2Icon } from 'lucide-react';
+import { CopyIcon, GitBranchIcon, Undo2Icon } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -10,7 +10,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet';
-import { getChanges, revertPrompt, type FileChange, type Prompt } from '@/store';
+import { getChanges, revertPrompt, type FileChange, type GitProject, type Prompt } from '@/store';
 
 type Line = {
   type: 'ctx' | 'add' | 'del' | 'gap';
@@ -108,43 +108,87 @@ function diffLines(beforeText: string, afterText: string): Line[] {
 }
 
 function DiffRow({ line }: { line: Line }) {
+  const isAdd = line.type === 'add';
+  const isDel = line.type === 'del';
+  const gutterBg = isAdd ? 'bg-diff-add-gutter' : isDel ? 'bg-diff-del-gutter' : '';
   return (
     <div
       className={
-        line.type === 'add'
-          ? 'flex bg-emerald-500/15'
-          : line.type === 'del'
-            ? 'flex bg-red-500/15'
-            : 'flex'
+        'flex w-full ' + (isAdd ? 'bg-diff-add-bg' : isDel ? 'bg-diff-del-bg' : 'bg-diff-canvas')
       }
     >
-      <span className="w-10 shrink-0 select-none pr-1 text-right text-muted-foreground/70 tabular-nums">
+      <span
+        className={`w-10 shrink-0 select-none pr-1 text-right text-xs tabular-nums text-diff-line-num ${gutterBg}`}
+      >
         {line.oldN ?? ''}
       </span>
-      <span className="w-10 shrink-0 select-none pr-2 text-right text-muted-foreground/70 tabular-nums">
+      <span
+        className={`w-10 shrink-0 select-none pr-2 text-right text-xs tabular-nums text-diff-line-num ${gutterBg}`}
+      >
         {line.newN ?? ''}
       </span>
       <span
         className={
-          'w-4 shrink-0 select-none ' +
-          (line.type === 'add'
-            ? 'text-emerald-600 dark:text-emerald-400'
-            : line.type === 'del'
-              ? 'text-red-600 dark:text-red-400'
-              : 'text-transparent')
+          'w-4 shrink-0 select-none text-xs font-medium ' +
+          (isAdd ? 'text-diff-add-fg' : isDel ? 'text-diff-del-fg' : 'text-transparent')
         }
       >
-        {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}
+        {isAdd ? '+' : isDel ? '-' : ' '}
       </span>
-      <span className="whitespace-pre pr-3">{line.text}</span>
+      <span className="whitespace-pre pr-4 text-xs text-diff-code">{line.text}</span>
     </div>
   );
 }
 
-function FileDiff({ change }: { change: FileChange }) {
+type DiffChange = {
+  path: string;
+  before?: string | null;
+  after?: string | null;
+  reverted?: boolean;
+  binary?: boolean | 'image';
+  mime?: string;
+  beforeB64?: string | null;
+  afterB64?: string | null;
+  beforeSize?: number;
+  afterSize?: number;
+};
+
+function ImagePane({ label, b64, mime }: { label: string; b64?: string | null; mime?: string }) {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-2">
+      <p className="text-xs font-medium text-muted-foreground">{label}</p>
+      {b64 ? (
+        <div className="overflow-auto rounded-lg border bg-[repeating-conic-gradient(#80808020_0%_25%,transparent_0%_50%)_50%/16px_16px] p-3">
+          <img
+            src={`data:${mime ?? 'image/png'};base64,${b64}`}
+            alt={label}
+            className="mx-auto max-h-80 max-w-full object-contain"
+          />
+        </div>
+      ) : (
+        <p className="rounded-lg border border-dashed px-3 py-8 text-center text-sm text-muted-foreground">
+          {label === 'Before' ? 'File did not exist' : 'File removed'}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** One file's before/after as a GitHub-style split diff. Used for a prompt's
+ *  recorded changes and, in the repository panel, for uncommitted files. */
+export function FileDiff({
+  change,
+  uncommitted,
+}: {
+  change: DiffChange;
+  /** Shown only where it's known: whether this file is still uncommitted. */
+  uncommitted?: boolean;
+}) {
+  const isImage = change.binary === 'image';
+  const isBinary = change.binary === true;
   const lines = React.useMemo(
-    () => diffLines(change.before ?? '', change.after ?? ''),
-    [change.before, change.after]
+    () => (isImage || isBinary ? [] : diffLines(change.before ?? '', change.after ?? '')),
+    [change.before, change.after, isImage, isBinary]
   );
   // gap indices the user has expanded back to full content
   const [expanded, setExpanded] = React.useState<ReadonlySet<number>>(new Set());
@@ -154,59 +198,130 @@ function FileDiff({ change }: { change: FileChange }) {
     // shrink-0: without it the flex-col scroll parent squeezes each file card
     // to fit and overflow-hidden clips the rows — diffs must keep their full
     // height and let the parent scroll instead
-    <div className="shrink-0 overflow-hidden rounded-lg border">
-      <div className="flex items-center gap-2 border-b bg-muted/50 px-3 py-1.5">
-        <span className="truncate font-mono text-xs">{change.path}</span>
-        <Badge variant="outline" className="ml-auto shrink-0 gap-1.5 font-mono text-[10px]">
-          <span className="text-emerald-600 dark:text-emerald-400">+{added}</span>
-          <span className="text-red-600 dark:text-red-400">-{removed}</span>
-        </Badge>
-        {change.before === null && (
-          <Badge variant="secondary" className="shrink-0 text-[10px]">
+    <div className="shrink-0 overflow-hidden border-b border-border bg-diff-canvas">
+      <div className="flex items-center gap-2 border-b border-border bg-diff-panel px-3 py-2.5">
+        <span className="min-w-0 truncate text-sm font-normal leading-relaxed text-foreground">
+          {change.path}
+        </span>
+        {!isImage && !isBinary ? (
+          <Badge
+            variant="outline"
+            className="ml-auto shrink-0 gap-1.5 border-border font-mono text-[11px]"
+          >
+            <span className="text-diff-add-fg">+{added}</span>
+            <span className="text-diff-del-fg">-{removed}</span>
+          </Badge>
+        ) : (
+          <Badge variant="outline" className="ml-auto shrink-0 text-xs">
+            {isImage ? 'image' : 'binary'}
+          </Badge>
+        )}
+        {isImage && !change.beforeB64 && (
+          <Badge variant="secondary" className="shrink-0 text-xs">
             new file
           </Badge>
         )}
-        {change.after === null && (
-          <Badge variant="destructive" className="shrink-0 text-[10px]">
+        {isImage && !change.afterB64 && (
+          <Badge variant="destructive" className="shrink-0 text-xs">
+            deleted
+          </Badge>
+        )}
+        {!isImage && change.before === null && (
+          <Badge variant="secondary" className="shrink-0 text-xs">
+            new file
+          </Badge>
+        )}
+        {!isImage && change.after === null && (
+          <Badge variant="destructive" className="shrink-0 text-xs">
             deleted
           </Badge>
         )}
         {change.reverted && (
-          <Badge variant="outline" className="shrink-0 text-[10px]">
+          <Badge variant="outline" className="shrink-0 text-xs">
             reverted
           </Badge>
         )}
+        {uncommitted !== undefined && (
+          <Badge
+            variant={uncommitted ? 'secondary' : 'outline'}
+            className="shrink-0 text-xs"
+            title={
+              uncommitted
+                ? 'Still uncommitted in the working tree'
+                : 'No longer differs from the last commit'
+            }
+          >
+            {uncommitted ? 'uncommitted' : 'committed'}
+          </Badge>
+        )}
       </div>
-      <div className="overflow-x-auto font-mono text-xs leading-5">
-        {lines.map((l, i) => {
-          if (l.type !== 'gap') return <DiffRow key={i} line={l} />;
-          if (expanded.has(i))
-            return (l.hidden ?? []).map((h, j) => <DiffRow key={`${i}-${j}`} line={h} />);
-          return (
-            <button
-              key={i}
-              type="button"
-              className="block w-full cursor-pointer bg-muted/40 px-3 py-0.5 text-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-              onClick={() => setExpanded(prev => new Set(prev).add(i))}
-            >
-              ⋯ show {l.hidden?.length ?? 0} unchanged lines ⋯
-            </button>
-          );
-        })}
-      </div>
+      {isImage ? (
+        <div className="flex flex-col gap-4 p-4 sm:flex-row">
+          <ImagePane label="Before" b64={change.beforeB64} mime={change.mime} />
+          <ImagePane label="After" b64={change.afterB64} mime={change.mime} />
+        </div>
+      ) : isBinary ? (
+        <p className="px-4 py-8 text-center text-sm text-muted-foreground">
+          Binary file — text diff not shown
+          {change.beforeSize != null || change.afterSize != null
+            ? ` (${change.beforeSize ?? 0} → ${change.afterSize ?? 0} bytes)`
+            : ''}
+        </p>
+      ) : (
+        <div className="overflow-x-auto font-mono text-xs leading-5">
+          <div className="min-w-full w-max">
+            {lines.map((l, i) => {
+              if (l.type !== 'gap') return <DiffRow key={i} line={l} />;
+              if (expanded.has(i))
+                return (l.hidden ?? []).map((h, j) => <DiffRow key={`${i}-${j}`} line={h} />);
+              return (
+                <button
+                  key={i}
+                  type="button"
+                  className="block w-full cursor-pointer bg-diff-hunk px-3 py-0.5 text-center text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  onClick={() => setExpanded(prev => new Set(prev).add(i))}
+                >
+                  ⋯ show {l.hidden?.length ?? 0} unchanged lines ⋯
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
-/** GitHub-Desktop-style side panel: every file a prompt changed, with
- *  before/after diffs and a selective revert for just this prompt. */
+/** Is this prompt's file still uncommitted in the working tree?
+ *
+ *  A prompt's paths are relative to the folder it was captured in, git's are
+ *  relative to the repository root — `prefix` bridges the two when a project
+ *  watches a subdirectory of a repo. `undefined` = we can't tell (no repo). */
+function uncommitted(git: GitProject | null, change: FileChange): boolean | undefined {
+  const repo = git?.repos.find(r => r.isRepo && r.folder === change.folder);
+  if (!repo) return undefined;
+  const full = `${repo.prefix ?? ''}${change.path}`;
+  return repo.files.some(f => f.path === full);
+}
+
+/** GitHub-Desktop-style side panel: the prompt itself, every file it changed
+ *  with before/after diffs, and a selective revert for just this prompt.
+ *
+ *  The counts here are *this prompt's*. The project's own uncommitted total is
+ *  shown next to them, labelled, and never added in — a prompt's edits may
+ *  already be committed and the working tree holds edits no prompt made. */
 export function DiffSheet({
   prompt,
+  git,
   onOpenChange,
+  onOpenRepo,
   onReverted,
 }: {
   prompt: Prompt | null;
+  /** Repository state of the whole project (see App.tsx). */
+  git: GitProject | null;
   onOpenChange: (open: boolean) => void;
+  onOpenRepo: () => void;
   onReverted: () => void;
 }) {
   const [changes, setChanges] = React.useState<FileChange[]>([]);
@@ -244,12 +359,49 @@ export function DiffSheet({
           <SheetDescription className="max-h-40 overflow-y-auto whitespace-pre-wrap">
             {prompt?.text}
           </SheetDescription>
+          {/* where and when this prompt was typed, including the branch it was
+              typed on — captured at the moment it landed (see git.rs) */}
+          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            <Badge variant="outline" className="font-normal">
+              {prompt?.source}
+            </Badge>
+            {prompt?.at ? <span>{new Date(prompt.at).toLocaleString()}</span> : null}
+            {prompt?.branch ? (
+              <Badge variant="outline" className="gap-1 font-normal" title="Branch at capture time">
+                <GitBranchIcon className="size-3" />
+                {prompt.branch}
+                {prompt.commit ? ` · ${prompt.commit}` : ''}
+              </Badge>
+            ) : null}
+            {prompt?.folder ? (
+              <span className="max-w-full truncate font-mono" title={prompt.folder}>
+                {prompt.folder}
+              </span>
+            ) : null}
+          </div>
+          {/* the two totals, side by side and never added together */}
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+            <span>
+              <span className="font-medium">{changes.length}</span> file(s) changed by this prompt
+            </span>
+            {git && git.repoCount > 0 && (
+              <>
+                <span className="text-muted-foreground">·</span>
+                <button
+                  type="button"
+                  className="text-muted-foreground underline-offset-4 hover:underline"
+                  onClick={onOpenRepo}
+                >
+                  {git.changed} uncommitted in the project overall
+                </button>
+              </>
+            )}
+          </div>
           <div className="mt-2 flex items-center gap-2">
-            <span className="text-xs text-muted-foreground">{changes.length} file(s) changed</span>
             <Button
               variant="outline"
               size="sm"
-              className="ml-auto"
+              className="ml-auto shrink-0"
               onClick={() =>
                 prompt &&
                 navigator.clipboard
@@ -281,7 +433,7 @@ export function DiffSheet({
               was editing when the prompt was captured — send a prompt from Cursor/Claude first.
             </p>
           ) : (
-            changes.map(c => <FileDiff key={c.id} change={c} />)
+            changes.map(c => <FileDiff key={c.id} change={c} uncommitted={uncommitted(git, c)} />)
           )}
         </div>
       </SheetContent>

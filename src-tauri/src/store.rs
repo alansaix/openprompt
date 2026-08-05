@@ -1,4 +1,4 @@
-//! The shared JSON store (`~/.aipub-agent/store.json`) for projects and
+//! The shared JSON store (`~/.openprompt/store.json`) for projects and
 //! settings, plus the one capture path all engines
 //! (capture transcripts, mcp, macOS enhance) append through. Prompt rows
 //! themselves live in SQLite ([`crate::db`]).
@@ -174,19 +174,23 @@ pub fn now_ms() -> u64 {
 /// while true double-delivery is dropped. `folder` is the IDE workspace the
 /// prompt was typed in — it decides the project, and a folder no active project
 /// owns means the prompt is not ours to keep.
+///
+/// `Ok` carries what actually happened. A dropped prompt is not an error, but
+/// logging it as a bare "ok" once cost a whole debugging session spent hunting
+/// a capture bug that was really the source toggled off in Settings.
 pub fn capture_prompt_deduped(
     text: &str,
     source: &str,
     dedupe_id: Option<&str>,
     folder: Option<&str>,
-) -> Result<(), String> {
+) -> Result<&'static str, String> {
     let text = text.trim();
     if text.is_empty() {
-        return Ok(());
+        return Ok("dropped (empty)");
     }
     let store = read_store();
     if store["settings"]["sources"][source].as_bool() == Some(false) {
-        return Ok(()); // this source is turned off
+        return Ok("dropped (source off in Settings)");
     }
 
     // Routing: the workspace the prompt was typed in decides the project.
@@ -198,9 +202,9 @@ pub fn capture_prompt_deduped(
     let project = match folder {
         Some(f) => match project_for_folder(&store, f) {
             // a paused project is not monitored, so its prompts aren't captured
-            Some(id) if !is_active(&store, &id) => return Ok(()),
+            Some(id) if !is_active(&store, &id) => return Ok("dropped (project paused)"),
             Some(id) => id,
-            None => return Ok(()), // not one of our projects — drop it
+            None => return Ok("dropped (folder not watched)"),
         },
         // No folder in the transcript (Antigravity never reports one, nor does
         // MCP): park it unassigned. The first file edit reveals the workspace
@@ -218,8 +222,10 @@ pub fn capture_prompt_deduped(
     if crate::db::insert(&conn, &project, text, source, now_ms(), dedupe_id, folder)? {
         // a new prompt changes the work log the context file carries
         crate::commands::mark_dirty(&project);
+        Ok(if project == UNASSIGNED { "saved unassigned" } else { "saved" })
+    } else {
+        Ok("dropped (duplicate)")
     }
-    Ok(())
 }
 
 /// `project_id` for a prompt whose workspace isn't known yet. Never shown in

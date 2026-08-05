@@ -238,6 +238,32 @@ fn prompt_for_edit(
     Ok(located.map(|(id, _)| id))
 }
 
+/// Re-home recent unassigned prompts of `source` into `folder` once something
+/// proved the workspace — the no-edit analogue of [`prompt_for_edit`]'s
+/// adoption, for conversational sessions that never touch a file (Antigravity
+/// quoting a workspace path in a tool step is proof enough). Returns how many
+/// prompts moved.
+pub fn adopt_unassigned(
+    conn: &Connection,
+    folder: &str,
+    project_id: &str,
+    source: &str,
+) -> Result<usize, String> {
+    let cutoff = crate::store::now_ms().saturating_sub(10 * 60 * 1000);
+    conn.execute(
+        "UPDATE prompts SET folder = ?1, project_id = ?2
+         WHERE project_id = ?3 AND source = ?4 AND at >= ?5",
+        params![
+            folder,
+            project_id,
+            crate::store::UNASSIGNED,
+            source,
+            cutoff
+        ],
+    )
+    .map_err(err)
+}
+
 /// Record one edit the agent reported in its own transcript (capture/parse.rs
 /// `extract_edits`) against the folder's newest prompt, and roll the baseline
 /// forward so [`scan`] doesn't attribute the same edit a second time — to a
@@ -479,6 +505,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         (conn, dir)
+    }
+
+    /// A chat-only session never edits a file, so nothing used to re-home its
+    /// unassigned prompts before the purge swept them. Once something proves
+    /// the workspace, adoption moves the recent unassigned prompts of that
+    /// source — and only that source — into the project.
+    #[test]
+    fn proven_workspace_adopts_chat_only_prompts() {
+        let (conn, dir) = setup("adopt-chat");
+        let folder = dir.to_string_lossy().into_owned();
+        let now = crate::store::now_ms();
+        let ins = |text: &str, source: &str, at: u64| {
+            crate::db::insert(&conn, crate::store::UNASSIGNED, text, source, at, None, None)
+                .unwrap();
+        };
+        ins("alive check", "antigravity", now);
+        ins("second ask", "antigravity", now - 1000);
+        ins("someone else's", "cursor", now); // other source stays put
+        ins("stale", "antigravity", now - 20 * 60 * 1000); // outside the window
+
+        let n = adopt_unassigned(&conn, &folder, "p1", "antigravity").unwrap();
+        assert_eq!(n, 2, "both recent antigravity prompts move");
+        let texts: Vec<String> = crate::db::recent_prompts(&conn, "p1", 10)
+            .iter()
+            .map(|p| p["text"].as_str().unwrap().to_string())
+            .collect();
+        assert!(texts.contains(&"alive check".to_string()));
+        assert!(texts.contains(&"second ask".to_string()));
+        assert!(!texts.contains(&"someone else's".to_string()));
+        assert!(!texts.contains(&"stale".to_string()));
+        // idempotent: nothing left to adopt on the next mention
+        assert_eq!(adopt_unassigned(&conn, &folder, "p1", "antigravity").unwrap(), 0);
     }
 
     /// Transcript-reported edits attribute per tool call, and the disk scan

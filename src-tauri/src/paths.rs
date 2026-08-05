@@ -17,9 +17,19 @@ pub fn home_dir() -> PathBuf {
     PathBuf::from(".")
 }
 
-/// App data dir: `~/.aipub-agent` on all platforms.
+/// App data dir: `~/.openprompt` on all platforms. Data from the app's old
+/// name (`~/.aipub-agent`) is moved over once, the first time this runs.
 pub fn app_data_dir() -> PathBuf {
-    home_dir().join(".aipub-agent")
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let new = home_dir().join(".openprompt");
+        let old = home_dir().join(".aipub-agent");
+        if !new.exists() && old.exists() {
+            let _ = std::fs::rename(&old, &new);
+        }
+        new
+    })
+    .clone()
 }
 
 /// Normalize path separators so source matching works on Windows (`\` → `/`).
@@ -30,9 +40,30 @@ pub fn path_slash(path: &std::path::Path) -> String {
 /// Transcript roots shared by Cursor / Claude / Antigravity on every OS.
 pub fn transcript_roots() -> Vec<PathBuf> {
     let h = home_dir();
-    vec![
+    let mut roots = vec![
         h.join(".cursor").join("projects"),
         h.join(".claude").join("projects"),
-        h.join(".gemini").join("antigravity").join("brain"),
-    ]
+    ];
+    // Antigravity keeps a separate data dir per surface: the agent manager
+    // writes ~/.gemini/antigravity, the CLI antigravity-cli, the IDE
+    // antigravity-ide — each with its own brain/ transcripts.
+    for v in ["antigravity", "antigravity-cli", "antigravity-ide"] {
+        roots.push(h.join(".gemini").join(v).join("brain"));
+    }
+    roots.push(cowork_sessions_dir());
+    roots
+}
+
+/// Claude Desktop / Cowork local agent sessions. Each session carries its own
+/// sandboxed `.claude/projects/*.jsonl` transcript in here.
+fn cowork_sessions_dir() -> PathBuf {
+    let h = home_dir();
+    let base = if cfg!(target_os = "macos") {
+        h.join("Library").join("Application Support").join("Claude")
+    } else if cfg!(windows) {
+        h.join("AppData").join("Roaming").join("Claude")
+    } else {
+        h.join(".config").join("Claude")
+    };
+    base.join("local-agent-mode-sessions")
 }

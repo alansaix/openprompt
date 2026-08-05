@@ -1,8 +1,13 @@
 //! Cross-platform tray "Enhance prompt" action.
 //!
 //! Platform watchers ([`crate::platform`]) arm a sticky draft while a chat box
-//! has enough text; clicking the tray item calls the AIPub API and writes the
-//! result back via Accessibility / UI Automation / paste.
+//! has enough text; clicking the tray item rewrites it and writes the result
+//! back via Accessibility / UI Automation / paste.
+//!
+//! Two ways to rewrite, chosen by the `enhanceAgent` setting: the AIPub API
+//! (default — fast, hosted) or the connected agent CLI over ACP (local, free,
+//! slower). The API is also the fallback when the agent fails, so the choice
+//! can never leave the tray item dead.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
@@ -53,87 +58,200 @@ pub fn busy() -> bool {
     BUSY.load(Ordering::Acquire)
 }
 
+/// Full draft for the enhance popup — enough to read, not the whole novel.
+pub fn draft_text() -> String {
+    let d = DRAFT.lock().ok().map(|d| d.clone()).unwrap_or_default();
+    if d.chars().count() <= 220 {
+        return d;
+    }
+    d.chars().take(217).collect::<String>() + "…"
+}
+
+/// Which IDE the armed draft is in, title-cased for the popup badge.
+pub fn source_name() -> String {
+    let s = SOURCE.lock().ok().map(|s| s.clone()).unwrap_or_default();
+    match s.as_str() {
+        "cursor" => "Cursor".into(),
+        "claude" => "Claude".into(),
+        "antigravity" => "Antigravity".into(),
+        "" => String::new(),
+        other => {
+            let mut c = other.chars();
+            c.next()
+                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                .unwrap_or_default()
+        }
+    }
+}
+
+/// What the enhance popup polls — never includes secrets.
+pub fn status() -> serde_json::Value {
+    serde_json::json!({
+        "available": available(),
+        "busy": busy(),
+        "draft": draft_text(),
+        "source": source_name(),
+    })
+}
+
 fn engine_on() -> bool {
     crate::store::read_store()["settings"]["engines"]["ax"].as_bool() != Some(false)
 }
 
-fn api_base() -> String {
-    std::env::var("AIPUB_API_BASE").unwrap_or_else(|_| "https://www.aipub.io".into())
-}
-
-/// The WAF's size carve-out for `/api/desktop/enhance` allows bodies past 8 KB
-/// (verified to at least 70 KB); the binding cap is the endpoint's own
-/// 40,000-char context limit. Base64 inflates by 4/3, so this leaves the full
-/// context budget usable plus margin for the prompt and the JSON envelope.
-const MAX_BODY_BYTES: usize = 56_000;
 /// Budget handed to [`crate::context::enhance_context`] for assembling the
-/// context; `fit_body` still trims to the wire limit if it overshoots.
+/// context; the client trims further if the wire body overshoots.
 const CONTEXT_BUDGET: usize = 30_000;
 
-/// Base64 (standard alphabet, padded). Hand-rolled to stay dependency-free;
-/// encode-only is all the wire needs.
-fn b64(data: &[u8]) -> String {
-    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = u32::from_be_bytes([0, b[0], b[1], b[2]]);
-        out.push(T[(n >> 18 & 63) as usize] as char);
-        out.push(T[(n >> 12 & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6 & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
-    }
-    out
-}
+/// Longest rewrite we will ask for, whatever the draft. Was 1000; a big
+/// target is licence to pad, and padding is where rewrites drift away from
+/// what the user actually asked.
+const MAX_TARGET_WORDS: usize = 400;
+/// Shortest, so a three-word draft still gets a usable prompt back — without
+/// forcing a one-liner to balloon into an essay that invents requirements.
+const MIN_TARGET_WORDS: usize = 40;
 
-/// Build the request body, trimming the context until the serialized body fits
-/// under [`MAX_BODY_BYTES`]. Returns the body and the context length actually
-/// sent (for the error message). The prompt is never trimmed — losing the
-/// user's own words to make room for background would be the wrong trade.
+/// How long the rewrite should be, sized from the draft.
 ///
-/// Both text fields go over the wire base64ed: raw source code in a JSON body
-/// matches the WAF's XSS/SQLi/LFI body-inspection rules, and CloudFront 403s
-/// the request before it reaches the route. Base64's alphabet can't match any
-/// of those patterns; the route decodes `prompt64`/`context64`.
-fn fit_body(prompt: &str, context: &str) -> (serde_json::Value, usize) {
-    let build = |ctx: &str| {
-        serde_json::json!({
-            "prompt64": b64(prompt.as_bytes()),
-            "context64": b64(ctx.as_bytes()),
-            "language": "English",
-            "targetWords": 100
-        })
-    };
-    let mut ctx: &str = context;
-    loop {
-        let body = build(ctx);
-        let len = body.to_string().len();
-        if len <= MAX_BODY_BYTES || ctx.is_empty() {
-            return (body, ctx.chars().count());
-        }
-        // Trim by the overshoot plus a little, on a char boundary. JSON
-        // escaping means bytes != chars, so this converges rather than
-        // computing a single exact cut.
-        let over = len - MAX_BODY_BYTES;
-        let keep = ctx.chars().count().saturating_sub(over / 2 + 64);
-        ctx = match ctx.char_indices().nth(keep) {
-            Some((i, _)) => &ctx[..i],
-            None => "",
-        };
-    }
+/// A fixed target was the bug: 100 words truncates a detailed draft and pads a
+/// terse one. An enhanced prompt is longer than its draft — it spells out the
+/// goal, the inputs and the expected output — so the target grows with the
+/// input and then stops, because past ~1000 words the model is padding rather
+/// than specifying.
+///
+/// It is a *soft* target either way: the rules tell the model never to pad to
+/// hit it and never to drop detail to fit it.
+pub fn target_words(draft: &str) -> usize {
+    let words = draft.split_whitespace().count();
+    (MIN_TARGET_WORDS + words * 2).clamp(MIN_TARGET_WORDS, MAX_TARGET_WORDS)
 }
 
-fn call_api(prompt: &str, source: &str) -> Result<String, String> {
-    // /api/desktop/enhance is this app's own endpoint: the draft and the
-    // context stay separate fields, and the Lambda behind it puts the context
-    // in its own system block rather than in the user turn.
+/// Enhance through the connected agent CLI instead of the AIPub API.
+///
+/// Same two inputs as [`call_api`] — the draft and the workspace's context file
+/// — assembled into one prompt because ACP has no separate system channel for a
+/// one-shot turn. The trade against the API is the point of offering both: this
+/// keeps the draft and the context on the machine and costs nothing, but runs
+/// at CLI speed (seconds, not sub-second) and depends on the user's own agent.
+/// Opening line of the Enhance ask, shared with capture::parse for the same
+/// reason as [`crate::acp::COMMIT_ASK_HEAD`].
+pub const ENHANCE_ASK_HEAD: &str =
+    "Rewrite the prompt below so a coding agent can act on it:";
+
+/// How a draft gets rewritten. `Wording` exists because a full rewrite is
+/// sometimes the wrong tool: the draft already says what the user means and
+/// only needs its grammar and phrasing cleaned — with no context fetched, it
+/// is also the fast, near-zero-token path.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    /// Rewrite with project context: specific, agent-ready.
+    Full,
+    /// Fix grammar, spelling and phrasing only — keep the words and the size.
+    Wording,
+}
+
+fn call_agent(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
+    if mode == Mode::Wording {
+        // no context and no workspace needed — the draft is the whole input
+        let ask = format!(
+            "{ENHANCE_ASK_HEAD} fix ONLY grammar, spelling and awkward phrasing.\n\
+             Keep the author's words, intent, order and length — do not add detail, \
+             structure or requirements, and do not remove any.\n\
+             Output ONLY the corrected prompt: no preamble, no code fences.\n\n\
+             Prompt:\n---\n{prompt}\n---"
+        );
+        let cwd = crate::paths::home_dir().to_string_lossy().into_owned();
+        let out = strip_fences(&crate::acp::prompt(&cwd, &ask)?);
+        if out.is_empty() {
+            return Err("The agent returned an empty result.".into());
+        }
+        return Ok(out);
+    }
+    let found = crate::context::enhance_context(source, prompt, CONTEXT_BUDGET);
+    let (folder, context) = found.unwrap_or_default();
+    let cwd = if std::path::Path::new(&folder).is_dir() {
+        folder
+    } else {
+        crate::paths::home_dir().to_string_lossy().into_owned()
+    };
+    // These rules mirror the hosted Lambda's, deliberately: the two paths are
+    // meant to be interchangeable, and that wording is the one shown to
+    // actually rewrite. A softer phrasing here ("no longer than…") got the
+    // agent to hand a short draft straight back unchanged.
     //
-    // The context is the OpenPrompt.context.mdc file sitting in whichever
-    // workspace the IDE has open — read fresh off disk, so what steers the
-    // rewrite is exactly the file the user can see. No file, no context.
-    //
-    // targetWords stays at the free-tier ceiling (100): the desktop app carries
-    // no Cognito token, so asking for more would come back 401.
+    // ENHANCE_ASK_HEAD must stay the literal opening — capture matches on it to
+    // keep our own asks out of the user's prompt history.
+    let target = target_words(prompt);
+    let rules = format!(
+        "{ENHANCE_ASK_HEAD} specific and unambiguous, so it can act without asking \
+         follow-up questions.\n\n\
+         - Aim for about {target} words (a soft target — never pad with filler, never drop \
+         essential detail to hit it).\n\
+         - Preserve the original intent and every concrete detail (file names, symbols, \
+         constraints, formats). Do NOT invent requirements they did not imply.\n\
+         - The rewrite must ask for exactly what the draft asks — the same task, the same \
+         scope. If the draft and the project context seem to pull different ways, the \
+         draft wins: context supplies names and conventions, never new direction.\n\
+         - Match the shape of the request. A one-line tweak (\"rename this\", \"fix the \
+         typo\") becomes a one-line instruction — no goals, no acceptance criteria, no \
+         steps. Only a request that is genuinely a feature or an investigation earns \
+         that structure. Elaborating a small ask is the most common way to make it \
+         worse.\n\
+         - Fix grammar, spelling, and awkward phrasing.\n\
+         - State the goal, the relevant inputs, the constraints, and the expected output.\n\
+         - Say WHAT to achieve, never HOW to implement it: no step-by-step edit plans, no \
+         code, no \"change file X like this\". Naming the relevant files, functions and \
+         conventions is welcome — deciding the edits is the coding agent's job.\n\
+         - Output ONLY the rewritten prompt: no preamble, no explanation, no code fences.\n\
+         - Write the prompt as an instruction to the agent. Never address the developer and \
+         never ask them questions — an unclear draft still becomes an instruction.\n\
+         - Write plain text — no Markdown headings, bullets or tables."
+    );
+    let ask = if context.trim().is_empty() {
+        format!("{rules}\n\nPrompt:\n---\n{prompt}\n---")
+    } else {
+        format!(
+            "{rules}\n- Use the project context to make the prompt specific: name the real \
+             files, functions and conventions it reveals instead of vague references. Never \
+             restate the context itself.\n\n\
+             Project context:\n---\n{context}\n---\n\nPrompt:\n---\n{prompt}\n---"
+        )
+    };
+    let out = crate::acp::prompt(&cwd, &ask)?;
+    let out = strip_fences(&out);
+    if out.is_empty() {
+        return Err("The agent returned an empty result.".into());
+    }
+    Ok(out)
+}
+
+/// Drop a wrapping code fence if the model added one. Anything else it says is
+/// left alone — trimming further risks eating the rewrite itself.
+fn strip_fences(text: &str) -> String {
+    let t = text.trim();
+    let Some(rest) = t.strip_prefix("```") else {
+        return t.to_string();
+    };
+    // ```lang\n … \n```
+    let body = rest.split_once('\n').map(|(_, b)| b).unwrap_or("");
+    body.trim_end()
+        .strip_suffix("```")
+        .unwrap_or(body)
+        .trim()
+        .to_string()
+}
+
+/// Enhance through the hosted AIPub API.
+///
+/// The context is the OpenPrompt.context.mdc file sitting in whichever
+/// workspace the IDE has open — read fresh off disk, so what steers the rewrite
+/// is exactly the file the user can see. No file, no context.
+fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
+    if mode == Mode::Wording {
+        // no context, and a target the size of the draft itself: the route's
+        // "aim for about N words" rule then leaves no room to elaborate
+        let words = prompt.split_whitespace().count().max(10);
+        return crate::aipub::enhance(prompt, "", words);
+    }
     let found = crate::context::enhance_context(source, prompt, CONTEXT_BUDGET);
     if let Some((folder, ctx)) = &found {
         log_err(&format!(
@@ -141,100 +259,63 @@ fn call_api(prompt: &str, source: &str) -> Result<String, String> {
             ctx.chars().count()
         ));
     }
-    let context = found.map(|(_, body)| body).unwrap_or_default();
-    let (body, context_len) = fit_body(prompt, &context);
-    let url = format!("{}/api/desktop/enhance", api_base());
-    // `.status_as_error(false)` is what makes a 4xx/5xx readable: ureq's default
-    // turns them into a transport Err, so the server's own JSON `error` (the
-    // useful part — "Prompt too long", "Sign in at aipub.io", a rate limit)
-    // never reaches the user. Everything here reports the real cause instead:
-    // a blanket "couldn't reach the service" sent me hunting a network problem
-    // that didn't exist.
-    let resp = ureq::post(&url)
-        .config()
-        .http_status_as_error(false)
-        .build()
-        .header("Content-Type", "application/json")
-        // ureq sends no User-Agent of its own, and an unidentified client is
-        // the kind of thing edge protections take an interest in.
-        .header(
-            "User-Agent",
-            concat!("OpenPrompt/", env!("CARGO_PKG_VERSION"), " (desktop)"),
-        )
-        .send_json(&body)
-        .map_err(|e| format!("Couldn't reach {url}: {e} (context {context_len} chars)"))?;
-    let status = resp.status().as_u16();
-    let raw = resp
-        .into_body()
-        .read_to_string()
-        .map_err(|e| format!("Bad response from server (HTTP {status}): {e}"))?;
-    let v: serde_json::Value = serde_json::from_str(&raw).map_err(|_| {
-        // an HTML error page from a proxy is the classic non-JSON case
-        format!(
-            "HTTP {status} with a non-JSON body: {}",
-            raw.chars().take(200).collect::<String>()
-        )
-    })?;
-    if let Some(e) = v["error"].as_str().filter(|s| !s.is_empty()) {
-        return Err(format!("HTTP {status}: {e}"));
-    }
-    if status >= 400 {
-        return Err(format!("HTTP {status} from the enhancement service."));
-    }
-    let enhanced = v["enhanced"].as_str().unwrap_or("").trim().to_string();
-    if enhanced.is_empty() {
-        return Err("The model returned an empty result.".into());
-    }
-    Ok(enhanced)
+    crate::aipub::enhance(
+        prompt,
+        &found.map(|(_, body)| body).unwrap_or_default(),
+        target_words(prompt),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// RFC 4648 vectors: padding for every remainder, and multi-byte UTF-8.
+    /// The rewrite length follows the draft: a one-liner gets a usable floor, a
+    /// long brief gets room, and nothing gets more than the cap. A fixed target
+    /// was the bug — it truncated detailed prompts and padded terse ones.
     #[test]
-    fn b64_known_vectors() {
-        assert_eq!(b64(b""), "");
-        assert_eq!(b64(b"M"), "TQ==");
-        assert_eq!(b64(b"Ma"), "TWE=");
-        assert_eq!(b64(b"Man"), "TWFu");
-        assert_eq!(b64("é".as_bytes()), "w6k=");
-        // the whole point: WAF-triggering code becomes a harmless alphabet
-        assert_eq!(b64(b"<script>"), "PHNjcmlwdD4=");
+    fn target_length_follows_the_draft() {
+        assert_eq!(target_words(""), MIN_TARGET_WORDS);
+        assert_eq!(target_words("fix login"), MIN_TARGET_WORDS + 4);
+        let brief = "word ".repeat(120);
+        assert_eq!(target_words(&brief), MIN_TARGET_WORDS + 240);
+        // and it stops rather than growing forever
+        assert_eq!(target_words(&"word ".repeat(5_000)), MAX_TARGET_WORDS);
+        // monotonic: a longer draft never asks for less
+        let mut last = 0;
+        for n in [0, 1, 10, 50, 200, 800, 5_000] {
+            let t = target_words(&"word ".repeat(n));
+            assert!(t >= last, "{n} words asked for {t}, less than {last}");
+            last = t;
+        }
     }
 
-    /// The body must land under the WAF limit whatever the context size, and
-    /// the user's own prompt must survive intact.
+    /// A model that wraps its answer in a fence must not have the fence pasted
+    /// into the user's chat box — but its own text must survive intact.
     #[test]
-    fn body_fits_under_waf_limit() {
-        let prompt = "fix the login bug";
-        for n in [0usize, 100, 8_000, MAX_BODY_BYTES, MAX_BODY_BYTES * 3] {
-            let ctx = "x".repeat(n);
-            let (body, sent) = fit_body(prompt, &ctx);
-            let len = body.to_string().len();
-            assert!(len <= MAX_BODY_BYTES, "{n} chars produced {len} bytes");
-            assert_eq!(
-                body["prompt64"],
-                b64(prompt.as_bytes()),
-                "the prompt is never trimmed"
-            );
-            assert!(sent <= n);
-            if n <= 100 {
-                assert_eq!(sent, n, "small contexts go through whole");
-            }
-        }
-        // multi-byte content must not panic on a char boundary, and base64's
-        // 4/3 inflation must not defeat the trimming loop
-        let (body, _) = fit_body(prompt, &"é\"\n".repeat(MAX_BODY_BYTES));
-        assert!(body.to_string().len() <= MAX_BODY_BYTES);
-        // a prompt that alone exceeds the limit still yields a body, empty ctx
-        // (sized off the constant so raising the limit can't quietly void this)
-        let huge = "y".repeat(MAX_BODY_BYTES + 1_000);
-        let (body, sent) = fit_body(&huge, "some context");
-        assert_eq!(sent, 0);
-        assert_eq!(body["context64"], "");
+    fn fences_come_off_and_nothing_else_does() {
+        assert_eq!(strip_fences("Fix the login bug"), "Fix the login bug");
+        assert_eq!(strip_fences("```\nFix the login bug\n```"), "Fix the login bug");
+        assert_eq!(
+            strip_fences("```text\nAdd retry to `login()`\n```"),
+            "Add retry to `login()`"
+        );
+        // an inline backtick run is not a wrapper
+        assert_eq!(strip_fences("use ```code``` here"), "use ```code``` here");
+        assert_eq!(strip_fences("   "), "");
     }
+
+    /// Enhance through the real agent. Ignored: needs a connected, signed-in
+    /// CLI, and spends the user's own quota.
+    #[test]
+    #[ignore]
+    fn real_agent_enhances_a_draft() {
+        let out = call_agent("fix the login thing its broken", "", Mode::Full).expect("agent");
+        println!("enhanced: {out}");
+        assert!(!out.is_empty());
+        assert!(!out.starts_with("```"), "fences reached the caller: {out}");
+    }
+
 }
 
 fn log_err(msg: &str) {
@@ -250,7 +331,7 @@ fn log_err(msg: &str) {
 }
 
 /// Enhance the sticky draft and write it back (background thread).
-pub fn run(handle: tauri::AppHandle) {
+pub fn run(handle: tauri::AppHandle, mode: Mode) {
     if !engine_on() {
         crate::tray::flash(&handle, "Enhance off");
         return;
@@ -265,8 +346,16 @@ pub fn run(handle: tauri::AppHandle) {
         let source = SOURCE.lock().ok().map(|s| s.clone()).unwrap_or_default();
         let result = if pid == 0 || draft.len() < MIN_CHARS {
             Err("The draft is no longer available.".to_string())
+        } else if crate::acp::enhance_on() {
+            // The API stays the fallback rather than the alternative: someone
+            // who ticked this box and then disconnected their agent should get
+            // an enhanced prompt, not an error from a preference.
+            call_agent(&draft, &source, mode).or_else(|e| {
+                log_err(&format!("agent enhance failed, using the API: {e}"));
+                call_api(&draft, &source, mode)
+            })
         } else {
-            call_api(&draft, &source)
+            call_api(&draft, &source, mode)
         };
 
         match result {

@@ -303,6 +303,126 @@ export type AgentStatus = {
   npx: boolean;
 };
 export const agentStatus = () => invoke<AgentStatus>('acp_status');
+
+// -- Agent Mode: the three connected CLIs collaborating on one task --
+//
+// A task is planned by the best available "reasoning" agent, its sub-tasks are
+// routed to the agent whose model fits each kind (src-tauri/src/agents.rs),
+// results are relayed agent-to-agent, quota errors fail over automatically,
+// and the finished task is committed to an OpenViking-style viking:// context
+// store so a brand-new session resumes with what was learned.
+
+export type AgentTaskKind = 'plan' | 'reasoning' | 'review' | 'code' | 'test' | 'docs' | 'research';
+export type AgentAttempt = {
+  agent: string;
+  error: string;
+  /** True when the error was a quota / rate / token limit — the failover case. */
+  limit: boolean;
+  at: number;
+};
+export type AgentSubTask = {
+  id: number;
+  title: string;
+  kind: AgentTaskKind;
+  instruction: string;
+  /** Agent currently assigned (may change on failover), null before routing. */
+  agent: string | null;
+  status: 'pending' | 'running' | 'done' | 'failed';
+  output: string;
+  attempts: AgentAttempt[];
+};
+/** One entry of the agent-to-agent channel: hand-offs, failovers, plan notes. */
+export type AgentPipelineMessage = {
+  from: string;
+  to: string;
+  kind: 'plan' | 'handoff' | 'failover' | 'context' | 'error';
+  text: string;
+  at: number;
+};
+/** The whole pipeline run — also the payload of every `agent-pipeline` event. */
+export type AgentTask = {
+  id: number;
+  projectId: string;
+  folder: string;
+  goal: string;
+  phase: 'planning' | 'running' | 'done' | 'error' | 'cancelled';
+  planner: string | null;
+  startedAt: number;
+  finishedAt: number | null;
+  subtasks: AgentSubTask[];
+  messages: AgentPipelineMessage[];
+  contextUri: string;
+  error: string | null;
+};
+/** One provider-reported rate-limit gauge. Every agent has a live source
+ *  now: Codex's session snapshot, Claude's own usage endpoint, Cursor's
+ *  dashboard summary, Antigravity's local language server. */
+export type AgentUsageWindow = {
+  /** "5-hour", "current session", "monthly · included usage", "Gemini · weekly"… */
+  label: string;
+  usedPercent: number;
+  /** Epoch ms when the window resets, when the provider reported it. */
+  resetsAt: number | null;
+  /** A per-model or sub-pool window — running dry doesn't exhaust the agent. */
+  soft?: boolean;
+};
+/** Per-agent usage as the gateway sees it (src-tauri/src/gateway.rs): the
+ *  subscription plan when a local file names it, provider windows when
+ *  reported, our own activity counts, and the limit-cooldown state routing
+ *  steers around. */
+export type AgentUsage = {
+  id: string;
+  label: string;
+  installed: boolean;
+  /** Subscription tier ("Pro", "Pro+", "Plus", "Max"…) or null when the
+   *  agent isn't signed in. */
+  plan: string | null;
+  /** What kind of limit this provider meters, e.g. "5-hour + weekly windows". */
+  limitKinds: string;
+  windows: AgentUsageWindow[];
+  /** Claude fallback when its live endpoint is unreachable (API-key sign-in,
+   *  offline): actual tokens measured from its own local session logs. */
+  measured: {
+    tokens5h: number;
+    requests5h: number;
+    tokens7d: number;
+    requests7d: number;
+  } | null;
+  prompts24h: number;
+  prompts7d: number;
+  pipelineCalls24h: number;
+  pipelineCalls7d: number;
+  limitHits7d: number;
+  /** Set while the agent sits out routing after a limit error. */
+  cooldownUntil: number | null;
+  /** Set when the provider's own snapshot says the quota is over (≥95% of a
+   *  window used) — routing switches away before a call ever fails. */
+  exhaustedUntil: number | null;
+};
+export type AgentModeStatus = {
+  running: boolean;
+  task: AgentTask | null;
+  /** Agent ids installed on this machine — the pipeline's roster. */
+  available: string[];
+  /** Sub-task kind → agent preference order (first installed wins). */
+  routes: { kind: AgentTaskKind; agents: string[] }[];
+  /** Per-agent plan, windows, activity and cooldown — the usage panel. */
+  usage: AgentUsage[];
+  /** Where the persistent context lives (OpenViking file-system paradigm). */
+  contextUri: string;
+  contextTasks: number;
+  contextAbstract: string;
+};
+
+export const agentModeStatus = (projectId: string) =>
+  invoke<AgentModeStatus>('agent_mode_status', { projectId });
+/** Start a pipeline run. Progress streams on the `agent-pipeline` event. */
+export const runAgentTask = (projectId: string, folder: string, goal: string) =>
+  invoke<{ started: boolean }>('agent_run_task', { projectId, folder, goal });
+export const cancelAgentTask = () => invoke<{ cancelled: boolean }>('agent_cancel_task');
+/** Forget the project's persisted viking:// agent context. */
+export const clearAgentContext = (projectId: string) =>
+  invoke<{ cleared: number }>('agent_clear_context', { projectId });
 /** Run the ACP handshake for one agent and store it only if the agent answers.
  *  Rejects with the reason when it doesn't. */
 export const connectAgent = (agent: string) =>

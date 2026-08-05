@@ -10,6 +10,7 @@
 //! - [`store`] / [`tray`] / [`commands`] — app data + UI bridge
 
 mod acp;
+mod agents;
 mod aipub;
 mod capture;
 mod commands;
@@ -17,6 +18,7 @@ mod context;
 mod db;
 mod embed;
 mod enhance;
+mod gateway;
 mod git;
 mod github;
 mod mcp;
@@ -82,6 +84,10 @@ pub fn run() {
             commands::acp_status,
             commands::acp_bind,
             commands::acp_unbind,
+            commands::agent_mode_status,
+            commands::agent_run_task,
+            commands::agent_cancel_task,
+            commands::agent_clear_context,
             commands::suggest_commit,
             commands::set_project_context,
             commands::get_context,

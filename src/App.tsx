@@ -11,7 +11,11 @@ import { Button } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import { Onboarding } from '@/components/onboarding';
 import { ContextView } from '@/components/context-view';
-import { ProjectWorkspace, type WorkspaceTab } from '@/components/project-workspace';
+import {
+  ProjectWorkspace,
+  type WorkspaceMode,
+  type WorkspaceTab,
+} from '@/components/project-workspace';
 import { googleSignOut, restoreSession, type AuthSession } from '@/lib/auth';
 import {
   createProject,
@@ -24,7 +28,7 @@ import {
 } from './store';
 import './App.css';
 
-type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity';
+type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity' | 'codex';
 type DateSort = 'newest' | 'oldest';
 
 function App() {
@@ -34,6 +38,9 @@ function App() {
   const [store, setStore] = useState<Store>({ projects: [] });
   const [view, setView] = useState<View>('prompts');
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('prompts');
+  // Git ⇄ Agent Mode: which detail view the workspace shows on the right.
+  // Held here so switching projects or leaving Settings doesn't lose it.
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('git');
   const [selected, setSelected] = useState('');
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
@@ -364,6 +371,8 @@ function App() {
           prompts={shown}
           tab={workspaceTab}
           onTab={setWorkspaceTab}
+          mode={workspaceMode}
+          onMode={setWorkspaceMode}
           query={query}
           onQuery={setQuery}
           sourceFilter={sourceFilter}

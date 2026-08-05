@@ -100,11 +100,26 @@ export function AgentSetup({
         {rows.length === 0 && (
           <p className="p-4 text-sm text-muted-foreground">
             {compact
-              ? 'No supported agent CLI found on this machine. Install Claude, Cursor, or Antigravity — or skip for now.'
-              : 'No agent CLI found. Install Claude, Cursor, or Antigravity, then connect it here.'}
+              ? 'No supported agent CLI found on this machine. Install Claude, Codex, Cursor, or Antigravity — or skip for now.'
+              : 'No agent CLI found. Install Claude, Codex, Cursor, or Antigravity, then connect it here.'}
           </p>
         )}
       </div>
+
+      {/* Agent Mode uses every installed CLI, not just the bound one — with
+          two or more, sub-tasks are routed to whoever fits and fail over on
+          usage limits. Worth saying here, where agents are set up. */}
+      {!compact && status.agents.filter(a => a.cliFound).length >= 2 && (
+        <div className="rounded-xl border px-4 py-3">
+          <p className="text-sm font-normal leading-relaxed">Pipeline roles (Agent Mode)</p>
+          <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">
+            In the workspace's Agents view these CLIs collaborate on one task: Claude plans, reasons
+            and reviews; Cursor and Codex write code and tests; Antigravity handles docs and
+            research. If one hits its usage limit mid-task, the sub-task continues on the next agent
+            with the full context.
+          </p>
+        </div>
+      )}
 
       {!compact && onFeature && status.bound && (
         <div className="divide-y rounded-xl border">

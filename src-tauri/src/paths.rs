@@ -37,12 +37,14 @@ pub fn path_slash(path: &std::path::Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// Transcript roots shared by Cursor / Claude / Antigravity on every OS.
+/// Transcript roots shared by Cursor / Claude / Antigravity / Codex on every OS.
 pub fn transcript_roots() -> Vec<PathBuf> {
     let h = home_dir();
     let mut roots = vec![
         h.join(".cursor").join("projects"),
         h.join(".claude").join("projects"),
+        // Codex CLI, IDE extension and Desktop all write rollout files here
+        h.join(".codex").join("sessions"),
     ];
     // Antigravity keeps a separate data dir per surface: the agent manager
     // writes ~/.gemini/antigravity, the CLI antigravity-cli, the IDE

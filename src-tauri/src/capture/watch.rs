@@ -381,7 +381,7 @@ pub fn spawn() {
             watch_root(&mut watcher, &root);
         }
         log_line(&format!(
-            "disk watcher started on {} (cursor/claude/antigravity)",
+            "disk watcher started on {} (cursor/claude/antigravity/codex)",
             std::env::consts::OS
         ));
 

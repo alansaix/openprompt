@@ -12,6 +12,7 @@ const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[]
   { key: 'claude', label: 'Claude', logo: '/sources/claude.svg' },
   { key: 'cursor', label: 'Cursor', logo: '/sources/cursor.svg', invertDark: true },
   { key: 'antigravity', label: 'Antigravity', logo: '/sources/antigravity.svg' },
+  { key: 'codex', label: 'Codex', logo: '/sources/codex.svg', invertDark: true },
 ];
 
 type Step = 'ides' | 'agent' | 'github' | 'model' | 'done';

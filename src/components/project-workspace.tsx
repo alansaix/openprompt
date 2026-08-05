@@ -2,6 +2,7 @@ import * as React from 'react';
 import { toast } from 'sonner';
 import {
   ArrowDownToLineIcon,
+  BotIcon,
   ChevronDownIcon,
   FolderIcon,
   GitBranchIcon,
@@ -48,7 +49,11 @@ import {
 } from '@/components/project-picker';
 import type { View } from '@/components/app-sidebar';
 import { ChangesPane } from '@/components/workspace/changes-pane';
-import { CommitDetailPane, PromptDiffPane } from '@/components/workspace/detail-panes';
+import {
+  AgentModePane,
+  CommitDetailPane,
+  PromptDiffPane,
+} from '@/components/workspace/detail-panes';
 import { HistoryPane } from '@/components/workspace/history-pane';
 import { PromptsPane } from '@/components/workspace/prompts-pane';
 import { selectClass, type DateSort, type SourceFilter } from '@/components/workspace/shared';
@@ -76,6 +81,9 @@ import {
 } from '@/store';
 
 export type WorkspaceTab = 'prompts' | 'changes' | 'history';
+/** What the right-hand detail area shows: git details, or the agent pipeline.
+ *  The left sidebar is shared by both and never moves when this switches. */
+export type WorkspaceMode = 'git' | 'agents';
 
 const BRANCH_PREFIXES = ['feature', 'fix', 'chore', 'dev', 'release', ''] as const;
 
@@ -94,6 +102,8 @@ type Props = {
   prompts: (Prompt & { project: string })[];
   tab: WorkspaceTab;
   onTab: (t: WorkspaceTab) => void;
+  mode: WorkspaceMode;
+  onMode: (m: WorkspaceMode) => void;
   query: string;
   onQuery: (q: string) => void;
   sourceFilter: SourceFilter;
@@ -128,6 +138,8 @@ export function ProjectWorkspace({
   prompts,
   tab,
   onTab,
+  mode,
+  onMode,
   query,
   onQuery,
   sourceFilter,
@@ -430,7 +442,8 @@ export function ProjectWorkspace({
           <div className="z-10 w-full min-w-0 shrink-0 border-r bg-card sm:w-[var(--workspace-sidebar-width)] sm:min-w-[var(--workspace-sidebar-width)]">
             <ProjectPickerTrigger {...projectPickerProps} />
           </div>
-          <div className="ml-auto flex shrink-0 items-center border-l bg-card px-2 py-2 sm:hidden">
+          <div className="ml-auto flex shrink-0 items-center gap-2 border-l bg-card px-2 py-2 sm:hidden">
+            <ModeSwitcher mode={mode} onMode={onMode} />
             <AppUserMenu user={user} onView={onView} onSignOut={onSignOut} />
           </div>
         </div>
@@ -679,7 +692,8 @@ export function ProjectWorkspace({
             ) : null}
           </div>
 
-          <div className="sticky right-0 z-10 hidden shrink-0 items-center border-l bg-card px-2 py-2 shadow-[-6px_0_10px_-6px_rgba(0,0,0,0.35)] sm:flex">
+          <div className="sticky right-0 z-10 hidden shrink-0 items-center gap-2 border-l bg-card px-2 py-2 shadow-[-6px_0_10px_-6px_rgba(0,0,0,0.35)] sm:flex">
+            <ModeSwitcher mode={mode} onMode={onMode} />
             <AppUserMenu user={user} onView={onView} onSignOut={onSignOut} />
           </div>
         </div>
@@ -773,9 +787,11 @@ export function ProjectWorkspace({
           />
         </div>
 
-        {/* Right: full diff */}
+        {/* Right: agent pipeline (Agents mode), or the full diff (Git mode) */}
         <div className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex">
-          {tab === 'prompts' ? (
+          {mode === 'agents' ? (
+            <AgentModePane projectId={project.id} folder={folder || folders[0] || ''} />
+          ) : tab === 'prompts' ? (
             <PromptDiffPane
               prompt={selectedPrompt}
               changes={promptChanges}
@@ -1057,6 +1073,42 @@ export function ProjectWorkspace({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+    </div>
+  );
+}
+
+/** The top action button: flips the detail area between Git and Agent Mode.
+ *  Only the right pane re-renders — the sidebar keeps its width and content. */
+function ModeSwitcher({
+  mode,
+  onMode,
+}: {
+  mode: WorkspaceMode;
+  onMode: (m: WorkspaceMode) => void;
+}) {
+  const seg = (id: WorkspaceMode, label: string, icon: React.ReactNode) => (
+    <button
+      type="button"
+      title={
+        id === 'git' ? 'Git view: diffs, commits, history' : 'Agent Mode: multi-agent pipeline'
+      }
+      aria-pressed={mode === id}
+      className={
+        'flex items-center gap-1.5 rounded-md px-2 py-1 text-xs transition-colors sm:text-sm ' +
+        (mode === id
+          ? 'bg-primary text-primary-foreground'
+          : 'text-muted-foreground hover:text-foreground')
+      }
+      onClick={() => onMode(id)}
+    >
+      {icon}
+      {label}
+    </button>
+  );
+  return (
+    <div className="flex shrink-0 items-center gap-0.5 rounded-lg border bg-background p-0.5">
+      {seg('git', 'Git', <GitBranchIcon className="size-3.5" />)}
+      {seg('agents', 'Agents', <BotIcon className="size-3.5" />)}
     </div>
   );
 }

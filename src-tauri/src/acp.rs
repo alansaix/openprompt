@@ -100,10 +100,10 @@ pub struct Agent {
     pub print: Option<&'static [&'static str]>,
 }
 
-/// The three tools OpenPrompt captures from are the three it connects to.
-/// Claude's launch command comes from the official ACP registry; Cursor and
-/// Antigravity don't speak ACP, so their rows use the print flags their own
-/// `--help` documents.
+/// The tools OpenPrompt captures from are the tools it connects to.
+/// Claude's and Codex's launch commands come from the official ACP registry
+/// (each has a maintained stdio adapter); Cursor and Antigravity don't speak
+/// ACP, so their rows use the print flags their own `--help` documents.
 pub const AGENTS: &[Agent] = &[
     Agent {
         id: "claude",
@@ -112,6 +112,15 @@ pub const AGENTS: &[Agent] = &[
         bin: "claude-agent-acp",
         bin_args: &[],
         npx: Some(("@agentclientprotocol/claude-agent-acp", &[])),
+        print: None,
+    },
+    Agent {
+        id: "codex",
+        label: "Codex",
+        cli: "codex",
+        bin: "codex-acp",
+        bin_args: &[],
+        npx: Some(("@agentclientprotocol/codex-acp", &[])),
         print: None,
     },
     Agent {
@@ -614,7 +623,84 @@ pub fn prompt(cwd: &str, text: &str) -> Result<String, String> {
     // Not connected means not used. The caller falls back to its own local
     // suggestion, so this is the switch that Disconnect actually flips.
     let (_, command) = resolved().ok_or("Claude isn't connected — connect it in Settings.")?;
-    let (mut c, protocol, meta) = connect(&command, Path::new(cwd))?;
+    acp_prompt(&command, cwd, text)
+}
+
+/// Agent ids that can run on this machine right now, in table order.
+///
+/// Agent Mode uses every installed CLI, not just the single bound one: the
+/// point of the pipeline is that the three tools work together, and installing
+/// a CLI (signed in, on PATH) is what makes it usable.
+pub fn available_agent_ids() -> Vec<&'static str> {
+    AGENTS
+        .iter()
+        .filter(|a| command_for(a).is_some())
+        .map(|a| a.id)
+        .collect()
+}
+
+/// One prompt to one *specific* agent, by id — the Agent Mode building block.
+///
+/// The bound command is honoured when it is this agent's; otherwise discovery
+/// finds the same command Connect would have stored. Print-mode CLIs answer
+/// with one subprocess; ACP agents get the full handshake + `session/prompt`.
+pub fn prompt_agent(agent_id: &str, cwd: &str, text: &str) -> Result<String, String> {
+    let a = agent(agent_id).ok_or_else(|| format!("Unknown agent: {agent_id}"))?;
+    let b = binding();
+    let bound_here = b["agentId"].as_str() == Some(a.id);
+    if let Some(args) = a.print {
+        let bin = bound_here
+            .then(|| b["command"].as_str().map(str::to_string))
+            .flatten()
+            .or_else(|| locate(a.cli))
+            .ok_or_else(|| format!("{} isn't on your PATH — install it first.", a.label))?;
+        return print_prompt(&bin, args, cwd, text, a.label);
+    }
+    let command = bound_here
+        .then(|| b["command"].as_str().map(str::to_string))
+        .flatten()
+        .or_else(|| command_for(a).map(|(_, c)| c))
+        .ok_or_else(|| format!("{} isn't installed on this machine.", a.label))?;
+    acp_prompt(&command, cwd, text)
+}
+
+/// Whether an agent error means "out of budget" rather than "broken" — the
+/// signal Agent Mode fails over on. Every provider words it differently
+/// (429s, usage/rate/token limits, exhausted quotas, overloaded capacity),
+/// so this is a phrase list, kept deliberately broad: a false positive just
+/// hands the sub-task to the next agent, which is cheap.
+pub fn is_limit_error(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    [
+        "rate limit",
+        "rate-limit",
+        "ratelimit",
+        "usage limit",
+        "quota",
+        "token limit",
+        "context length",
+        "context window",
+        "too many requests",
+        "429",
+        "overloaded",
+        "capacity",
+        "exhausted",
+        "out of credits",
+        "insufficient credits",
+        "limit reached",
+        "limit exceeded",
+        "5-hour",
+        "weekly limit",
+        "daily limit",
+    ]
+    .iter()
+    .any(|needle| e.contains(needle))
+}
+
+/// The ACP half of [`prompt`] / [`prompt_agent`]: handshake, one
+/// `session/prompt`, pump updates until the reply is complete.
+fn acp_prompt(command: &str, cwd: &str, text: &str) -> Result<String, String> {
+    let (mut c, protocol, meta) = connect(command, Path::new(cwd))?;
     let sid = meta["sessionId"]
         .as_str()
         .ok_or("The agent opened no session — sign in with `claude` first.")?

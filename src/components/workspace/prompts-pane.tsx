@@ -42,9 +42,10 @@ const SOURCE_LABELS: Record<SourceFilter, string> = {
   claude: 'Claude',
   cursor: 'Cursor',
   antigravity: 'Antigravity',
+  codex: 'Codex',
 };
 
-const SOURCE_OPTIONS: SourceFilter[] = ['all', 'claude', 'cursor', 'antigravity'];
+const SOURCE_OPTIONS: SourceFilter[] = ['all', 'claude', 'cursor', 'antigravity', 'codex'];
 
 const SORT_LABELS: Record<DateSort, string> = {
   newest: 'Newest',

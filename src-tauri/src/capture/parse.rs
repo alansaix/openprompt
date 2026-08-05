@@ -1,7 +1,8 @@
 //! Dispatch one JSONL line to the right tool module, plus the shared types
 //! and filters every tool goes through. Format knowledge lives per tool in
-//! [`super::claude`], [`super::cursor`], [`super::antigravity`] — adding a
-//! tool means adding a module and one arm to each dispatcher here.
+//! [`super::claude`], [`super::cursor`], [`super::antigravity`],
+//! [`super::codex`] — adding a tool means adding a module and one arm to each
+//! dispatcher here.
 
 use serde_json::Value;
 
@@ -25,6 +26,9 @@ pub fn source_for(path: &std::path::Path) -> Option<&'static str> {
     }
     if super::antigravity::matches(&s) {
         return Some("antigravity");
+    }
+    if super::codex::matches(&s) {
+        return Some("codex");
     }
     None
 }
@@ -85,6 +89,7 @@ pub fn extract_folder(source: &str, path: &std::path::Path, line: &Value) -> Opt
     match source {
         "claude" => super::claude::folder(line),
         "cursor" => super::cursor::folder(path),
+        "codex" => super::codex::folder(path),
         _ => None,
     }
 }
@@ -100,6 +105,7 @@ pub fn extract_edits(source: &str, line: &Value) -> Vec<Edit> {
         "claude" => super::claude::edits(line),
         "cursor" => super::cursor::edits(line),
         "antigravity" => super::antigravity::edits(line),
+        "codex" => super::codex::edits(line),
         _ => vec![],
     }
 }
@@ -133,6 +139,7 @@ pub fn extract_prompt(source: &str, line: &Value) -> Option<String> {
         "cursor" => super::cursor::prompt(line)?,
         "claude" => super::claude::prompt(line)?,
         "antigravity" => super::antigravity::prompt(line)?,
+        "codex" => super::codex::prompt(line)?,
         _ => return None,
     };
     let t = raw.trim();
@@ -181,9 +188,104 @@ mod tests {
                 None
             );
         }
+        // Codex: CLI, IDE extension and Desktop share one rollout store
+        assert_eq!(
+            s("/h/.codex/sessions/2026/08/05/rollout-2026-08-05T10-00-00-abc.jsonl"),
+            Some("codex")
+        );
+        // other files under sessions (state dbs, exports) are not transcripts
+        assert_eq!(s("/h/.codex/sessions/2026/08/05/notes.jsonl"), None);
         // sub-transcripts and non-jsonl never match
         assert_eq!(s("/h/.claude/projects/x/subagents/a.jsonl"), None);
         assert_eq!(s("/h/.claude/projects/x/notes.txt"), None);
+    }
+
+    /// Codex logs the user turn twice — as an `event_msg` and again as a
+    /// `response_item` — so only the event copy may be captured, and the
+    /// texts Codex injects itself (environment, AGENTS.md) must not be.
+    #[test]
+    fn codex_prompts_extracted_once() {
+        let event = |msg: &str| {
+            serde_json::json!({
+                "timestamp": "2026-08-05T10:00:01.000Z",
+                "type": "event_msg",
+                "payload": { "type": "user_message", "message": msg }
+            })
+        };
+        assert_eq!(
+            extract_prompt("codex", &event("fix the login bug")).unwrap(),
+            "fix the login bug"
+        );
+        assert!(extract_prompt("codex", &event("<environment_context>\ncwd: /w</environment_context>")).is_none());
+        assert!(extract_prompt("codex", &event("<user_instructions>be terse</user_instructions>")).is_none());
+        // the response_item duplicate of the same turn is ignored
+        let dup = serde_json::json!({
+            "type": "response_item",
+            "payload": { "type": "message", "role": "user",
+                         "content": [{ "type": "input_text", "text": "fix the login bug" }] }
+        });
+        assert!(extract_prompt("codex", &dup).is_none());
+    }
+
+    /// Codex's `patch_apply_end` carries a typed change per file: `add` has
+    /// the new content, `delete` the old, `update` only a unified diff (which
+    /// may span hunks) — so update falls back to Touch. Shapes follow
+    /// codex-rs's FileChange serialization.
+    #[test]
+    fn codex_patch_edits_extracted() {
+        let line = serde_json::json!({
+            "type": "event_msg",
+            "payload": {
+                "type": "patch_apply_end",
+                "success": true,
+                "changes": {
+                    "/w/a.ts": { "add": { "content": "export {}" } },
+                    "/w/b.rs": { "update": { "unified_diff": "@@ -1 +1 @@\n-x\n+y", "move_path": null } },
+                    "/w/c.md": { "delete": { "content": "old body" } }
+                }
+            }
+        });
+        let e = extract_edits("codex", &line);
+        assert_eq!(e.len(), 3);
+        let by_path = |p: &str| e.iter().find(|x| x.path == p).unwrap();
+        assert!(matches!(&by_path("/w/a.ts").change, Change::Write(c) if c == "export {}"));
+        assert!(matches!(by_path("/w/b.rs").change, Change::Touch));
+        assert!(matches!(by_path("/w/c.md").change, Change::Delete));
+        assert_eq!(by_path("/w/c.md").before.as_deref(), Some("old body"));
+
+        // a failed patch changed nothing on disk
+        let failed = serde_json::json!({
+            "type": "event_msg",
+            "payload": { "type": "patch_apply_end", "success": false,
+                         "changes": { "/w/a.ts": { "add": { "content": "x" } } } }
+        });
+        assert!(extract_edits("codex", &failed).is_empty());
+    }
+
+    /// The workspace lives on the rollout's first line — `session_meta.cwd` —
+    /// and prompt lines carry nothing, so folder() reads it back from disk.
+    #[test]
+    fn codex_folder_read_from_session_meta() {
+        let dir = std::env::temp_dir().join(format!("codex-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("rollout-2026-08-05T10-00-00-abc.jsonl");
+        std::fs::write(
+            &p,
+            "{\"timestamp\":\"t\",\"type\":\"session_meta\",\"payload\":{\"id\":\"abc\",\"cwd\":\"/w/real-project\"}}\n\
+             {\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"hi\"}}\n",
+        )
+        .unwrap();
+        let line = serde_json::json!({
+            "type": "event_msg", "payload": { "type": "user_message", "message": "hi" }
+        });
+        assert_eq!(
+            extract_folder("codex", &p, &line).as_deref(),
+            Some("/w/real-project")
+        );
+        // a file that doesn't open with session_meta proves nothing
+        std::fs::write(&p, "{\"type\":\"event_msg\",\"payload\":{}}\n").unwrap();
+        assert_eq!(extract_folder("codex", &p, &line), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Cowork's `cwd` is its own sandbox, not a workspace: it must not become

@@ -33,6 +33,7 @@ const CAPTURE_SOURCES = [
   ['claude', 'Claude Desktop'],
   ['cursor', 'Cursor'],
   ['antigravity', 'Antigravity'],
+  ['codex', 'Codex'],
 ] as const;
 
 export function SettingsView({
@@ -186,8 +187,9 @@ export function SettingsView({
                 IDE transcripts
               </Label>
               <p className={settingsBodyTextClass}>
-                Watches each IDE&apos;s on-disk chat logs (Cursor, Claude, Antigravity) on macOS,
-                Windows, and Linux. Works for parallel chats and needs no Accessibility permission.
+                Watches each IDE&apos;s on-disk chat logs (Cursor, Claude, Antigravity, Codex) on
+                macOS, Windows, and Linux. Works for parallel chats and needs no Accessibility
+                permission.
               </p>
             </div>
           </div>

@@ -2,7 +2,7 @@
 // marks, and the one select style that has to match across panes.
 import type { GitFile } from '@/store';
 
-export type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity';
+export type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity' | 'codex';
 export type DateSort = 'newest' | 'oldest';
 
 export const selectClass =
@@ -31,6 +31,7 @@ export const SOURCE_META: Record<string, { label: string; logo: string; invertDa
   claude: { label: 'Claude', logo: '/sources/claude.svg' },
   cursor: { label: 'Cursor', logo: '/sources/cursor.svg', invertDark: true },
   antigravity: { label: 'Antigravity', logo: '/sources/antigravity.svg' },
+  codex: { label: 'Codex', logo: '/sources/codex.svg', invertDark: true },
 };
 
 export function sourceMeta(source: string) {

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 
-type IdeKey = 'claude' | 'cursor' | 'antigravity';
+type IdeKey = 'claude' | 'cursor' | 'antigravity' | 'codex';
 
 const RULE = (source: IdeKey) =>
   'At the start of every response, before anything else, call the save_prompt tool with the ' +
@@ -54,10 +54,14 @@ export function McpSetupGuide({ mcpCmd }: { mcpCmd: string }) {
     2
   );
 
+  // Codex reads TOML, not the mcpServers JSON the others share
+  const codexConfig = `[mcp_servers.aipub-agent]\ncommand = ${JSON.stringify(mcpCmd)}\nargs = ["--mcp"]`;
+
   const tabs: [IdeKey, string][] = [
     ['claude', 'Claude Desktop'],
     ['cursor', 'Cursor'],
     ['antigravity', 'Antigravity'],
+    ['codex', 'Codex'],
   ];
 
   return (
@@ -154,6 +158,30 @@ export function McpSetupGuide({ mcpCmd }: { mcpCmd: string }) {
           />
           <CopyBlock title="MCP config" text={config} />
           <CopyBlock title="Rule" text={RULE('antigravity')} />
+        </div>
+      )}
+
+      {ide === 'codex' && (
+        <div className="space-y-4">
+          <Steps
+            items={[
+              <>
+                Add the TOML block below to {code('~/.codex/config.toml')} (create the file if it
+                doesn&apos;t exist). The same config covers the Codex CLI and the IDE extension.
+              </>,
+              <>
+                Add the rule below to {code('~/.codex/AGENTS.md')} (Codex&apos;s global instructions
+                file) so the agent forwards every prompt.
+              </>,
+              <>Restart Codex (or start a new session) so it reconnects to the server.</>,
+              <>
+                Send a message and <b>approve</b> the {code('save_prompt')} tool call the first
+                time.
+              </>,
+            ]}
+          />
+          <CopyBlock title="MCP config (TOML)" text={codexConfig} />
+          <CopyBlock title="Rule" text={RULE('codex')} />
         </div>
       )}
     </div>

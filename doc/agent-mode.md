@@ -1,0 +1,249 @@
+# Agent Mode — technology stack and how the code works
+
+Agent Mode is the workspace's second view (the `Git / Agents` switcher in the top
+toolbar). It runs one task through **all installed agent CLIs collaboratively**:
+the task is planned, split into sub-tasks, routed to the best model per kind,
+relayed agent-to-agent, failed over automatically on usage limits, and the
+outcome is persisted so future sessions start from what was learned.
+
+```
+┌────────────────────────────── UI (React) ──────────────────────────────┐
+│ App.tsx (mode state) → project-workspace.tsx (Git/Agents switcher)     │
+│   → detail-panes.tsx AgentModePane → agent-mode-view.tsx               │
+│       built on Vercel AI Elements (conversation / chain-of-thought /   │
+│       message / task / prompt-input / shimmer)                         │
+└──────────────┬───────────────────────────────▲─────────────────────────┘
+        invoke │ agent_run_task,               │ emit "agent-pipeline"
+               │ agent_mode_status,            │ (whole task state on
+               │ agent_cancel_task,            │  every transition)
+               │ agent_clear_context           │
+┌──────────────▼───────────────────────────────┴─────────────────────────┐
+│ Tauri commands (src-tauri/src/commands/agent.rs)                       │
+│   → orchestrator (src-tauri/src/agents.rs)                             │
+│       plan → route → execute+relay → failover → commit context         │
+│   → agent transport (src-tauri/src/acp.rs)                             │
+│       ACP (JSON-RPC 2.0 over stdio) or CLI print mode                  │
+│   → OpenViking context store (~/.openprompt/viking/…)                  │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+## Technology stack
+
+| Layer              | Technology                                                                                                             | Used for                                                                                                                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Desktop shell      | Tauri 2 (Rust)                                                                                                         | Window, IPC (`invoke`), events (`emit`/`listen`), process spawning                                                                                      |
+| Backend language   | Rust (2021 edition)                                                                                                    | Orchestrator, protocol client, context store                                                                                                            |
+| JSON handling      | `serde_json`                                                                                                           | All pipeline state is `serde_json::Value`; JSON-RPC framing                                                                                             |
+| Agent protocol     | **Agent Client Protocol (ACP)** — JSON-RPC 2.0 over stdio ([agentclientprotocol.com](https://agentclientprotocol.com)) | Talking to Claude via `claude-agent-acp` and Codex via `codex-acp` (`npx @agentclientprotocol/claude-agent-acp` / `npx @agentclientprotocol/codex-acp`) |
+| CLI print mode     | `cursor-agent -p --output-format text --trust`, `agy --print`                                                          | Cursor and Antigravity don't speak ACP; one prompt in, stdout out                                                                                       |
+| Usage gateway      | `src-tauri/src/gateway.rs` (inspired by [agentgateway.dev](https://agentgateway.dev)'s observability/resiliency ideas) | Per-agent plan + rate-limit windows + activity, limit cooldowns that steer routing                                                                      |
+| Persistent context | **OpenViking file-system paradigm** ([docs.openviking.ai](https://docs.openviking.ai))                                 | `viking://` tree of plain files, L0/L1/L2 hierarchical loading                                                                                          |
+| Frontend           | React 19 + TypeScript (strict), Vite 7                                                                                 | The Agents view                                                                                                                                         |
+| UI kit             | shadcn/ui (base-nova style, `@base-ui/react`), Tailwind CSS 4, lucide-react                                            | Buttons, badges, layout                                                                                                                                 |
+| AI chat UI         | **Vercel AI Elements** (`src/components/ai-elements/`)                                                                 | Conversation, Message, ChainOfThought, Task, PromptInput, Shimmer                                                                                       |
+| Markdown           | `streamdown` (+ `@streamdown/code` for shiki syntax highlighting)                                                      | Rendering agent output (`MessageResponse`)                                                                                                              |
+| Auto-scroll        | `use-stick-to-bottom`                                                                                                  | Conversation stays pinned to the newest output                                                                                                          |
+| Notifications      | `sonner`                                                                                                               | Errors and confirmations                                                                                                                                |
+
+No async runtime is used on the Rust side: ACP is hand-rolled JSON-RPC over
+`std::process` + reader threads (three methods and one notification don't need
+tokio), and each pipeline run lives on one `std::thread`.
+
+## The files
+
+| File                                        | Role                                                                                                                                                                          |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src-tauri/src/agents.rs`                   | The orchestrator: plan → route → execute → failover → persist. Owns the routing table and the OpenViking store.                                                               |
+| `src-tauri/src/acp.rs`                      | Agent transport. The `AGENTS` table (Claude/Codex/Cursor/Antigravity), discovery on PATH, the ACP handshake, print-mode prompting, `prompt_agent()`, `is_limit_error()`.      |
+| `src-tauri/src/gateway.rs`                  | The usage gateway: records every pipeline call, reads each provider's local plan/limit files, and keeps the limit-cooldown list `pick_agent()` routes around.                 |
+| `src-tauri/src/commands/agent.rs`           | Tauri commands: `agent_mode_status`, `agent_run_task`, `agent_cancel_task`, `agent_clear_context` (plus the older `acp_status`/`acp_bind`/`acp_unbind` used by Settings).     |
+| `src/store.ts`                              | Typed IPC surface: `AgentTask`, `AgentSubTask`, `AgentPipelineMessage`, `AgentModeStatus`, `runAgentTask()`, `cancelAgentTask()`, `agentModeStatus()`, `clearAgentContext()`. |
+| `src/components/agent-mode-view.tsx`        | The whole Agents view, a pure render of emitted backend state.                                                                                                                |
+| `src/components/workspace/detail-panes.tsx` | `AgentModePane` — mounts the view in the right-hand detail area.                                                                                                              |
+| `src/components/project-workspace.tsx`      | `ModeSwitcher` (the `Git / Agents` top button) and the right-pane swap. The left sidebar never moves.                                                                         |
+| `src/App.tsx`                               | Holds `workspaceMode` so the choice survives project switches.                                                                                                                |
+| `src/components/agent-setup.tsx`            | Settings: connect/disconnect CLIs; explains the pipeline roles when ≥2 CLIs are installed.                                                                                    |
+
+## How one task runs
+
+### 1. Start
+
+`agent-mode-view.tsx` submits the goal through the AI Elements `PromptInput` →
+`runAgentTask(projectId, folder, goal)` → command `agent_run_task` →
+`agents::start()`. Guards: non-empty goal, at least one installed CLI, only one
+pipeline at a time (`RUNNING: AtomicBool`). The run is spawned on a thread and
+the command returns `{ started: true }` immediately — from here on the UI is
+driven entirely by the `agent-pipeline` event, which carries the **whole task
+JSON** on every transition (`publish()` in `agents.rs`).
+
+### 2. Plan
+
+`plan()` asks the best available _reasoning_ agent (Claude first) to decompose
+the goal into 1–5 ordered sub-tasks, each tagged with a kind, replying with a
+strict JSON array. `parse_plan()` is lenient — it takes everything between the
+first `[` and the last `]`, so prose or code fences around the JSON don't
+matter. If the planner answers something that isn't a plan, the goal runs as a
+single `code` sub-task; if the planner hits a usage limit, planning itself
+fails over along the `plan` route.
+
+### 3. Route
+
+Each sub-task kind maps to an agent preference order (`ROUTES` in `agents.rs`).
+The first _installed_ agent wins; the rest are that sub-task's failover chain:
+
+| Kind                          | 1st choice  | then   | then   | then        |
+| ----------------------------- | ----------- | ------ | ------ | ----------- |
+| `plan`, `reasoning`, `review` | Claude      | Codex  | Cursor | Antigravity |
+| `code`, `test`                | Cursor      | Codex  | Claude | Antigravity |
+| `docs`                        | Antigravity | Claude | Codex  | Cursor      |
+| `research`                    | Antigravity | Codex  | Claude | Cursor      |
+
+`pick_agent()` also consults the gateway's **cooldown list**: an agent that
+recently answered with a limit error is routed _around_ while alternatives
+exist, and still used when it's the only one left — a cooldown steers, it
+never blocks.
+
+Installed = `acp::available_agent_ids()`, a PATH scan against the `AGENTS`
+table (with the login shell's PATH, because a GUI app doesn't inherit it —
+see `login_path()` in `acp.rs`).
+
+### 4. Execute + relay (agent-to-agent communication)
+
+Sub-tasks run in order. `subtask_prompt()` builds each executor's prompt from:
+
+1. the persistent OpenViking context (L0 abstract + L1 overview),
+2. the overall goal,
+3. **every handoff/failover message earlier agents produced** — this message
+   log _is_ the agent-to-agent channel; each agent sees the previous agents'
+   results verbatim (capped at `HANDOFF_CHARS` = 4000 chars per message so the
+   pipeline can't blow its own context windows),
+4. its own sub-task instruction.
+
+A finished sub-task's output becomes a `handoff` message addressed to the next
+sub-task's agent and is appended to `task.messages`.
+
+### 5. Failover (uninterrupted switching on usage limits)
+
+Every agent error is classified by `acp::is_limit_error()` — a deliberately
+broad phrase list (`rate limit`, `quota`, `usage limit`, `token limit`,
+`context window`, `429`, `overloaded`, `exhausted`, `weekly limit`, `5-hour`,
+…). A false positive is cheap: it just hands the sub-task to the next agent.
+
+On a limit error, `execute()` picks the next agent on the sub-task's route
+(`pick_agent()` skips everything already tried), records the attempt in
+`subtask.attempts[]` with `limit: true`, and appends a `failover` message —
+so the replacement agent is told the switch happened and receives the full
+message log. Work continues with zero lost context. Non-limit errors also fail
+over (a dead CLI shouldn't stall the pipeline) but are recorded as plain
+errors. Only when every routed agent has failed is the sub-task marked
+`failed`; the pipeline still continues with the remaining sub-tasks.
+
+Cancellation (`agent_cancel_task`) sets `CANCEL: AtomicBool`; it's checked at
+every sub-task boundary and before every attempt, and finished results are
+kept.
+
+### 6. Commit to OpenViking
+
+`viking_commit()` persists the finished task following OpenViking's
+file-system paradigm — a `viking://` tree of plain files with three levels per
+entry, so future prompts load context on demand instead of wholesale:
+
+```
+~/.openprompt/viking/user/default/sessions/<projectId>/
+├── .abstract.md    # L0 — ~100 tokens: one line per past task (newest 8)
+├── .overview.md    # L1 — ~2k tokens: truncated transcripts (newest 4)
+└── task-<ts>.md    # L2 — full transcript: goal, sub-tasks, outputs, messages
+```
+
+`viking_load()` puts L0+L1 into every planner and executor prompt; L2 stays on
+disk. The store lives in the app data dir (not the repo), so it survives
+deleted chats, new sessions, and different IDEs — the URI shown in the UI is
+`viking://user/default/sessions/<projectId>/`. `agent_clear_context` deletes
+the tree.
+
+## The transport (`acp.rs`)
+
+Two routes, one shape — a prompt in, a text answer out:
+
+- **ACP** (Claude, Codex): spawn the adapter, `initialize` (protocol v1 and v2
+  spellings sent together), `session/new` with an absolute `cwd`,
+  `session/prompt`, then pump `session/update` notifications
+  (`agent_message_chunk` / `agent_message`) until v1's `stopReason` or v2's
+  idle `state_update`. Permission requests are declined, unknown requests get
+  a JSON-RPC error reply (an unanswered request would hang the turn). 120 s
+  conversation budget.
+- **Print mode** (Cursor, Antigravity): one subprocess,
+  `<cli> <flags> <prompt>` in the project folder, stdout is the answer, pipes
+  drained on threads so a chatty CLI can't deadlock.
+
+`prompt_agent(agent_id, cwd, text)` is the orchestrator's entry point: it
+honours the command Settings bound (when it's the same agent) and otherwise
+discovers the same command Connect would have stored.
+
+## The UI (`agent-mode-view.tsx`)
+
+Built on Vercel AI Elements, rendered as a chat:
+
+- **Header strip** — roster badges (installed agents solid, missing ones
+  dimmed), the **Usage** toggle, the OpenViking chip (`N tasks remembered`,
+  clear, re-detect).
+- **Usage panel** (toggled) — one card per agent, each with the provider's
+  own live gauges (label + reset countdown, bar, "% used" — the layout each
+  tool's own usage screen uses), the subscription plan badge, prompts
+  captured today/this week, pipeline calls, limit hits, and a red
+  "quota over" / amber "cooling" badge while the agent sits out routing.
+  All four agents report real percentages now — see the source table below.
+- **`Conversation`** — the goal as the user `Message`; the run as the
+  assistant turn: a `ChainOfThought` with one step per sub-task (kind icon,
+  pending/active/complete status, shimmer while running, amber/red
+  `ChainOfThoughtSearchResult` chips per failover attempt), each result in a
+  collapsible `Task` rendered as markdown via `MessageResponse` (streamdown +
+  shiki), the raw agent-to-agent message log in a last collapsible, and an
+  outcome line.
+- **`PromptInput`** — Enter-to-send, self-clearing, status-aware submit
+  (spinner while starting, stop square that cancels while running), disabled
+  with explanatory placeholders when no CLI or no folder is available.
+
+The component holds no pipeline logic: state = last `agent-pipeline` payload
+(filtered by `projectId`), plus one `agent_mode_status` fetch on mount/refresh.
+
+## The usage gateway (`gateway.rs`)
+
+The observability + resiliency slice of an "agent gateway" (the idea
+[agentgateway](https://github.com/agentgateway/agentgateway) applies to fleet
+traffic), scaled to one desktop app. Every number comes from the user's own
+sign-in, read the same way each tool's own usage screen (and the community
+usage monitors) read it — nothing is sent anywhere except the provider that
+issued the credential.
+
+| Agent       | Plan                                                                                                                                     | Live limit windows (all with used-% + reset time)                                                                                                                                                                                                                                                                                                                                      |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex       | `rate_limits.plan_type` from the newest session, else the `chatgpt_plan_type` claim in `~/.codex/auth.json`'s id-token (decoded offline) | The provider's own `rate_limits` snapshot in `~/.codex/sessions/**` — 5-hour + weekly windows (cached 60 s)                                                                                                                                                                                                                                                                            |
+| Claude      | `oauthAccount.organizationType` in `~/.claude.json` (`claude_pro` → "Pro")                                                               | Anthropic's usage endpoint (the one behind Claude Code's `/usage` screen), authenticated with the OAuth token from `~/.claude/.credentials.json` or the macOS keychain: current session (5-hour) + weekly, plus per-model weekly buckets on plans that have them. Fallback when unreachable (API-key sign-in, offline): tokens **measured** from `~/.claude/projects/**` session logs. |
+| Cursor      | `membershipType` from the same response (`pro_plus` → "Pro+")                                                                            | The dashboard's `usage-summary` endpoint, authenticated with the session token the IDE keeps in its local `state.vscdb`: monthly included-usage %, the named-model sub-pool %, billing-cycle reset.                                                                                                                                                                                    |
+| Antigravity | `planName` from the IDE's `GetUserStatus`                                                                                                | The Antigravity language server's quota summary on 127.0.0.1 (port + CSRF token from its process args): 5-hour + weekly buckets per model pool (Gemini, Claude/GPT). Requires the IDE to be running.                                                                                                                                                                                   |
+
+Live snapshots are cached 5 minutes (Anthropic's endpoint rate-limits harder
+polling), failures retry after 1 minute. Every pipeline call's outcome
+(`ok` / `limit` / `error`) is appended to `~/.openprompt/agent-usage.json`,
+trimmed to 7 days; a `limit` outcome starts a 30-minute cooldown.
+**Quota-over is detected proactively for every agent**: when a provider
+window shows ≥ 95 % used, the agent counts as exhausted until the provider's
+reset time — so sub-tasks switch to another agent _before_ a call fails, not
+only after. Sub-pool windows (Claude's per-model buckets, Cursor's
+named-model pool, Antigravity's third-party pool) are _soft_: they render as
+gauges but never exhaust the whole agent, since other models keep working.
+`gateway::cooling()` (recorded cooldowns + provider-reported exhaustion)
+feeds `pick_agent()`; the Usage panel shows a red "quota over · resets in …"
+badge for the provider-reported case and an amber "cooling" badge for the
+error-driven one. `gateway::usage()` assembles the per-agent rows and rides
+along in `agent_mode_status`.
+
+## Testing
+
+`cargo test --lib agents` / `cargo test --lib acp` cover the pure logic:
+routing and failover order, lenient plan parsing, the relay prompt carrying
+goal + context + handoffs, limit-error classification, command resolution, and
+"disconnected means no command". Two `#[ignore]`d tests in `acp.rs` run the
+real handshake and a real commit-message ask against a signed-in CLI:
+`cargo test -- --ignored real_agent --nocapture`.

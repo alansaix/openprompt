@@ -1,10 +1,19 @@
-// The right-hand detail views: a prompt's diff, and a commit's contents.
+// The right-hand detail views: a prompt's diff, a commit's contents, and —
+// when the top switcher is on Agents — the collaborative pipeline.
 
 import { CopyIcon, GitBranchIcon, Undo2Icon } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { AgentModeView } from '@/components/agent-mode-view';
 import { FileDiff } from '@/components/diff-sheet';
 import { type FileChange, type GitCommit, type Prompt } from '@/store';
+
+/** Agent Mode replaces the whole right-hand detail area when the top view
+ *  switcher is flipped — the left sidebar (Prompts / Changes / History) stays
+ *  exactly where it is, so switching views never moves the layout. */
+export function AgentModePane({ projectId, folder }: { projectId: string; folder: string }) {
+  return <AgentModeView projectId={projectId} folder={folder} />;
+}
 
 export function PromptDiffPane({
   prompt,

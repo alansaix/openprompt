@@ -104,6 +104,11 @@ export function CommitDetailPane({
       <div className="space-y-5">
         <div className="space-y-2">
           <h2 className="text-sm font-normal leading-relaxed">{commit.subject}</h2>
+          {commit.body ? (
+            <p className="whitespace-pre-wrap text-sm font-normal leading-relaxed text-muted-foreground">
+              {commit.body}
+            </p>
+          ) : null}
           <p className="text-sm text-muted-foreground">
             {commit.short} · {commit.author} · {new Date(commit.at).toLocaleString()}
           </p>

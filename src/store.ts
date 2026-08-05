@@ -227,6 +227,8 @@ export type GitCommit = {
   /** Full parent hashes, first-parent first — what the branch graph is drawn from. */
   parents: string[];
   subject: string;
+  /** Commit message body (lines after the subject), if any. */
+  body?: string;
   files: number;
   added: number;
   removed: number;

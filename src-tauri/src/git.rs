@@ -324,6 +324,16 @@ pub fn info(folder: &str) -> Value {
     })
 }
 
+/// `git log --numstat` lines look like `add\tdel\tpath` (or `-\t-\t` for binary).
+fn is_numstat_line(line: &str) -> bool {
+    let mut c = line.split('\t');
+    let (a, d, _p) = match (c.next(), c.next(), c.next()) {
+        (Some(a), Some(d), Some(p)) if !p.is_empty() => (a, d, p),
+        _ => return false,
+    };
+    (a.parse::<i64>().is_ok() || a == "-") && (d.parse::<i64>().is_ok() || d == "-")
+}
+
 /// Commit history, newest first, with the files each commit touched and the
 /// parents the UI draws the branch graph from.
 ///
@@ -356,20 +366,41 @@ pub fn log(folder: &str, limit: usize) -> Result<Vec<Value>, String> {
     .unwrap_or_default();
     let mut commits = vec![];
     for rec in out.split('\x1e').skip(1) {
-        let (header, body) = rec.split_once('\n').unwrap_or((rec, ""));
-        let f: Vec<&str> = header.split('\x1f').collect();
+        let lines: Vec<&str> = rec.lines().collect();
+        if lines.is_empty() {
+            continue;
+        }
+        let f: Vec<&str> = lines[0].split('\x1f').collect();
         if f.len() < 8 {
             continue;
         }
+        // %b can span multiple lines before the numstat block
+        let mut commit_body = String::new();
+        if let Some(start) = f.get(8).filter(|s| !s.is_empty()) {
+            commit_body.push_str(start);
+        }
+        let mut numstat_start = 1usize;
+        for (i, line) in lines.iter().enumerate().skip(1) {
+            if is_numstat_line(line) {
+                numstat_start = i;
+                break;
+            }
+            if !commit_body.is_empty() {
+                commit_body.push('\n');
+            }
+            commit_body.push_str(line);
+            numstat_start = i + 1;
+        }
+        let commit_body = commit_body.trim();
         // "add\tdel\tpath" per file; "-" counts mean a binary file
-        let files: Vec<Value> = body
-            .lines()
+        let files: Vec<Value> = lines[numstat_start..]
+            .iter()
             .filter_map(|l| {
-                let mut c = l.split('\t');
-                let (a, d, p) = (c.next()?, c.next()?, c.next()?);
-                if p.is_empty() {
+                if !is_numstat_line(l) {
                     return None;
                 }
+                let mut c = l.split('\t');
+                let (a, d, p) = (c.next()?, c.next()?, c.next()?);
                 Some(json!({
                     "path": p,
                     "added": a.parse::<i64>().ok(),
@@ -389,6 +420,7 @@ pub fn log(folder: &str, limit: usize) -> Result<Vec<Value>, String> {
             // this commit continues, the rest are what a merge brought in
             "parents": f[6].split_whitespace().collect::<Vec<_>>(),
             "subject": f[7],
+            "body": commit_body,
             "files": files.len(),
             "added": sum("added"),
             "removed": sum("removed"),
@@ -846,12 +878,15 @@ mod tests {
         assert_eq!(branches(&f).unwrap()["default"], "main");
         action(&f, "commit", None, None, Some("second"), &[]).unwrap();
         assert_eq!(info(&f)["changed"], 0);
+        run(&dir, &["commit", "--allow-empty", "-m", "with body", "-m", "Line one\n\nLine two"]);
         let l = log(&f, 10).unwrap();
-        assert_eq!(l.len(), 2);
-        assert_eq!(l[0]["subject"], "second");
-        assert_eq!(l[0]["files"], 2);
-        assert!(l[0]["added"].as_i64().unwrap() >= 2);
-        let hash = l[0]["hash"].as_str().unwrap();
+        assert_eq!(l.len(), 3);
+        assert_eq!(l[0]["subject"], "with body");
+        assert_eq!(l[0]["body"], "Line one\n\nLine two");
+        assert_eq!(l[1]["subject"], "second");
+        assert_eq!(l[1]["files"], 2);
+        assert!(l[1]["added"].as_i64().unwrap() >= 2);
+        let hash = l[1]["hash"].as_str().unwrap();
         let cd = commit_file_diff(&f, hash, "a.txt").unwrap();
         assert_eq!(cd["before"], "one\n");
         assert_eq!(cd["after"], "two\n");

@@ -279,6 +279,7 @@ export function ContextView({
   const promptCount = ctx?.promptCount ?? 0;
   const changeFileCount = ctx?.changeFileCount ?? 0;
   const fileCount = ctx?.fileCount ?? 0;
+  const agentTaskCount = ctx?.agentTaskCount ?? 0;
   const hasIndex = promptCount > 0 || paths.length > 0 || fileCount > 0;
 
   return (
@@ -412,8 +413,9 @@ export function ContextView({
             <div>
               <h3 className={settingsSectionTitleClass}>Project index</h3>
               <p className={settingsBodyTextClass}>
-                Indexes saved prompts and their change files first. Optionally add files or folders.
-                Sync picks up new prompts and refreshes paths.
+                One universal index: saved prompts (from every CLI and IDE) with their change files,
+                the project folders, any paths you add, and Agent Mode&apos;s task memory. Sync
+                picks up new prompts, agent runs and path changes.
               </p>
             </div>
 
@@ -440,6 +442,11 @@ export function ContextView({
                       <span>{changeFileCount.toLocaleString()} change files</span>
                       <span>· {paths.length.toLocaleString()} paths</span>
                       <span>· {fileCount.toLocaleString()} files</span>
+                      {agentTaskCount > 0 && (
+                        <span title="Agent Mode task transcripts folded into this index">
+                          · {agentTaskCount.toLocaleString()} agent tasks
+                        </span>
+                      )}
                       {!enabled ? ' · paused' : ''}
                     </span>
                   </>

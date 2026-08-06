@@ -29,25 +29,15 @@ pub const MAX_BODY_BYTES: usize = 56_000;
 /// what a commit summary is written from.
 pub const MAX_COMMIT_BODY_BYTES: usize = 8_000;
 
-/// Base64 (standard alphabet, padded). Hand-rolled to stay dependency-free;
-/// encode-only is all the wire needs.
+/// Base64 (standard alphabet, padded).
 ///
 /// Everything text goes over the wire base64ed: raw source code in a JSON body
 /// matches the WAF's XSS/SQLi/LFI body-inspection rules, and CloudFront 403s the
 /// request before it reaches the route. Base64's alphabet can't match any of
 /// those patterns; the routes decode `prompt64` / `context64` / `diff64`.
 pub fn b64(data: &[u8]) -> String {
-    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = u32::from_be_bytes([0, b[0], b[1], b[2]]);
-        out.push(T[(n >> 18 & 63) as usize] as char);
-        out.push(T[(n >> 12 & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6 & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
-    }
-    out
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(data)
 }
 
 /// Trim `text` on a char boundary until the built body fits `max` bytes.

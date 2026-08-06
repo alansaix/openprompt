@@ -166,12 +166,6 @@ fn start_index_job(
 
         INDEXING.store(false, Ordering::SeqCst);
 
-        if result.is_ok() {
-            if let Ok(conn) = crate::db::open() {
-                crate::embed::embed_missing(&conn, &project_id);
-            }
-        }
-
         match result {
             Ok(mut r) => {
                 r["phase"] = json!("done");

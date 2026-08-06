@@ -1,50 +1,78 @@
-//! Coding-agent setup: detect the CLIs on this machine, connect one, drop it.
+//! Coding-agent setup: detect the CLIs on this machine, connect many, drop one.
 //!
-//! The connection is validated by the real ACP handshake (see [`crate::acp`])
+//! Each connection is validated by the real ACP handshake (see [`crate::acp`])
 //! and only then persisted, so a stored binding always means "this worked".
+//! The connected set is the universal roster for Enhance, Commit and Agent Mode.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::store::{read_store, write_store};
 
 /// What the Settings page shows: what is installed, what is bound, and what
-/// would run. Cheap enough to call on every render — one `claude --version`.
+/// would run. Cheap enough to call on every render — one `--version` per CLI.
 #[tauri::command(async)]
 pub fn acp_status() -> Value {
     crate::acp::detect_fresh()
 }
 
-/// Bind the Claude CLI to the app: run the ACP handshake against `command`
-/// (or whatever discovery finds), and persist it only if the agent answered.
-///
-/// Persisting the *validated* command is what lets later runs skip setup —
-/// `acp_status().bound` stays true until the user changes or clears it, and the
-/// commit path reads the same stored command without probing anything.
+/// Add (or refresh) one agent in the connected roster: run the ACP handshake
+/// against `command` (or whatever discovery finds), and merge it into
+/// `settings.agents` only if the agent answered. Connecting B never disconnects A.
 #[tauri::command(async)]
 pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value, String> {
     let binding = crate::acp::check(agent.as_deref(), command.as_deref())?;
+    let id = binding["agentId"].as_str().unwrap_or("").to_string();
     let mut store = read_store();
-    store["settings"]["agent"] = binding;
-    // the pre-multi-agent key, so a stale one can't win on the next read
-    if let Some(s) = store["settings"].as_object_mut() {
-        s.remove("claude");
+    let mut list = current_agents(&store);
+    if let Some(i) = list.iter().position(|b| b["agentId"].as_str() == Some(id.as_str())) {
+        list[i] = binding;
+    } else {
+        list.push(binding);
     }
-    write_store(&store)?;
-    Ok(crate::acp::detect_fresh())
-}
-
-/// Disconnect: forget the binding, and with it the commit path's only way to
-/// reach Claude. Generating a commit message falls back to the local
-/// prompt-based suggestion until the user connects again.
-#[tauri::command(async)]
-pub fn acp_unbind() -> Result<Value, String> {
-    let mut store = read_store();
+    store["settings"]["agents"] = Value::Array(list);
+    // legacy single-binding keys must not win on the next read
     if let Some(s) = store["settings"].as_object_mut() {
         s.remove("agent");
         s.remove("claude");
     }
     write_store(&store)?;
     Ok(crate::acp::detect_fresh())
+}
+
+/// Disconnect one agent (or every agent when `agent` is omitted). Enhance,
+/// Commit and Agent Mode all stop using whoever was removed; with an empty
+/// roster those jobs fall through to OpenPrompt cloud.
+#[tauri::command(async)]
+pub fn acp_unbind(agent: Option<String>) -> Result<Value, String> {
+    let mut store = read_store();
+    let mut list = current_agents(&store);
+    if let Some(id) = agent.as_deref().filter(|s| !s.is_empty()) {
+        list.retain(|b| b["agentId"].as_str() != Some(id));
+    } else {
+        list.clear();
+    }
+    store["settings"]["agents"] = Value::Array(list);
+    if let Some(s) = store["settings"].as_object_mut() {
+        s.remove("agent");
+        s.remove("claude");
+    }
+    write_store(&store)?;
+    Ok(crate::acp::detect_fresh())
+}
+
+/// The multi-connect list, or a one-element vec migrated from the legacy
+/// singular `settings.agent` / `settings.claude`.
+fn current_agents(store: &Value) -> Vec<Value> {
+    if let Some(arr) = store["settings"]["agents"].as_array() {
+        return arr.clone();
+    }
+    for key in ["agent", "claude"] {
+        let v = &store["settings"][key];
+        if v.is_object() && v["command"].is_string() {
+            return vec![v.clone()];
+        }
+    }
+    vec![]
 }
 
 // ---- Agent Mode: the collaborative pipeline (see crate::agents) ----
@@ -66,7 +94,7 @@ pub fn agent_run_task(
     goal: String,
 ) -> Result<Value, String> {
     crate::agents::start(app, project_id, folder, goal)?;
-    Ok(serde_json::json!({ "started": true }))
+    Ok(json!({ "started": true }))
 }
 
 /// Stop the running pipeline at the next sub-task boundary. Finished sub-task
@@ -74,12 +102,53 @@ pub fn agent_run_task(
 #[tauri::command(async)]
 pub fn agent_cancel_task() -> Value {
     crate::agents::cancel();
-    serde_json::json!({ "cancelled": true })
+    json!({ "cancelled": true })
 }
 
 /// Forget the project's persisted agent context (the viking:// session tree).
 #[tauri::command(async)]
 pub fn agent_clear_context(project_id: String) -> Result<Value, String> {
     let cleared = crate::agents::clear_context(&project_id)?;
-    Ok(serde_json::json!({ "cleared": cleared }))
+    Ok(json!({ "cleared": cleared }))
+}
+
+/// Rewrite an Agent Mode composer draft — the tray's Smart Enhance, in-app.
+/// Returns the enhanced text; the composer replaces the draft with it.
+#[tauri::command(async)]
+pub fn agent_enhance_draft(
+    project_id: String,
+    folder: String,
+    text: String,
+) -> Result<Value, String> {
+    let out = crate::enhance::enhance_chat_draft(&project_id, &folder, &text)?;
+    Ok(json!({ "text": out }))
+}
+
+/// Start a fresh conversation: drop the in-memory task so the view is empty.
+/// The persisted OpenViking context is kept — new chat, same project memory.
+#[tauri::command(async)]
+pub fn agent_new_chat() -> Result<Value, String> {
+    crate::agents::new_chat()?;
+    Ok(json!({ "cleared": true }))
+}
+
+// ---- rtk, the token saver (see crate::rtk) ----
+
+/// Token-saver state for the Agent Mode card: installed, version, on, savings.
+#[tauri::command(async)]
+pub fn rtk_status() -> Value {
+    crate::rtk::status()
+}
+
+/// Install rtk hooks for every connected agent. `folder` is the project
+/// folder, needed for the project-scoped integrations (Antigravity).
+#[tauri::command(async)]
+pub fn rtk_enable(folder: Option<String>) -> Result<Value, String> {
+    crate::rtk::enable(folder.as_deref())
+}
+
+/// Remove the global rtk hooks and turn the card back off.
+#[tauri::command(async)]
+pub fn rtk_disable() -> Result<Value, String> {
+    crate::rtk::disable()
 }

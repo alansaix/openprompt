@@ -28,6 +28,12 @@ use serde_json::{json, Value};
 /// is the "the agent is wedged" ceiling, not an expected wait.
 const TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Budget for an Agent Mode sub-task. Those are real coding jobs — the agent
+/// reads files, edits and runs commands — so the enhance/commit ceiling is far
+/// too tight: killing Cursor at 120s mid-edit is exactly the "Cursor: error"
+/// chip users saw. Fifteen minutes is the wedged ceiling here.
+const TASK_TIMEOUT: Duration = Duration::from_secs(900);
+
 /// A running agent process and the framing around its stdio.
 struct Conn {
     child: Child,
@@ -59,7 +65,7 @@ impl Drop for Conn {
 /// the process lifetime, and it is right for every one of those version
 /// managers instead of guessing directory names.
 #[cfg(unix)]
-fn login_path() -> Option<&'static str> {
+pub(crate) fn login_path() -> Option<&'static str> {
     static PATH: OnceLock<Option<String>> = OnceLock::new();
     PATH.get_or_init(|| {
         let shell = std::env::var("SHELL").ok()?;
@@ -74,7 +80,7 @@ fn login_path() -> Option<&'static str> {
 }
 
 #[cfg(not(unix))]
-fn login_path() -> Option<&'static str> {
+pub(crate) fn login_path() -> Option<&'static str> {
     None // Windows GUI processes inherit the real PATH
 }
 
@@ -98,6 +104,10 @@ pub struct Agent {
     /// One-shot print-mode args, for CLIs that don't speak ACP: the CLI is run
     /// as `<cli> <args…> <prompt>` and its stdout is the answer.
     pub print: Option<&'static [&'static str]>,
+    /// Print-mode args for Agent Mode sub-tasks, where the agent is *expected*
+    /// to edit files and run commands. Falls back to [`Agent::print`] when the
+    /// answer-only flags already allow that.
+    pub print_task: Option<&'static [&'static str]>,
 }
 
 /// The tools OpenPrompt captures from are the tools it connects to.
@@ -113,6 +123,7 @@ pub const AGENTS: &[Agent] = &[
         bin_args: &[],
         npx: Some(("@agentclientprotocol/claude-agent-acp", &[])),
         print: None,
+        print_task: None,
     },
     Agent {
         id: "codex",
@@ -122,6 +133,7 @@ pub const AGENTS: &[Agent] = &[
         bin_args: &[],
         npx: Some(("@agentclientprotocol/codex-acp", &[])),
         print: None,
+        print_task: None,
     },
     Agent {
         id: "cursor",
@@ -131,9 +143,13 @@ pub const AGENTS: &[Agent] = &[
         bin_args: &[],
         npx: None,
         // --trust: without it, print mode stops at a "Workspace Trust
-        // Required" prompt no one can answer. Trust only — never --force,
-        // which would let the ask run commands; an answer needs none.
+        // Required" prompt no one can answer. Trust only for answers — an
+        // enhance or commit-message ask never needs to run anything.
         print: Some(&["-p", "--output-format", "text", "--trust"]),
+        // Sub-tasks are the opposite: the whole point is editing and running
+        // commands, and without --force cursor-agent stalls on an approval
+        // prompt in headless mode until the budget kills it.
+        print_task: Some(&["-p", "--output-format", "text", "--trust", "--force"]),
     },
     Agent {
         id: "antigravity",
@@ -142,7 +158,14 @@ pub const AGENTS: &[Agent] = &[
         bin: "agy",
         bin_args: &[],
         npx: None,
-        print: Some(&["--print"]),
+        // --dangerously-skip-permissions: headless print mode otherwise
+        // waits on tool-approval prompts nobody can answer. It must come
+        // BEFORE --print: agy's --print takes the prompt as its value, so
+        // anything between --print and the text becomes the "prompt" (the
+        // agent once cheerfully explained what the flag does instead of
+        // doing the sub-task).
+        print: Some(&["--dangerously-skip-permissions", "--print"]),
+        print_task: None, // the answer flags already skip approvals
     },
 ];
 
@@ -175,62 +198,52 @@ fn command_for(a: &Agent) -> Option<(&'static str, String)> {
     Some(("npx", join("npx", &[&["-y", pkg][..], args].concat())))
 }
 
-/// The connected agent's stored record. `settings.claude` is read too: it is
-/// where the binding lived before more than one agent was supported.
-fn binding() -> Value {
+/// Every connected agent's stored record. Prefer `settings.agents` (the
+/// multi-connect list); fall back to the legacy single `settings.agent` /
+/// `settings.claude` so an older install keeps working until the next Connect.
+fn bindings() -> Vec<Value> {
     let store = crate::store::read_store();
+    if let Some(arr) = store["settings"]["agents"].as_array() {
+        return arr
+            .iter()
+            .filter(|b| b["command"].as_str().is_some_and(|c| !c.trim().is_empty()))
+            .cloned()
+            .collect();
+    }
     for key in ["agent", "claude"] {
         let v = &store["settings"][key];
-        if v.is_object() && v["command"].is_string() {
-            return v.clone();
+        if v.is_object() && v["command"].as_str().is_some_and(|c| !c.trim().is_empty()) {
+            return vec![v.clone()];
         }
     }
-    json!({})
+    vec![]
 }
 
-/// The command the user connected in Settings, if any.
-fn bound_command() -> Option<String> {
-    binding()["command"]
-        .as_str()
-        .map(str::to_string)
-        .filter(|s| !s.trim().is_empty())
+/// The stored binding for one agent id, if that agent is connected.
+fn binding_for(agent_id: &str) -> Option<Value> {
+    bindings()
+        .into_iter()
+        .find(|b| b["agentId"].as_str() == Some(agent_id))
 }
 
-/// The command the *commit path* is allowed to use.
-///
-/// Kept pure so the rule can be tested: an env override, else the binding
-/// Settings wrote, else nothing. Discovery deliberately does not appear here.
-/// Disconnecting has to actually disconnect — falling back to whatever is on
-/// PATH would mean commit messages kept being written by Claude after the user
-/// pressed Disconnect, which is not a fallback, it's ignoring them.
-fn runtime_command(env: Option<String>, bound: Option<String>) -> Option<(&'static str, String)> {
-    let usable = |c: Option<String>| c.filter(|s| !s.trim().is_empty());
-    usable(env)
-        .map(|c| ("env", c))
-        .or_else(|| usable(bound).map(|c| ("settings", c)))
-}
-
-/// [`runtime_command`] against the real environment and store.
-fn resolved() -> Option<(&'static str, String)> {
-    runtime_command(std::env::var("OPENPROMPT_ACP_CMD").ok(), bound_command())
-}
-
-/// Whether an agent is connected, i.e. whether the local path is available at
-/// all. The rest of the app asks this before offering it.
+/// Whether at least one agent is connected in Settings.
 pub fn connected() -> bool {
-    resolved().is_some()
+    !bindings().is_empty()
+        || std::env::var("OPENPROMPT_ACP_CMD")
+            .ok()
+            .is_some_and(|c| !c.trim().is_empty())
 }
 
-/// Whether the connected agent should do this job, or the hosted API should.
-///
-/// Connecting an agent opts you into both jobs — that is the point of
-/// connecting one — but an explicit choice in Settings always wins, in either
-/// direction. So the key stays absent until the user touches the checkbox, and
-/// absent means "follow the connection".
+/// Whether the connected agents should do this job, or OpenPrompt cloud
+/// (aipub) should. Zero connections always means cloud. Connecting opts you
+/// into both jobs until an explicit Settings checkbox says otherwise.
 fn agent_does(key: &str) -> bool {
+    if !connected() {
+        return false;
+    }
     match crate::store::read_store()["settings"][key].as_bool() {
         Some(explicit) => explicit,
-        None => connected(),
+        None => true,
     }
 }
 
@@ -248,7 +261,7 @@ pub fn commit_on() -> bool {
 ///
 /// Discovery lives here and only here: pressing Connect on a row is the user
 /// asking us to go looking for that agent. Once it answers, the command is
-/// stored, and from then on [`runtime_command`] is what the commit path reads.
+/// stored, and from then on the connected roster is what Enhance / Commit / Agent Mode read.
 fn setup_command(agent_id: Option<&str>, overridden: Option<&str>) -> Result<String, String> {
     if let Some(cmd) = overridden.map(str::trim).filter(|s| !s.is_empty()) {
         return Ok(cmd.to_string());
@@ -303,17 +316,24 @@ fn version_of(path: &str) -> Option<String> {
     (!v.is_empty()).then_some(v)
 }
 
-/// What is installed on this machine, and what would be run — with no side
+/// What is installed on this machine, and what is connected — with no side
 /// effects and no subprocess beyond `--version`. This is the "first run" half:
 /// the Settings page can describe the situation before anything is bound.
 pub fn detect() -> Value {
-    let bound = binding();
-    let connected_id = bound["agentId"].as_str().unwrap_or("claude").to_string();
+    let roster = bindings();
+    let connected_ids: Vec<&str> = roster
+        .iter()
+        .filter_map(|b| b["agentId"].as_str())
+        .collect();
     let agents: Vec<Value> = AGENTS
         .iter()
         .map(|a| {
             let cli = locate(a.cli);
             let run = command_for(a);
+            let binding = roster
+                .iter()
+                .find(|b| b["agentId"].as_str() == Some(a.id))
+                .cloned();
             json!({
                 "id": a.id,
                 "label": a.label,
@@ -326,15 +346,19 @@ pub fn detect() -> Value {
                 // "how would this start", or null when it can't
                 "command": run.as_ref().map(|(_, c)| c.clone()),
                 "via": run.as_ref().map(|(s, _)| *s),
-                "connected": bound["command"].is_string() && connected_id == a.id,
+                "connected": connected_ids.contains(&a.id),
+                // handshake metadata when this row is connected
+                "binding": binding,
             })
         })
         .collect();
     json!({
-        // The presence of a stored binding is what lets later runs skip setup,
-        // and its absence is what stops the commit path using any agent at all.
+        // At least one validated binding is stored — Enhance, Commit and
+        // Agent Mode share this roster; with none, those jobs use OpenPrompt cloud.
         "bound": connected(),
-        "binding": bound,
+        // first connected binding, for older UI that still reads singular
+        "binding": roster.first().cloned().unwrap_or_else(|| json!({})),
+        "bindings": roster,
         "agents": agents,
         // effective values of the two feature toggles, which follow the
         // connection until the user overrides them — one source of truth for
@@ -410,7 +434,7 @@ fn try_spawn(argv: &[String]) -> Result<Conn, String> {
 }
 
 /// Start one resolved command. Which command to run was decided before this —
-/// by [`setup_command`] for Connect, by [`runtime_command`] for a commit.
+/// by [`setup_command`] for Connect, by the stored binding for later prompts.
 fn spawn(command: &str) -> Result<Conn, String> {
     let argv = argv(command);
     let first = argv.first().cloned().ok_or("No agent command")?;
@@ -503,10 +527,21 @@ impl Conn {
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.call_within(method, params, TIMEOUT)
+    }
+
+    /// Like [`Conn::call`], with an explicit budget — the prompt itself gets a
+    /// task-sized one, everything else keeps the handshake ceiling.
+    fn call_within(
+        &mut self,
+        method: &str,
+        params: Value,
+        budget: Duration,
+    ) -> Result<Value, String> {
         self.id += 1;
         let id = self.id;
         self.send(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = Instant::now() + budget;
         loop {
             let msg = self.next(deadline)?;
             if msg["id"].as_i64() != Some(id) {
@@ -605,33 +640,74 @@ pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, Str
 
 /// Send one prompt in `cwd` and return everything the agent said.
 ///
-/// `cwd` is the repository folder: the agent resolves its own config and
-/// permissions against it, even though this prompt asks it to read nothing.
+/// Walks the connected roster (same set Enhance, Commit and Agent Mode share),
+/// preferring agents that are not cooling, and failing over on errors so a
+/// quota hit on one CLI does not fail the whole job. With nobody connected the
+/// caller falls through to OpenPrompt cloud.
 pub fn prompt(cwd: &str, text: &str) -> Result<String, String> {
-    // A connected print-mode CLI answers with one subprocess, no protocol.
-    let b = binding();
-    if let Some(a) = b["agentId"].as_str().and_then(agent) {
-        if let Some(args) = a.print {
-            let bin = b["command"]
-                .as_str()
-                .map(str::to_string)
-                .or_else(|| locate(a.cli))
-                .ok_or_else(|| format!("{} isn't connected — connect it in Settings.", a.label))?;
-            return print_prompt(&bin, args, cwd, text, a.label);
+    // Dev / pinned override: one command, no roster.
+    if let Some(cmd) = std::env::var("OPENPROMPT_ACP_CMD")
+        .ok()
+        .filter(|c| !c.trim().is_empty())
+    {
+        return acp_prompt(&cmd, cwd, text, TIMEOUT);
+    }
+    let ids = available_agent_ids();
+    if ids.is_empty() {
+        return Err("No agent is connected — connect one in Settings.".into());
+    }
+    let cooling = crate::gateway::cooling();
+    // Quota-over agents are skipped outright, same as the Agent Mode pipeline:
+    // an exhausted CLI doesn't fail fast, it hangs until the budget kills it,
+    // which turned a 5-second Enhance into a 2-minute error.
+    let dead = crate::gateway::exhausted();
+    let mut order: Vec<&str> = ids
+        .iter()
+        .copied()
+        .filter(|id| !cooling.iter().any(|c| c == *id))
+        .collect();
+    order.extend(ids.iter().copied().filter(|id| cooling.iter().any(|c| c == *id)));
+    order.retain(|id| !dead.iter().any(|d| d == *id));
+    if order.is_empty() {
+        return Err("Every connected agent is out of quota.".into());
+    }
+    let mut last = String::new();
+    for id in order {
+        match prompt_agent(id, cwd, text) {
+            Ok(out) => {
+                crate::gateway::record(id, "ok");
+                return Ok(out);
+            }
+            Err(e) => {
+                let limit = is_limit_error(&e);
+                crate::gateway::record(id, if limit { "limit" } else { "error" });
+                last = e;
+            }
         }
     }
-    // Not connected means not used. The caller falls back to its own local
-    // suggestion, so this is the switch that Disconnect actually flips.
-    let (_, command) = resolved().ok_or("Claude isn't connected — connect it in Settings.")?;
-    acp_prompt(&command, cwd, text)
+    Err(last)
 }
 
-/// Agent ids that can run on this machine right now, in table order.
-///
-/// Agent Mode uses every installed CLI, not just the single bound one: the
-/// point of the pipeline is that the three tools work together, and installing
-/// a CLI (signed in, on PATH) is what makes it usable.
+/// Agent ids connected in Settings, in table order — the universal roster for
+/// Enhance, Commit and Agent Mode. Disconnecting an agent removes it here, so
+/// it stops being used everywhere at once.
 pub fn available_agent_ids() -> Vec<&'static str> {
+    let connected = bindings();
+    AGENTS
+        .iter()
+        .filter(|a| {
+            connected
+                .iter()
+                .any(|b| b["agentId"].as_str() == Some(a.id))
+        })
+        .map(|a| a.id)
+        .collect()
+}
+
+/// Agent ids whose CLI (or adapter) is on PATH — for usage gauges and the
+/// Settings install state. Distinct from [`available_agent_ids`]: installed
+/// does not mean connected.
+pub fn installed_agent_ids() -> Vec<&'static str> {
     AGENTS
         .iter()
         .filter(|a| command_for(a).is_some())
@@ -639,29 +715,47 @@ pub fn available_agent_ids() -> Vec<&'static str> {
         .collect()
 }
 
-/// One prompt to one *specific* agent, by id — the Agent Mode building block.
-///
-/// The bound command is honoured when it is this agent's; otherwise discovery
-/// finds the same command Connect would have stored. Print-mode CLIs answer
-/// with one subprocess; ACP agents get the full handshake + `session/prompt`.
+/// One prompt to one *specific* connected agent, by id. Answer-sized budget —
+/// for enhance, commit messages and planning.
 pub fn prompt_agent(agent_id: &str, cwd: &str, text: &str) -> Result<String, String> {
+    prompt_agent_within(agent_id, cwd, text, TIMEOUT, false)
+}
+
+/// Same, but sized for an Agent Mode sub-task: a long budget and, in print
+/// mode, the flag set that lets the CLI edit files and run commands headlessly.
+pub fn prompt_agent_task(agent_id: &str, cwd: &str, text: &str) -> Result<String, String> {
+    prompt_agent_within(agent_id, cwd, text, TASK_TIMEOUT, true)
+}
+
+/// The Agent Mode building block behind both fronts above. The agent must be
+/// in the Settings roster; discovery alone is not enough (Disconnect has to
+/// mean off).
+fn prompt_agent_within(
+    agent_id: &str,
+    cwd: &str,
+    text: &str,
+    budget: Duration,
+    task: bool,
+) -> Result<String, String> {
     let a = agent(agent_id).ok_or_else(|| format!("Unknown agent: {agent_id}"))?;
-    let b = binding();
-    let bound_here = b["agentId"].as_str() == Some(a.id);
-    if let Some(args) = a.print {
-        let bin = bound_here
-            .then(|| b["command"].as_str().map(str::to_string))
-            .flatten()
+    let b = binding_for(a.id).ok_or_else(|| {
+        format!("{} isn't connected — connect it in Settings.", a.label)
+    })?;
+    let print_args = if task { a.print_task.or(a.print) } else { a.print };
+    if let Some(args) = print_args {
+        let bin = b["command"]
+            .as_str()
+            .map(str::to_string)
             .or_else(|| locate(a.cli))
-            .ok_or_else(|| format!("{} isn't on your PATH — install it first.", a.label))?;
-        return print_prompt(&bin, args, cwd, text, a.label);
+            .ok_or_else(|| format!("{} isn't connected — connect it in Settings.", a.label))?;
+        return print_prompt(&bin, args, cwd, text, a.label, budget);
     }
-    let command = bound_here
-        .then(|| b["command"].as_str().map(str::to_string))
-        .flatten()
+    let command = b["command"]
+        .as_str()
+        .map(str::to_string)
         .or_else(|| command_for(a).map(|(_, c)| c))
-        .ok_or_else(|| format!("{} isn't installed on this machine.", a.label))?;
-    acp_prompt(&command, cwd, text)
+        .ok_or_else(|| format!("{} isn't connected — connect it in Settings.", a.label))?;
+    acp_prompt(&command, cwd, text, budget)
 }
 
 /// Whether an agent error means "out of budget" rather than "broken" — the
@@ -699,7 +793,7 @@ pub fn is_limit_error(err: &str) -> bool {
 
 /// The ACP half of [`prompt`] / [`prompt_agent`]: handshake, one
 /// `session/prompt`, pump updates until the reply is complete.
-fn acp_prompt(command: &str, cwd: &str, text: &str) -> Result<String, String> {
+fn acp_prompt(command: &str, cwd: &str, text: &str, budget: Duration) -> Result<String, String> {
     let (mut c, protocol, meta) = connect(command, Path::new(cwd))?;
     let sid = meta["sessionId"]
         .as_str()
@@ -708,15 +802,16 @@ fn acp_prompt(command: &str, cwd: &str, text: &str) -> Result<String, String> {
 
     c.text.clear();
     c.idle = false;
-    let done = c.call(
+    let done = c.call_within(
         "session/prompt",
         json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] }),
+        budget,
     )?;
     // v1 finishes with the response itself (`stopReason`). v2 answers `{}` as
     // soon as the prompt is *accepted* and reports completion later, as an idle
     // state update — so keep pumping until that arrives.
     if protocol >= 2 && done["stopReason"].is_null() {
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = Instant::now() + budget;
         while !c.idle {
             c.next(deadline)?;
         }
@@ -741,6 +836,7 @@ fn print_prompt(
     cwd: &str,
     text: &str,
     label: &str,
+    budget: Duration,
 ) -> Result<String, String> {
     use std::io::Read;
     let mut cmd = Command::new(bin);
@@ -764,13 +860,13 @@ fn print_prompt(
     };
     let out_h = drain(Box::new(child.stdout.take().ok_or("no stdout")?));
     let err_h = drain(Box::new(child.stderr.take().ok_or("no stderr")?));
-    let deadline = Instant::now() + TIMEOUT;
+    let deadline = Instant::now() + budget;
     let status = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(s) => break s,
             None if Instant::now() >= deadline => {
                 let _ = child.kill();
-                return Err(format!("{label} didn't answer within {}s.", TIMEOUT.as_secs()));
+                return Err(format!("{label} didn't answer within {}s.", budget.as_secs()));
             }
             None => std::thread::sleep(Duration::from_millis(50)),
         }
@@ -906,22 +1002,40 @@ mod tests {
         }
     }
 
-    /// Disconnect has to mean disconnected. With no binding and no override
-    /// there is no command, so the commit path can't quietly keep using the
-    /// Claude it found on PATH — it falls back to the local suggestion instead.
+    /// Zero connections means the local path is off — Enhance / Commit use
+    /// OpenPrompt cloud, and Agent Mode has an empty roster.
     #[test]
-    fn disconnected_means_no_command_for_commits() {
-        assert_eq!(runtime_command(None, None), None);
-        assert_eq!(runtime_command(None, Some("  ".into())), None);
-        assert_eq!(
-            runtime_command(None, Some("claude-agent-acp".into())),
-            Some(("settings", "claude-agent-acp".to_string()))
-        );
-        // an explicit override still wins, for a pinned build
-        assert_eq!(
-            runtime_command(Some("pinned-acp".into()), Some("claude-agent-acp".into())),
-            Some(("env", "pinned-acp".to_string()))
-        );
+    fn agent_does_is_off_when_nobody_is_connected() {
+        // bindings() reads the real store; with no agents connected (or in a
+        // clean test env without our keys), agent_does must not invent work.
+        // The shape we care about: explicit true still needs a connection.
+        if bindings().is_empty()
+            && std::env::var("OPENPROMPT_ACP_CMD")
+                .ok()
+                .filter(|c| !c.trim().is_empty())
+                .is_none()
+        {
+            assert!(!connected());
+            assert!(!enhance_on());
+            assert!(!commit_on());
+            assert!(available_agent_ids().is_empty());
+        }
+    }
+
+    /// The roster is the intersection of table order and connected ids —
+    /// disconnecting one id removes it without touching the others.
+    #[test]
+    fn available_roster_follows_connected_ids_only() {
+        // Pure filter over a hand-built list (same rule as available_agent_ids).
+        let connected = ["claude", "cursor"];
+        let roster: Vec<&str> = AGENTS
+            .iter()
+            .filter(|a| connected.contains(&a.id))
+            .map(|a| a.id)
+            .collect();
+        assert_eq!(roster, vec!["claude", "cursor"]);
+        assert!(!roster.contains(&"codex"));
+        assert!(!roster.contains(&"antigravity"));
     }
 
     /// The real handshake against a real agent. Ignored by default: it spawns

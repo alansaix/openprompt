@@ -100,10 +100,21 @@ pub fn record(agent_id: &str, outcome: &str) {
 /// point of switching *before* the call fails, not after.
 const EXHAUSTED_PCT: f64 = 95.0;
 
-/// Agents currently out of budget: a recorded limit error still cooling
-/// down, or a provider-reported window that is effectively exhausted — every
-/// provider publishes its own used-% now, so the switch can happen before a
-/// call ever fails.
+/// Agents the provider already says are out of budget (≥95% of a hard
+/// window). Routing hard-skips these — calling Claude at 100% session only
+/// wastes a round-trip and shows up as a useless "Claude: error" chip.
+pub fn exhausted() -> Vec<String> {
+    crate::acp::AGENTS
+        .iter()
+        .filter(|a| windows_exhausted_until(&provider_windows(a.id)).is_some())
+        .map(|a| a.id.to_string())
+        .collect()
+}
+
+/// Agents to steer around: a recorded limit-error cooldown, or a
+/// provider-reported exhausted window. Prefer non-cooling candidates; only
+/// fall back to a cooling (error-cooldown) agent when nothing else is left —
+/// never to an [`exhausted`] one (see [`crate::agents::pick_agent`]).
 pub fn cooling() -> Vec<String> {
     let now = now_ms();
     let mut out: Vec<String> = with_log(|log| {
@@ -114,12 +125,9 @@ pub fn cooling() -> Vec<String> {
             .map(|(id, _)| id.clone())
             .collect()
     });
-    for agent in crate::acp::AGENTS {
-        if out.iter().any(|id| id == agent.id) {
-            continue;
-        }
-        if windows_exhausted_until(&provider_windows(agent.id)).is_some() {
-            out.push(agent.id.into());
+    for id in exhausted() {
+        if !out.iter().any(|x| x == &id) {
+            out.push(id);
         }
     }
     out
@@ -831,7 +839,10 @@ fn limit_kinds(agent_id: &str) -> &'static str {
 /// on disk reports them, our own activity counts, and the cooldown state the
 /// router consults. This is what the Agent Mode usage panel renders.
 pub fn usage() -> Value {
-    let available = crate::acp::available_agent_ids();
+    // Usage gauges cover every installed CLI; the pipeline roster is the
+    // connected subset (`available_agent_ids`). Dim a row only when the CLI
+    // itself isn't on the machine.
+    let available = crate::acp::installed_agent_ids();
     let conn = crate::db::open().ok();
     let now = now_ms();
     let codex_rl = codex_rate_limits_cached();

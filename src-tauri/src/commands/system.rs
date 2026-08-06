@@ -1,7 +1,7 @@
-//! Host-level odds and ends: opening things, platform facts, the local model,
-//! and the macOS Accessibility permission.
+//! Host-level odds and ends: opening things, platform facts, and the macOS
+//! Accessibility permission.
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// Open a URL in the user's default browser. Used by the GitHub sign-in flow.
 #[tauri::command(async)]
@@ -48,70 +48,6 @@ pub fn mcp_command() -> String {
 #[tauri::command]
 pub fn platform() -> String {
     std::env::consts::OS.into()
-}
-
-/// The local index (embedding) model for the Settings page.
-#[tauri::command(async)]
-pub fn models_status() -> Value {
-    crate::embed::status()
-}
-
-/// Download the index model in the background; progress arrives as
-/// `model-download` events. fastembed has no progress hook, so we poll the
-/// growing `models/` folder size against the known ~45 MB total.
-#[tauri::command(async)]
-pub fn download_model(app: tauri::AppHandle, which: String) -> Result<Value, String> {
-    if which != "index" {
-        return Err("unknown model".into());
-    }
-    std::thread::spawn(move || {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::Arc;
-        use tauri::Emitter;
-
-        let total = crate::embed::DOWNLOAD_BYTES;
-        let _ = app.emit(
-            "model-download",
-            json!({ "which": "index", "phase": "downloading", "done": 0, "total": total }),
-        );
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_c = stop.clone();
-        let app_c = app.clone();
-        std::thread::spawn(move || {
-            while !stop_c.load(Ordering::Relaxed) {
-                let done = crate::embed::models_dir_bytes().min(total);
-                let _ = app_c.emit(
-                    "model-download",
-                    json!({
-                        "which": "index",
-                        "phase": "downloading",
-                        "done": done,
-                        "total": total,
-                    }),
-                );
-                std::thread::sleep(std::time::Duration::from_millis(250));
-            }
-        });
-
-        let ok = crate::embed::ensure_downloaded();
-        stop.store(true, Ordering::Relaxed);
-        let _ = app.emit(
-            "model-download",
-            json!({
-                "which": "index",
-                "phase": if ok { "done" } else { "error" },
-                "done": if ok { total } else { crate::embed::models_dir_bytes().min(total) },
-                "total": total,
-                "error": if ok {
-                    Value::Null
-                } else {
-                    json!("Download failed — check your connection and the log.")
-                }
-            }),
-        );
-    });
-    Ok(json!({ "started": true }))
 }
 
 /// Whether the app has the macOS Accessibility permission the AX engine needs.

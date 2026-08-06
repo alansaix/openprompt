@@ -45,12 +45,8 @@ pub fn spawn_scan_loop() {
             }
             let done = crate::context::autosync(&conn, &project);
             INDEXING.store(false, std::sync::atomic::Ordering::SeqCst);
-            match done {
-                // outside the INDEXING flag: embedding is slow (first run
-                // downloads the model) and must never block a user-triggered
-                // index; the rows it fills are per-chunk updates, not a rebuild
-                Ok(_) => crate::embed::embed_missing(&conn, &project),
-                Err(e) => log_line(&format!("autosync {project} failed: {e}")),
+            if let Err(e) = done {
+                log_line(&format!("autosync {project} failed: {e}"));
             }
         }
     });

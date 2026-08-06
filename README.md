@@ -87,20 +87,20 @@ backend happens to own.
 
 **Rust — `src-tauri/src/`**
 
-| module                              | responsibility                                                                                                                                                                                                                                       |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `commands/`                         | the Tauri bridge, one file per surface: `projects`, `repo` (git + GitHub + commit messages), `agent`, `context`, `settings`, `system`, plus `scan` (the background loop — not a command). Re-exported flat, so `commands::get_store` still resolves. |
-| `acp.rs`                            | coding-agent CLIs over the [Agent Client Protocol](https://agentclientprotocol.com): detect, connect, prompt. Agent list is a table, not a code path.                                                                                                |
-| `aipub.rs`                          | this app's hosted API (`/api/desktop/enhance`, `/api/desktop/commit`) — the fallback when no agent is connected or the local one fails.                                                                                                              |
-| `enhance.rs`                        | the tray Enhance state machine, and the choice between the two paths above.                                                                                                                                                                          |
-| `git.rs`                            | repository state and operations for watched folders.                                                                                                                                                                                                 |
-| `context.rs` / `embed.rs` / `db.rs` | per-project context, embeddings, SQLite.                                                                                                                                                                                                             |
-| `capture/` / `platform/`            | transcript watching, and the per-OS Accessibility work.                                                                                                                                                                                              |
+| module                   | responsibility                                                                                                                                                                                                                                       |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `commands/`              | the Tauri bridge, one file per surface: `projects`, `repo` (git + GitHub + commit messages), `agent`, `context`, `settings`, `system`, plus `scan` (the background loop — not a command). Re-exported flat, so `commands::get_store` still resolves. |
+| `acp.rs`                 | coding-agent CLIs over the [Agent Client Protocol](https://agentclientprotocol.com): detect, connect, prompt. Agent list is a table, not a code path.                                                                                                |
+| `aipub.rs`               | this app's hosted API (`/api/desktop/enhance`, `/api/desktop/commit`) — the fallback when no agent is connected or the local one fails.                                                                                                              |
+| `enhance.rs`             | the tray Enhance state machine, and the choice between the two paths above.                                                                                                                                                                          |
+| `git.rs`                 | repository state and operations for watched folders.                                                                                                                                                                                                 |
+| `context/` / `db.rs`     | per-project context index (BM25 + recency), SQLite.                                                                                                                                                                                                  |
+| `capture/` / `platform/` | transcript watching, and the per-OS Accessibility work.                                                                                                                                                                                              |
 
 **React — `src/`**
 
 `App.tsx` is the shell: routing, the prompt list, polling. Each settings card is
-its own component (`settings-view`, `agent-setup`, `github-card`, `models-card`,
+its own component (`settings-view`, `agent-setup`, `github-card`,
 `profile-view`) so none of them has to know about the others. The workspace is
 its orchestrator plus one file per pane under `components/workspace/`
 (`prompts-pane`, `changes-pane`, `history-pane`, `detail-panes`, `shared`).

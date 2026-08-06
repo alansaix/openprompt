@@ -130,6 +130,8 @@ pub fn summary(conn: &Connection, store: &Value, project_id: &str) -> Value {
         "changeFileCount": prompt_change_paths(conn, project_id).len(),
         "paths": paths,
         "fileCount": list(conn, project_id).len(),
+        // Agent Mode transcripts folded into the same universal index
+        "agentTaskCount": crate::agents::viking_task_files(project_id).len(),
     })
 }
 

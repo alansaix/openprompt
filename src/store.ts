@@ -52,12 +52,14 @@ export type Settings = {
   // capture-engine toggles (disk/ax default on; mcp default off);
   // a missing key means "on"
   engines?: Record<string, boolean>;
-  /** The agent binding written by `connectAgent` once its handshake
-   *  succeeded. Its presence is what makes later runs skip setup. */
+  /** Connected agent roster written by `connectAgent`. Enhance, Commit and
+   *  Agent Mode all use only this set. Legacy singular `agent` is migrated on
+   *  the next bind/unbind. */
+  agents?: AgentBinding[];
+  /** Legacy single binding — still read until migrated into `agents`. */
   agent?: AgentBinding;
-  /** Which jobs the connected agent does. Absent means "follow the
-   *  connection": connecting opts you into both. The aipub.io API takes over
-   *  whichever one is switched off — and covers the other if the agent fails. */
+  /** Which jobs the connected agents do. Absent means "on while anyone is
+   *  connected". With zero connections, OpenPrompt cloud (aipub) covers both. */
   enhanceAgent?: boolean;
   commitAgent?: boolean;
 };
@@ -91,6 +93,8 @@ export type AgentRow = {
   command: string | null;
   via: 'path' | 'npx' | null;
   connected: boolean;
+  /** Handshake metadata when this row is connected. */
+  binding?: Partial<AgentBinding> | null;
 };
 export type Store = {
   projects: Project[];
@@ -105,30 +109,6 @@ export const getStore = () => invoke<Store>('get_store');
 /** Patch app settings. Only the keys passed here change — the backend keeps
  *  the rest, so a partial update can never drop the other toggles. */
 export const saveSettings = (patch: Partial<Settings>) => invoke<Store>('set_settings', patch);
-
-/** The index (embedding) model row for Settings. */
-export type ModelStatus = {
-  which: 'index';
-  label: string;
-  detail: string;
-  downloaded: boolean;
-  /** Partial cache after an interrupted download — not usable yet. */
-  incomplete?: boolean;
-  sizeMb: number;
-  downloadMb: number;
-  path: string;
-};
-/** `model-download` event payload streamed while a download runs. */
-export type ModelDownloadEvent = {
-  which: 'index';
-  phase: 'downloading' | 'done' | 'error';
-  file?: string;
-  done?: number;
-  total?: number;
-  error?: string;
-};
-export const getModels = () => invoke<ModelStatus[]>('models_status');
-export const downloadModel = (which: string) => invoke('download_model', { which });
 
 /** Folders a project owns, tolerating the pre-multi-folder `path` field. */
 export const projectFolders = (p: Project): string[] =>
@@ -166,6 +146,9 @@ export const scanProject = (id: string) => invoke<Store>('scan_project', { id })
 export const getChanges = (promptId: string) => invoke<FileChange[]>('get_changes', { promptId });
 export const revertPrompt = (id: string) =>
   invoke<{ reverted: string[]; skipped: string[] }>('revert_prompt', { id });
+/** Per-file discard: undo a single change row of one prompt. */
+export const revertChange = (changeId: string) =>
+  invoke<{ reverted: string[]; skipped: string[] }>('revert_change', { changeId });
 
 // -- git: repository state of the folders a project watches (see src-tauri/src/git.rs) --
 //
@@ -286,17 +269,19 @@ export const gitCommitFileDiff = (folder: string, commit: string, path: string) 
     commit,
     path,
   });
-/** Agent setup on this machine: which agents can run here, which one is
+/** Agent setup on this machine: which agents can run here, which are
  *  connected, and what is stored. */
 export type AgentStatus = {
-  /** A validated command is stored — setup can be skipped. */
+  /** At least one validated binding is stored. */
   bound: boolean;
-  /** The stored binding, or `{}` when nothing is connected yet. */
+  /** Every connected binding (the universal roster). */
+  bindings: AgentBinding[];
+  /** First connected binding, or `{}` — kept for older callers. */
   binding: Partial<AgentBinding>;
   /** Every agent OpenPrompt can launch, and its state on this machine. */
   agents: AgentRow[];
-  /** Effective values of the feature toggles: connecting an agent turns both
-   *  on unless the user has explicitly turned one off. */
+  /** Effective feature toggles: on while anyone is connected, unless the user
+   *  explicitly turned one off. Off entirely when the roster is empty. */
   enhanceAgent: boolean;
   commitAgent: boolean;
   /** npx is available, so adapters can be fetched on demand. */
@@ -423,16 +408,38 @@ export const cancelAgentTask = () => invoke<{ cancelled: boolean }>('agent_cance
 /** Forget the project's persisted viking:// agent context. */
 export const clearAgentContext = (projectId: string) =>
   invoke<{ cleared: number }>('agent_clear_context', { projectId });
+/** Drop the in-memory task so Agent Mode shows a fresh conversation.
+ *  The persisted viking context is kept. Fails while a task is running. */
+export const newAgentChat = () => invoke<{ cleared: boolean }>('agent_new_chat');
+/** Smart Enhance for the Agent Mode composer — returns the rewritten draft. */
+export const enhanceAgentDraft = (projectId: string, folder: string, text: string) =>
+  invoke<{ text: string }>('agent_enhance_draft', { projectId, folder, text });
+
+/** rtk, the token saver (github.com/rtk-ai/rtk): a CLI proxy that compresses
+ *  the bash output agents read. OpenPrompt installs its hooks per connected
+ *  agent and shows the measured savings in Agent Mode. */
+export type RtkStatus = {
+  installed: boolean;
+  version: string | null;
+  on: boolean;
+  /** First lines of `rtk gain` — the savings dashboard. */
+  gain: string | null;
+};
+export const rtkStatus = () => invoke<RtkStatus>('rtk_status');
+export const rtkEnable = (folder: string | null) =>
+  invoke<{ agents: Record<string, string>; status: RtkStatus }>('rtk_enable', { folder });
+export const rtkDisable = () => invoke<{ status: RtkStatus }>('rtk_disable');
 /** Run the ACP handshake for one agent and store it only if the agent answers.
  *  Rejects with the reason when it doesn't. */
 export const connectAgent = (agent: string) =>
   invoke<AgentStatus>('acp_bind', { agent, command: null });
-export const disconnectAgent = () => invoke<AgentStatus>('acp_unbind');
+/** Drop one agent from the shared roster (or every agent when omitted). */
+export const disconnectAgent = (agent?: string) =>
+  invoke<AgentStatus>('acp_unbind', { agent: agent ?? null });
 
-/** Commit message for the selected files, written by the connected agent's CLI
- *  from their diff (staged + unstaged + new files). Falls back to the prompts
- *  whose tracked changes touched them — `source` says which one answered, and on
- *  the fallback `error` says why the agent didn't. Nothing leaves the machine. */
+/** Commit message for the selected files, written by a connected agent's CLI
+ *  from their diff (staged + unstaged + new files). Falls back to OpenPrompt
+ *  cloud, then to the prompts whose tracked changes touched them. */
 export const suggestCommit = (folder: string, paths: string[]) =>
   invoke<{
     summary: string;
@@ -512,6 +519,8 @@ export type ProjectContext = {
   changeFileCount: number;
   paths: IndexPath[];
   fileCount: number;
+  /** Agent Mode transcripts folded into the same universal index. */
+  agentTaskCount: number;
 };
 /** A path we couldn't add, with the reason shown to the user. */
 export type SkippedFile = { path: string; why: string };

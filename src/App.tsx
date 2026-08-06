@@ -28,7 +28,7 @@ import {
 } from './store';
 import './App.css';
 
-type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity' | 'codex';
+type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity' | 'codex' | 'agent';
 type DateSort = 'newest' | 'oldest';
 
 function App() {
@@ -50,7 +50,7 @@ function App() {
   const [scanning, setScanning] = useState(false);
   const [trusted, setTrusted] = useState(true);
   const [wasUntrusted, setWasUntrusted] = useState(false);
-  // pages fetched via "Load older" (get_store only carries the newest 1000
+  // pages fetched via "Load older" (get_store only carries the newest 200
   // per project); reset when the project selection changes
   const [older, setOlder] = useState<PagedPrompt[]>([]);
   const [hasOlder, setHasOlder] = useState(true);

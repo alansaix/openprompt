@@ -6,7 +6,6 @@ import { toast } from 'sonner';
 
 import { AgentSetup } from '@/components/agent-setup';
 import { GithubCard } from '@/components/github-card';
-import { ModelsCard } from '@/components/models-card';
 import { McpSetupGuide } from '@/components/mcp-setup-guide';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -22,8 +21,8 @@ import {
 import { getStore, saveSettings, type Settings, type Store } from '@/store';
 
 /**
- * The Settings page: coding agent, GitHub, capture sources, app behaviour, the
- * local index model, MCP.
+ * The Settings page: coding agents, GitHub, capture sources, app behaviour,
+ * MCP.
  *
  * Lifted out of App.tsx, which was carrying the whole page inline. Each card is
  * self-contained; the only shared state is the settings patch helper, because a
@@ -111,10 +110,11 @@ export function SettingsView({
       </Card>
       <Card>
         <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Coding agent</CardTitle>
+          <CardTitle className={settingsCardTitleClass}>Coding agents</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            Writes commit messages and can improve prompts, using a CLI on your machine. If none is
-            connected, OpenPrompt cloud does it instead.
+            Connect any combination of CLIs. Enhance, Commit and Agent Mode all share that roster —
+            disconnect one and it drops out everywhere. If none are connected, OpenPrompt cloud
+            handles Enhance and Commit instead.
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-(--card-spacing)">
@@ -229,8 +229,6 @@ export function SettingsView({
           </div>
         </CardContent>
       </Card>
-
-      <ModelsCard />
 
       {s.engines?.mcp === true && (
         <Card>

@@ -123,6 +123,12 @@ fn toggle_popup(app: &AppHandle, rect: Option<&Rect>) {
     if let Some(rect) = rect {
         position_popup(&win, rect);
     }
+    // show() is enough on macOS: it makeKeyAndOrderFronts the (non-activating)
+    // panel, which becomes key WITHOUT activating the app. set_focus would
+    // activate it — and activating a regular app switches macOS away from
+    // whatever fullscreen Space the user is on, hiding the popup it just
+    // opened.
     let _ = win.show();
+    #[cfg(not(target_os = "macos"))]
     let _ = win.set_focus();
 }

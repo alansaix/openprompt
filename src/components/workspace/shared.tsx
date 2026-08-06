@@ -2,7 +2,7 @@
 // marks, and the one select style that has to match across panes.
 import type { GitFile } from '@/store';
 
-export type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity' | 'codex';
+export type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity' | 'codex' | 'agent';
 export type DateSort = 'newest' | 'oldest';
 
 export const selectClass =
@@ -32,6 +32,9 @@ export const SOURCE_META: Record<string, { label: string; logo: string; invertDa
   cursor: { label: 'Cursor', logo: '/sources/cursor.svg', invertDark: true },
   antigravity: { label: 'Antigravity', logo: '/sources/antigravity.svg' },
   codex: { label: 'Codex', logo: '/sources/codex.svg', invertDark: true },
+  // typed in OpenPrompt's own Agent Mode composer, not captured from an IDE —
+  // no logo file; the prompt card renders the pipeline icon instead
+  agent: { label: 'Agent Mode', logo: '' },
 };
 
 export function sourceMeta(source: string) {

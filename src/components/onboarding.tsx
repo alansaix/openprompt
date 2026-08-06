@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
 
 import { AgentSetup } from '@/components/agent-setup';
 import { Button } from '@/components/ui/button';
 import { useGithubConnect } from '@/lib/use-github';
-import { getModels, downloadModel, type ModelDownloadEvent, type Store } from '../store';
+import { type Store } from '../store';
 
 const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[] = [
   { key: 'claude', label: 'Claude', logo: '/sources/claude.svg' },
@@ -15,7 +14,7 @@ const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[]
   { key: 'codex', label: 'Codex', logo: '/sources/codex.svg', invertDark: true },
 ];
 
-type Step = 'ides' | 'agent' | 'github' | 'model' | 'done';
+type Step = 'ides' | 'agent' | 'github' | 'done';
 
 function GithubMark({ className }: { className?: string }) {
   return (
@@ -25,18 +24,14 @@ function GithubMark({ className }: { className?: string }) {
   );
 }
 
-/** Post-signup setup: pick the detected IDEs to capture from, offer to connect
- * GitHub, fetch the index model if it's missing, celebrate, hand back to the
- * app. Everything here can be changed later in Settings. */
+/** Post-signup setup: pick the detected IDEs to capture from, connect agents,
+ * offer to connect GitHub, celebrate, hand back to the app. Everything here
+ * can be changed later in Settings. */
 export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
   const [step, setStep] = useState<Step>('ides');
   const gh = useGithubConnect();
   const [detected, setDetected] = useState<Record<string, boolean> | null>(null);
   const [chosen, setChosen] = useState<Record<string, boolean>>({});
-  const [modelState, setModelState] = useState<'checking' | 'downloading' | 'error' | 'ready'>(
-    'checking'
-  );
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [agentConnected, setAgentConnected] = useState(false);
   const finished = useRef(false);
 
@@ -56,46 +51,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
       .catch(() => setDetected({}));
   }, []);
 
-  // Nothing left to ask once GitHub is connected — whether it happened just
-  // now or on an earlier run. The pause lets the confirmation register.
-  const connected = gh.status?.connected === true;
-  useEffect(() => {
-    if (step !== 'github' || !connected) return;
-    const t = setTimeout(() => setStep('model'), 1200);
-    return () => clearTimeout(t);
-  }, [step, connected]);
-
-  // model step: skip if present, otherwise download right here
-  useEffect(() => {
-    if (step !== 'model') return;
-    let un: (() => void) | undefined;
-    listen<ModelDownloadEvent>('model-download', e => {
-      const { phase, done, total } = e.payload;
-      if (typeof done === 'number' && typeof total === 'number' && total > 0) {
-        setProgress({ done, total });
-      }
-      if (phase === 'done') setModelState('ready');
-      if (phase === 'error') {
-        setModelState('error');
-        toast.error(e.payload.error ?? 'Download failed');
-      }
-    }).then(f => {
-      un = f;
-    });
-    getModels()
-      .then(ms => {
-        if (ms[0]?.downloaded) setModelState('ready');
-        else {
-          setModelState('downloading');
-          setProgress({ done: 0, total: (ms[0]?.downloadMb ?? 45) * 1024 * 1024 });
-          downloadModel('index').catch(() => setModelState('error'));
-        }
-      })
-      .catch(() => setModelState('error'));
-    return () => un?.();
-  }, [step]);
-
-  // once the model resolves (ready or skipped), persist choices and celebrate
+  // persist choices and celebrate
   const finish = async () => {
     if (finished.current) return;
     finished.current = true;
@@ -107,22 +63,24 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
     } catch (e) {
       toast.error(String(e));
       finished.current = false;
-      setStep('model');
+      setStep('github');
     }
   };
+
+  // Nothing left to ask once GitHub is connected — whether it happened just
+  // now or on an earlier run. The pause lets the confirmation register.
+  const connected = gh.status?.connected === true;
   useEffect(() => {
-    if (step === 'model' && modelState === 'ready') void finish();
+    if (step !== 'github' || !connected) return;
+    const t = setTimeout(() => void finish(), 1200);
+    return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, modelState]);
+  }, [step, connected]);
 
   const anyInstalled = detected !== null && Object.values(detected).some(Boolean);
   // installed IDEs shown at full brightness; uninstalled hidden — unless
   // nothing was detected, then show all dimmed so the step isn't empty
   const shown = IDES.filter(i => !detected || !anyInstalled || detected[i.key]);
-  const pct =
-    progress && progress.total > 0
-      ? Math.min(100, Math.round((progress.done / progress.total) * 100))
-      : null;
 
   return (
     <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-background px-6">
@@ -284,69 +242,12 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
                   >
                     {gh.busy ? 'Opening browser…' : 'Connect with GitHub'}
                   </Button>
-                  <Button variant="ghost" size="sm" onClick={() => setStep('model')}>
+                  <Button variant="ghost" size="sm" onClick={() => void finish()}>
                     Skip for now
                   </Button>
                   <p className="text-center text-xs text-muted-foreground">
                     You can connect anytime in Settings → GitHub.
                   </p>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-
-        {step === 'model' && (
-          <div className="flex flex-col items-center gap-5 py-4 text-center">
-            <h1 className="text-xl font-semibold tracking-tight">
-              Setting up the OpenPrompt index model
-            </h1>
-            {modelState !== 'error' ? (
-              <>
-                <div className="space-y-1.5">
-                  <div className="h-1.5 w-56 overflow-hidden rounded-full bg-muted">
-                    <div
-                      className={`h-full rounded-full bg-primary transition-all ${
-                        pct === null || modelState === 'checking' ? 'w-1/3 animate-pulse' : ''
-                      }`}
-                      style={
-                        pct === null || modelState === 'checking' ? undefined : { width: `${pct}%` }
-                      }
-                    />
-                  </div>
-                  <p className="text-xs tabular-nums text-muted-foreground">
-                    {modelState === 'checking'
-                      ? 'Checking…'
-                      : pct !== null
-                        ? `${pct}%`
-                        : 'Starting download…'}
-                  </p>
-                </div>
-                <p className="text-sm text-muted-foreground">
-                  {modelState === 'checking'
-                    ? 'Looking for an existing OpenPrompt index model…'
-                    : 'Downloading the OpenPrompt index model (~45 MB). It embeds your code on-device so retrieval understands meaning, not just keywords.'}
-                </p>
-              </>
-            ) : (
-              <>
-                <p className="text-sm text-muted-foreground">
-                  The download didn&apos;t finish. You can retry now, or skip — search falls back to
-                  keywords and the model downloads later in Settings.
-                </p>
-                <div className="flex gap-2">
-                  <Button
-                    onClick={() => {
-                      setModelState('downloading');
-                      setProgress({ done: 0, total: 45 * 1024 * 1024 });
-                      downloadModel('index').catch(() => setModelState('error'));
-                    }}
-                  >
-                    Retry
-                  </Button>
-                  <Button variant="outline" onClick={() => void finish()}>
-                    Skip for now
-                  </Button>
                 </div>
               </>
             )}

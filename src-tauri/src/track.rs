@@ -434,14 +434,14 @@ pub fn changes_for_prompt(conn: &Connection, prompt_id: i64) -> Vec<Value> {
     .unwrap_or_default()
 }
 
+type ChangeRow = (i64, String, Option<String>, Option<String>);
+
 /// Undo one prompt's changes in `folder`. A file is restored to its `before`
 /// state only when the disk content still equals the recorded `after`; files
 /// touched since (e.g. by a later prompt) are reported in `skipped` and left
 /// alone.
 pub fn revert_prompt(conn: &Connection, folder: &str, prompt_id: i64) -> Result<Value, String> {
-    let root = Path::new(folder);
-    type Row = (i64, String, Option<String>, Option<String>);
-    let rows: Vec<Row> = conn
+    let rows: Vec<ChangeRow> = conn
         .prepare(
             "SELECT id, path, before, after FROM changes
              WHERE prompt_id = ?1 AND reverted = 0",
@@ -453,6 +453,34 @@ pub fn revert_prompt(conn: &Connection, folder: &str, prompt_id: i64) -> Result<
         .map_err(err)?
         .filter_map(Result::ok)
         .collect();
+    revert_rows(conn, folder, rows)
+}
+
+/// Undo a single recorded file change — the per-file discard in the diff
+/// view. Same disk-must-still-match guard as [`revert_prompt`].
+pub fn revert_change(conn: &Connection, folder: &str, change_id: i64) -> Result<Value, String> {
+    let rows: Vec<ChangeRow> = conn
+        .prepare(
+            "SELECT id, path, before, after FROM changes
+             WHERE id = ?1 AND reverted = 0",
+        )
+        .map_err(err)?
+        .query_map([change_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .map_err(err)?
+        .filter_map(Result::ok)
+        .collect();
+    if rows.is_empty() {
+        return Err("Change not found or already reverted".into());
+    }
+    revert_rows(conn, folder, rows)
+}
+
+/// The shared restore loop: write each row's `before` back (or delete a
+/// created file), roll the baseline with it, and mark the row reverted.
+fn revert_rows(conn: &Connection, folder: &str, rows: Vec<ChangeRow>) -> Result<Value, String> {
+    let root = Path::new(folder);
     let mut reverted = vec![];
     let mut skipped = vec![];
     for (id, path, before, after) in rows {
@@ -770,6 +798,45 @@ mod tests {
         .unwrap();
         assert_eq!(latest_prompt(&conn, &folder).unwrap(), None); // not adopted
         assert_eq!(crate::db::recent_prompts(&conn, "p1", 5)[0]["changes"], 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Per-file discard: one file of a prompt reverts alone, the prompt's
+    /// other files stay, and the whole-prompt revert then skips the row that
+    /// was already discarded.
+    #[test]
+    fn single_change_reverts_alone() {
+        let (conn, dir) = setup("one-file");
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("a.md"), "a1").unwrap();
+        std::fs::write(dir.join("b.md"), "b1").unwrap();
+        scan(&conn, &folder).unwrap(); // seed
+        crate::db::insert(&conn, "p1", "edit both", "cursor", 1, None, Some(&folder)).unwrap();
+        std::fs::write(dir.join("a.md"), "a2").unwrap();
+        std::fs::write(dir.join("b.md"), "b2").unwrap();
+        assert_eq!(scan(&conn, &folder).unwrap(), 2);
+
+        let id = crate::db::recent_prompts(&conn, "p1", 1)[0]["id"]
+            .as_str()
+            .unwrap()
+            .parse::<i64>()
+            .unwrap();
+        let changes = changes_for_prompt(&conn, id);
+        let a_row: i64 = changes[0]["id"].as_str().unwrap().parse().unwrap();
+        assert_eq!(changes[0]["path"], "a.md");
+
+        let r = revert_change(&conn, &folder, a_row).unwrap();
+        assert_eq!(r["reverted"].as_array().unwrap().len(), 1);
+        assert_eq!(std::fs::read_to_string(dir.join("a.md")).unwrap(), "a1");
+        assert_eq!(std::fs::read_to_string(dir.join("b.md")).unwrap(), "b2");
+
+        // already reverted: a second discard of the same row refuses
+        assert!(revert_change(&conn, &folder, a_row).is_err());
+        // revert-all only touches what's left (b.md)
+        let r = revert_prompt(&conn, &folder, id).unwrap();
+        assert_eq!(r["reverted"].as_array().unwrap(), &vec![json!("b.md")]);
+        assert_eq!(std::fs::read_to_string(dir.join("b.md")).unwrap(), "b1");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -232,34 +232,15 @@ fn api_user(token: &str) -> Result<Option<Value>, String> {
         .map_err(|e| format!("GitHub API response: {e}"))
 }
 
-/// Base64 (standard) for `Authorization: Basic …` — no extra crate.
+/// Base64 (standard) for `Authorization: Basic …`.
 pub fn basic_auth_header(token: &str) -> String {
     let raw = format!("x-access-token:{token}");
     format!("AUTHORIZATION: basic {}", b64(raw.as_bytes()))
 }
 
 fn b64(data: &[u8]) -> String {
-    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(T[((n >> 18) & 63) as usize] as char);
-        out.push(T[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            T[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            T[(n & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(data)
 }
 
 #[cfg(test)]

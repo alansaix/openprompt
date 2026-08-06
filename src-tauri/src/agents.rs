@@ -5,7 +5,7 @@
 //! 1. **Plan** — the best available "reasoning" agent decomposes the goal into
 //!    ordered sub-tasks, each tagged with a kind (`code`, `reasoning`, `docs`…).
 //! 2. **Route** — every sub-task is assigned to the agent whose model suits
-//!    that kind best ([`ROUTES`]), restricted to what is installed here.
+//!    that kind best ([`ROUTES`]), restricted to agents connected in Settings.
 //! 3. **Execute + relay** — sub-tasks run in order. Each agent receives the
 //!    goal, the persistent OpenViking context, and the handoff messages the
 //!    previous agents wrote — that message log *is* the agent-to-agent
@@ -49,17 +49,26 @@ use crate::store::now_ms;
 /// Event the UI listens on; every state transition emits the whole task.
 const EVENT: &str = "agent-pipeline";
 
-/// Sub-task kind → agents in preference order. First installed wins; the rest
-/// are the failover chain. The split follows what each CLI's model is best at:
-/// Claude for planning/reasoning/review, Cursor's coding models and Codex
-/// (OpenAI) for edits and tests, Antigravity (Gemini) for docs, research and
-/// fast summaries.
+/// Opening words of the planning ask. Shared with capture::parse for the same
+/// reason as [`crate::acp::COMMIT_ASK_HEAD`]: the CLIs log every ask we send
+/// as a `user` turn, so without a marker to drop, the pipeline's own machine-
+/// written prompts come back into the prompt list as if the user typed them.
+pub const PLAN_ASK_HEAD: &str = "You are the planning agent in a multi-agent pipeline";
+
+/// Stable marker inside every sub-task ask — the head itself starts with the
+/// executing agent's name, so this following phrase is what capture matches.
+pub const SUBTASK_ASK_MARK: &str = "one agent in a collaborative multi-agent pipeline";
+
+/// Sub-task kind → agents in preference order. First healthy win; the rest
+/// are the failover chain. Antigravity sits ahead of Claude on code/test so
+/// a Claude quota-over doesn't leave every execution stuck on Cursor until
+/// the last failover — Gemini takes the next slot while Claude cools.
 const ROUTES: &[(&str, &[&str])] = &[
-    ("plan", &["claude", "codex", "cursor", "antigravity"]),
-    ("reasoning", &["claude", "codex", "cursor", "antigravity"]),
-    ("review", &["claude", "codex", "cursor", "antigravity"]),
-    ("code", &["cursor", "codex", "claude", "antigravity"]),
-    ("test", &["cursor", "codex", "claude", "antigravity"]),
+    ("plan", &["claude", "antigravity", "codex", "cursor"]),
+    ("reasoning", &["claude", "antigravity", "codex", "cursor"]),
+    ("review", &["claude", "antigravity", "codex", "cursor"]),
+    ("code", &["cursor", "antigravity", "codex", "claude"]),
+    ("test", &["antigravity", "cursor", "codex", "claude"]),
     ("docs", &["antigravity", "claude", "codex", "cursor"]),
     ("research", &["antigravity", "codex", "claude", "cursor"]),
 ];
@@ -184,6 +193,40 @@ fn viking_commit(task: &Value) -> Result<String, String> {
     Ok(viking_uri(project_id))
 }
 
+/// The stored task transcripts (L2), newest first, as (viking URI, content)
+/// pairs — what the universal project index ingests so Enhance and search see
+/// what the agents did, not only what the user prompted. Bounded so a
+/// long-running project doesn't swell the index.
+pub fn viking_task_files(project_id: &str) -> Vec<(String, String)> {
+    let dir = viking_session_dir(project_id);
+    let mut tasks: Vec<(i64, String, String)> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let ts: i64 = name.strip_prefix("task-")?.strip_suffix(".md")?.parse().ok()?;
+            Some((ts, name, std::fs::read_to_string(e.path()).ok()?))
+        })
+        .collect();
+    tasks.sort_by_key(|(ts, _, _)| -*ts);
+    tasks
+        .into_iter()
+        .take(20)
+        .map(|(_, name, body)| (format!("{}{name}", viking_uri(project_id)), body))
+        .collect()
+}
+
+/// Drop the in-memory conversation so the view starts fresh. The persisted
+/// OpenViking context survives — new chat, same project memory.
+pub fn new_chat() -> Result<(), String> {
+    if RUNNING.load(Ordering::SeqCst) {
+        return Err("A task is running — stop it before starting a new chat.".into());
+    }
+    *TASK.lock().unwrap() = None;
+    Ok(())
+}
+
 /// Wipe a project's persisted agent context. Returns how many files went.
 pub fn clear_context(project_id: &str) -> Result<usize, String> {
     let dir = viking_session_dir(project_id);
@@ -250,7 +293,7 @@ pub fn start(
         return Err("Describe the task first.".into());
     }
     if crate::acp::available_agent_ids().is_empty() {
-        return Err("No agent CLI is installed — connect one in Settings first.".into());
+        return Err("No agent is connected — connect one in Settings first.".into());
     }
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err("An agent task is already running — cancel it first.".into());
@@ -266,8 +309,31 @@ pub fn start(
 /// The whole pipeline, on its own thread. Every transition is published, so
 /// the UI is a pure render of the emitted task.
 fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
+    // The goal is this project's prompt like any IDE prompt — stored under its
+    // own "agent" source so the list shows what the user asked. The machine-
+    // written plan/sub-task asks the CLIs log are dropped by capture instead
+    // (see PLAN_ASK_HEAD / SUBTASK_ASK_MARK), so file changes made by the run
+    // attribute to this prompt, not to pipeline internals.
+    if let Ok(conn) = crate::db::open() {
+        // edits already on disk belong to the previous prompt of this folder
+        let _ = crate::track::scan(&conn, folder);
+        if crate::db::insert(&conn, project_id, goal, "agent", now_ms(), None, Some(folder))
+            .unwrap_or(false)
+        {
+            crate::commands::mark_dirty(project_id);
+        }
+    }
     let available = crate::acp::available_agent_ids();
-    let context = viking_load(project_id);
+    // One universal context: the agents' own memory (viking L0/L1) plus the
+    // project index digest Git Mode maintains — codebase, tech stack, and the
+    // CLI/IDE prompts captured so far all reach the pipeline too.
+    let mut context = viking_load(project_id);
+    if let Ok(digest) = crate::context::ide_digest(project_id) {
+        if !digest.trim().is_empty() {
+            context.push_str("\n\n### Project index digest\n");
+            context.push_str(&truncate_chars(&digest, 4000));
+        }
+    }
     let mut task = json!({
         "id": now_ms(),
         "projectId": project_id,
@@ -290,26 +356,34 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
         Err(e) => return finish(app, task, "error", Some(e)),
     };
     task["planner"] = json!(planner);
-    task["subtasks"] = Value::Array(
-        subtasks
-            .iter()
-            .enumerate()
-            .map(|(i, st)| {
-                let kind = st["kind"].as_str().unwrap_or("code");
-                let agent = pick_agent(kind, &available, &[], &crate::gateway::cooling());
-                json!({
-                    "id": i + 1,
-                    "title": st["title"].as_str().unwrap_or("Sub-task"),
-                    "kind": kind,
-                    "instruction": st["instruction"].as_str().unwrap_or(goal),
-                    "agent": agent,
-                    "status": "pending",
-                    "output": "",
-                    "attempts": [],
-                })
+    // Assign agents up front, spreading across the healthy roster so one CLI
+    // (usually Cursor) doesn't monopolise every sub-task while Antigravity
+    // sits idle until a late failover.
+    let cool = crate::gateway::cooling();
+    let dead = crate::gateway::exhausted();
+    let mut used: Vec<String> = Vec::new();
+    let assigned: Vec<Value> = subtasks
+        .iter()
+        .enumerate()
+        .map(|(i, st)| {
+            let kind = st["kind"].as_str().unwrap_or("code");
+            let agent = pick_agent(kind, &available, &[], &cool, &dead, &used);
+            if let Some(id) = agent {
+                used.push(id.to_string());
+            }
+            json!({
+                "id": i + 1,
+                "title": st["title"].as_str().unwrap_or("Sub-task"),
+                "kind": kind,
+                "instruction": st["instruction"].as_str().unwrap_or(goal),
+                "agent": agent,
+                "status": "pending",
+                "output": "",
+                "attempts": [],
             })
-            .collect(),
-    );
+        })
+        .collect();
+    task["subtasks"] = Value::Array(assigned);
     push_message(
         &mut task,
         planner,
@@ -361,13 +435,18 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
 
     // -- persist to OpenViking so the next session picks this up --
     match viking_commit(&task) {
-        Ok(uri) => push_message(
-            &mut task,
-            "pipeline",
-            "openviking",
-            "context",
-            &format!("Context committed to {uri}"),
-        ),
+        Ok(uri) => {
+            // the transcript just written is part of the universal project
+            // index — let the scan loop fold it in on its next tick
+            crate::commands::scan::mark_dirty(project_id);
+            push_message(
+                &mut task,
+                "pipeline",
+                "openviking",
+                "context",
+                &format!("Context committed to {uri}"),
+            )
+        }
         Err(e) => push_message(
             &mut task,
             "pipeline",
@@ -409,26 +488,46 @@ fn next_agent_of(task: &Value, i: usize) -> Option<&str> {
     task["subtasks"].as_array()?.get(i + 1)?["agent"].as_str()
 }
 
-/// Best installed agent for `kind`, skipping ones already tried this sub-task.
+/// Best connected agent for `kind`.
 ///
-/// `cooling` is the gateway's limit-cooldown list: an agent that recently hit
-/// its quota is routed *around*, not refused — when every candidate is
-/// cooling down, the best one is still used rather than stalling the task.
+/// Order of filters:
+/// 1. must be connected and not already tried this sub-task
+/// 2. hard-skip [`crate::gateway::exhausted`] (provider says quota over)
+/// 3. prefer agents not on an error cooldown
+/// 4. prefer agents that haven't run a sub-task yet this pipeline (`used`) —
+///    so Cursor and Antigravity share work instead of Cursor taking all three
+/// 5. fall back to a cooling agent only when every remaining candidate is
+///    cooling (never resurrect an exhausted one)
 fn pick_agent(
     kind: &str,
     available: &[&str],
     tried: &[String],
     cooling: &[String],
+    exhausted: &[String],
+    used: &[String],
 ) -> Option<&'static str> {
     let candidates: Vec<&'static str> = route(kind)
         .iter()
-        .filter(|id| available.contains(*id) && !tried.iter().any(|t| t == **id))
+        .filter(|id| {
+            available.contains(*id)
+                && !tried.iter().any(|t| t == **id)
+                && !exhausted.iter().any(|e| e == **id)
+        })
         .copied()
         .collect();
-    candidates
+    let healthy: Vec<&'static str> = candidates
         .iter()
-        .find(|id| !cooling.iter().any(|c| c == **id))
-        .or_else(|| candidates.first())
+        .copied()
+        .filter(|id| !cooling.iter().any(|c| c == *id))
+        .collect();
+    let pool = if healthy.is_empty() {
+        candidates.as_slice()
+    } else {
+        healthy.as_slice()
+    };
+    pool.iter()
+        .find(|id| !used.iter().any(|u| u == **id))
+        .or_else(|| pool.first())
         .copied()
 }
 
@@ -442,7 +541,7 @@ fn plan(
     available: &[&str],
 ) -> Result<(&'static str, Vec<Value>), String> {
     let ask = format!(
-        "You are the planning agent in a multi-agent pipeline where Claude, Codex, Cursor and \
+        "{PLAN_ASK_HEAD} where Claude, Codex, Cursor and \
          Antigravity collaborate on one task over the Agent Client Protocol.\n\
          Break the task below into 1-5 minimal, ordered sub-tasks. For each pick the kind that \
          fits best: \"reasoning\" (analysis, design), \"code\" (edits, implementation), \
@@ -459,7 +558,9 @@ fn plan(
         }
     );
     let mut tried: Vec<String> = Vec::new();
-    while let Some(id) = pick_agent("plan", available, &tried, &crate::gateway::cooling()) {
+    let cool = crate::gateway::cooling();
+    let dead = crate::gateway::exhausted();
+    while let Some(id) = pick_agent("plan", available, &tried, &cool, &dead, &[]) {
         match crate::acp::prompt_agent(id, folder, &ask) {
             Ok(reply) => {
                 crate::gateway::record(id, "ok");
@@ -516,14 +617,22 @@ fn execute(
     let kind = task["subtasks"][i]["kind"].as_str().unwrap_or("code").to_string();
     let mut tried: Vec<String> = Vec::new();
     let mut last_err = String::new();
-    while let Some(id) = pick_agent(&kind, available, &tried, &crate::gateway::cooling()) {
+    // Agents that already finished (or are finishing) a sub-task this run —
+    // used to spread work; failover ignores this so a working agent can still
+    // take over.
+    let used = agents_used(task, i);
+    let cool = crate::gateway::cooling();
+    let dead = crate::gateway::exhausted();
+    while let Some(id) = pick_agent(&kind, available, &tried, &cool, &dead, &used) {
         if CANCEL.load(Ordering::SeqCst) {
             return Err("Cancelled".into());
         }
         let ask = subtask_prompt(task, i, id, goal, context);
         task["subtasks"][i]["agent"] = json!(id);
         publish(app, task);
-        match crate::acp::prompt_agent(id, folder, &ask) {
+        // Task-sized budget + task flags: a sub-task edits files and runs
+        // commands, which the answer-sized prompt_agent would kill at 120s.
+        match crate::acp::prompt_agent_task(id, folder, &ask) {
             Ok(out) => {
                 crate::gateway::record(id, "ok");
                 return Ok((id, out));
@@ -536,7 +645,8 @@ fn execute(
                     att.push(json!({ "agent": id, "error": e, "limit": limit, "at": now_ms() }));
                 }
                 let title = task["subtasks"][i]["title"].as_str().unwrap_or("").to_string();
-                if let Some(next) = pick_agent(&kind, available, &tried, &crate::gateway::cooling()) {
+                // failover: ignore `used` so the next healthy agent is free to take over
+                if let Some(next) = pick_agent(&kind, available, &tried, &cool, &dead, &[]) {
                     push_message(
                         task,
                         id,
@@ -564,6 +674,26 @@ fn execute(
     })
 }
 
+/// Agents already assigned to earlier sub-tasks (done or still running), used
+/// to spread work across the roster. `skip` is the current index so a
+/// re-pick mid-failover doesn't count this row as "already used".
+fn agents_used(task: &Value, skip: usize) -> Vec<String> {
+    task["subtasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(i, st)| {
+            *i != skip
+                && matches!(
+                    st["status"].as_str(),
+                    Some("done") | Some("running") | Some("pending")
+                )
+        })
+        .filter_map(|(_, st)| st["agent"].as_str().map(str::to_string))
+        .collect()
+}
+
 /// The prompt one executor sees: persistent context, the goal, everything the
 /// previous agents handed off, then its own instruction.
 fn subtask_prompt(task: &Value, i: usize, agent_id: &str, goal: &str, context: &str) -> String {
@@ -581,7 +711,7 @@ fn subtask_prompt(task: &Value, i: usize, agent_id: &str, goal: &str, context: &
         }
     }
     format!(
-        "You are {label}, one agent in a collaborative multi-agent pipeline (Claude, Codex, \
+        "You are {label}, {SUBTASK_ASK_MARK} (Claude, Codex, \
          Cursor, Antigravity over the Agent Client Protocol). Earlier sub-tasks were done by other \
          agents; their handoff messages are below. Do ONLY your sub-task, then reply with your \
          result. Be concrete and self-contained — the next agent sees your reply verbatim.\n\n\
@@ -613,62 +743,90 @@ mod tests {
     #[test]
     fn routing_and_failover_order() {
         assert_eq!(route("code")[0], "cursor");
-        assert_eq!(route("code")[1], "codex"); // OpenAI models are the code fallback
+        assert_eq!(route("code")[1], "antigravity"); // Gemini before Claude when Cursor fails
+        assert_eq!(route("test")[0], "antigravity");
         assert_eq!(route("reasoning")[0], "claude");
         assert_eq!(route("docs")[0], "antigravity");
         assert_eq!(route("unknown-kind")[0], "claude");
-        // every kind fails over across all four agents
         for (kind, r) in ROUTES {
             assert_eq!(r.len(), 4, "{kind} routes all agents");
         }
 
         let avail = ["claude", "codex", "cursor", "antigravity"];
-        assert_eq!(pick_agent("code", &avail, &[], &[]), Some("cursor"));
-        assert_eq!(pick_agent("code", &avail, &["cursor".into()], &[]), Some("codex"));
+        let none: &[String] = &[];
+        assert_eq!(pick_agent("code", &avail, &[], none, none, none), Some("cursor"));
         assert_eq!(
-            pick_agent("code", &avail, &["cursor".into(), "codex".into()], &[]),
-            Some("claude")
+            pick_agent("code", &avail, &["cursor".into()], none, none, none),
+            Some("antigravity")
         );
         assert_eq!(
             pick_agent(
                 "code",
                 &avail,
-                &["cursor".into(), "codex".into(), "claude".into(), "antigravity".into()],
-                &[]
+                &["cursor".into(), "antigravity".into()],
+                none,
+                none,
+                none
+            ),
+            Some("codex")
+        );
+        assert_eq!(
+            pick_agent(
+                "code",
+                &avail,
+                &["cursor".into(), "antigravity".into(), "codex".into(), "claude".into()],
+                none,
+                none,
+                none
             ),
             None
         );
-        // only installed agents are ever picked
-        assert_eq!(pick_agent("code", &["antigravity"], &[], &[]), Some("antigravity"));
+        assert_eq!(
+            pick_agent("code", &["antigravity"], &[], none, none, none),
+            Some("antigravity")
+        );
     }
 
-    /// An agent on limit cooldown is routed around while alternatives exist —
-    /// and still used when it is the only one left, so a cooldown can never
-    /// stall a task the way a hard block would.
+    /// Cooldown steers around an agent; exhausted (provider quota over) is a
+    /// hard skip — Claude at 100% must never be the "last resort".
     #[test]
-    fn cooldown_steers_routing_without_blocking() {
+    fn cooldown_steers_exhausted_is_hard_skip() {
         let avail = ["claude", "codex", "cursor", "antigravity"];
         let cool = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let none: &[String] = &[];
 
-        assert_eq!(pick_agent("code", &avail, &[], &cool(&["cursor"])), Some("codex"));
         assert_eq!(
-            pick_agent("code", &avail, &[], &cool(&["cursor", "codex"])),
-            Some("claude")
+            pick_agent("code", &avail, &[], &cool(&["cursor"]), none, none),
+            Some("antigravity")
         );
-        // everyone is cooling: the best candidate still runs
+        // provider says Claude is over → never pick it, even as last resort
+        assert_eq!(
+            pick_agent(
+                "code",
+                &avail,
+                &["cursor".into(), "antigravity".into(), "codex".into()],
+                none,
+                &cool(&["claude"]),
+                none
+            ),
+            None
+        );
+        // everyone cooling (error cooldown, not exhausted): best still runs
         assert_eq!(
             pick_agent(
                 "code",
                 &avail,
                 &[],
-                &cool(&["cursor", "codex", "claude", "antigravity"])
+                &cool(&["cursor", "codex", "claude", "antigravity"]),
+                none,
+                none
             ),
             Some("cursor")
         );
-        // cooling never resurrects an agent that was already tried
+        // spread: Cursor already used → Antigravity takes the next code task
         assert_eq!(
-            pick_agent("code", &["cursor"], &["cursor".into()], &cool(&["cursor"])),
-            None
+            pick_agent("code", &avail, &[], none, none, &["cursor".into()]),
+            Some("antigravity")
         );
     }
 

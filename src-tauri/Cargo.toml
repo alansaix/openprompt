@@ -29,11 +29,15 @@ arboard = "3.6.1"
 enigo = "0.6.1"
 tauri-plugin-google-auth = "0.5"
 tauri-plugin-dialog = "2"
-fastembed = "5.17.4"
 base64 = "0.22"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
+# Swizzles the enhance popup's NSWindow into a non-activating NSPanel. A
+# plain NSWindow cannot draw over ANOTHER app's fullscreen Space no matter
+# which collection behaviors it sets (tauri#9556 / #11488) — the window class
+# itself has to be NSPanel. Git dep: the plugin is not on crates.io.
+tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2" }
 
 [target."cfg(windows)".dependencies]
 uiautomation = "0.17"

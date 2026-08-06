@@ -121,7 +121,11 @@ export const ChainOfThoughtStep = memo(
       </div>
       <div className="flex-1 space-y-2 overflow-hidden">
         <div>{label}</div>
-        {description && <div className="text-muted-foreground text-xs">{description}</div>}
+        {description && (
+          <div className="text-sm font-normal leading-relaxed text-muted-foreground">
+            {description}
+          </div>
+        )}
         {children}
       </div>
     </div>
@@ -141,7 +145,7 @@ export type ChainOfThoughtSearchResultProps = ComponentProps<typeof Badge>;
 export const ChainOfThoughtSearchResult = memo(
   ({ className, children, ...props }: ChainOfThoughtSearchResultProps) => (
     <Badge
-      className={cn('gap-1 px-2 py-0.5 font-normal text-xs', className)}
+      className={cn('gap-1 px-2 py-0.5 text-sm font-normal', className)}
       variant="secondary"
       {...props}
     >

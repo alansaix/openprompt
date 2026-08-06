@@ -2,7 +2,6 @@ import * as React from 'react';
 import { toast } from 'sonner';
 import {
   ArrowDownToLineIcon,
-  BotIcon,
   ChevronDownIcon,
   FolderIcon,
   GitBranchIcon,
@@ -13,6 +12,7 @@ import {
   RefreshCwIcon,
   Trash2Icon,
   UploadIcon,
+  WaypointsIcon,
 } from 'lucide-react';
 import {
   AlertDialog,
@@ -1108,7 +1108,7 @@ function ModeSwitcher({
   return (
     <div className="flex shrink-0 items-center gap-0.5 rounded-lg border bg-background p-0.5">
       {seg('git', 'Git', <GitBranchIcon className="size-3.5" />)}
-      {seg('agents', 'Agents', <BotIcon className="size-3.5" />)}
+      {seg('agents', 'Agents', <WaypointsIcon className="size-3.5" />)}
     </div>
   );
 }

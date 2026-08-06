@@ -11,18 +11,20 @@ use crate::store::{now_ms, project_path, read_store, write_store};
 use super::{log_line, scan::mark_dirty};
 
 /// `(async)` matters here: a plain `#[tauri::command]` runs on the **main
-/// thread**, and this one opens SQLite and serializes up to 1000 prompts per
+/// thread**, and this one opens SQLite and serializes prompts for every
 /// project — 30 times a minute, because the dashboard polls it every 2s.
 /// Anything heavy on that thread is a frozen window.
 #[tauri::command(async)]
 pub fn get_store() -> Value {
     let mut store = read_store();
-    // attach each project's prompts from SQLite; the UI (and export) sees the
-    // newest 1000 per project — raise the cap or paginate if that ever hurts
+    // Attach each project's newest prompts from SQLite. 200 matches the
+    // "Load older" page size — anything past it arrives via `get_prompts`
+    // keyset pagination, so the 2s poll doesn't serialize history it already
+    // delivered a thousand times.
     if let Ok(conn) = crate::db::open() {
         for p in store["projects"].as_array_mut().into_iter().flatten() {
             if let Some(id) = p["id"].as_str().map(str::to_string) {
-                p["prompts"] = json!(crate::db::recent_prompts(&conn, &id, 1000));
+                p["prompts"] = json!(crate::db::recent_prompts(&conn, &id, 200));
             }
         }
     }
@@ -305,11 +307,22 @@ pub fn scan_project(id: String) -> Result<Value, String> {
     Ok(get_store())
 }
 
-/// File changes attributed to one prompt, for the diff view.
+/// File changes attributed to one prompt, for the diff view. Scans the
+/// prompt's folder first: opening the diff is exactly when a stale record
+/// shows, so edits the 15s background loop hasn't seen yet are caught here.
 #[tauri::command(async)]
 pub fn get_changes(prompt_id: String) -> Result<Vec<Value>, String> {
     let id: i64 = prompt_id.parse().map_err(|_| "Bad prompt id".to_string())?;
-    Ok(crate::track::changes_for_prompt(&crate::db::open()?, id))
+    let conn = crate::db::open()?;
+    let folder: Option<Option<String>> = conn
+        .query_row("SELECT folder FROM prompts WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .ok();
+    if let Some(Some(f)) = folder {
+        let _ = crate::track::scan(&conn, &f);
+    }
+    Ok(crate::track::changes_for_prompt(&conn, id))
 }
 
 /// Revert one prompt's file changes; returns {reverted: [...], skipped: [...]}
@@ -330,6 +343,38 @@ pub fn revert_prompt(id: String) -> Result<Value, String> {
         .or_else(|| project_path(&read_store(), &project_id))
         .ok_or("No folder known for this prompt")?;
     crate::track::revert_prompt(&conn, &folder, prompt_id)
+}
+
+/// Revert a single file of one prompt — the per-file discard in the diff
+/// view. Returns the same {reverted, skipped} shape as `revert_prompt`.
+#[tauri::command(async)]
+pub fn revert_change(change_id: String) -> Result<Value, String> {
+    let cid: i64 = change_id.parse().map_err(|_| "Bad change id".to_string())?;
+    let conn = crate::db::open()?;
+    let (prompt_id, change_folder): (i64, Option<String>) = conn
+        .query_row(
+            "SELECT prompt_id, folder FROM changes WHERE id = ?1",
+            [cid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| "Change not found".to_string())?;
+    // rows written before the folder column existed fall back like revert_prompt
+    let folder = match change_folder {
+        Some(f) => f,
+        None => {
+            let (project_id, prompt_folder): (String, Option<String>) = conn
+                .query_row(
+                    "SELECT project_id, folder FROM prompts WHERE id = ?1",
+                    [prompt_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(|_| "Prompt not found".to_string())?;
+            prompt_folder
+                .or_else(|| project_path(&read_store(), &project_id))
+                .ok_or("No folder known for this change")?
+        }
+    };
+    crate::track::revert_change(&conn, &folder, cid)
 }
 
 // -- git (see git.rs) --

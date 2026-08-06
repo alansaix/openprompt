@@ -16,7 +16,6 @@ mod capture;
 mod commands;
 mod context;
 mod db;
-mod embed;
 mod enhance;
 mod gateway;
 mod git;
@@ -24,6 +23,7 @@ mod github;
 mod mcp;
 mod paths;
 mod platform;
+mod rtk;
 mod store;
 mod track;
 mod tray;
@@ -48,13 +48,17 @@ pub fn run() {
         return;
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_google_auth::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
-        ))
+        ));
+    // registers the panel store to_panel() writes into (see setup below)
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_nspanel::init());
+    builder
         .invoke_handler(tauri::generate_handler![
             commands::get_store,
             commands::get_prompts,
@@ -67,6 +71,7 @@ pub fn run() {
             commands::scan_project,
             commands::get_changes,
             commands::revert_prompt,
+            commands::revert_change,
             commands::git_project,
             commands::git_info,
             commands::git_log,
@@ -88,6 +93,11 @@ pub fn run() {
             commands::agent_run_task,
             commands::agent_cancel_task,
             commands::agent_clear_context,
+            commands::agent_new_chat,
+            commands::agent_enhance_draft,
+            commands::rtk_status,
+            commands::rtk_enable,
+            commands::rtk_disable,
             commands::suggest_commit,
             commands::set_project_context,
             commands::get_context,
@@ -99,8 +109,6 @@ pub fn run() {
             commands::set_settings,
             commands::mcp_command,
             commands::platform,
-            commands::models_status,
-            commands::download_model,
             commands::detect_ides,
             commands::complete_onboarding,
             commands::ax_trusted,
@@ -161,6 +169,33 @@ pub fn run() {
                 });
             tray_b.build(app)?;
             tray::refresh(app.handle());
+
+            // The embedding model is gone (ranking is BM25 + recency now);
+            // reclaim the ~45 MB the old download left behind.
+            let _ = std::fs::remove_dir_all(paths::app_data_dir().join("models"));
+
+            // The enhance popup must appear over fullscreen apps, like any
+            // other menu-bar item's window. Collection behaviors on a plain
+            // NSWindow only got it over OUR OWN fullscreen Space — over
+            // another app's (Chrome fullscreen, etc.) macOS requires the
+            // window to be a non-activating NSPanel, so swizzle it into one.
+            // Non-activating also means showing it never activates this app,
+            // which is what used to yank the user off the fullscreen Space.
+            #[cfg(target_os = "macos")]
+            #[allow(deprecated)] // the plugin re-exports the old cocoa crate
+            if let Some(popup) = app.get_webview_window("enhance-popup") {
+                use tauri_nspanel::cocoa::appkit::NSWindowCollectionBehavior;
+                use tauri_nspanel::WebviewWindowExt;
+                let panel = popup.to_panel()?;
+                #[allow(non_upper_case_globals)]
+                const NSWindowStyleMaskNonactivatingPanel: i32 = 1 << 7;
+                panel.set_style_mask(NSWindowStyleMaskNonactivatingPanel);
+                panel.set_level(25); // NSStatusWindowLevel — above fullscreen apps
+                panel.set_collection_behaviour(
+                    NSWindowCollectionBehavior::NSWindowCollectionBehaviorCanJoinAllSpaces
+                        | NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary,
+                );
+            }
 
             // primary capture: IDE transcript files (macOS / Windows / Linux)
             capture::seed_offsets_to_eof();

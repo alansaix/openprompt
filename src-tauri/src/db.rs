@@ -136,7 +136,8 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         END;
         -- ~50-line chunks of the same files, so retrieval ranks the relevant
         -- part of a big file instead of its first N chars. `embedding` is a
-        -- little-endian f32 vector (see embed.rs), NULL until the model runs.
+        -- leftover from the removed vector arm — kept so existing databases
+        -- open without a migration; nothing writes or reads it anymore.
         CREATE TABLE IF NOT EXISTS context_chunks(
             id INTEGER PRIMARY KEY,
             project_id TEXT NOT NULL,
@@ -157,7 +158,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
             INSERT INTO chunks_fts(chunks_fts, rowid, path, content)
                 VALUES ('delete', old.id, old.path, old.content);
         END;
-        -- OF path, content: writing an embedding must not churn the text index
+        -- OF path, content: other column writes must not churn the text index
         CREATE TRIGGER IF NOT EXISTS context_chunks_au
             AFTER UPDATE OF path, content ON context_chunks BEGIN
             INSERT INTO chunks_fts(chunks_fts, rowid, path, content)
@@ -452,7 +453,7 @@ fn chunk_lines(content: &str) -> Vec<String> {
 }
 
 /// Replace the chunk rows for one file. The fts triggers keep `chunks_fts`
-/// in step; embeddings start NULL and are filled by [`crate::embed`].
+/// in step.
 pub fn replace_chunks(
     conn: &Connection,
     project_id: &str,
@@ -497,16 +498,15 @@ fn recent_change_paths(
 /// is `(path, excerpt)` — the file's best-matching chunks in file order, not
 /// the whole file.
 ///
-/// Three signals, fused by reciprocal rank: BM25 over ~50-line chunks (`path`
-/// weighted 10× the body), cosine similarity against chunk embeddings when
-/// `query_vec` is available (see [`crate::embed`]), and a small bonus for
-/// files the project's recent prompts changed. Recency only boosts chunks
-/// that already matched — it must never inject an unrelated file.
+/// Two signals: BM25 over ~50-line chunks (`path` weighted 10× the body) and
+/// a small bonus for files the project's recent prompts changed. Recency only
+/// boosts chunks that already matched — it must never inject an unrelated
+/// file. (A vector arm existed once; it cost a 45 MB model download for a
+/// tie-break BM25 + recency already handles, so it went.)
 pub fn rank_context_files(
     conn: &Connection,
     project_id: &str,
     draft: &str,
-    query_vec: Option<&[f32]>,
     limit: usize,
 ) -> Vec<(String, String)> {
     // >3 chars keeps "the"/"fix" from matching everything; quoting makes any
@@ -536,39 +536,9 @@ pub fn rank_context_files(
         })
         .unwrap_or_default();
 
-    // ponytail: brute-force cosine over every stored vector — a project is a
-    // few thousand chunks at most; an ANN index earns its keep never, here.
-    let by_vec: Vec<i64> = query_vec
-        .map(|q| {
-            let mut scored: Vec<(f32, i64)> = conn
-                .prepare(
-                    "SELECT id, embedding FROM context_chunks
-                     WHERE project_id = ?1 AND embedding IS NOT NULL",
-                )
-                .and_then(|mut st| {
-                    let rows = st.query_map([project_id], |r| {
-                        Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
-                    })?;
-                    rows.collect::<Result<Vec<_>, _>>()
-                })
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(id, blob)| (crate::embed::dot(q, &crate::embed::from_blob(&blob)), id))
-                .collect();
-            // zero/negative cosine = unrelated; giving it rank credit lets a
-            // symmetric pair of files cancel each other out in the fusion
-            scored.retain(|(s, _)| *s > 0.0);
-            scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-            scored.truncate(ARM_CANDIDATES);
-            scored.into_iter().map(|(_, id)| id).collect()
-        })
-        .unwrap_or_default();
-
     let mut score: std::collections::HashMap<i64, f64> = std::collections::HashMap::new();
-    for arm in [&bm25, &by_vec] {
-        for (rank, id) in arm.iter().enumerate() {
-            *score.entry(*id).or_default() += 1.0 / (RRF_K + rank as f64 + 1.0);
-        }
+    for (rank, id) in bm25.iter().enumerate() {
+        *score.entry(*id).or_default() += 1.0 / (RRF_K + rank as f64 + 1.0);
     }
     if score.is_empty() {
         return vec![];
@@ -773,7 +743,7 @@ mod tests {
         // another project's file must never surface
         put(&conn, "p2", "/other/login.ts", "login");
 
-        let hits = rank_context_files(&conn, "p1", "fix the login form validation", None, 5);
+        let hits = rank_context_files(&conn, "p1", "fix the login form validation", 5);
         let paths: Vec<&str> = hits.iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(paths[0], "/src/login_form.tsx", "path match outranks body");
         assert!(paths.contains(&"/src/notes.md"));
@@ -782,19 +752,19 @@ mod tests {
 
         // the chunk index tracks an edit and a delete
         put(&conn, "p1", "/src/login_form.tsx", "export function Renamed() {}");
-        let (_, body) = &rank_context_files(&conn, "p1", "login form", None, 5)[0];
+        let (_, body) = &rank_context_files(&conn, "p1", "login form", 5)[0];
         assert!(body.contains("Renamed"), "update reindexed, got {body:?}");
         conn.execute(
             "DELETE FROM context_chunks WHERE path = '/src/login_form.tsx'",
             [],
         )
         .unwrap();
-        assert!(!rank_context_files(&conn, "p1", "login form", None, 5)
+        assert!(!rank_context_files(&conn, "p1", "login form", 5)
             .iter()
             .any(|(p, _)| p.contains("login_form")));
 
         // a draft with nothing to match on retrieves nothing rather than noise
-        assert!(rank_context_files(&conn, "p1", "do it", None, 5).is_empty());
+        assert!(rank_context_files(&conn, "p1", "do it", 5).is_empty());
     }
 
     /// Big files come back as the matching chunk, not the file head — the
@@ -817,7 +787,7 @@ mod tests {
         assert_eq!(chunks.join(""), big, "chunks reassemble the file exactly");
         assert_eq!(chunk_lines(""), vec![""], "empty file keeps a path-searchable row");
 
-        let hits = rank_context_files(&conn, "p1", "validate the login password", None, 5);
+        let hits = rank_context_files(&conn, "p1", "validate the login password", 5);
         assert_eq!(hits.len(), 1);
         let (_, excerpt) = &hits[0];
         assert!(excerpt.contains("validate_login_password"), "payload chunk included");
@@ -852,40 +822,13 @@ mod tests {
         )
         .unwrap();
 
-        let hits = rank_context_files(&conn, "p1", "fix the login flow", None, 5);
+        let hits = rank_context_files(&conn, "p1", "fix the login flow", 5);
         let paths: Vec<&str> = hits.iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(paths[0], "/src/b_login.rs", "recently-changed wins the tie");
         assert!(
             !paths.contains(&"/src/untouched.rs"),
             "recency alone must not inject a non-matching file"
         );
-    }
-
-    /// With embeddings present, the vector arm reorders what BM25 alone can't
-    /// tell apart; without a query vector the same call still works.
-    #[test]
-    fn vector_arm_breaks_bm25_ties() {
-        let conn = Connection::open_in_memory().unwrap();
-        init_schema(&conn).unwrap();
-        put(&conn, "p1", "/src/auth.rs", "fn login() {}");
-        put(&conn, "p1", "/src/menu.rs", "fn login() {}");
-        let set = |path: &str, v: &[f32]| {
-            conn.execute(
-                "UPDATE context_chunks SET embedding = ?1 WHERE path = ?2",
-                params![crate::embed::to_blob(v), path],
-            )
-            .unwrap();
-        };
-        set("/src/auth.rs", &[1.0, 0.0]);
-        set("/src/menu.rs", &[0.0, 1.0]);
-
-        let q = [1.0f32, 0.0];
-        let hits = rank_context_files(&conn, "p1", "fix the login flow", Some(&q), 5);
-        assert_eq!(hits[0].0, "/src/auth.rs", "closer vector wins the tie");
-        // flipped query flips the order — the arm is live, not decorative
-        let q = [0.0f32, 1.0];
-        let hits = rank_context_files(&conn, "p1", "fix the login flow", Some(&q), 5);
-        assert_eq!(hits[0].0, "/src/menu.rs");
     }
 
     /// The sweep for folders that stopped being owned some other way — removed

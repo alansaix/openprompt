@@ -10,7 +10,14 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet';
-import { getChanges, revertPrompt, type FileChange, type GitProject, type Prompt } from '@/store';
+import {
+  getChanges,
+  revertChange,
+  revertPrompt,
+  type FileChange,
+  type GitProject,
+  type Prompt,
+} from '@/store';
 
 type Line = {
   type: 'ctx' | 'add' | 'del' | 'gap';
@@ -179,10 +186,15 @@ function ImagePane({ label, b64, mime }: { label: string; b64?: string | null; m
 export function FileDiff({
   change,
   uncommitted,
+  onDiscard,
+  discardBusy,
 }: {
   change: DiffChange;
   /** Shown only where it's known: whether this file is still uncommitted. */
   uncommitted?: boolean;
+  /** Prompt diffs only: restore this one file to its pre-prompt content. */
+  onDiscard?: () => void;
+  discardBusy?: boolean;
 }) {
   const isImage = change.binary === 'image';
   const isBinary = change.binary === true;
@@ -253,6 +265,19 @@ export function FileDiff({
           >
             {uncommitted ? 'uncommitted' : 'committed'}
           </Badge>
+        )}
+        {onDiscard && !change.reverted && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-6 shrink-0 gap-1 px-1.5 text-xs text-destructive hover:text-destructive"
+            disabled={discardBusy}
+            title="Restore just this file to its content before this prompt"
+            onClick={onDiscard}
+          >
+            <Undo2Icon className="size-3" />
+            Discard
+          </Button>
         )}
       </div>
       {isImage ? (
@@ -351,6 +376,22 @@ export function DiffSheet({
       .finally(() => setBusy(false));
   };
 
+  // per-file discard: undo one file of this prompt, leave the rest alone
+  const discardFile = (change: FileChange) => {
+    if (!promptId) return;
+    setBusy(true);
+    revertChange(change.id)
+      .then(res => {
+        if (res.reverted.length) toast(`Discarded ${change.path}`);
+        if (res.skipped.length)
+          toast.warning(`Skipped ${change.path} — the file changed again since this prompt`);
+        return getChanges(promptId).then(setChanges);
+      })
+      .then(onReverted)
+      .catch(e => toast.error(String(e)))
+      .finally(() => setBusy(false));
+  };
+
   return (
     <Sheet open={prompt !== null} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="w-full gap-0 sm:max-w-2xl! lg:max-w-3xl!">
@@ -418,10 +459,11 @@ export function DiffSheet({
                 variant="destructive"
                 size="sm"
                 disabled={!revertable || busy}
+                title="Restore every file this prompt changed to its previous content"
                 onClick={revert}
               >
                 <Undo2Icon />
-                {busy ? 'Reverting…' : revertable ? 'Revert this prompt' : 'Reverted'}
+                {busy ? 'Reverting…' : revertable ? 'Revert all files' : 'Reverted'}
               </Button>
             )}
           </div>
@@ -433,7 +475,15 @@ export function DiffSheet({
               was editing when the prompt was captured — send a prompt from Cursor/Claude first.
             </p>
           ) : (
-            changes.map(c => <FileDiff key={c.id} change={c} uncommitted={uncommitted(git, c)} />)
+            changes.map(c => (
+              <FileDiff
+                key={c.id}
+                change={c}
+                uncommitted={uncommitted(git, c)}
+                onDiscard={() => discardFile(c)}
+                discardBusy={busy}
+              />
+            ))
           )}
         </div>
       </SheetContent>

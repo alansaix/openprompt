@@ -275,11 +275,16 @@ fn status_entry(entry: &str, from: Option<String>) -> Value {
 
 /// Everything the repository header and the changes list need, from one
 /// `git status`: branch, upstream, ahead/behind, and every changed file.
+///
+/// `-uall` lists every file inside a new directory (`lib/a.js`, `lib/b.js`)
+/// instead of collapsing them to one `lib/` row — matching GitHub Desktop and
+/// the editor's SCM view. Without it, Agent Mode creating a folder of files
+/// only showed the folder in Changes.
 pub fn info(folder: &str) -> Value {
     let Some(root) = root(folder) else {
         return json!({ "folder": folder, "isRepo": false, "files": [], "changed": 0 });
     };
-    let out = match git(folder, &["status", "--porcelain=v1", "-b", "-z"]) {
+    let out = match git(folder, &["status", "--porcelain=v1", "-b", "-z", "-uall"]) {
         Ok(o) => o,
         Err(e) => {
             return json!({ "folder": folder, "isRepo": true, "root": root,
@@ -904,6 +909,51 @@ mod tests {
         assert!(action(&f, "discard", None, None, None, &[]).is_err());
         assert!(action(&f, "branch", Some("bad name"), None, None, &[]).is_err());
         assert!(action(&f, "commit", None, None, Some("empty"), &[]).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A brand-new directory must expand to its files — not one `lib/` row —
+    /// so Changes matches GitHub Desktop / the editor SCM view.
+    #[test]
+    fn untracked_directory_lists_each_file() {
+        let dir = std::env::temp_dir().join(format!("git-test-udir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        let f = dir.to_string_lossy().into_owned();
+        run(&dir, &["init", "-b", "main"]);
+        run(&dir, &["config", "user.email", "t@example.com"]);
+        run(&dir, &["config", "user.name", "Test"]);
+        std::fs::write(dir.join("root.txt"), "r\n").unwrap();
+        run(&dir, &["add", "-A"]);
+        run(&dir, &["commit", "-m", "first"]);
+
+        std::fs::write(dir.join("calculator.js"), "1\n").unwrap();
+        std::fs::write(dir.join("lib/logger.js"), "2\n").unwrap();
+        std::fs::write(dir.join("lib/operations.js"), "3\n").unwrap();
+        std::fs::write(dir.join("lib/parse.js"), "4\n").unwrap();
+
+        let i = info(&f);
+        let paths: Vec<&str> = i["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["path"].as_str())
+            .collect();
+        assert!(
+            !paths.iter().any(|p| *p == "lib/" || *p == "lib"),
+            "must not collapse to the directory: {paths:?}"
+        );
+        for want in [
+            "calculator.js",
+            "lib/logger.js",
+            "lib/operations.js",
+            "lib/parse.js",
+        ] {
+            assert!(paths.contains(&want), "missing {want} in {paths:?}");
+        }
+        assert_eq!(i["changed"], 4);
+        assert_eq!(i["untracked"], 4);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

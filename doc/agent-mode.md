@@ -1,10 +1,13 @@
 # Agent Mode — technology stack and how the code works
 
 Agent Mode is the workspace's second view (the `Git / Agents` switcher in the top
-toolbar). It runs one task through **all installed agent CLIs collaboratively**:
-the task is planned, split into sub-tasks, routed to the best model per kind,
-relayed agent-to-agent, failed over automatically on usage limits, and the
-outcome is persisted so future sessions start from what was learned.
+toolbar). It runs one task through **the agents connected in Settings**
+(Claude / Codex / Cursor / Antigravity — any combination): the task is planned,
+split into sub-tasks, routed to the best model per kind, relayed agent-to-agent,
+failed over automatically on usage limits, and the outcome is persisted so future
+sessions start from what was learned. That same connected roster is what
+**Enhance** and **Commit** use locally; with nobody connected, those two fall
+back to OpenPrompt cloud (aipub).
 
 ```
 ┌────────────────────────────── UI (React) ──────────────────────────────┐
@@ -36,7 +39,9 @@ outcome is persisted so future sessions start from what was learned.
 | JSON handling      | `serde_json`                                                                                                           | All pipeline state is `serde_json::Value`; JSON-RPC framing                                                                                             |
 | Agent protocol     | **Agent Client Protocol (ACP)** — JSON-RPC 2.0 over stdio ([agentclientprotocol.com](https://agentclientprotocol.com)) | Talking to Claude via `claude-agent-acp` and Codex via `codex-acp` (`npx @agentclientprotocol/claude-agent-acp` / `npx @agentclientprotocol/codex-acp`) |
 | CLI print mode     | `cursor-agent -p --output-format text --trust`, `agy --print`                                                          | Cursor and Antigravity don't speak ACP; one prompt in, stdout out                                                                                       |
+| Connected roster   | `settings.agents` (Settings → Coding agents)                                                                           | Universal set for Enhance, Commit and Agent Mode — disconnect one and it drops out of all three                                                         |
 | Usage gateway      | `src-tauri/src/gateway.rs` (inspired by [agentgateway.dev](https://agentgateway.dev)'s observability/resiliency ideas) | Per-agent plan + rate-limit windows + activity, limit cooldowns that steer routing                                                                      |
+| Token saver        | [rtk](https://github.com/rtk-ai/rtk) (`src-tauri/src/rtk.rs`)                                                          | One click installs rtk's rewrite hooks per connected agent — agents read 60–90% less bash output; savings (`rtk gain`) shown in the usage panel         |
 | Persistent context | **OpenViking file-system paradigm** ([docs.openviking.ai](https://docs.openviking.ai))                                 | `viking://` tree of plain files, L0/L1/L2 hierarchical loading                                                                                          |
 | Frontend           | React 19 + TypeScript (strict), Vite 7                                                                                 | The Agents view                                                                                                                                         |
 | UI kit             | shadcn/ui (base-nova style, `@base-ui/react`), Tailwind CSS 4, lucide-react                                            | Buttons, badges, layout                                                                                                                                 |
@@ -56,13 +61,14 @@ tokio), and each pipeline run lives on one `std::thread`.
 | `src-tauri/src/agents.rs`                   | The orchestrator: plan → route → execute → failover → persist. Owns the routing table and the OpenViking store.                                                               |
 | `src-tauri/src/acp.rs`                      | Agent transport. The `AGENTS` table (Claude/Codex/Cursor/Antigravity), discovery on PATH, the ACP handshake, print-mode prompting, `prompt_agent()`, `is_limit_error()`.      |
 | `src-tauri/src/gateway.rs`                  | The usage gateway: records every pipeline call, reads each provider's local plan/limit files, and keeps the limit-cooldown list `pick_agent()` routes around.                 |
+| `src-tauri/src/rtk.rs`                      | The token saver: detects the `rtk` binary, installs/removes its rewrite hooks per connected agent, reads `rtk gain` for the savings card.                                     |
 | `src-tauri/src/commands/agent.rs`           | Tauri commands: `agent_mode_status`, `agent_run_task`, `agent_cancel_task`, `agent_clear_context` (plus the older `acp_status`/`acp_bind`/`acp_unbind` used by Settings).     |
 | `src/store.ts`                              | Typed IPC surface: `AgentTask`, `AgentSubTask`, `AgentPipelineMessage`, `AgentModeStatus`, `runAgentTask()`, `cancelAgentTask()`, `agentModeStatus()`, `clearAgentContext()`. |
 | `src/components/agent-mode-view.tsx`        | The whole Agents view, a pure render of emitted backend state.                                                                                                                |
 | `src/components/workspace/detail-panes.tsx` | `AgentModePane` — mounts the view in the right-hand detail area.                                                                                                              |
 | `src/components/project-workspace.tsx`      | `ModeSwitcher` (the `Git / Agents` top button) and the right-pane swap. The left sidebar never moves.                                                                         |
 | `src/App.tsx`                               | Holds `workspaceMode` so the choice survives project switches.                                                                                                                |
-| `src/components/agent-setup.tsx`            | Settings: connect/disconnect CLIs; explains the pipeline roles when ≥2 CLIs are installed.                                                                                    |
+| `src/components/agent-setup.tsx`            | Settings: connect/disconnect any combination of CLIs (independent per row); that list is the shared roster.                                                                   |
 
 ## How one task runs
 
@@ -111,7 +117,9 @@ see `login_path()` in `acp.rs`).
 
 Sub-tasks run in order. `subtask_prompt()` builds each executor's prompt from:
 
-1. the persistent OpenViking context (L0 abstract + L1 overview),
+1. the persistent OpenViking context (L0 abstract + L1 overview) **plus the
+   project index digest** Git Mode maintains (tech stack, evolution, work log,
+   truncated to 4 000 chars) — one universal context across both modes,
 2. the overall goal,
 3. **every handoff/failover message earlier agents produced** — this message
    log _is_ the agent-to-agent channel; each agent sees the previous agents'
@@ -161,6 +169,11 @@ deleted chats, new sessions, and different IDEs — the URI shown in the UI is
 `viking://user/default/sessions/<projectId>/`. `agent_clear_context` deletes
 the tree.
 
+The flow is two-way: a committed task marks the project dirty, and the next
+autosync folds the newest 20 `task-*.md` transcripts into the **universal
+project index** (`context_files`, under their `viking://` URIs) — so Enhance
+and search in Git Mode see what the agents did too.
+
 ## The transport (`acp.rs`)
 
 Two routes, one shape — a prompt in, a text answer out:
@@ -185,14 +198,24 @@ discovers the same command Connect would have stored.
 Built on Vercel AI Elements, rendered as a chat:
 
 - **Header strip** — roster badges (installed agents solid, missing ones
-  dimmed), the **Usage** toggle, the OpenViking chip (`N tasks remembered`,
-  clear, re-detect).
+  dimmed), a **New chat** button (drops the finished conversation, keeps the
+  remembered context), the **Usage** toggle, the OpenViking chip
+  (`N tasks remembered`, clear, re-detect).
+- **Inline connect** — with an empty roster the conversation area shows the
+  same `AgentSetup` interface Settings uses, so agents are connected in place;
+  it is one shared roster, an agent connected here also runs Enhance/Commit.
 - **Usage panel** (toggled) — one card per agent, each with the provider's
   own live gauges (label + reset countdown, bar, "% used" — the layout each
   tool's own usage screen uses), the subscription plan badge, prompts
   captured today/this week, pipeline calls, limit hits, and a red
   "quota over" / amber "cooling" badge while the agent sits out routing.
   All four agents report real percentages now — see the source table below.
+  On top sits the **Token saver** card ([rtk](https://github.com/rtk-ai/rtk)):
+  when the `rtk` binary is installed, one click runs `rtk init` for every
+  connected agent (Claude/Codex/Cursor globally, Antigravity per project), so
+  their bash output is compressed 60–90% before it hits the context window —
+  the windows above fill slower. The card shows `rtk gain`'s savings dashboard
+  while enabled; Disable runs `rtk init -g --uninstall`.
 - **`Conversation`** — the goal as the user `Message`; the run as the
   assistant turn: a `ChainOfThought` with one step per sub-task (kind icon,
   pending/active/complete status, shimmer while running, amber/red

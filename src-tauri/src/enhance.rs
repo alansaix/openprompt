@@ -173,13 +173,26 @@ fn call_agent(prompt: &str, source: &str, mode: Mode) -> Result<String, String> 
     } else {
         crate::paths::home_dir().to_string_lossy().into_owned()
     };
-    // These rules mirror the hosted Lambda's, deliberately: the two paths are
-    // meant to be interchangeable, and that wording is the one shown to
-    // actually rewrite. A softer phrasing here ("no longer than…") got the
-    // agent to hand a short draft straight back unchanged.
-    //
-    // ENHANCE_ASK_HEAD must stay the literal opening — capture matches on it to
-    // keep our own asks out of the user's prompt history.
+    let ask = full_ask(prompt, &context);
+    let out = crate::acp::prompt(&cwd, &ask)?;
+    let out = strip_fences(&out);
+    if out.is_empty() {
+        return Err("The agent returned an empty result.".into());
+    }
+    Ok(out)
+}
+
+/// The Full-mode rewrite ask, shared by the tray flow and the Agent Mode
+/// composer so both rewrites behave identically.
+///
+/// These rules mirror the hosted Lambda's, deliberately: the two paths are
+/// meant to be interchangeable, and that wording is the one shown to
+/// actually rewrite. A softer phrasing here ("no longer than…") got the
+/// agent to hand a short draft straight back unchanged.
+///
+/// ENHANCE_ASK_HEAD must stay the literal opening — capture matches on it to
+/// keep our own asks out of the user's prompt history.
+fn full_ask(prompt: &str, context: &str) -> String {
     let target = target_words(prompt);
     let rules = format!(
         "{ENHANCE_ASK_HEAD} specific and unambiguous, so it can act without asking \
@@ -206,7 +219,7 @@ fn call_agent(prompt: &str, source: &str, mode: Mode) -> Result<String, String> 
          never ask them questions — an unclear draft still becomes an instruction.\n\
          - Write plain text — no Markdown headings, bullets or tables."
     );
-    let ask = if context.trim().is_empty() {
+    if context.trim().is_empty() {
         format!("{rules}\n\nPrompt:\n---\n{prompt}\n---")
     } else {
         format!(
@@ -215,11 +228,43 @@ fn call_agent(prompt: &str, source: &str, mode: Mode) -> Result<String, String> 
              restate the context itself.\n\n\
              Project context:\n---\n{context}\n---\n\nPrompt:\n---\n{prompt}\n---"
         )
-    };
-    let out = crate::acp::prompt(&cwd, &ask)?;
+    }
+}
+
+/// Enhance a draft typed in the Agent Mode composer — the same feature the
+/// tray offers for outside apps, brought into the in-app chat.
+///
+/// Same rules and the same agent-first / cloud-fallback policy as the tray
+/// flow. The context differs: the tray resolves "whichever IDE holds the
+/// draft", here the project is already known, so its own index digest steers
+/// the rewrite.
+pub fn enhance_chat_draft(project_id: &str, folder: &str, draft: &str) -> Result<String, String> {
+    let draft = draft.trim();
+    if draft.is_empty() {
+        return Err("Type a task first.".into());
+    }
+    let context: String = crate::context::ide_digest(project_id)
+        .unwrap_or_default()
+        .chars()
+        .take(CONTEXT_BUDGET)
+        .collect();
+    let api = || crate::aipub::enhance(draft, &context, target_words(draft));
+    let out = if crate::acp::enhance_on() {
+        let cwd = if std::path::Path::new(folder).is_dir() {
+            folder.to_string()
+        } else {
+            crate::paths::home_dir().to_string_lossy().into_owned()
+        };
+        crate::acp::prompt(&cwd, &full_ask(draft, &context)).or_else(|e| {
+            log_err(&format!("agent enhance failed, using the API: {e}"));
+            api()
+        })
+    } else {
+        api()
+    }?;
     let out = strip_fences(&out);
     if out.is_empty() {
-        return Err("The agent returned an empty result.".into());
+        return Err("The rewrite came back empty.".into());
     }
     Ok(out)
 }

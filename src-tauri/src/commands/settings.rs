@@ -104,8 +104,15 @@ fn merge_settings(
         }
     }
     // This rebuilds the settings object from scratch, so anything it doesn't
-    // name is dropped — and the Claude binding is written by acp_bind, not by
-    // any of these toggles. Ticking "Run on boot" must not un-bind the CLI.
+    // name is dropped — and the agent roster is written by acp_bind, not by
+    // any of these toggles. Ticking "Run on boot" must not un-bind the CLIs.
+    if current["agents"].is_array() {
+        out["agents"] = current["agents"].clone();
+    }
+    // …same for the rtk token-saver state, written by rtk::enable/disable
+    if let Some(v) = current["rtkOn"].as_bool() {
+        out["rtkOn"] = json!(v);
+    }
     for key in ["agent", "claude"] {
         if current[key].is_object() {
             out[key] = current[key].clone();
@@ -215,8 +222,10 @@ mod tests {
     fn a_toggle_does_not_unbind_the_claude_cli() {
         let mut bound = onboarded();
         bound["agent"] = json!({ "command": "claude-agent-acp", "agentId": "claude" });
+        bound["rtkOn"] = json!(true);
         let s = merge_settings(&bound, Some(true), None, None, None, None, None);
         assert_eq!(s["agent"]["command"], "claude-agent-acp");
+        assert_eq!(s["rtkOn"], true, "token-saver state survives a toggle");
         // and a store that never connected anything gains no empty binding
         assert!(merge_settings(&onboarded(), None, None, None, None, None, None)["agent"].is_null());
     }

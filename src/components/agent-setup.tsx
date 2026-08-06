@@ -14,17 +14,17 @@ import {
 } from '@/store';
 
 /**
- * Detect the coding-agent CLIs on this machine, connect one, show what is
- * connected.
+ * Detect the coding-agent CLIs on this machine, connect any combination, show
+ * what is connected.
  *
- * One component for both places it is needed — the first-run step and the
- * Settings card — because "which agent is set up" has exactly one answer and
- * two audiences. `compact` is the onboarding dress; everything else is shared.
+ * Connecting is independent per row: connecting Cursor does not disconnect
+ * Claude. The connected set is the universal roster for Enhance, Commit and
+ * Agent Mode — disconnect one and it stops being used everywhere. With nobody
+ * connected, Enhance and Commit use OpenPrompt cloud instead.
  *
  * Connecting is not a preference write: it runs the same ACP handshake the
  * commit path runs (`initialize` + `session/new`), so Connect can only succeed
- * when committing would. Disconnect is the real off switch — with nothing
- * stored, commit messages fall back to the local prompt-based suggestion.
+ * when committing would.
  */
 export function AgentSetup({
   compact = false,
@@ -33,7 +33,7 @@ export function AgentSetup({
 }: {
   compact?: boolean;
   onConnected?: (status: AgentStatus) => void;
-  /** Settings only: which jobs the connected agent should do. */
+  /** Settings only: which jobs the connected agents should do. */
   onFeature?: (patch: { enhanceAgent?: boolean; commitAgent?: boolean }) => void;
 }) {
   const [status, setStatus] = React.useState<AgentStatus | null>(null);
@@ -52,7 +52,8 @@ export function AgentSetup({
     try {
       const next = await connectAgent(id);
       setStatus(next);
-      toast(`${next.binding.label ?? id} connected`);
+      const label = next.agents.find(a => a.id === id)?.label ?? id;
+      toast(`${label} connected`);
       onConnected?.(next);
     } catch (e) {
       setError(String(e));
@@ -61,10 +62,10 @@ export function AgentSetup({
     }
   };
 
-  const disconnect = async () => {
+  const disconnect = async (id: string) => {
     setError('');
     try {
-      setStatus(await disconnectAgent());
+      setStatus(await disconnectAgent(id));
       toast('Agent disconnected');
     } catch (e) {
       toast.error(String(e));
@@ -82,6 +83,7 @@ export function AgentSetup({
   // Onboarding shows only what can actually be connected right now; Settings
   // lists everything, so an uninstalled agent still tells you it exists.
   const rows = compact ? status.agents.filter(a => a.command) : status.agents;
+  const connectedCount = status.agents.filter(a => a.connected).length;
 
   return (
     <div className="space-y-3">
@@ -90,11 +92,10 @@ export function AgentSetup({
           <AgentLine
             key={a.id}
             agent={a}
-            binding={a.connected ? status.binding : undefined}
             busy={busy}
             compact={compact}
             onConnect={() => void connect(a.id)}
-            onDisconnect={() => void disconnect()}
+            onDisconnect={() => void disconnect(a.id)}
           />
         ))}
         {rows.length === 0 && (
@@ -106,17 +107,13 @@ export function AgentSetup({
         )}
       </div>
 
-      {/* Agent Mode uses every installed CLI, not just the bound one — with
-          two or more, sub-tasks are routed to whoever fits and fail over on
-          usage limits. Worth saying here, where agents are set up. */}
-      {!compact && status.agents.filter(a => a.cliFound).length >= 2 && (
+      {!compact && (
         <div className="rounded-xl border px-4 py-3">
-          <p className="text-sm font-normal leading-relaxed">Pipeline roles (Agent Mode)</p>
+          <p className="text-sm font-normal leading-relaxed">Shared roster</p>
           <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">
-            In the workspace's Agents view these CLIs collaborate on one task: Claude plans, reasons
-            and reviews; Cursor and Codex write code and tests; Antigravity handles docs and
-            research. If one hits its usage limit mid-task, the sub-task continues on the next agent
-            with the full context.
+            {connectedCount === 0
+              ? 'No agents connected — Enhance and Commit use OpenPrompt cloud. Connect CLIs above to run them locally; Agent Mode also uses only this list.'
+              : `${connectedCount} agent${connectedCount === 1 ? '' : 's'} connected. Enhance, Commit and Agent Mode all share this roster — disconnect one and it drops out of every job, with failover across whoever stays connected.`}
           </p>
         </div>
       )}
@@ -126,7 +123,7 @@ export function AgentSetup({
           <FeatureToggle
             id="commit-agent"
             label="Write commit messages"
-            description="Generate commit messages from staged changes."
+            description="Generate commit messages from staged changes, using the connected agents."
             on={status.commitAgent}
             onChange={v => {
               setStatus({ ...status, commitAgent: v });
@@ -136,7 +133,7 @@ export function AgentSetup({
           <FeatureToggle
             id="enhance-agent"
             label="Improve prompts (Enhance)"
-            description="Rewrite tray drafts with project context."
+            description="Rewrite tray drafts with project context, using the connected agents."
             on={status.enhanceAgent}
             onChange={v => {
               setStatus({ ...status, enhanceAgent: v });
@@ -214,20 +211,19 @@ function SwitchToggle({
 
 function AgentLine({
   agent,
-  binding,
   busy,
   compact,
   onConnect,
   onDisconnect,
 }: {
   agent: AgentRow;
-  binding?: AgentStatus['binding'];
   busy: string;
   compact: boolean;
   onConnect: () => void;
   onDisconnect: () => void;
 }) {
   const working = busy === agent.id;
+  const binding = agent.connected ? agent.binding : undefined;
   const detail = binding
     ? `Connected · ${[binding.agent, binding.agentVersion].filter(Boolean).join(' ')}`
     : agent.cliVersion
@@ -251,8 +247,7 @@ function AgentLine({
       </div>
       {binding ? (
         <div className="flex gap-2">
-          {/* Update re-runs the handshake and rewrites the stored binding —
-              what you press after upgrading the CLI or its adapter. */}
+          {/* Update re-runs the handshake and rewrites this agent's binding. */}
           {!compact && (
             <Button variant="outline" size="sm" disabled={!!busy} onClick={onConnect}>
               {working ? 'Reconnecting…' : 'Update'}

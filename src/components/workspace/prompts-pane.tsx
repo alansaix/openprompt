@@ -12,6 +12,7 @@ import {
   RefreshCwIcon,
   FolderPlusIcon,
   StarIcon,
+  WaypointsIcon,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -43,9 +44,10 @@ const SOURCE_LABELS: Record<SourceFilter, string> = {
   cursor: 'Cursor',
   antigravity: 'Antigravity',
   codex: 'Codex',
+  agent: 'Agent Mode',
 };
 
-const SOURCE_OPTIONS: SourceFilter[] = ['all', 'claude', 'cursor', 'antigravity', 'codex'];
+const SOURCE_OPTIONS: SourceFilter[] = ['all', 'claude', 'cursor', 'antigravity', 'codex', 'agent'];
 
 const SORT_LABELS: Record<DateSort, string> = {
   newest: 'Newest',
@@ -146,12 +148,20 @@ function PromptCard({
   onToggleFavorite: (id: string, favorite: boolean) => void;
 }) {
   const src = sourceMeta(pr.source);
+  // Agent Mode prompts get a soft theme-matched tint: the same project also
+  // collects prompts typed outside (IDEs), and the tint is what separates the
+  // two at a glance.
+  const isAgent = pr.source.trim().toLowerCase() === 'agent';
   return (
     <button
       type="button"
       className={
         'flex w-full flex-col gap-1.5 px-3 py-2 text-left text-xs transition-colors ' +
-        (active ? 'bg-row-selected' : 'hover:bg-muted/80')
+        (active
+          ? 'bg-row-selected'
+          : isAgent
+            ? 'bg-primary/5 hover:bg-primary/10'
+            : 'hover:bg-muted/80')
       }
       onClick={() => onSelect(pr)}
     >
@@ -163,6 +173,8 @@ function PromptCard({
             title={src.label}
             className={src.invertDark ? 'size-4 shrink-0 dark:invert' : 'size-4 shrink-0'}
           />
+        ) : isAgent ? (
+          <WaypointsIcon className="size-4 shrink-0 text-muted-foreground" aria-label={src.label} />
         ) : (
           <span className="text-xs text-muted-foreground">{src.label.slice(0, 1)}</span>
         )}
@@ -281,6 +293,7 @@ export function PromptsPane({
           onChange={onSourceFilter}
           renderOptionIcon={option => {
             if (option === 'all') return null;
+            if (option === 'agent') return <WaypointsIcon className="size-4 shrink-0" />;
             const meta = sourceMeta(option);
             return meta.logo ? (
               <img

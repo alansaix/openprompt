@@ -10,7 +10,7 @@ export type TaskItemFileProps = ComponentProps<'div'>;
 export const TaskItemFile = ({ children, className, ...props }: TaskItemFileProps) => (
   <div
     className={cn(
-      'inline-flex items-center gap-1 rounded-md border bg-secondary px-1.5 py-0.5 text-foreground text-xs',
+      'inline-flex items-center gap-1 rounded-md border bg-secondary px-1.5 py-0.5 text-sm text-foreground',
       className
     )}
     {...props}
@@ -22,7 +22,10 @@ export const TaskItemFile = ({ children, className, ...props }: TaskItemFileProp
 export type TaskItemProps = ComponentProps<'div'>;
 
 export const TaskItem = ({ children, className, ...props }: TaskItemProps) => (
-  <div className={cn('text-muted-foreground text-sm', className)} {...props}>
+  <div
+    className={cn('text-sm font-normal leading-relaxed text-muted-foreground', className)}
+    {...props}
+  >
     {children}
   </div>
 );

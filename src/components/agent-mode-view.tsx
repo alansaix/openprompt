@@ -4,15 +4,18 @@ import {
   BotIcon,
   BrainIcon,
   CodeIcon,
+  CoinsIcon,
   DatabaseIcon,
   EyeIcon,
   FileTextIcon,
   FlaskConicalIcon,
   GaugeIcon,
   ListTodoIcon,
+  MessageSquarePlusIcon,
   RefreshCwIcon,
   SearchIcon,
   TimerIcon,
+  SparklesIcon,
   Trash2Icon,
   XCircleIcon,
 } from 'lucide-react';
@@ -44,18 +47,35 @@ import {
 } from '@/components/ai-elements/prompt-input';
 import { Shimmer } from '@/components/ai-elements/shimmer';
 import { Task, TaskContent, TaskTrigger } from '@/components/ai-elements/task';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { AgentSetup } from '@/components/agent-setup';
 import {
   agentModeStatus,
   cancelAgentTask,
   clearAgentContext,
+  enhanceAgentDraft,
+  newAgentChat,
+  rtkDisable,
+  rtkEnable,
+  rtkStatus,
   runAgentTask,
   type AgentModeStatus,
   type AgentSubTask,
   type AgentTask,
   type AgentUsage,
+  type RtkStatus,
 } from '@/store';
 
 /** Display names for the pipeline agents (mirrors AGENTS in acp.rs). */
@@ -95,6 +115,50 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
   const [task, setTask] = React.useState<AgentTask | null>(null);
   const [starting, setStarting] = React.useState(false);
   const [showUsage, setShowUsage] = React.useState(false);
+  const [clearOpen, setClearOpen] = React.useState(false);
+  const [clearing, setClearing] = React.useState(false);
+  const [rtk, setRtk] = React.useState<RtkStatus | null>(null);
+  const [rtkBusy, setRtkBusy] = React.useState(false);
+  // controlled composer draft, so Smart Enhance can rewrite it in place
+  const [draft, setDraft] = React.useState('');
+  const [enhancing, setEnhancing] = React.useState(false);
+
+  // token saver: fetched when the usage panel opens, not on every render
+  React.useEffect(() => {
+    if (showUsage) {
+      rtkStatus()
+        .then(setRtk)
+        .catch(() => setRtk(null));
+    }
+  }, [showUsage]);
+
+  const enableRtk = async () => {
+    setRtkBusy(true);
+    try {
+      const r = await rtkEnable(folder || null);
+      const failed = Object.entries(r.agents).filter(([, v]) => v !== 'ok');
+      if (failed.length === 0) toast('rtk hooks installed for every connected agent');
+      else failed.forEach(([id, v]) => toast.warning(`${id}: ${v}`));
+      setRtk(r.status);
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setRtkBusy(false);
+    }
+  };
+
+  const disableRtk = async () => {
+    setRtkBusy(true);
+    try {
+      const r = await rtkDisable();
+      setRtk(r.status);
+      toast('rtk hooks removed');
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setRtkBusy(false);
+    }
+  };
 
   const refresh = React.useCallback(() => {
     agentModeStatus(projectId)
@@ -130,6 +194,14 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
   const running = task?.phase === 'planning' || task?.phase === 'running';
   const available = status?.available ?? [];
   const canRun = available.length > 0 && !!folder && !running && !starting;
+  // Who's working right now — planner while planning, the running sub-task's
+  // agent once the pipeline is underway. Idle = nothing highlighted.
+  const activeAgent =
+    task?.phase === 'planning'
+      ? task.planner
+      : task?.phase === 'running'
+        ? (task.subtasks.find(s => s.status === 'running')?.agent ?? null)
+        : null;
 
   const start = async (goal: string) => {
     setStarting(true);
@@ -145,14 +217,44 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
   const submit = (message: PromptInputMessage) => {
     const goal = message.text.trim();
     if (!goal || !canRun) return;
+    setDraft('');
     void start(goal);
   };
 
+  // Same Smart Enhance the tray offers for outside apps, on the in-app draft.
+  const enhanceDraft = async () => {
+    const text = draft.trim();
+    if (!text || enhancing) return;
+    setEnhancing(true);
+    try {
+      const r = await enhanceAgentDraft(projectId, folder, text);
+      setDraft(r.text);
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setEnhancing(false);
+    }
+  };
+
   const clearContext = async () => {
+    setClearing(true);
     try {
       const r = await clearAgentContext(projectId);
       toast(`Cleared ${r.cleared} context file(s)`);
+      setClearOpen(false);
       refresh();
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  // fresh conversation, same remembered context (viking is untouched)
+  const newChat = async () => {
+    try {
+      await newAgentChat();
+      setTask(null);
     } catch (e) {
       toast.error(String(e));
     }
@@ -170,27 +272,50 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Roster + persistent OpenViking context, one slim strip */}
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-card px-3 py-2">
-        <BotIcon className="size-4 shrink-0 opacity-70" />
-        <span className="text-sm font-medium">Agent pipeline</span>
-        {AGENT_IDS.map(id => (
-          <Badge
-            key={id}
-            variant="outline"
-            className={cn('font-normal', !available.includes(id) && 'opacity-40')}
-            title={
-              available.includes(id)
-                ? `${label(id)} is installed and can take sub-tasks`
-                : `${label(id)} isn't installed — sub-tasks fail over past it`
-            }
-          >
-            {label(id)}
-          </Badge>
-        ))}
+        {AGENT_IDS.map(id => {
+          const on = available.includes(id);
+          const active = activeAgent === id;
+          return (
+            <Badge
+              key={id}
+              variant={active ? 'secondary' : 'outline'}
+              className={cn(
+                'h-6 rounded-sm px-2 text-sm font-normal',
+                active && 'gap-1.5 border-primary/30 bg-primary/10 text-foreground',
+                !on && 'opacity-40'
+              )}
+              title={
+                active
+                  ? `${label(id)} is working on this task`
+                  : on
+                    ? `${label(id)} is connected and can take sub-tasks`
+                    : `${label(id)} isn't connected — sub-tasks fail over past it`
+              }
+            >
+              {active && (
+                <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden />
+              )}
+              {label(id)}
+            </Badge>
+          );
+        })}
         <div className="ml-auto flex items-center gap-1.5">
+          {task && !running && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 gap-1.5 px-2 text-sm text-muted-foreground"
+              title="Start a fresh conversation — the remembered context is kept"
+              onClick={() => void newChat()}
+            >
+              <MessageSquarePlusIcon className="size-3.5" />
+              New chat
+            </Button>
+          )}
           <Button
             variant={showUsage ? 'secondary' : 'ghost'}
             size="sm"
-            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground"
+            className="h-7 gap-1.5 px-2 text-sm text-muted-foreground"
             title="Per-agent usage: plan, limit windows, activity and cooldowns"
             onClick={() => setShowUsage(v => !v)}
           >
@@ -199,21 +324,19 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
           </Button>
           <Badge
             variant="outline"
-            className="max-w-56 gap-1.5 font-normal text-muted-foreground"
-            title={`${status.contextUri} — persistent agent context (OpenViking), reloaded in every run and every new session`}
+            className="h-6 gap-1.5 rounded-sm px-2 text-sm font-normal text-muted-foreground"
+            title={`${status.contextUri} — persistent agent context, reloaded every run`}
           >
-            <DatabaseIcon className="size-3" />
-            <span className="truncate">
-              {status.contextTasks} task{status.contextTasks === 1 ? '' : 's'} remembered
-            </span>
+            <DatabaseIcon className="size-3.5" />
+            {status.contextTasks} saved
           </Badge>
           {status.contextTasks > 0 && (
             <Button
               variant="ghost"
               size="icon"
               className="size-7 text-muted-foreground"
-              title="Forget the persisted agent context for this project"
-              onClick={clearContext}
+              title="Clear saved agent context"
+              onClick={() => setClearOpen(true)}
             >
               <Trash2Icon />
             </Button>
@@ -230,50 +353,103 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
         </div>
       </div>
 
-      {/* Per-agent usage: plan, provider windows, activity, cooldowns */}
-      {showUsage && (
-        <div className="grid shrink-0 grid-cols-1 gap-2 border-b bg-muted/30 p-3 sm:grid-cols-2 xl:grid-cols-4">
-          {status.usage.map(u => (
-            <UsageCard key={u.id} usage={u} />
-          ))}
-        </div>
-      )}
-
-      {/* The run, as a conversation */}
-      <Conversation className="min-h-0 flex-1">
-        <ConversationContent className="mx-auto w-full max-w-3xl">
-          {task ? (
-            <>
-              <Message from="user">
-                <MessageContent>{task.goal}</MessageContent>
-              </Message>
-              <Message from="assistant">
-                <div className="w-full min-w-0 space-y-3">
-                  <PipelineTurn task={task} />
-                </div>
-              </Message>
-            </>
-          ) : (
-            <ConversationEmptyState
-              icon={<BotIcon className="size-8" />}
-              title="Run a task with all your agents"
-              description="Describe a task below. It's planned, split into sub-tasks and routed to the best model for each kind — Claude plans and reviews, Cursor and Codex write code, Antigravity handles docs and research. If an agent hits its usage limit, the sub-task continues on the next one with full context."
+      <AlertDialog open={clearOpen} onOpenChange={open => !clearing && setClearOpen(open)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Clear saved context?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This removes {status.contextTasks} saved task
+              {status.contextTasks === 1 ? '' : 's'} for this project. New chats will start without
+              that memory.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-9" disabled={clearing}>
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              className="h-9"
+              disabled={clearing}
+              onClick={e => {
+                e.preventDefault();
+                void clearContext();
+              }}
             >
-              {status.contextAbstract.trim() ? (
-                <div className="mt-2 w-full max-w-md space-y-1 text-left">
-                  <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                    Remembered from earlier sessions
+              {clearing ? 'Clearing…' : 'Clear'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Chat fills the rest; Usage floats over it so opening the panel
+          never shifts the conversation down. */}
+      <div className="relative min-h-0 flex-1">
+        {showUsage && (
+          <div className="absolute inset-x-0 top-0 z-20 max-h-full overflow-y-auto border-b bg-card/95 p-4 shadow-md backdrop-blur-sm">
+            <div className="mx-auto w-full max-w-5xl space-y-3">
+              <TokenSaverCard
+                rtk={rtk}
+                busy={rtkBusy}
+                onEnable={() => void enableRtk()}
+                onDisable={() => void disableRtk()}
+              />
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                {status.usage.map(u => (
+                  <UsageCard key={u.id} usage={u} />
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <Conversation className="h-full min-h-0">
+          <ConversationContent className="mx-auto w-full max-w-3xl">
+            {task ? (
+              <>
+                <Message from="user">
+                  <MessageContent>{task.goal}</MessageContent>
+                </Message>
+                <Message from="assistant">
+                  <div className="w-full min-w-0 space-y-3">
+                    <PipelineTurn task={task} />
+                  </div>
+                </Message>
+              </>
+            ) : available.length === 0 ? (
+              // same connect interface as Settings — one roster everywhere
+              <div className="mx-auto w-full max-w-xl space-y-3 py-10">
+                <div className="space-y-1 text-center">
+                  <BotIcon className="mx-auto size-8 text-muted-foreground" />
+                  <p className="text-base font-medium">Connect your agents to start</p>
+                  <p className="text-sm font-normal leading-relaxed text-muted-foreground">
+                    This is the same roster as Settings — an agent connected here also runs Enhance
+                    and Commit, and disconnecting it removes it everywhere.
                   </p>
-                  <pre className="max-h-28 overflow-y-auto whitespace-pre-wrap rounded-lg border bg-card px-3 py-2 text-xs text-muted-foreground">
-                    {status.contextAbstract.trim()}
-                  </pre>
                 </div>
-              ) : null}
-            </ConversationEmptyState>
-          )}
-        </ConversationContent>
-        <ConversationScrollButton />
-      </Conversation>
+                <AgentSetup compact onConnected={refresh} />
+              </div>
+            ) : (
+              <ConversationEmptyState
+                icon={<BotIcon className="size-8" />}
+                title="Run a task with all your agents"
+                description="Describe a task below. It's planned, split into sub-tasks and routed to the best model for each kind — Claude plans and reviews, Cursor and Codex write code, Antigravity handles docs and research. If an agent hits its usage limit, the sub-task continues on the next one with full context."
+              >
+                {status.contextAbstract.trim() ? (
+                  <div className="mt-2 w-full max-w-md space-y-1 text-left">
+                    <p className="text-sm font-medium text-muted-foreground">
+                      Remembered from earlier sessions
+                    </p>
+                    <pre className="max-h-28 overflow-y-auto whitespace-pre-wrap rounded-lg border bg-card px-3 py-2 text-sm font-normal leading-relaxed text-muted-foreground">
+                      {status.contextAbstract.trim()}
+                    </pre>
+                  </div>
+                ) : null}
+              </ConversationEmptyState>
+            )}
+          </ConversationContent>
+          <ConversationScrollButton />
+        </Conversation>
+      </div>
 
       {/* Composer */}
       <div className="shrink-0 border-t bg-card p-3">
@@ -281,30 +457,45 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
           <PromptInput onSubmit={submit}>
             <PromptInputBody>
               <PromptInputTextarea
+                value={draft}
+                onChange={e => setDraft(e.target.value)}
                 placeholder={
                   available.length === 0
-                    ? 'No agent CLI installed — connect one in Settings first.'
+                    ? 'No agent connected — connect one above to use Agent Mode.'
                     : !folder
                       ? 'Link a folder to this project — the agents run inside it.'
                       : 'Describe a task — it will be planned, split and routed automatically.'
                 }
-                disabled={available.length === 0 || !folder || running}
+                disabled={available.length === 0 || !folder || running || enhancing}
               />
             </PromptInputBody>
             <PromptInputFooter>
               <PromptInputTools>
-                <p className="px-1 text-xs text-muted-foreground">
-                  Claude plans · Cursor &amp; Codex code · Antigravity researches — automatic
-                  failover on usage limits
+                <p className="truncate px-1 text-sm text-muted-foreground">
+                  Claude plans · Cursor/Codex code · auto failover
                 </p>
               </PromptInputTools>
-              <PromptInputSubmit
-                status={running ? 'streaming' : starting ? 'submitted' : undefined}
-                disabled={!running && !canRun}
-                onStop={
-                  running ? () => cancelAgentTask().catch(e => toast.error(String(e))) : undefined
-                }
-              />
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 gap-1.5 px-2 text-sm font-normal text-muted-foreground"
+                  title="Rewrite the draft with project context before running it"
+                  disabled={!draft.trim() || enhancing || running}
+                  onClick={enhanceDraft}
+                >
+                  <SparklesIcon className={cn('size-3.5', enhancing && 'animate-pulse')} />
+                  {enhancing ? 'Enhancing…' : 'Enhance'}
+                </Button>
+                <PromptInputSubmit
+                  status={running ? 'streaming' : starting ? 'submitted' : undefined}
+                  disabled={!running && !canRun}
+                  onStop={
+                    running ? () => cancelAgentTask().catch(e => toast.error(String(e))) : undefined
+                  }
+                />
+              </div>
             </PromptInputFooter>
           </PromptInput>
         </div>
@@ -362,7 +553,9 @@ function PipelineTurn({ task }: { task: AgentTask }) {
           <Task key={st.id} defaultOpen={st.status === 'running' || task.phase !== 'running'}>
             <TaskTrigger title={`${st.id}. ${st.title} — ${label(st.agent)}`} />
             <TaskContent>
-              <MessageResponse className="text-sm">{st.output}</MessageResponse>
+              <MessageResponse className="text-sm font-normal leading-relaxed">
+                {st.output}
+              </MessageResponse>
             </TaskContent>
           </Task>
         ))}
@@ -375,7 +568,7 @@ function PipelineTurn({ task }: { task: AgentTask }) {
             <div className="divide-y rounded-lg border bg-card">
               {task.messages.map((m, i) => (
                 <div key={i} className="space-y-0.5 px-3 py-2">
-                  <p className="text-xs text-muted-foreground">
+                  <p className="text-sm text-muted-foreground">
                     <span className="font-medium text-foreground">{label(m.from)}</span>
                     {' → '}
                     <span className="font-medium text-foreground">{label(m.to)}</span>
@@ -383,12 +576,12 @@ function PipelineTurn({ task }: { task: AgentTask }) {
                       variant={
                         m.kind === 'failover' || m.kind === 'error' ? 'destructive' : 'outline'
                       }
-                      className="ml-1.5 h-4 px-1.5 text-[10px] font-normal"
+                      className="ml-1.5 h-5 rounded-sm px-1.5 text-xs font-normal"
                     >
                       {m.kind}
                     </Badge>
                   </p>
-                  <p className="line-clamp-4 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
+                  <p className="line-clamp-4 whitespace-pre-wrap text-sm font-normal leading-relaxed text-muted-foreground">
                     {m.text}
                   </p>
                 </div>
@@ -438,7 +631,9 @@ function SubTaskStep({ subtask: st }: { subtask: AgentSubTask }) {
       }
       description={
         failed
-          ? 'Every routed agent failed — see attempts below.'
+          ? `Every routed agent failed — last error: ${
+              st.attempts.at(-1)?.error.slice(0, 200) ?? 'unknown'
+            }`
           : `${st.kind} · ${label(st.agent)}${limitSwitches ? ` · continued after ${limitSwitches} usage-limit switch${limitSwitches === 1 ? '' : 'es'}` : ''}`
       }
       status={status}
@@ -468,30 +663,66 @@ function untilText(at: number) {
   return `in ${mins}m`;
 }
 
-/** 1234 → "1.2k", 3400000 → "3.4M" — token counts at a glance. */
-function fmtTokens(n: number) {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
+/**
+ * Slim rtk row — enable/disable only. Long install copy and the `rtk gain`
+ * dump lived here before; they made the panel feel like a settings page.
+ */
+function TokenSaverCard({
+  rtk,
+  busy,
+  onEnable,
+  onDisable,
+}: {
+  rtk: RtkStatus | null;
+  busy: boolean;
+  onEnable: () => void;
+  onDisable: () => void;
+}) {
+  const status =
+    rtk === null
+      ? 'Checking…'
+      : !rtk.installed
+        ? 'Not installed — brew install rtk'
+        : rtk.on
+          ? 'On — agents read less bash output'
+          : 'Installed — enable to cut token use';
+  return (
+    <div className="flex items-center gap-3 rounded-xl border bg-card px-4 py-3">
+      <CoinsIcon className="size-4 shrink-0 text-muted-foreground" />
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-medium">Token saver</p>
+        <p className="truncate text-sm font-normal leading-relaxed text-muted-foreground">
+          {status}
+        </p>
+      </div>
+      {rtk?.installed && (
+        <Button
+          size="sm"
+          variant={rtk.on ? 'outline' : 'default'}
+          className="h-8 shrink-0 px-3 text-sm"
+          disabled={busy}
+          onClick={rtk.on ? onDisable : onEnable}
+        >
+          {busy ? '…' : rtk.on ? 'Disable' : 'Enable'}
+        </Button>
+      )}
+    </div>
+  );
 }
 
-/** One provider-reported limit window as a labelled gauge — label and reset
- *  countdown on the left, the bar in the middle, "% used" on the right (the
- *  layout each provider's own usage screen uses). */
-function UsageBar({ label: name, usedPercent, resetsAt }: AgentUsage['windows'][number]) {
+/** Compact gauge for one limit window (5h, weekly, per-model…). */
+function UsageBar({ label, usedPercent, resetsAt }: AgentUsage['windows'][number]) {
   const pct = Math.min(100, Math.max(0, usedPercent));
   const shown = pct > 0 && pct < 1 ? '<1' : String(Math.round(pct));
   return (
-    <div className="flex items-center gap-2.5">
-      <div className="w-32 shrink-0 leading-tight">
-        <div className="truncate text-[11px]" title={name}>
-          {name}
-        </div>
-        {resetsAt != null && (
-          <div className="text-[10px] text-muted-foreground">resets {untilText(resetsAt)}</div>
-        )}
+    <div className="space-y-1">
+      <div className="flex items-baseline justify-between gap-2 text-sm">
+        <span className="min-w-0 truncate font-normal text-muted-foreground" title={label}>
+          {label}
+        </span>
+        <span className="shrink-0 tabular-nums text-foreground">{shown}%</span>
       </div>
-      <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
+      <div className="h-1.5 overflow-hidden rounded-full bg-muted">
         <div
           className={cn(
             'h-full rounded-full transition-[width]',
@@ -500,101 +731,67 @@ function UsageBar({ label: name, usedPercent, resetsAt }: AgentUsage['windows'][
           style={{ width: `${Math.max(pct, 1.5)}%` }}
         />
       </div>
-      <span className="w-14 shrink-0 text-right text-[11px] text-muted-foreground">
-        {shown}% used
-      </span>
+      {resetsAt != null && (
+        <p className="text-sm font-normal text-muted-foreground">resets {untilText(resetsAt)}</p>
+      )}
     </div>
   );
 }
 
 /**
- * One agent's usage as the gateway sees it: the subscription plan, the
- * provider's own rate-limit gauges (every agent has a live source — Codex's
- * session snapshot, Claude's usage endpoint, Cursor's dashboard summary,
- * Antigravity's local language server), activity counts, and the
- * limit-cooldown routing steers around.
+ * Full usage per agent — every window the provider reports (5h, weekly,
+ * per-model) — kept short: name, plan, bars, one status chip. No essays.
  */
 function UsageCard({ usage: u }: { usage: AgentUsage }) {
   const now = Date.now();
   const exhausted = u.exhaustedUntil != null && u.exhaustedUntil > now;
   const cooling = !exhausted && u.cooldownUntil != null && u.cooldownUntil > now;
+  const status = exhausted
+    ? `Quota over · ${untilText(u.exhaustedUntil!)}`
+    : cooling
+      ? `Cooling · ${untilText(u.cooldownUntil!)}`
+      : !u.installed
+        ? 'Not installed'
+        : u.windows.length === 0
+          ? 'No live usage'
+          : null;
+
   return (
-    <div className={cn('space-y-2 rounded-lg border bg-card p-3', !u.installed && 'opacity-50')}>
-      <div className="flex items-center gap-1.5">
-        <span className="text-sm font-medium">{u.label}</span>
-        <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px] font-normal">
-          {u.plan ? `${u.plan} plan` : u.installed ? 'plan not reported' : 'not installed'}
-        </Badge>
-        {exhausted && (
-          <Badge
-            variant="destructive"
-            className="ml-auto h-4.5 gap-1 px-1.5 text-[10px] font-normal"
-            title="The provider reports this quota as used up — sub-tasks route to other agents until it resets"
-          >
-            <TimerIcon className="size-2.5" />
-            quota over · resets {untilText(u.exhaustedUntil!)}
-          </Badge>
-        )}
-        {cooling && (
-          <Badge
-            variant="outline"
-            className="ml-auto h-4.5 gap-1 border-amber-500/50 px-1.5 text-[10px] font-normal text-amber-600"
-            title="Hit a usage limit — sub-tasks route to other agents until this passes"
-          >
-            <TimerIcon className="size-2.5" />
-            cooling {untilText(u.cooldownUntil!)}
-          </Badge>
+    <div
+      className={cn(
+        'flex flex-col gap-3 rounded-xl border bg-card p-4',
+        !u.installed && 'opacity-50',
+        exhausted && 'border-destructive/40',
+        cooling && 'border-amber-500/40'
+      )}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium">{u.label}</p>
+          <p className="text-sm font-normal text-muted-foreground">
+            {u.plan ?? (u.installed ? 'Signed in' : 'Offline')}
+          </p>
+        </div>
+        {(exhausted || cooling) && (
+          <TimerIcon
+            className={cn('size-4 shrink-0', exhausted ? 'text-destructive' : 'text-amber-600')}
+          />
         )}
       </div>
 
       {u.windows.length > 0 ? (
-        u.windows.map((w, i) => <UsageBar key={i} {...w} />)
-      ) : u.measured ? (
-        // no published budget → the actual measurement, from the tool's own logs
-        <div className="space-y-0.5 text-[11px] text-muted-foreground">
-          <div className="flex items-baseline justify-between">
-            <span>5-hour window</span>
-            <span className="font-medium text-foreground">
-              {fmtTokens(u.measured.tokens5h)} tokens · {u.measured.requests5h} call
-              {u.measured.requests5h === 1 ? '' : 's'}
-            </span>
-          </div>
-          <div className="flex items-baseline justify-between">
-            <span>this week</span>
-            <span className="font-medium text-foreground">
-              {fmtTokens(u.measured.tokens7d)} tokens · {u.measured.requests7d} call
-              {u.measured.requests7d === 1 ? '' : 's'}
-            </span>
-          </div>
-          <p className="pt-0.5 leading-relaxed">
-            Measured from the tool&apos;s own session logs — the provider publishes no numeric
-            budget, so this is real usage without a percentage.
-          </p>
+        <div className="space-y-3">
+          {u.windows.map((w, i) => (
+            <UsageBar key={i} {...w} />
+          ))}
         </div>
       ) : (
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
-          Limit type: {u.limitKinds}.{' '}
-          {!u.installed
-            ? 'Install the CLI to include it in the pipeline.'
-            : u.id === 'antigravity'
-              ? 'Live usage is read from the Antigravity IDE — open it and the gauges appear here.'
-              : u.id === 'codex'
-                ? 'Gauges appear after the first Codex session reports its rate-limit snapshot.'
-                : 'No live usage right now — sign in to the tool and the gauges appear here.'}
-        </p>
+        <p className="text-sm font-normal text-muted-foreground">{status ?? '—'}</p>
       )}
 
-      <p className="text-[11px] text-muted-foreground">
-        {u.prompts24h} prompt{u.prompts24h === 1 ? '' : 's'} today · {u.prompts7d} this week
-        {u.pipelineCalls7d > 0 &&
-          ` · ${u.pipelineCalls7d} pipeline call${u.pipelineCalls7d === 1 ? '' : 's'}`}
-        {u.limitHits7d > 0 && (
-          <span className="text-amber-600">
-            {' '}
-            · {u.limitHits7d} limit hit{u.limitHits7d === 1 ? '' : 's'}
-          </span>
-        )}
-      </p>
+      {u.windows.length > 0 && status && (
+        <p className="text-sm font-normal text-muted-foreground">{status}</p>
+      )}
     </div>
   );
 }

@@ -88,6 +88,3 @@ export function ProfileView({ session }: { session: AuthSession }) {
     </div>
   );
 }
-
-/** Index model: status and one-click download. Lives under
- * ~/.openprompt/models; embedding runs on-device. */

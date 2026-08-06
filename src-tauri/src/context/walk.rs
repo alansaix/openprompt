@@ -155,8 +155,9 @@ fn emit_progress(
     }
 }
 
-/// Rebuild the index: (1) files changed by saved prompts, (2) user-added
-/// files/folders. Replaces `context_files` for the project.
+/// Rebuild the universal project index: (1) files changed by saved prompts,
+/// (2) the project's folders plus user-added files/folders, (3) Agent Mode's
+/// OpenViking task transcripts. Replaces `context_files` for the project.
 pub fn reindex(
     conn: &Connection,
     project_id: &str,
@@ -228,6 +229,18 @@ pub fn reindex(
         }
     }
 
+    // (3) Agent Mode outcomes — the OpenViking task transcripts are project
+    // memory too, so the one index carries what the agents did alongside the
+    // codebase and the CLI/IDE prompts. Stored under their viking:// URIs.
+    let agent_tasks = crate::agents::viking_task_files(project_id);
+    let agent_count = agent_tasks.len();
+    for (i, (path, text)) in agent_tasks.into_iter().enumerate() {
+        if seen.insert(path.clone()) {
+            files.push((path.clone(), text));
+        }
+        emit_progress(&mut on_progress, "indexing", i + 1, agent_count, &path, "agent");
+    }
+
     // One transaction, held as briefly as possible: everything else in the app
     // that touches SQLite (the dashboard poll, the capture watcher, an
     // IDE-spawned --mcp process) waits on this write lock, and busy_timeout is
@@ -259,6 +272,7 @@ pub fn reindex(
         "prompts": prompts,
         "changeFiles": changes.len(),
         "paths": roots.len(),
+        "agentTasks": agent_count,
         "files": files.len(),
         "added": files.len(),
         "scanned": changes.len() + roots.len(),
@@ -271,6 +285,7 @@ pub fn reindex(
             "prompts": prompts,
             "changeFiles": changes.len(),
             "paths": roots.len(),
+            "agentTasks": agent_count,
         }));
     }
     Ok(result)

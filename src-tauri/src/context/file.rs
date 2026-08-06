@@ -111,10 +111,7 @@ pub fn enhance_context(source: &str, draft: &str, budget: usize) -> Option<(Stri
     if left < MIN_FILE_EXCERPT {
         return Some((folder, out)); // the digest already fills the request
     }
-    // None (model missing/offline) just narrows ranking to BM25 + recency
-    let query_vec = crate::embed::embed_query(draft);
-    let ranked =
-        crate::db::rank_context_files(&conn, &project, draft, query_vec.as_deref(), MAX_RELEVANT_FILES);
+    let ranked = crate::db::rank_context_files(&conn, &project, draft, MAX_RELEVANT_FILES);
     if ranked.is_empty() {
         return Some((folder, out));
     }

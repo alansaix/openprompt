@@ -130,7 +130,13 @@ fn is_generated(t: &str) -> bool {
     if t.starts_with("[Request interrupted by user") {
         return true;
     }
-    t.contains(crate::acp::COMMIT_ASK_HEAD) || t.contains(crate::enhance::ENHANCE_ASK_HEAD)
+    t.contains(crate::acp::COMMIT_ASK_HEAD)
+        || t.contains(crate::enhance::ENHANCE_ASK_HEAD)
+        // Agent Mode pipeline asks: the plan ask and every sub-task ask land
+        // in the executing CLI's transcript as user turns. The user's actual
+        // goal is stored directly (source "agent") when the pipeline starts.
+        || t.contains(crate::agents::PLAN_ASK_HEAD)
+        || t.contains(crate::agents::SUBTASK_ASK_MARK)
 }
 
 /// Pull the user-visible prompt out of a parsed JSONL object.
@@ -509,6 +515,15 @@ mod tests {
         assert!(dropped(&format!(
             "<system-reminder>be careful</system-reminder>\n{}",
             crate::acp::COMMIT_ASK_HEAD
+        )));
+        // the Agent Mode pipeline asks, as agents::plan / subtask_prompt build them
+        assert!(dropped(&format!(
+            "{} where Claude, Codex, Cursor and Antigravity collaborate.\n\nTask: ship it",
+            crate::agents::PLAN_ASK_HEAD
+        )));
+        assert!(dropped(&format!(
+            "You are Cursor, {} (Claude, Codex, Cursor, Antigravity).\n\n## Overall goal\nship it",
+            crate::agents::SUBTASK_ASK_MARK
         )));
         // transcript control markers, both spellings
         assert!(dropped("[Request interrupted by user]"));

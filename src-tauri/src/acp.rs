@@ -235,7 +235,7 @@ pub fn connected() -> bool {
 }
 
 /// Whether the connected agents should do this job, or OpenPrompt cloud
-/// (aipub) should. Zero connections always means cloud. Connecting opts you
+/// (the hosted API) should. Zero connections always means cloud. Connecting opts you
 /// into both jobs until an explicit Settings checkbox says otherwise.
 fn agent_does(key: &str) -> bool {
     if !connected() {
@@ -247,12 +247,12 @@ fn agent_does(key: &str) -> bool {
     }
 }
 
-/// Rewrite tray drafts with the agent rather than the aipub.io API.
+/// Rewrite tray drafts with the agent rather than the hosted OpenPrompt API.
 pub fn enhance_on() -> bool {
     agent_does("enhanceAgent")
 }
 
-/// Write commit messages with the agent rather than the aipub.io API.
+/// Write commit messages with the agent rather than the hosted OpenPrompt API.
 pub fn commit_on() -> bool {
     agent_does("commitAgent")
 }

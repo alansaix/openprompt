@@ -17,7 +17,7 @@ import {
   type WorkspaceMode,
   type WorkspaceTab,
 } from '@/components/project-workspace';
-import { googleSignOut, restoreSession, type AuthSession } from '@/lib/auth';
+import { restoreSession, signOut as endSession, type AuthSession } from '@/lib/auth';
 import {
   createProject,
   setProjectActive,
@@ -246,7 +246,7 @@ function App() {
   };
 
   const signOut = async () => {
-    await googleSignOut(session);
+    await endSession();
     setSession(null);
   };
 

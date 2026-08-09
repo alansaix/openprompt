@@ -17,8 +17,12 @@ pub fn home_dir() -> PathBuf {
     PathBuf::from(".")
 }
 
-/// App data dir: `~/.openprompt` on all platforms. Data from the app's old
-/// name (`~/.aipub-agent`) is moved over once, the first time this runs.
+/// App data dir: `~/.openprompt` on all platforms.
+///
+/// The one-time rename below is a data migration, not a name we still use:
+/// builds before the rename wrote to `~/.aipub-agent`, and dropping this line
+/// would strand those users' projects and prompt history. Safe to delete once
+/// no installed client predates the rename.
 pub fn app_data_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {

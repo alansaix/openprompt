@@ -7,7 +7,7 @@ split into sub-tasks, routed to the best model per kind, relayed agent-to-agent,
 failed over automatically on usage limits, and the outcome is persisted so future
 sessions start from what was learned. That same connected roster is what
 **Enhance** and **Commit** use locally; with nobody connected, those two fall
-back to OpenPrompt cloud (aipub).
+back to the hosted OpenPrompt API.
 
 ```
 ┌────────────────────────────── UI (React) ──────────────────────────────┐

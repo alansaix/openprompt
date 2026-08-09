@@ -9,7 +9,7 @@ Desktop app (Tauri + React) that captures prompts from your AI IDEs into local p
 3. **Work in your IDE as usual.** Prompts are filed under the project whose folder contains that workspace.
 4. Open a project's ⋯ menu → **Settings** for instructions, indexing, Enhance, and the shareable context file.
 
-Nothing leaves your machine for capture/storage. Projects and settings live in `~/.aipub-agent/store.json`; prompts are in SQLite at `~/.aipub-agent/prompts.db`.
+Nothing leaves your machine for capture/storage. Projects and settings live in `~/.openprompt/store.json`; prompts are in SQLite at `~/.openprompt/prompts.db`.
 
 ```jsonc
 {
@@ -71,7 +71,7 @@ What gets carried is a _resume point_: instructions, then recent prompts with th
 ## Capture & Enhance
 
 - **Claude Desktop (macOS)** — Accessibility API + listen-only Enter tap (Shift+Enter, chat switches, clears, and `/command` picks are ignored).
-- **Cursor / other IDEs** — connect via MCP (`aipub-agent --mcp`) under app Settings.
+- **Cursor / other IDEs** — connect via MCP (`openprompt --mcp`) under app Settings.
 - **Enhance** — tray action that rewrites the current draft. It works out which workspace the IDE has open (newest prompt from that IDE, restricted to monitored projects), reads `.openprompt/OpenPrompt.context.mdc` from that folder, and sends it alongside the draft. That file is maintained automatically, so Enhance always sees current context. If it doesn't exist yet the draft is still enhanced, just without project background.
 
 ## Stack
@@ -91,7 +91,7 @@ backend happens to own.
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `commands/`              | the Tauri bridge, one file per surface: `projects`, `repo` (git + GitHub + commit messages), `agent`, `context`, `settings`, `system`, plus `scan` (the background loop — not a command). Re-exported flat, so `commands::get_store` still resolves. |
 | `acp.rs`                 | coding-agent CLIs over the [Agent Client Protocol](https://agentclientprotocol.com): detect, connect, prompt. Agent list is a table, not a code path.                                                                                                |
-| `aipub.rs`               | this app's hosted API (`/api/desktop/enhance`, `/api/desktop/commit`) — the fallback when no agent is connected or the local one fails.                                                                                                              |
+| `hosted.rs`              | this app's hosted API (`/api/desktop/enhance`, `/api/desktop/commit`) — the fallback when no agent is connected or the local one fails.                                                                                                              |
 | `enhance.rs`             | the tray Enhance state machine, and the choice between the two paths above.                                                                                                                                                                          |
 | `git.rs`                 | repository state and operations for watched folders.                                                                                                                                                                                                 |
 | `context/` / `db.rs`     | per-project context index (BM25 + recency), SQLite.                                                                                                                                                                                                  |
@@ -109,7 +109,7 @@ directly.
 
 ### Where model calls go
 
-Both AI features try the local agent first and fall back to aipub.io, so
+Both AI features try the local agent first and fall back to the hosted API, so
 neither can leave a dead button:
 
 ```
@@ -118,7 +118,38 @@ enhance          agent CLI  →  POST /api/desktop/enhance
 ```
 
 Connecting an agent opts you into both. Each has its own checkbox under the
-agent, so you can hand one job back to AI Pub and keep the other local.
+agent, so you can hand one job back to the hosted API and keep the other local.
+
+## Configuration
+
+Every build-time identifier lives in **`src/app-config.ts`**, each overridable
+by the matching `VITE_…` variable in `.env` (see `.env.example`). Nothing else
+reads `import.meta.env` directly.
+
+**A `.env` file is not a secret store.** Vite inlines every `VITE_*` value into
+the JavaScript bundle at build time, so anything you put there ships in
+plaintext inside the distributed app and can be read by unzipping it. A `.env`
+value and a hardcoded one are exactly as public as each other.
+
+| value                   | ships in the app | safe?                                                        |
+| ----------------------- | ---------------- | ------------------------------------------------------------ |
+| `VITE_GITHUB_CLIENT_ID` | yes              | yes — public identifier; the device flow has no secret       |
+| `OPENPROMPT_API_BASE`   | no               | read from the environment at runtime by Rust, never baked in |
+
+Signing in to OpenPrompt needs no configuration at all. `src-tauri/src/auth.rs`
+asks the website (`GET /api/desktop/auth-config`) which Cognito hosted-UI domain
+and app client to use, then runs authorization code + PKCE against it with
+`identity_provider=Google`. There is no client secret anywhere in the bundle, and
+the Google credentials live only in the Amplify backend of `openprompt-web`.
+
+This replaced a flow that talked to Google directly and shipped a client secret
+inside the app. If your `.env` still has `VITE_GOOGLE_CLIENT_ID` or
+`VITE_GOOGLE_CLIENT_SECRET`, delete them — nothing reads them.
+
+Anything that bills you, signs something, or grants server-side access does not
+belong in the desktop bundle at all — put it behind the hosted API
+(`src-tauri/src/hosted.rs` → openprompt.tech), where the user's machine only
+ever sees the response.
 
 ## App settings
 
@@ -143,7 +174,7 @@ Register the OAuth app **once**, as the developer. Every user then signs in with
 1. [github.com/settings/developers](https://github.com/settings/developers) → **OAuth Apps** → **New OAuth App**.
 2. **Application name** is what users see on the consent screen. **Homepage URL** and **Authorization callback URL** are required fields but unused by the device flow — the homepage URL works for both.
 3. Tick **Enable Device Flow**. It is off by default, and without it GitHub answers the sign-in request with `device_flow_disabled`.
-4. **Register application**, then copy the **Client ID** into `GITHUB_CLIENT_ID` in `src/github-app.ts`. Don't generate a client secret; the device flow has no use for one.
+4. **Register application**, then copy the **Client ID** into `GITHUB_CLIENT_ID` in `src/app-config.ts`. Don't generate a client secret; the device flow has no use for one.
 
 That's it — `npm run tauri build` now produces a build where sign-in works for every user, with no per-machine configuration. The client ID is public by design and compiled into the bundle, the way `gh` ships its own. `.env`'s `VITE_GITHUB_CLIENT_ID` overrides it for forks or a staging app, and the build refuses to run when neither is set (`ALLOW_NO_GITHUB_OAUTH=1` overrides, shipping token-only auth) because a release missing it hands every user a broken button.
 

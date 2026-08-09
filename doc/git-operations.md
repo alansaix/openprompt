@@ -28,7 +28,7 @@ project-workspace.tsx (toolbar · 5s poll)      changes-pane / history-pane / di
 | Env hardening   | `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`                                                                               | No hanging prompts, no lock contention with the IDE |
 | GitHub auth     | OAuth **device flow** (`github.com/login/device/code`) or pasted PAT; `ureq` for the API calls                                | Push/fetch/clone on private repos                   |
 | Token storage   | `~/.openprompt/github.json`, `0o600`, atomic tmp+rename                                                                       | Kept out of `store.json`                            |
-| Commit messages | Connected agent CLI over ACP → hosted `aipub.io` API → prompt-history heuristic                                               | Three-level fallback                                |
+| Commit messages | Connected agent CLI over ACP → hosted `openprompt.tech` API → prompt-history heuristic                                        | Three-level fallback                                |
 | Frontend        | React 19, shadcn/ui (base-ui), custom SVG commit graph (`src/lib/commit-graph.ts`)                                            | Toolbar, panes, history rail                        |
 | Diff rendering  | Hand-rolled unified diff (`diff-sheet.tsx`): common prefix/suffix trim + LCS (capped at `m*n ≤ 250 000`), collapsible context | No external diff library                            |
 
@@ -103,7 +103,7 @@ new file. Then three sources, in order:
    to the connected CLI (the diff is unpublished source; it never leaves the
    machine). Reply is split into summary + description (`split_message`
    strips fences, quotes and lead-ins).
-2. **Hosted API** — `POST aipub.io/api/desktop/commit` with the base64 diff.
+2. **Hosted API** — `POST openprompt.tech/api/desktop/commit` with the base64 diff.
 3. **Prompt history** — `suggest_from_prompts` joins the `prompts` and
    `changes` tables for the selected paths: the newest matching prompt becomes
    the summary (≤ 72 chars), others become bullets; with no matching prompts

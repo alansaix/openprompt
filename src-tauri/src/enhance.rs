@@ -4,7 +4,7 @@
 //! has enough text; clicking the tray item rewrites it and writes the result
 //! back via Accessibility / UI Automation / paste.
 //!
-//! Two ways to rewrite, chosen by the `enhanceAgent` setting: the AIPub API
+//! Two ways to rewrite, chosen by the `enhanceAgent` setting: the hosted API
 //! (default — fast, hosted) or the connected agent CLI over ACP (local, free,
 //! slower). The API is also the fallback when the agent fails, so the choice
 //! can never leave the tray item dead.
@@ -125,7 +125,7 @@ pub fn target_words(draft: &str) -> usize {
     (MIN_TARGET_WORDS + words * 2).clamp(MIN_TARGET_WORDS, MAX_TARGET_WORDS)
 }
 
-/// Enhance through the connected agent CLI instead of the AIPub API.
+/// Enhance through the connected agent CLI instead of the hosted API.
 ///
 /// Same two inputs as [`call_api`] — the draft and the workspace's context file
 /// — assembled into one prompt because ACP has no separate system channel for a
@@ -248,7 +248,7 @@ pub fn enhance_chat_draft(project_id: &str, folder: &str, draft: &str) -> Result
         .chars()
         .take(CONTEXT_BUDGET)
         .collect();
-    let api = || crate::aipub::enhance(draft, &context, target_words(draft));
+    let api = || crate::hosted::enhance(draft, &context, target_words(draft));
     let out = if crate::acp::enhance_on() {
         let cwd = if std::path::Path::new(folder).is_dir() {
             folder.to_string()
@@ -285,7 +285,7 @@ fn strip_fences(text: &str) -> String {
         .to_string()
 }
 
-/// Enhance through the hosted AIPub API.
+/// Enhance through the hosted API.
 ///
 /// The context is the OpenPrompt.context.mdc file sitting in whichever
 /// workspace the IDE has open — read fresh off disk, so what steers the rewrite
@@ -295,7 +295,7 @@ fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
         // no context, and a target the size of the draft itself: the route's
         // "aim for about N words" rule then leaves no room to elaborate
         let words = prompt.split_whitespace().count().max(10);
-        return crate::aipub::enhance(prompt, "", words);
+        return crate::hosted::enhance(prompt, "", words);
     }
     let found = crate::context::enhance_context(source, prompt, CONTEXT_BUDGET);
     if let Some((folder, ctx)) = &found {
@@ -304,7 +304,7 @@ fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
             ctx.chars().count()
         ));
     }
-    crate::aipub::enhance(
+    crate::hosted::enhance(
         prompt,
         &found.map(|(_, body)| body).unwrap_or_default(),
         target_words(prompt),

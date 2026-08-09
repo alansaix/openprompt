@@ -1,5 +1,5 @@
 //! Cross-platform capture engine: a minimal MCP server over stdio
-//! (newline-delimited JSON-RPC 2.0). An IDE spawns `aipub-agent --mcp` as a
+//! (newline-delimited JSON-RPC 2.0). An IDE spawns `openprompt --mcp` as a
 //! subprocess; the model calls `save_prompt`, which appends to the same shared
 //! store the GUI reads. Pure std + serde_json - identical on macOS/Windows/
 //! Linux. Toggled by Settings `engines.mcp`.
@@ -96,7 +96,7 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
                     .as_str().unwrap_or("2025-06-18"),
                 "capabilities": { "tools": {} },
                 "serverInfo": {
-                    "name": "aipub-agent",
+                    "name": "openprompt",
                     "version": env!("CARGO_PKG_VERSION")
                 },
                 // clients surface this to the model as system-prompt context -

@@ -128,7 +128,7 @@ pub fn github_clone(repo: String, dest_dir: String) -> Result<Value, String> {
 /// 1. **The connected agent CLI**, from the real diff — staged and unstaged
 ///    together, plus files git has never seen. Private and free, and it works
 ///    on a project added a minute ago with a working tree full of changes.
-/// 2. **The aipub.io API**, from the same diff. Covers "no agent connected",
+/// 2. **The hosted OpenPrompt API**, from the same diff. Covers "no agent connected",
 ///    "agent not signed in", "agent broke" — the cases where a local-only
 ///    feature would just leave a dead button.
 /// 3. **The prompts that touched these files** (see track.rs). Covers being
@@ -161,12 +161,12 @@ pub fn suggest_commit(folder: String, paths: Vec<String>) -> Result<Value, Strin
             Err(e) => e,
         }
     };
-    log_line(&format!("commit: agent path failed ({agent_err}), trying aipub.io"));
+    log_line(&format!("commit: agent path failed ({agent_err}), trying the hosted API"));
 
-    match crate::aipub::commit_message(&diff) {
+    match crate::hosted::commit_message(&diff) {
         Ok((summary, description)) => Ok(reply(summary, description, "api", &agent_err)),
         Err(api_err) => {
-            log_line(&format!("commit: aipub.io failed too ({api_err})"));
+            log_line(&format!("commit: hosted API failed too ({api_err})"));
             from_prompts(&folder, &paths, &format!("{agent_err} / {api_err}"))
         }
     }

@@ -2,10 +2,9 @@ import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {
-  authConfigured,
-  cancelGoogleSignIn,
-  googleSignIn,
-  isGoogleSignInCancelled,
+  cancelSignIn,
+  isSignInCancelled,
+  signIn as startSignIn,
   type AuthSession,
 } from '@/lib/auth';
 
@@ -36,7 +35,6 @@ export function AuthPage({ onSignedIn }: { onSignedIn: (session: AuthSession) =>
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const cancelled = useRef(false);
-  const ready = authConfigured();
 
   const signIn = async () => {
     if (busy) return;
@@ -44,11 +42,11 @@ export function AuthPage({ onSignedIn }: { onSignedIn: (session: AuthSession) =>
     setCancelling(false);
     setBusy(true);
     try {
-      const session = await googleSignIn();
+      const session = await startSignIn();
       if (cancelled.current) return;
       onSignedIn(session);
     } catch (e) {
-      if (cancelled.current || isGoogleSignInCancelled(e)) return;
+      if (cancelled.current || isSignInCancelled(e)) return;
       toast.error(String(e));
     } finally {
       setBusy(false);
@@ -63,7 +61,7 @@ export function AuthPage({ onSignedIn }: { onSignedIn: (session: AuthSession) =>
     // Retry until the desktop redirect listener accepts a connection (or sign-in ends).
     void (async () => {
       for (let i = 0; i < 20 && cancelled.current; i++) {
-        await cancelGoogleSignIn();
+        await cancelSignIn();
         await new Promise(r => setTimeout(r, 250));
       }
     })();
@@ -105,31 +103,23 @@ export function AuthPage({ onSignedIn }: { onSignedIn: (session: AuthSession) =>
           </div>
         </div>
 
-        {ready ? (
-          <div className="flex w-full flex-col items-center gap-3">
-            <Button
-              variant="outline"
-              size="lg"
-              className="h-10 w-full max-w-xs gap-2.5 px-4 shadow-xs transition-transform hover:scale-[1.02] active:scale-[0.98]"
-              disabled={busy}
-              onClick={() => void signIn()}
-            >
-              <GoogleIcon className="size-4 shrink-0" />
-              {busy ? 'Waiting for Google…' : 'Continue with Google'}
+        <div className="flex w-full flex-col items-center gap-3">
+          <Button
+            variant="outline"
+            size="lg"
+            className="h-10 w-full max-w-xs gap-2.5 px-4 shadow-xs transition-transform hover:scale-[1.02] active:scale-[0.98]"
+            disabled={busy}
+            onClick={() => void signIn()}
+          >
+            <GoogleIcon className="size-4 shrink-0" />
+            {busy ? 'Waiting for Google…' : 'Continue with Google'}
+          </Button>
+          {busy && (
+            <Button variant="ghost" size="sm" disabled={cancelling} onClick={cancel}>
+              {cancelling ? 'Cancelling…' : 'Cancel'}
             </Button>
-            {busy && (
-              <Button variant="ghost" size="sm" disabled={cancelling} onClick={cancel}>
-                {cancelling ? 'Cancelling…' : 'Cancel'}
-              </Button>
-            )}
-          </div>
-        ) : (
-          <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-left text-xs leading-relaxed text-destructive">
-            Add <code className="font-mono">VITE_GOOGLE_CLIENT_ID</code> and{' '}
-            <code className="font-mono">VITE_GOOGLE_CLIENT_SECRET</code> to a <code>.env</code> file
-            (see <code>.env.example</code>), then restart the app.
-          </p>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );

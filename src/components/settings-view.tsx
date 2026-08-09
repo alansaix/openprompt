@@ -49,7 +49,7 @@ export function SettingsView({
   // so the displayed value falls back to the same defaults the backend uses.
   const autostartOn = s.autostart === true;
   const backgroundOn = s.background !== false;
-  const [mcpCmd, setMcpCmd] = useState('aipub-agent');
+  const [mcpCmd, setMcpCmd] = useState('openprompt');
   const [platform, setPlatform] = useState('');
   useEffect(() => {
     setMounted(true);

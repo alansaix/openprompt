@@ -1,3 +1,5 @@
+import { invoke } from '@tauri-apps/api/core';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   settingsCardDescriptionClass,
@@ -6,7 +8,15 @@ import {
 } from '@/components/workspace/shared';
 import { type AuthSession } from '@/lib/auth';
 
-/** The signed-in Google account, and the only place to sign out. */
+/**
+ * The signed-in OpenPrompt account, and the only place to sign out.
+ *
+ * Fewer fields than this used to show: the app now signs in through Cognito
+ * rather than reading Google's userinfo directly, so it sees the three
+ * attributes Cognito maps (name, email, picture) instead of Google's full
+ * profile. The identifier below is the Cognito `sub` — the same one the website
+ * dashboard files this account's Enhance and commit usage under.
+ */
 export function ProfileView({ session }: { session: AuthSession }) {
   const initials = (() => {
     const label = session.name || session.email || '?';
@@ -17,20 +27,8 @@ export function ProfileView({ session }: { session: AuthSession }) {
 
   const rows: { label: string; value: string }[] = [
     { label: 'Full name', value: session.name || '—' },
-    { label: 'Given name', value: session.givenName || '—' },
-    { label: 'Family name', value: session.familyName || '—' },
     { label: 'Email', value: session.email || '—' },
-    {
-      label: 'Email verified',
-      value: session.emailVerified === true ? 'Yes' : session.emailVerified === false ? 'No' : '—',
-    },
-    { label: 'Google account ID', value: session.sub || '—' },
-    { label: 'Locale', value: session.locale || '—' },
-    { label: 'Hosted domain', value: session.hd || '—' },
-    {
-      label: 'Session expires',
-      value: session.expiresAt ? new Date(session.expiresAt * 1000).toLocaleString() : '—',
-    },
+    { label: 'Account ID', value: session.sub || '—' },
   ];
 
   return (
@@ -39,7 +37,7 @@ export function ProfileView({ session }: { session: AuthSession }) {
         <CardHeader className="border-b">
           <CardTitle className={settingsCardTitleClass}>Profile</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            Account details from your Google sign-in.
+            The OpenPrompt account this app is signed in to.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col items-start gap-3 pt-(--card-spacing) sm:flex-row sm:items-center sm:gap-4">
@@ -60,21 +58,19 @@ export function ProfileView({ session }: { session: AuthSession }) {
             <p className="truncate text-xs text-muted-foreground sm:text-sm">
               {session.email || '—'}
             </p>
-            {session.hd ? (
-              <p className="truncate text-xs text-muted-foreground">Workspace · {session.hd}</p>
-            ) : null}
           </div>
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Google account</CardTitle>
+          <CardTitle className={settingsCardTitleClass}>Account</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            Fields returned by Google OpenID / userinfo.
+            Signed in with Google through OpenPrompt. Enhance and commit messages that run on the
+            hosted API are billed to this account and listed on your dashboard.
           </CardDescription>
         </CardHeader>
-        <CardContent className="pt-(--card-spacing)">
+        <CardContent className="space-y-6 pt-(--card-spacing)">
           <div className="grid gap-4 sm:grid-cols-2 sm:gap-x-10 sm:gap-y-4 lg:grid-cols-3">
             {rows.map(row => (
               <div key={row.label} className="min-w-0 space-y-1">
@@ -83,6 +79,13 @@ export function ProfileView({ session }: { session: AuthSession }) {
               </div>
             ))}
           </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void invoke('open_url', { url: 'https://openprompt.tech/dashboard' })}
+          >
+            Open dashboard
+          </Button>
         </CardContent>
       </Card>
     </div>

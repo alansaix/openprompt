@@ -49,13 +49,13 @@ const code = (s: string) => <code className="rounded bg-muted px-1 py-0.5 text-x
 export function McpSetupGuide({ mcpCmd }: { mcpCmd: string }) {
   const [ide, setIde] = useState<IdeKey>('claude');
   const config = JSON.stringify(
-    { mcpServers: { 'aipub-agent': { command: mcpCmd, args: ['--mcp'] } } },
+    { mcpServers: { openprompt: { command: mcpCmd, args: ['--mcp'] } } },
     null,
     2
   );
 
   // Codex reads TOML, not the mcpServers JSON the others share
-  const codexConfig = `[mcp_servers.aipub-agent]\ncommand = ${JSON.stringify(mcpCmd)}\nargs = ["--mcp"]`;
+  const codexConfig = `[mcp_servers.openprompt]\ncommand = ${JSON.stringify(mcpCmd)}\nargs = ["--mcp"]`;
 
   const tabs: [IdeKey, string][] = [
     ['claude', 'Claude Desktop'],
@@ -95,7 +95,7 @@ export function McpSetupGuide({ mcpCmd }: { mcpCmd: string }) {
               <>Fully quit Claude Desktop (⌘Q) and reopen it.</>,
               <>
                 In a new chat, open the <b>tools / connectors icon</b> under the input box and make
-                sure <b>aipub-agent</b> is enabled.
+                sure <b>openprompt</b> is enabled.
               </>,
               <>
                 Send a message. The first {code('save_prompt')} call asks for permission - choose{' '}

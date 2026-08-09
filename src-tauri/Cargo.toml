@@ -1,7 +1,7 @@
 [package]
-name = "aipub-agent"
+name = "openprompt"
 version = "0.1.0"
-description = "A Tauri App"
+description = "Capture prompts from your AI IDEs into local projects"
 authors = ["you"]
 edition = "2021"
 
@@ -11,7 +11,7 @@ edition = "2021"
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "aipub_agent_lib"
+name = "openprompt_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -27,9 +27,14 @@ ureq = { version = "3.3.0", features = ["json"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 arboard = "3.6.1"
 enigo = "0.6.1"
-tauri-plugin-google-auth = "0.5"
 tauri-plugin-dialog = "2"
 base64 = "0.22"
+# PKCE for the Cognito sign-in in `auth.rs`: a SHA-256 challenge and
+# unguessable verifier/state values. Both are single-purpose and tiny; the
+# alternative was `code_challenge_method=plain`, which gives up the protection
+# the loopback flow needs.
+sha2 = "0.10"
+getrandom = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"

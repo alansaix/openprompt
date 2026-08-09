@@ -35,10 +35,10 @@ IDE / agent window / CLI transcripts        MCP save_prompt        AX chat draft
 | Database       | SQLite via `rusqlite` (bundled, WAL, FTS5)                                     | Prompts, file changes, context index             |
 | Settings store | JSON (`~/.openprompt/store.json`, atomic tmp+rename)                           | Projects, folders, toggles                       |
 | Ranking        | BM25 (FTS5) + recency bonus                                                    | Picking the excerpts Enhance attaches            |
-| HTTP           | `ureq`                                                                         | Hosted enhance API (`aipub.io`)                  |
+| HTTP           | `ureq`                                                                         | Hosted enhance API (`openprompt.tech`)           |
 | Accessibility  | `core-foundation` (macOS AX), `uiautomation` (Windows), AT-SPI (Linux)         | Reading the live chat draft for tray Enhance     |
 | Agent protocol | ACP (see [`agent-mode.md`](./agent-mode.md))                                   | Enhance via the connected CLI instead of the API |
-| MCP            | JSON-RPC 2.0 on stdio (`--mcp` flag, server `aipub-agent`)                     | IDE-initiated capture + context handout          |
+| MCP            | JSON-RPC 2.0 on stdio (`--mcp` flag, server `openprompt`)                      | IDE-initiated capture + context handout          |
 | Frontend       | React 19 + TypeScript, Vite 7, Tailwind 4, shadcn/ui (base-ui)                 | Prompts pane, context view, diff sheet           |
 
 ## 1. Scanning the IDEs, agent windows and CLIs (capture)
@@ -115,7 +115,7 @@ polls `ax_trusted` and shows the red banner until granted.
 ### MCP engine (default off) — `src-tauri/src/mcp.rs`
 
 IDEs can spawn the app binary with `--mcp` and get a stdio MCP server named
-`aipub-agent` with two tools: `save_prompt` (`{text, source?, cwd}` →
+`openprompt` with two tools: `save_prompt` (`{text, source?, cwd}` →
 `capture_prompt_deduped`) and `get_project_context` (the active context
 bundle). Logs to `~/.openprompt/mcp.log`.
 
@@ -175,7 +175,7 @@ End to end (`enhance.rs`):
 3. `enhance_trigger` → `enhance::run`: if an agent is connected and
    `settings.enhanceAgent` allows it, the ask goes to the local CLI over ACP;
    on failure (or when off) it falls back to the hosted API
-   (`aipub.rs` → `POST https://www.aipub.io/api/desktop/enhance`, base64
+   (`hosted.rs` → `POST https://openprompt.tech/api/desktop/enhance`, base64
    payload, 56 kB body cap).
 4. Full mode attaches `enhance_context`: the project's
    `OpenPrompt.context.mdc` digest (≤ 12 000 chars) plus up to 8 ranked file

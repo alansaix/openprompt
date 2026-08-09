@@ -3,6 +3,7 @@
 //! One module per concern, and the split follows what the UI asks for rather
 //! than what the backend happens to own:
 //!
+//! - [`account`] — the OpenPrompt account (Cognito sign-in, see [`crate::auth`])
 //! - [`projects`] — project CRUD, prompt reads, per-prompt file changes
 //! - [`repo`] — git state, GitHub sign-in, commit messages
 //! - [`agent`] — coding-agent CLI detection and connection (see [`crate::acp`])
@@ -17,6 +18,7 @@
 //! `(async)` on a command matters: a plain `#[tauri::command]` runs on the
 //! **main thread**, and anything heavy there is a frozen window.
 
+pub(crate) mod account;
 pub(crate) mod agent;
 pub(crate) mod context;
 pub(crate) mod projects;
@@ -25,6 +27,7 @@ pub(crate) mod scan;
 pub(crate) mod settings;
 pub(crate) mod system;
 
+pub use account::*;
 pub use agent::*;
 pub use context::*;
 pub use projects::*;

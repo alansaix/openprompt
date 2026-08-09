@@ -1,4 +1,4 @@
-//! Client for this app's own hosted API (aipub.io).
+//! Client for this app's own hosted API (openprompt.tech).
 //!
 //! Two endpoints, one shape: `POST /api/desktop/{enhance,commit}` with base64ed
 //! text fields, answering JSON with an `error` string rather than only a status
@@ -12,8 +12,9 @@
 
 use serde_json::{json, Value};
 
-fn base() -> String {
-    std::env::var("AIPUB_API_BASE").unwrap_or_else(|_| "https://www.aipub.io".into())
+/// Override with `OPENPROMPT_API_BASE` (staging, a local `next dev`, a fork).
+pub fn base() -> String {
+    std::env::var("OPENPROMPT_API_BASE").unwrap_or_else(|_| "https://openprompt.tech".into())
 }
 
 /// The WAF's size carve-out covers the *enhance* route only (verified to at
@@ -65,20 +66,34 @@ pub fn fit(text: &str, max: usize, build: impl Fn(&str) -> Value) -> (Value, usi
     }
 }
 
+/// What the user is told when there is no OpenPrompt session to authorize with.
+/// The routes answer 401 in that case, but saying so before spending a round
+/// trip gives the actionable message instead of an HTTP code.
+pub const SIGN_IN_REQUIRED: &str =
+    "Sign in to OpenPrompt to use the hosted Enhance and commit messages.";
+
 /// POST a body to one desktop route and return the parsed JSON.
+///
+/// Both routes require a signed-in caller: the bearer is the Cognito **ID**
+/// token from [`crate::auth`] (the route hands it to AppSync, which takes no
+/// other kind), and the API attributes the call — and its usage row — to that
+/// account. [`crate::auth::id_token`] refreshes on the way out, so an hour-old
+/// session doesn't surface here as a 401.
 ///
 /// `.http_status_as_error(false)` is what makes a 4xx/5xx readable: ureq's
 /// default turns them into a transport Err, so the server's own JSON `error`
-/// (the useful part — "Prompt too long", "Sign in at aipub.io", a rate limit)
+/// (the useful part — "Prompt too long", "Sign in to OpenPrompt", a rate limit)
 /// never reaches the user. A blanket "couldn't reach the service" once sent me
 /// hunting a network problem that didn't exist.
 fn post(path: &str, body: &Value) -> Result<Value, String> {
+    let token = crate::auth::id_token().ok_or(SIGN_IN_REQUIRED)?;
     let url = format!("{}{path}", base());
     let resp = ureq::post(&url)
         .config()
         .http_status_as_error(false)
         .build()
         .header("Content-Type", "application/json")
+        .header("Authorization", &format!("Bearer {token}"))
         // ureq sends no User-Agent of its own, and an unidentified client is
         // the kind of thing edge protections take an interest in.
         .header(
@@ -103,33 +118,20 @@ fn post(path: &str, body: &Value) -> Result<Value, String> {
         return Err(format!("HTTP {status}: {e}"));
     }
     if status >= 400 {
-        return Err(format!("HTTP {status} from the aipub.io service."));
+        return Err(format!("HTTP {status} from the OpenPrompt service."));
     }
     Ok(v)
 }
-
-/// The anonymous tier's rewrite ceiling: past this the route answers HTTP 401
-/// ("Sign in at aipub.io to enhance beyond 100 words…") instead of capping.
-const ANON_TARGET_WORDS: usize = 100;
 
 /// Rewrite a prompt, with the project's context as a separate field.
 ///
 /// `target_words` is a soft target the caller sizes from the draft — see
 /// [`crate::enhance::target_words`].
 ///
-/// The full target is tried first and a 401 falls back to the anonymous
-/// ceiling, so a raised server limit is used the moment it deploys — no client
-/// change, no dead button while the limits differ.
+/// There used to be a retry here that dropped to a 100-word ceiling on HTTP 401,
+/// because the route capped anonymous callers. Nothing is anonymous now, so a
+/// 401 means the session is gone and shrinking the request cannot fix it.
 pub fn enhance(prompt: &str, context: &str, target_words: usize) -> Result<String, String> {
-    match enhance_at(prompt, context, target_words) {
-        Err(e) if target_words > ANON_TARGET_WORDS && e.starts_with("HTTP 401") => {
-            enhance_at(prompt, context, ANON_TARGET_WORDS)
-        }
-        r => r,
-    }
-}
-
-fn enhance_at(prompt: &str, context: &str, target_words: usize) -> Result<String, String> {
     let p64 = b64(prompt.as_bytes());
     // the context is what gets trimmed — losing the user's own words to make
     // room for background would be the wrong trade
@@ -153,9 +155,11 @@ fn enhance_at(prompt: &str, context: &str, target_words: usize) -> Result<String
 /// route splits the model's reply the same way the local path does, so both
 /// sources fill the commit form identically.
 pub fn commit_message(diff: &str) -> Result<(String, String), String> {
-    let (body, _) = fit(diff, MAX_COMMIT_BODY_BYTES, |d| {
-        json!({ "diff64": b64(d.as_bytes()) })
-    });
+    let (body, _) = fit(
+        diff,
+        MAX_COMMIT_BODY_BYTES,
+        |d| json!({ "diff64": b64(d.as_bytes()) }),
+    );
     let v = post("/api/desktop/commit", &body)?;
     let summary = v["summary"].as_str().unwrap_or("").trim().to_string();
     if summary.is_empty() {
@@ -212,9 +216,11 @@ mod tests {
         // a diff body trims the diff itself — there is no other field to give,
         // and it must land under the commit route's un-carved-out WAF cap
         let huge = "+line\n".repeat(MAX_BODY_BYTES);
-        let (body, sent) = fit(&huge, MAX_COMMIT_BODY_BYTES, |d| {
-            json!({ "diff64": b64(d.as_bytes()) })
-        });
+        let (body, sent) = fit(
+            &huge,
+            MAX_COMMIT_BODY_BYTES,
+            |d| json!({ "diff64": b64(d.as_bytes()) }),
+        );
         assert!(body.to_string().len() <= MAX_COMMIT_BODY_BYTES);
         assert!(sent > 0 && sent < huge.chars().count());
     }

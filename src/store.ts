@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 
-import { GITHUB_CLIENT_ID } from './github-app';
+import { GITHUB_CLIENT_ID } from './app-config';
 
 export type Prompt = {
   id: string;
@@ -59,7 +59,7 @@ export type Settings = {
   /** Legacy single binding — still read until migrated into `agents`. */
   agent?: AgentBinding;
   /** Which jobs the connected agents do. Absent means "on while anyone is
-   *  connected". With zero connections, OpenPrompt cloud (aipub) covers both. */
+   *  connected". With zero connections, the hosted OpenPrompt API covers both. */
   enhanceAgent?: boolean;
   commitAgent?: boolean;
 };
@@ -485,10 +485,7 @@ export const githubStatus = () => invoke<GitHubStatus>('github_status');
 export const githubConnect = (token: string) => invoke<GitHubStatus>('github_connect', { token });
 export const githubDisconnect = () => invoke<GitHubStatus>('github_disconnect');
 
-const githubClientId = () =>
-  (import.meta.env.VITE_GITHUB_CLIENT_ID as string | undefined)?.trim() ||
-  GITHUB_CLIENT_ID ||
-  undefined;
+const githubClientId = () => GITHUB_CLIENT_ID || undefined;
 export const githubDeviceAuthorize = () =>
   invoke<GitHubDevice>('github_device_authorize', { clientId: githubClientId() });
 /** `pending` while the user is still in the browser. */

@@ -1,4 +1,4 @@
-//! OpenPrompt (aipub-agent): capture IDE prompts into per-project collections.
+//! OpenPrompt: capture IDE prompts into per-project collections.
 //!
 //! Modules:
 //! - [`capture`] — primary engine: watch Cursor/Claude/Antigravity transcripts (all OSes)
@@ -6,12 +6,14 @@
 //! - [`enhance`] / [`platform`] — tray Enhance (AX / UI Automation / AT-SPI)
 //! - [`git`] — repository state and operations for the folders projects watch
 //! - [`acp`] — the connected agent CLI over the Agent Client Protocol
-//! - [`aipub`] — this app's hosted API, the fallback when the local agent can't run
+//! - [`auth`] — the OpenPrompt account: Cognito sign-in, federated to Google
+//! - [`hosted`] — this app's hosted API, the fallback when the local agent can't run
 //! - [`store`] / [`tray`] / [`commands`] — app data + UI bridge
 
 mod acp;
 mod agents;
-mod aipub;
+mod auth;
+mod hosted;
 mod capture;
 mod commands;
 mod context;
@@ -50,7 +52,6 @@ pub fn run() {
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_google_auth::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -60,6 +61,11 @@ pub fn run() {
     let builder = builder.plugin(tauri_nspanel::init());
     builder
         .invoke_handler(tauri::generate_handler![
+            commands::auth_status,
+            commands::auth_sign_in,
+            commands::auth_cancel_sign_in,
+            commands::auth_sign_out,
+            commands::auth_cancelled_message,
             commands::get_store,
             commands::get_prompts,
             commands::create_project,

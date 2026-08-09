@@ -64,7 +64,7 @@ function toText(project: Project) {
 export type ExportFormat = 'md' | 'txt';
 
 export function exportProjectPrompts(project: Project, format: ExportFormat) {
-  const base = `aipub-${slug(project.name)}-prompts`;
+  const base = `openprompt-${slug(project.name)}-prompts`;
   if (format === 'md') {
     downloadFile(`${base}.md`, toMarkdown(project), 'text/markdown;charset=utf-8');
   } else {

@@ -348,7 +348,7 @@ export function PromptsPane({
               <EmptyMedia variant="icon">
                 <FolderPlusIcon />
               </EmptyMedia>
-              <EmptyTitle>No prompts yet</EmptyTitle>
+              <EmptyTitle className="text-base">No prompts yet</EmptyTitle>
               <EmptyDescription>
                 Link a folder, then send prompts from your IDE — they land here.
               </EmptyDescription>

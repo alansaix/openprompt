@@ -6,10 +6,18 @@ use serde_json::Value;
 /// Open a URL in the user's default browser. Used by the GitHub sign-in flow.
 #[tauri::command(async)]
 pub fn open_url(url: String) -> Result<(), String> {
+    open_browser(&url)
+}
+
+/// Same thing, callable from Rust: the OpenPrompt sign-in flow
+/// ([`crate::auth`]) has to open the Cognito hosted UI itself rather than round
+/// -tripping through the webview.
+pub fn open_browser(url: &str) -> Result<(), String> {
     // ponytail: the OS opener instead of a plugin — three lines, no dependency
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("Only http(s) links can be opened".into());
     }
+    let url = url.to_string();
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut c = std::process::Command::new("open");
@@ -41,7 +49,7 @@ pub fn open_url(url: String) -> Result<(), String> {
 pub fn mcp_command() -> String {
     std::env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "aipub-agent".into())
+        .unwrap_or_else(|_| "openprompt".into())
 }
 
 /// "macos" / "windows" / "linux" - the frontend hides macOS-only UI elsewhere.

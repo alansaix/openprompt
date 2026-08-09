@@ -3,7 +3,10 @@ import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
-import { GITHUB_CLIENT_ID } from './src/github-app';
+// Importing this in Node yields the baked-in defaults: app-config reads
+// `import.meta.env` defensively, and it doesn't exist out here. The .env side
+// is read with loadEnv below.
+import { GITHUB_CLIENT_ID } from './src/app-config';
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -20,7 +23,7 @@ function requireGithubClientId(mode: string) {
     throw new Error(
       `No GitHub OAuth client ID (${id ? 'still the placeholder' : 'empty'}) — Settings → ` +
         'Connect with GitHub would not work in this build.\n' +
-        'Set GITHUB_CLIENT_ID in src/github-app.ts, or VITE_GITHUB_CLIENT_ID in .env, ' +
+        'Set GITHUB_CLIENT_ID in src/app-config.ts, or VITE_GITHUB_CLIENT_ID in .env, ' +
         'or pass ALLOW_NO_GITHUB_OAUTH=1 to ship token-only GitHub auth on purpose.'
     );
   }

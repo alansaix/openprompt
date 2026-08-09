@@ -384,6 +384,12 @@ export type AgentUsage = {
    *  window used) — routing switches away before a call ever fails. */
   exhaustedUntil: number | null;
 };
+export type AgentContextItem = {
+  id: string;
+  at: number;
+  goal: string;
+};
+
 export type AgentModeStatus = {
   running: boolean;
   task: AgentTask | null;
@@ -396,11 +402,12 @@ export type AgentModeStatus = {
   /** Where the persistent context lives (OpenViking file-system paradigm). */
   contextUri: string;
   contextTasks: number;
+  contextItems: AgentContextItem[];
   contextAbstract: string;
 };
 
-export const agentModeStatus = (projectId: string) =>
-  invoke<AgentModeStatus>('agent_mode_status', { projectId });
+export const agentModeStatus = (projectId: string, refresh = false) =>
+  invoke<AgentModeStatus>('agent_mode_status', { projectId, refresh });
 /** Start a pipeline run. Progress streams on the `agent-pipeline` event. */
 export const runAgentTask = (projectId: string, folder: string, goal: string) =>
   invoke<{ started: boolean }>('agent_run_task', { projectId, folder, goal });
@@ -408,6 +415,8 @@ export const cancelAgentTask = () => invoke<{ cancelled: boolean }>('agent_cance
 /** Forget the project's persisted viking:// agent context. */
 export const clearAgentContext = (projectId: string) =>
   invoke<{ cleared: number }>('agent_clear_context', { projectId });
+export const deleteAgentContextTask = (projectId: string, taskId: string) =>
+  invoke<{ deleted: boolean }>('agent_delete_context_task', { projectId, taskId });
 /** Drop the in-memory task so Agent Mode shows a fresh conversation.
  *  The persisted viking context is kept. Fails while a task is running. */
 export const newAgentChat = () => invoke<{ cleared: boolean }>('agent_new_chat');

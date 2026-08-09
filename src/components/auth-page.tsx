@@ -1,7 +1,13 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
-import { authConfigured, googleSignIn, type AuthSession } from '@/lib/auth';
+import {
+  authConfigured,
+  cancelGoogleSignIn,
+  googleSignIn,
+  isGoogleSignInCancelled,
+  type AuthSession,
+} from '@/lib/auth';
 
 function GoogleIcon({ className }: { className?: string }) {
   return (
@@ -28,18 +34,39 @@ function GoogleIcon({ className }: { className?: string }) {
 
 export function AuthPage({ onSignedIn }: { onSignedIn: (session: AuthSession) => void }) {
   const [busy, setBusy] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const cancelled = useRef(false);
   const ready = authConfigured();
 
   const signIn = async () => {
     if (busy) return;
+    cancelled.current = false;
+    setCancelling(false);
     setBusy(true);
     try {
-      onSignedIn(await googleSignIn());
+      const session = await googleSignIn();
+      if (cancelled.current) return;
+      onSignedIn(session);
     } catch (e) {
+      if (cancelled.current || isGoogleSignInCancelled(e)) return;
       toast.error(String(e));
     } finally {
       setBusy(false);
+      setCancelling(false);
     }
+  };
+
+  const cancel = () => {
+    if (!busy || cancelling) return;
+    cancelled.current = true;
+    setCancelling(true);
+    // Retry until the desktop redirect listener accepts a connection (or sign-in ends).
+    void (async () => {
+      for (let i = 0; i < 20 && cancelled.current; i++) {
+        await cancelGoogleSignIn();
+        await new Promise(r => setTimeout(r, 250));
+      }
+    })();
   };
 
   return (
@@ -53,32 +80,49 @@ export function AuthPage({ onSignedIn }: { onSignedIn: (session: AuthSession) =>
         className="pointer-events-none absolute inset-0 opacity-[0.35] dark:opacity-[0.2] [background-image:linear-gradient(to_right,oklch(0.5_0_0_/_0.06)_1px,transparent_1px),linear-gradient(to_bottom,oklch(0.5_0_0_/_0.06)_1px,transparent_1px)] [background-size:48px_48px] [mask-image:radial-gradient(ellipse_at_center,black_20%,transparent_70%)]"
       />
 
-      <div className="relative flex w-full max-w-[280px] flex-col items-center gap-8 text-center animate-in fade-in-0 zoom-in-95 duration-500">
+      <div className="relative flex w-full max-w-sm flex-col items-center gap-8 text-center animate-in fade-in-0 zoom-in-95 duration-500">
         <div className="flex flex-col items-center gap-4">
           <div className="size-12 overflow-hidden rounded-full border border-border/60 shadow-sm">
             <img src="/logo.svg" alt="" className="size-full object-cover" />
           </div>
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 px-1">
             <h1 className="text-2xl font-semibold tracking-tight">OpenPrompt</h1>
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              Capture IDE prompts across your projects.
-              <br />
-              Sign in to continue.
+            <p className="text-sm leading-relaxed text-muted-foreground text-balance">
+              {busy ? (
+                cancelling ? (
+                  'Cancelling sign-in…'
+                ) : (
+                  'Finish signing in with Google in your browser. This screen continues when you are done.'
+                )
+              ) : (
+                <>
+                  Capture IDE prompts across your projects.
+                  <br />
+                  Sign in to continue.
+                </>
+              )}
             </p>
           </div>
         </div>
 
         {ready ? (
-          <Button
-            variant="outline"
-            size="lg"
-            className="h-10 w-auto gap-2.5 px-4 shadow-xs transition-transform hover:scale-[1.02] active:scale-[0.98]"
-            disabled={busy}
-            onClick={signIn}
-          >
-            <GoogleIcon className="size-4" />
-            {busy ? 'Opening Google…' : 'Continue with Google'}
-          </Button>
+          <div className="flex w-full flex-col items-center gap-3">
+            <Button
+              variant="outline"
+              size="lg"
+              className="h-10 w-full max-w-xs gap-2.5 px-4 shadow-xs transition-transform hover:scale-[1.02] active:scale-[0.98]"
+              disabled={busy}
+              onClick={() => void signIn()}
+            >
+              <GoogleIcon className="size-4 shrink-0" />
+              {busy ? 'Waiting for Google…' : 'Continue with Google'}
+            </Button>
+            {busy && (
+              <Button variant="ghost" size="sm" disabled={cancelling} onClick={cancel}>
+                {cancelling ? 'Cancelling…' : 'Cancel'}
+              </Button>
+            )}
+          </div>
         ) : (
           <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-left text-xs leading-relaxed text-destructive">
             Add <code className="font-mono">VITE_GOOGLE_CLIENT_ID</code> and{' '}

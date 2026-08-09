@@ -79,8 +79,13 @@ fn current_agents(store: &Value) -> Vec<Value> {
 
 /// Everything the Agent Mode view needs on open: the running/last task, which
 /// agents can take part, the routing table, and the OpenViking context state.
+/// Pass `refresh: true` when the user hits Refresh — busts cached provider
+/// quotas so usage gauges re-read from disk/API.
 #[tauri::command(async)]
-pub fn agent_mode_status(project_id: String) -> Value {
+pub fn agent_mode_status(project_id: String, refresh: Option<bool>) -> Value {
+    if refresh == Some(true) {
+        crate::gateway::invalidate_usage_cache();
+    }
     crate::agents::status(&project_id)
 }
 
@@ -110,6 +115,16 @@ pub fn agent_cancel_task() -> Value {
 pub fn agent_clear_context(project_id: String) -> Result<Value, String> {
     let cleared = crate::agents::clear_context(&project_id)?;
     Ok(json!({ "cleared": cleared }))
+}
+
+/// Drop one saved agent task from the project's context store.
+#[tauri::command(async)]
+pub fn agent_delete_context_task(project_id: String, task_id: String) -> Result<Value, String> {
+    let ts: i64 = task_id
+        .parse()
+        .map_err(|_| "Invalid task id.".to_string())?;
+    crate::agents::delete_context_task(&project_id, ts)?;
+    Ok(json!({ "deleted": true }))
 }
 
 /// Rewrite an Agent Mode composer draft — the tray's Smart Enhance, in-app.

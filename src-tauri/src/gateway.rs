@@ -53,6 +53,19 @@ fn log_path() -> PathBuf {
 /// In-memory copy of the log, written through on every record.
 static LOG: Mutex<Option<Value>> = Mutex::new(None);
 
+/// Cached live provider snapshots ([`live_cached`]) and Codex rate limits.
+static LIVE_SNAPS: Mutex<Option<HashMap<&'static str, (u64, Option<Value>)>>> = Mutex::new(None);
+static CODEX_RL_SNAP: Mutex<Option<(u64, Option<Value>)>> = Mutex::new(None);
+static CLAUDE_MEASURED: Mutex<Option<HashMap<PathBuf, (u64, Vec<(u64, u64, u64)>)>>> =
+    Mutex::new(None);
+
+/// Drop cached provider snapshots so the next [`usage`] call re-reads quotas.
+pub fn invalidate_usage_cache() {
+    *LIVE_SNAPS.lock().unwrap() = None;
+    *CODEX_RL_SNAP.lock().unwrap() = None;
+    *CLAUDE_MEASURED.lock().unwrap() = None;
+}
+
 fn with_log<R>(f: impl FnOnce(&mut Value) -> R) -> R {
     let mut guard = LOG.lock().unwrap();
     if guard.is_none() {
@@ -198,9 +211,8 @@ fn newest_rollouts(limit: usize) -> Vec<PathBuf> {
 /// [`codex_rate_limits`] behind a 60 s cache — `cooling()` runs inside the
 /// routing loop and must not re-read megabytes of session log per pick.
 fn codex_rate_limits_cached() -> Option<Value> {
-    static SNAP: Mutex<Option<(u64, Option<Value>)>> = Mutex::new(None);
     let now = now_ms();
-    let mut guard = SNAP.lock().unwrap();
+    let mut guard = CODEX_RL_SNAP.lock().unwrap();
     if let Some((at, rl)) = guard.as_ref() {
         if now.saturating_sub(*at) < 60_000 {
             return rl.clone();
@@ -307,29 +319,28 @@ fn claude_plan() -> Option<String> {
 
 // ---- live provider usage (each tool's own usage source, user's own sign-in) ----
 
-/// One cache for all live snapshots. Successes rest for 5 minutes —
-/// Anthropic's usage endpoint 429s when polled more often than that, and
-/// none of these numbers move faster. Failures retry after 1 minute so a
-/// closed IDE or an offline moment recovers quickly. The fetch itself runs
-/// outside the lock so a slow provider can't block the panel on another.
+/// One cache for all live snapshots. Only successful fetches are cached (5
+/// minutes) — Anthropic's usage endpoint 429s when polled too often. Failed
+/// fetches are not cached so a reload or refresh retries immediately instead
+/// of showing empty gauges for a minute after one bad call.
 fn live_cached(key: &'static str, fetch: fn() -> Option<Value>) -> Option<Value> {
-    static SNAPS: Mutex<Option<HashMap<&'static str, (u64, Option<Value>)>>> = Mutex::new(None);
     let now = now_ms();
     {
-        let mut guard = SNAPS.lock().unwrap();
+        let mut guard = LIVE_SNAPS.lock().unwrap();
         let snaps = guard.get_or_insert_with(HashMap::new);
         if let Some((at, v)) = snaps.get(key) {
-            let ttl = if v.is_some() { 300_000 } else { 60_000 };
-            if now.saturating_sub(*at) < ttl {
+            if v.is_some() && now.saturating_sub(*at) < 300_000 {
                 return v.clone();
             }
         }
     }
     let v = fetch();
-    let mut guard = SNAPS.lock().unwrap();
-    guard
-        .get_or_insert_with(HashMap::new)
-        .insert(key, (now, v.clone()));
+    if v.is_some() {
+        let mut guard = LIVE_SNAPS.lock().unwrap();
+        guard
+            .get_or_insert_with(HashMap::new)
+            .insert(key, (now, v.clone()));
+    }
     v
 }
 
@@ -347,16 +358,29 @@ fn http_get(url: &str, headers: &[(&str, &str)]) -> Option<Value> {
 
 // -- Claude: the endpoint behind the /usage screen --
 
-/// Claude Code's OAuth credentials: `~/.claude/.credentials.json` on
-/// Linux/Windows, the login keychain on macOS (item "Claude Code-credentials",
-/// which `security` can read without prompting for the same user).
+/// Parse Claude Code's OAuth blob (file or keychain JSON) for a bearer token.
+fn oauth_token_from_credentials(raw: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(raw).ok()?;
+    v["claudeAiOauth"]["accessToken"]
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+}
+
+/// Claude Code's OAuth credentials: login keychain on macOS (item
+/// "Claude Code-credentials"), else `~/.claude/.credentials.json`. A stale
+/// file must not block a fresh keychain token — reconnect writes keychain first.
 fn claude_oauth_token() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if let Some(raw) = keychain_credentials() {
+        if let Some(token) = oauth_token_from_credentials(&raw) {
+            return Some(token);
+        }
+    }
     let path = crate::paths::home_dir().join(".claude").join(".credentials.json");
-    let raw = std::fs::read_to_string(&path)
+    std::fs::read_to_string(&path)
         .ok()
-        .or_else(keychain_credentials)?;
-    let v: Value = serde_json::from_str(&raw).ok()?;
-    v["claudeAiOauth"]["accessToken"].as_str().map(str::to_string)
+        .and_then(|raw| oauth_token_from_credentials(&raw))
 }
 
 #[cfg(target_os = "macos")]
@@ -748,11 +772,9 @@ fn claude_file_hours(path: &PathBuf) -> Vec<(u64, u64, u64)> {
 /// they draw on the same quota). Per-file cache keyed by length: transcripts
 /// are append-only, so only files that grew are re-read.
 fn claude_measured() -> Option<Value> {
-    static CACHE: Mutex<Option<HashMap<PathBuf, (u64, Vec<(u64, u64, u64)>)>>> =
-        Mutex::new(None);
     let now = now_ms();
     let root = crate::paths::home_dir().join(".claude").join("projects");
-    let mut guard = CACHE.lock().unwrap();
+    let mut guard = CLAUDE_MEASURED.lock().unwrap();
     let cache = guard.get_or_insert_with(HashMap::new);
 
     let (mut t5, mut r5, mut t7, mut r7) = (0u64, 0u64, 0u64, 0u64);
@@ -992,6 +1014,20 @@ mod tests {
         // a soft window (per-model / named-model pool) never exhausts the agent
         let soft = vec![json!({ "label": "weekly · Opus", "usedPercent": 100.0, "soft": true })];
         assert_eq!(windows_exhausted_until(&soft), None);
+    }
+
+    /// OAuth blob parsing skips empty tokens so callers can fall through to
+    /// another credential source (keychain vs file).
+    #[test]
+    fn oauth_token_from_credentials_skips_empty() {
+        let blob = json!({ "claudeAiOauth": { "accessToken": "tok_abc" } });
+        assert_eq!(
+            oauth_token_from_credentials(&blob.to_string()),
+            Some("tok_abc".into())
+        );
+        let empty = json!({ "claudeAiOauth": { "accessToken": "" } });
+        assert_eq!(oauth_token_from_credentials(&empty.to_string()), None);
+        assert_eq!(oauth_token_from_credentials("not json"), None);
     }
 
     /// Claude's usage endpoint (the one behind its own /usage screen) becomes

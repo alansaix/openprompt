@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { listen } from '@tauri-apps/api/event';
 import {
-  BotIcon,
   BrainIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   CodeIcon,
   CoinsIcon,
   DatabaseIcon,
@@ -17,6 +18,7 @@ import {
   TimerIcon,
   SparklesIcon,
   Trash2Icon,
+  WaypointsIcon,
   XCircleIcon,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -59,18 +61,28 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { AgentSetup } from '@/components/agent-setup';
 import {
   agentModeStatus,
   cancelAgentTask,
   clearAgentContext,
+  deleteAgentContextTask,
   enhanceAgentDraft,
   newAgentChat,
   rtkDisable,
   rtkEnable,
   rtkStatus,
   runAgentTask,
+  type AgentContextItem,
   type AgentModeStatus,
   type AgentSubTask,
   type AgentTask,
@@ -115,22 +127,28 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
   const [task, setTask] = React.useState<AgentTask | null>(null);
   const [starting, setStarting] = React.useState(false);
   const [showUsage, setShowUsage] = React.useState(false);
-  const [clearOpen, setClearOpen] = React.useState(false);
+  const [contextOpen, setContextOpen] = React.useState(false);
+  const [clearAllOpen, setClearAllOpen] = React.useState(false);
+  const [deleteTarget, setDeleteTarget] = React.useState<AgentContextItem | null>(null);
   const [clearing, setClearing] = React.useState(false);
+  const [deletingId, setDeletingId] = React.useState<string | null>(null);
   const [rtk, setRtk] = React.useState<RtkStatus | null>(null);
   const [rtkBusy, setRtkBusy] = React.useState(false);
   // controlled composer draft, so Smart Enhance can rewrite it in place
   const [draft, setDraft] = React.useState('');
   const [enhancing, setEnhancing] = React.useState(false);
+  const [refreshing, setRefreshing] = React.useState(false);
 
-  // token saver: fetched when the usage panel opens, not on every render
+  const loadRtk = React.useCallback(() => {
+    return rtkStatus()
+      .then(setRtk)
+      .catch(() => setRtk(null));
+  }, []);
+
+  // token saver: load when the usage panel opens, and again on every refresh
   React.useEffect(() => {
-    if (showUsage) {
-      rtkStatus()
-        .then(setRtk)
-        .catch(() => setRtk(null));
-    }
-  }, [showUsage]);
+    if (showUsage) void loadRtk();
+  }, [showUsage, loadRtk]);
 
   const enableRtk = async () => {
     setRtkBusy(true);
@@ -160,22 +178,32 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
     }
   };
 
+  const loadStatus = React.useCallback(
+    (force = false) => {
+      setRefreshing(true);
+      return Promise.all([agentModeStatus(projectId, force), rtkStatus()])
+        .then(([s, rtkNext]) => {
+          setStatus(s);
+          setRtk(rtkNext);
+          // adopt the backend's task unless it belongs to another project
+          setTask(t => {
+            const next = s.task && s.task.projectId === projectId ? s.task : null;
+            return next ?? (t && t.projectId === projectId ? t : null);
+          });
+        })
+        .catch(e => toast.error(String(e)))
+        .finally(() => setRefreshing(false));
+    },
+    [projectId]
+  );
+
   const refresh = React.useCallback(() => {
-    agentModeStatus(projectId)
-      .then(s => {
-        setStatus(s);
-        // adopt the backend's task unless it belongs to another project
-        setTask(t => {
-          const next = s.task && s.task.projectId === projectId ? s.task : null;
-          return next ?? (t && t.projectId === projectId ? t : null);
-        });
-      })
-      .catch(e => toast.error(String(e)));
-  }, [projectId]);
+    void loadStatus(true);
+  }, [loadStatus]);
 
   React.useEffect(() => {
-    refresh();
-  }, [refresh]);
+    void loadStatus(false);
+  }, [loadStatus]);
 
   React.useEffect(() => {
     let alive = true;
@@ -183,13 +211,13 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
       if (!alive || e.payload.projectId !== projectId) return;
       setTask(e.payload);
       // a finished run changes the persisted context — refetch its summary
-      if (e.payload.phase !== 'planning' && e.payload.phase !== 'running') refresh();
+      if (e.payload.phase !== 'planning' && e.payload.phase !== 'running') loadStatus();
     });
     return () => {
       alive = false;
       un.then(f => f());
     };
-  }, [projectId, refresh]);
+  }, [projectId, loadStatus]);
 
   const running = task?.phase === 'planning' || task?.phase === 'running';
   const available = status?.available ?? [];
@@ -241,12 +269,27 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
     try {
       const r = await clearAgentContext(projectId);
       toast(`Cleared ${r.cleared} context file(s)`);
-      setClearOpen(false);
+      setClearAllOpen(false);
+      setContextOpen(false);
       refresh();
     } catch (e) {
       toast.error(String(e));
     } finally {
       setClearing(false);
+    }
+  };
+
+  const deleteContextTask = async (item: AgentContextItem) => {
+    setDeletingId(item.id);
+    try {
+      await deleteAgentContextTask(projectId, item.id);
+      toast('Removed saved task');
+      setDeleteTarget(null);
+      refresh();
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -313,52 +356,111 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
             </Button>
           )}
           <Button
-            variant={showUsage ? 'secondary' : 'ghost'}
+            variant="outline"
             size="sm"
-            className="h-7 gap-1.5 px-2 text-sm text-muted-foreground"
-            title="Per-agent usage: plan, limit windows, activity and cooldowns"
+            className={cn(
+              'h-6 gap-1.5 rounded-sm px-2 text-sm font-normal text-muted-foreground',
+              showUsage && 'bg-secondary text-secondary-foreground'
+            )}
+            title={showUsage ? 'Hide usage panel' : 'Show usage: plan, limits and rtk'}
+            aria-expanded={showUsage}
             onClick={() => setShowUsage(v => !v)}
           >
             <GaugeIcon className="size-3.5" />
             Usage
+            {showUsage ? (
+              <ChevronUpIcon className="size-3.5 opacity-70" />
+            ) : (
+              <ChevronDownIcon className="size-3.5 opacity-70" />
+            )}
           </Button>
-          <Badge
+          <Button
             variant="outline"
+            size="sm"
             className="h-6 gap-1.5 rounded-sm px-2 text-sm font-normal text-muted-foreground"
-            title={`${status.contextUri} — persistent agent context, reloaded every run`}
+            title={`${status.contextTasks} saved task${status.contextTasks === 1 ? '' : 's'} — manage or delete`}
+            onClick={() => setContextOpen(true)}
           >
             <DatabaseIcon className="size-3.5" />
             {status.contextTasks} saved
-          </Badge>
-          {status.contextTasks > 0 && (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-7 text-muted-foreground"
-              title="Clear saved agent context"
-              onClick={() => setClearOpen(true)}
-            >
-              <Trash2Icon />
-            </Button>
-          )}
+          </Button>
           <Button
             variant="ghost"
             size="icon"
             className="size-7 text-muted-foreground"
-            title="Re-detect installed agents"
+            title="Refresh agents, usage quotas and rtk"
+            disabled={refreshing}
             onClick={refresh}
           >
-            <RefreshCwIcon />
+            <RefreshCwIcon className={cn(refreshing && 'animate-spin')} />
           </Button>
         </div>
       </div>
 
-      <AlertDialog open={clearOpen} onOpenChange={open => !clearing && setClearOpen(open)}>
+      <Dialog
+        open={contextOpen}
+        onOpenChange={open => !clearing && !deletingId && setContextOpen(open)}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Saved context</DialogTitle>
+            <DialogDescription>
+              Tasks the agents remembered from earlier runs. Delete one, or clear everything.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-72 space-y-2 overflow-y-auto">
+            {status.contextItems?.length === 0 ? (
+              <p className="text-sm text-muted-foreground">Nothing saved yet.</p>
+            ) : (
+              status.contextItems?.map(item => (
+                <div
+                  key={item.id}
+                  className="flex items-start gap-2 rounded-lg border bg-card px-3 py-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="line-clamp-2 text-sm leading-relaxed">{item.goal}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {new Date(item.at).toLocaleString()}
+                    </p>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-7 shrink-0 text-muted-foreground hover:text-destructive"
+                    title="Delete this saved task"
+                    disabled={!!deletingId || clearing}
+                    onClick={() => setDeleteTarget(item)}
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </div>
+              ))
+            )}
+          </div>
+          <DialogFooter className="gap-2 sm:justify-between">
+            <Button variant="outline" className="h-9" onClick={() => setContextOpen(false)}>
+              Close
+            </Button>
+            {(status.contextItems?.length ?? 0) > 0 && (
+              <Button
+                variant="destructive"
+                className="h-9"
+                disabled={clearing || !!deletingId}
+                onClick={() => setClearAllOpen(true)}
+              >
+                Clear all
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog open={clearAllOpen} onOpenChange={open => !clearing && setClearAllOpen(open)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Clear saved context?</AlertDialogTitle>
+            <AlertDialogTitle>Clear all saved context?</AlertDialogTitle>
             <AlertDialogDescription>
-              This removes {status.contextTasks} saved task
+              This removes all {status.contextTasks} saved task
               {status.contextTasks === 1 ? '' : 's'} for this project. New chats will start without
               that memory.
             </AlertDialogDescription>
@@ -368,14 +470,45 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
               Cancel
             </AlertDialogCancel>
             <AlertDialogAction
-              className="h-9"
+              className="h-9 bg-destructive text-white hover:bg-destructive/90"
               disabled={clearing}
               onClick={e => {
                 e.preventDefault();
                 void clearContext();
               }}
             >
-              {clearing ? 'Clearing…' : 'Clear'}
+              {clearing ? 'Clearing…' : 'Clear all'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={open => !deletingId && !open && setDeleteTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this saved task?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {deleteTarget
+                ? `Remove "${deleteTarget.goal}" from the remembered context. Other saved tasks stay.`
+                : ''}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-9" disabled={!!deletingId}>
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              className="h-9 bg-destructive text-white hover:bg-destructive/90"
+              disabled={!deleteTarget || !!deletingId}
+              onClick={e => {
+                e.preventDefault();
+                if (deleteTarget) void deleteContextTask(deleteTarget);
+              }}
+            >
+              {deletingId ? 'Deleting…' : 'Delete'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -386,17 +519,21 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
       <div className="relative min-h-0 flex-1">
         {showUsage && (
           <div className="absolute inset-x-0 top-0 z-20 max-h-full overflow-y-auto border-b bg-card/95 p-4 shadow-md backdrop-blur-sm">
-            <div className="mx-auto w-full max-w-5xl space-y-3">
+            <div className="mx-auto w-full min-w-0 max-w-5xl space-y-3">
               <TokenSaverCard
                 rtk={rtk}
                 busy={rtkBusy}
                 onEnable={() => void enableRtk()}
                 onDisable={() => void disableRtk()}
               />
-              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                {status.usage.map(u => (
-                  <UsageCard key={u.id} usage={u} />
-                ))}
+              <div className="-mx-1 overflow-x-auto overscroll-x-contain px-1 pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                <div className="flex w-max items-stretch gap-3">
+                  {status.usage.map(u => (
+                    <div key={u.id} className="flex w-60 shrink-0">
+                      <UsageCard usage={u} />
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           </div>
@@ -419,7 +556,7 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
               // same connect interface as Settings — one roster everywhere
               <div className="mx-auto w-full max-w-xl space-y-3 py-10">
                 <div className="space-y-1 text-center">
-                  <BotIcon className="mx-auto size-8 text-muted-foreground" />
+                  <WaypointsIcon className="mx-auto size-8 text-muted-foreground" />
                   <p className="text-base font-medium">Connect your agents to start</p>
                   <p className="text-sm font-normal leading-relaxed text-muted-foreground">
                     This is the same roster as Settings — an agent connected here also runs Enhance
@@ -430,16 +567,16 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
               </div>
             ) : (
               <ConversationEmptyState
-                icon={<BotIcon className="size-8" />}
+                icon={<WaypointsIcon className="size-8" />}
                 title="Run a task with all your agents"
-                description="Describe a task below. It's planned, split into sub-tasks and routed to the best model for each kind — Claude plans and reviews, Cursor and Codex write code, Antigravity handles docs and research. If an agent hits its usage limit, the sub-task continues on the next one with full context."
+                description="Describe a task below — agents plan, split, and run it together."
               >
                 {status.contextAbstract.trim() ? (
-                  <div className="mt-2 w-full max-w-md space-y-1 text-left">
+                  <div className="mt-2 w-full min-w-0 max-w-3xl space-y-1 text-left">
                     <p className="text-sm font-medium text-muted-foreground">
                       Remembered from earlier sessions
                     </p>
-                    <pre className="max-h-28 overflow-y-auto whitespace-pre-wrap rounded-lg border bg-card px-3 py-2 text-sm font-normal leading-relaxed text-muted-foreground">
+                    <pre className="max-h-[min(11rem,32vh)] overflow-x-auto overflow-y-auto whitespace-pre-wrap break-words rounded-lg border bg-card px-2.5 py-2 text-sm font-normal leading-relaxed text-muted-foreground sm:max-h-44 sm:px-3">
                       {status.contextAbstract.trim()}
                     </pre>
                   </div>
@@ -738,6 +875,12 @@ function UsageBar({ label, usedPercent, resetsAt }: AgentUsage['windows'][number
   );
 }
 
+function fmtTokens(n: number) {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
+}
+
 /**
  * Full usage per agent — every window the provider reports (5h, weekly,
  * per-model) — kept short: name, plan, bars, one status chip. No essays.
@@ -746,26 +889,32 @@ function UsageCard({ usage: u }: { usage: AgentUsage }) {
   const now = Date.now();
   const exhausted = u.exhaustedUntil != null && u.exhaustedUntil > now;
   const cooling = !exhausted && u.cooldownUntil != null && u.cooldownUntil > now;
+  const hasMeasured =
+    u.measured != null &&
+    (u.measured.tokens5h > 0 ||
+      u.measured.requests5h > 0 ||
+      u.measured.tokens7d > 0 ||
+      u.measured.requests7d > 0);
   const status = exhausted
     ? `Quota over · ${untilText(u.exhaustedUntil!)}`
     : cooling
       ? `Cooling · ${untilText(u.cooldownUntil!)}`
       : !u.installed
         ? 'Not installed'
-        : u.windows.length === 0
+        : u.windows.length === 0 && !hasMeasured
           ? 'No live usage'
           : null;
 
   return (
     <div
       className={cn(
-        'flex flex-col gap-3 rounded-xl border bg-card p-4',
+        'flex h-full w-full flex-col gap-3 rounded-xl border bg-card p-4',
         !u.installed && 'opacity-50',
         exhausted && 'border-destructive/40',
         cooling && 'border-amber-500/40'
       )}
     >
-      <div className="flex items-start justify-between gap-2">
+      <div className="flex shrink-0 items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="truncate text-sm font-medium">{u.label}</p>
           <p className="text-sm font-normal text-muted-foreground">
@@ -779,18 +928,30 @@ function UsageCard({ usage: u }: { usage: AgentUsage }) {
         )}
       </div>
 
-      {u.windows.length > 0 ? (
-        <div className="space-y-3">
-          {u.windows.map((w, i) => (
-            <UsageBar key={i} {...w} />
-          ))}
-        </div>
-      ) : (
-        <p className="text-sm font-normal text-muted-foreground">{status ?? '—'}</p>
-      )}
+      <div className="flex min-h-0 flex-1 flex-col">
+        {u.windows.length > 0 ? (
+          <div className="space-y-3">
+            {u.windows.map((w, i) => (
+              <UsageBar key={i} {...w} />
+            ))}
+          </div>
+        ) : hasMeasured ? (
+          <div className="space-y-1.5 text-sm font-normal text-muted-foreground">
+            <p>
+              5-hour · {fmtTokens(u.measured!.tokens5h)} tokens · {u.measured!.requests5h} requests
+            </p>
+            <p>
+              Weekly · {fmtTokens(u.measured!.tokens7d)} tokens · {u.measured!.requests7d} requests
+            </p>
+            <p className="text-xs">From session logs</p>
+          </div>
+        ) : (
+          <p className="text-sm font-normal text-muted-foreground">{status ?? '—'}</p>
+        )}
+      </div>
 
-      {u.windows.length > 0 && status && (
-        <p className="text-sm font-normal text-muted-foreground">{status}</p>
+      {(u.windows.length > 0 || hasMeasured) && status && (
+        <p className="shrink-0 text-sm font-normal text-muted-foreground">{status}</p>
       )}
     </div>
   );

@@ -11,6 +11,16 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import {
   getChanges,
   revertChange,
   revertPrompt,
@@ -276,7 +286,7 @@ export function FileDiff({
             onClick={onDiscard}
           >
             <Undo2Icon className="size-3" />
-            Discard
+            Revert
           </Button>
         )}
       </div>
@@ -351,6 +361,8 @@ export function DiffSheet({
 }) {
   const [changes, setChanges] = React.useState<FileChange[]>([]);
   const [busy, setBusy] = React.useState(false);
+  const [revertOpen, setRevertOpen] = React.useState(false);
+  const [discardTarget, setDiscardTarget] = React.useState<FileChange | null>(null);
   const promptId = prompt?.id;
   React.useEffect(() => {
     if (promptId)
@@ -361,8 +373,10 @@ export function DiffSheet({
   }, [promptId]);
 
   const revertable = changes.some(c => !c.reverted);
+  const pendingCount = changes.filter(c => !c.reverted).length;
   const revert = () => {
     if (!promptId) return;
+    setRevertOpen(false);
     setBusy(true);
     revertPrompt(promptId)
       .then(res => {
@@ -379,6 +393,7 @@ export function DiffSheet({
   // per-file discard: undo one file of this prompt, leave the rest alone
   const discardFile = (change: FileChange) => {
     if (!promptId) return;
+    setDiscardTarget(null);
     setBusy(true);
     revertChange(change.id)
       .then(res => {
@@ -394,6 +409,62 @@ export function DiffSheet({
 
   return (
     <Sheet open={prompt !== null} onOpenChange={onOpenChange}>
+      <AlertDialog open={revertOpen} onOpenChange={open => !busy && setRevertOpen(open)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Revert all file changes?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This restores {pendingCount} file{pendingCount === 1 ? '' : 's'} to how they were
+              before this prompt. Files that changed again since then are skipped.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-9" disabled={busy}>
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              className="h-9 bg-destructive text-white hover:bg-destructive/90"
+              disabled={busy}
+              onClick={e => {
+                e.preventDefault();
+                revert();
+              }}
+            >
+              Revert all
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog
+        open={discardTarget !== null}
+        onOpenChange={open => !busy && !open && setDiscardTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Revert this file?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {discardTarget
+                ? `Restore ${discardTarget.path} to how it was before this prompt. Other files from this prompt stay as they are.`
+                : ''}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-9" disabled={busy}>
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              className="h-9 bg-destructive text-white hover:bg-destructive/90"
+              disabled={busy || !discardTarget}
+              onClick={e => {
+                e.preventDefault();
+                if (discardTarget) discardFile(discardTarget);
+              }}
+            >
+              Revert file
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <SheetContent side="right" className="w-full gap-0 sm:max-w-2xl! lg:max-w-3xl!">
         <SheetHeader className="border-b pr-12">
           <SheetTitle>Prompt</SheetTitle>
@@ -460,7 +531,7 @@ export function DiffSheet({
                 size="sm"
                 disabled={!revertable || busy}
                 title="Restore every file this prompt changed to its previous content"
-                onClick={revert}
+                onClick={() => setRevertOpen(true)}
               >
                 <Undo2Icon />
                 {busy ? 'Reverting…' : revertable ? 'Revert all files' : 'Reverted'}
@@ -480,7 +551,7 @@ export function DiffSheet({
                 key={c.id}
                 change={c}
                 uncommitted={uncommitted(git, c)}
-                onDiscard={() => discardFile(c)}
+                onDiscard={() => setDiscardTarget(c)}
                 discardBusy={busy}
               />
             ))

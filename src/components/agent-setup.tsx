@@ -86,8 +86,8 @@ export function AgentSetup({
   const connectedCount = status.agents.filter(a => a.connected).length;
 
   return (
-    <div className="space-y-3">
-      <div className="divide-y rounded-xl border">
+    <div className="min-w-0 space-y-3">
+      <div className="min-w-0 divide-y overflow-hidden rounded-xl border">
         {rows.map(a => (
           <AgentLine
             key={a.id}
@@ -99,7 +99,7 @@ export function AgentSetup({
           />
         ))}
         {rows.length === 0 && (
-          <p className="p-4 text-sm text-muted-foreground">
+          <p className="p-4 text-sm text-muted-foreground text-balance">
             {compact
               ? 'No supported agent CLI found on this machine. Install Claude, Codex, Cursor, or Antigravity — or skip for now.'
               : 'No agent CLI found. Install Claude, Codex, Cursor, or Antigravity, then connect it here.'}
@@ -233,7 +233,7 @@ function AgentLine({
         : `Install ${agent.cli} first`;
 
   return (
-    <div className="flex flex-wrap items-center gap-3 p-3">
+    <div className="flex min-w-0 flex-wrap items-center gap-2 p-3 sm:gap-3">
       {binding ? (
         <CheckCircle2Icon className="size-5 shrink-0 text-emerald-600 dark:text-emerald-500" />
       ) : agent.command ? (
@@ -241,12 +241,12 @@ function AgentLine({
       ) : (
         <CircleAlertIcon className="size-5 shrink-0 text-muted-foreground/60" />
       )}
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 basis-[min(100%,10rem)]">
         <p className="truncate text-sm font-normal leading-relaxed">{agent.label}</p>
         <p className="truncate text-xs text-muted-foreground sm:text-sm">{detail}</p>
       </div>
       {binding ? (
-        <div className="flex gap-2">
+        <div className="ml-auto flex shrink-0 gap-2">
           {/* Update re-runs the handshake and rewrites this agent's binding. */}
           {!compact && (
             <Button variant="outline" size="sm" disabled={!!busy} onClick={onConnect}>
@@ -258,7 +258,12 @@ function AgentLine({
           </Button>
         </div>
       ) : (
-        <Button size="sm" disabled={!!busy || !agent.command} onClick={onConnect}>
+        <Button
+          className="ml-auto shrink-0"
+          size="sm"
+          disabled={!!busy || !agent.command}
+          onClick={onConnect}
+        >
           {working ? 'Connecting…' : 'Connect'}
         </Button>
       )}

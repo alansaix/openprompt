@@ -1,7 +1,18 @@
 // The right-hand detail views: a prompt's diff, a commit's contents, and —
 // when the top switcher is on Agents — the collaborative pipeline.
 
+import * as React from 'react';
 import { CopyIcon, GitBranchIcon, Undo2Icon } from 'lucide-react';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { AgentModeView } from '@/components/agent-mode-view';
@@ -21,13 +32,17 @@ export function PromptDiffPane({
   busy,
   onCopy,
   onRevert,
+  onDiscardFile,
 }: {
   prompt: Prompt | null;
   changes: FileChange[];
   busy: boolean;
   onCopy: () => void;
   onRevert: () => void;
+  onDiscardFile: (change: FileChange) => void;
 }) {
+  const [revertOpen, setRevertOpen] = React.useState(false);
+  const [discardTarget, setDiscardTarget] = React.useState<FileChange | null>(null);
   if (!prompt) {
     return (
       <div className="flex flex-1 items-center justify-center p-12">
@@ -36,8 +51,69 @@ export function PromptDiffPane({
     );
   }
   const revertable = changes.some(c => !c.reverted);
+  const pendingCount = changes.filter(c => !c.reverted).length;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <AlertDialog open={revertOpen} onOpenChange={open => !busy && setRevertOpen(open)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Revert all file changes?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This restores {pendingCount} file{pendingCount === 1 ? '' : 's'} to how they were
+              before this prompt. Files that changed again since then are skipped.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-9" disabled={busy}>
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              className="h-9 bg-destructive text-white hover:bg-destructive/90"
+              disabled={busy}
+              onClick={e => {
+                e.preventDefault();
+                setRevertOpen(false);
+                onRevert();
+              }}
+            >
+              {busy ? 'Reverting…' : 'Revert'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog
+        open={discardTarget !== null}
+        onOpenChange={open => !busy && !open && setDiscardTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Revert this file?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {discardTarget
+                ? `Restore ${discardTarget.path} to how it was before this prompt. Other files from this prompt stay as they are.`
+                : ''}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-9" disabled={busy}>
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              className="h-9 bg-destructive text-white hover:bg-destructive/90"
+              disabled={busy || !discardTarget}
+              onClick={e => {
+                e.preventDefault();
+                if (!discardTarget) return;
+                const target = discardTarget;
+                setDiscardTarget(null);
+                onDiscardFile(target);
+              }}
+            >
+              Revert file
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <div className="shrink-0 space-y-2 border-b bg-diff-panel px-4 py-3">
         <p className="max-h-32 overflow-y-auto whitespace-pre-wrap text-sm font-normal leading-relaxed text-foreground">
           {prompt.text}
@@ -69,10 +145,10 @@ export function PromptDiffPane({
               variant="destructive"
               size="sm"
               disabled={!revertable || busy}
-              onClick={onRevert}
+              onClick={() => setRevertOpen(true)}
             >
               <Undo2Icon />
-              {busy ? 'Reverting…' : revertable ? 'Revert' : 'Reverted'}
+              {busy ? 'Reverting…' : revertable ? 'Revert all' : 'Reverted'}
             </Button>
           )}
         </div>
@@ -83,7 +159,14 @@ export function PromptDiffPane({
             No file changes recorded for this prompt.
           </p>
         ) : (
-          changes.map(c => <FileDiff key={c.id} change={c} />)
+          changes.map(c => (
+            <FileDiff
+              key={c.id}
+              change={c}
+              onDiscard={() => setDiscardTarget(c)}
+              discardBusy={busy}
+            />
+          ))
         )}
       </div>
     </div>

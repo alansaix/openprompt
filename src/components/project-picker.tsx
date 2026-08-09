@@ -428,7 +428,11 @@ function useProjectPickerState({
   const [filter, setFilter] = React.useState('');
   const [createOpen, setCreateOpen] = React.useState(false);
   const [pendingDelete, setPendingDelete] = React.useState<Project | null>(null);
-  const [renaming, setRenaming] = React.useState<{ id: string; name: string } | null>(null);
+  const [renaming, setRenaming] = React.useState<{
+    id: string;
+    name: string;
+    original: string;
+  } | null>(null);
 
   const current = projects.find(p => p.id === selectedId);
   const q = filter.trim().toLowerCase();
@@ -439,7 +443,9 @@ function useProjectPickerState({
   }, [open]);
 
   const commitRename = () => {
-    if (renaming?.name.trim()) onRename(renaming.id, renaming.name.trim());
+    if (!renaming) return;
+    const next = renaming.name.trim();
+    if (next && next !== renaming.original) onRename(renaming.id, next);
     setRenaming(null);
   };
 
@@ -590,7 +596,7 @@ export function ProjectListPanel({
                         className="h-9 text-sm font-normal"
                         value={s.renaming.name}
                         maxLength={MAX_PROJECT_NAME_LEN}
-                        onChange={e => s.setRenaming({ id: p.id, name: e.target.value })}
+                        onChange={e => s.setRenaming({ ...s.renaming!, name: e.target.value })}
                         onBlur={s.commitRename}
                         onKeyDown={e => {
                           if (e.key === 'Enter') s.commitRename();
@@ -625,9 +631,11 @@ export function ProjectListPanel({
                         >
                           <MoreHorizontalIcon className="size-4" />
                         </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="w-44">
+                        <DropdownMenuContent align="end" className="w-44" finalFocus={false}>
                           <DropdownMenuItem
-                            onClick={() => s.setRenaming({ id: p.id, name: p.name })}
+                            onClick={() =>
+                              s.setRenaming({ id: p.id, name: p.name, original: p.name })
+                            }
                           >
                             <PencilIcon />
                             Rename

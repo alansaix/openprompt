@@ -83,202 +83,223 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
   const shown = IDES.filter(i => !detected || !anyInstalled || detected[i.key]);
 
   return (
-    <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-background px-6">
+    <div className="relative h-full w-full overflow-x-hidden overflow-y-auto bg-background">
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_0%,oklch(0.7_0.02_250_/_0.18),transparent_55%),radial-gradient(ellipse_at_80%_100%,oklch(0.65_0.03_80_/_0.12),transparent_45%)] dark:bg-[radial-gradient(ellipse_at_50%_0%,oklch(0.45_0.04_250_/_0.35),transparent_55%),radial-gradient(ellipse_at_20%_100%,oklch(0.35_0.03_80_/_0.25),transparent_45%)]"
+        className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_50%_0%,oklch(0.7_0.02_250_/_0.18),transparent_55%),radial-gradient(ellipse_at_80%_100%,oklch(0.65_0.03_80_/_0.12),transparent_45%)] dark:bg-[radial-gradient(ellipse_at_50%_0%,oklch(0.45_0.04_250_/_0.35),transparent_55%),radial-gradient(ellipse_at_20%_100%,oklch(0.35_0.03_80_/_0.25),transparent_45%)]"
       />
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-0 opacity-[0.35] dark:opacity-[0.2] [background-image:linear-gradient(to_right,oklch(0.5_0_0_/_0.06)_1px,transparent_1px),linear-gradient(to_bottom,oklch(0.5_0_0_/_0.06)_1px,transparent_1px)] [background-size:48px_48px] [mask-image:radial-gradient(ellipse_at_center,black_20%,transparent_70%)]"
+        className="pointer-events-none fixed inset-0 opacity-[0.35] dark:opacity-[0.2] [background-image:linear-gradient(to_right,oklch(0.5_0_0_/_0.06)_1px,transparent_1px),linear-gradient(to_bottom,oklch(0.5_0_0_/_0.06)_1px,transparent_1px)] [background-size:48px_48px] [mask-image:radial-gradient(ellipse_at_center,black_20%,transparent_70%)]"
       />
 
-      <div className="relative w-full max-w-md animate-in fade-in-0 zoom-in-95 duration-500">
-        {step === 'ides' && (
-          <div className="flex flex-col gap-6">
-            <div className="space-y-1.5 text-center">
-              <h1 className="text-xl font-semibold tracking-tight">Where do you prompt?</h1>
-              <p className="text-sm text-muted-foreground">
-                {anyInstalled
-                  ? 'We found these IDEs on your machine. Pick the ones OpenPrompt should capture from.'
-                  : 'No supported IDE detected yet — pick the ones you plan to use.'}
-              </p>
-            </div>
-            <div className="grid grid-cols-3 gap-3">
-              {shown.map(ide => {
-                const on = chosen[ide.key] === true;
-                return (
-                  <button
-                    key={ide.key}
-                    type="button"
-                    onClick={() => setChosen(c => ({ ...c, [ide.key]: !on }))}
-                    className={`flex flex-col items-center gap-2 rounded-xl border p-4 transition-all ${
-                      on
-                        ? 'border-primary bg-primary/5 shadow-sm'
-                        : 'border-border/60 hover:border-border'
-                    } ${anyInstalled ? '' : 'opacity-50'}`}
-                  >
-                    <img
-                      src={ide.logo}
-                      alt=""
-                      className={ide.invertDark ? 'size-8 dark:invert' : 'size-8'}
-                    />
-                    <span className="text-xs font-medium">{ide.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="flex flex-col items-center gap-3">
-              <Button
-                className="min-w-40"
-                disabled={detected === null}
-                onClick={() => setStep('agent')}
-              >
-                Continue
-              </Button>
-              <p className="text-center text-xs text-muted-foreground">
-                You can change this anytime in Settings → Capture sources.
-              </p>
-            </div>
-          </div>
-        )}
-
-        {step === 'agent' && (
-          <div className="flex flex-col gap-6">
-            <div className="space-y-1.5 text-center">
-              <h1 className="text-xl font-semibold tracking-tight">Connect a coding agent</h1>
-              <p className="text-sm text-muted-foreground">
-                Optional. Connect a local agent CLI to write commit messages and improve prompts on
-                your machine.
-              </p>
-            </div>
-            <div className="rounded-xl border border-border/60 p-4 text-left">
-              {/* Same component as Settings → Coding agent: one detect-and-
-                  connect implementation, so what is proven here runs later. */}
-              <AgentSetup compact onConnected={() => setAgentConnected(true)} />
-            </div>
-            <div className="flex flex-col items-center gap-3">
-              {agentConnected ? (
-                <Button className="min-w-40" onClick={() => setStep('github')}>
+      <div className="relative mx-auto flex min-h-full w-full max-w-md flex-col justify-center px-4 py-8 sm:px-6 sm:py-10">
+        <div className="w-full animate-in fade-in-0 zoom-in-95 duration-500">
+          {step === 'ides' && (
+            <div className="flex flex-col gap-4 sm:gap-6">
+              <div className="space-y-1.5 text-center">
+                <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+                  Where do you prompt?
+                </h1>
+                <p className="text-sm text-muted-foreground text-balance">
+                  {anyInstalled
+                    ? 'We found these IDEs on your machine. Pick the ones OpenPrompt should capture from.'
+                    : 'No supported IDE detected yet — pick the ones you plan to use.'}
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 sm:flex sm:flex-wrap sm:justify-center sm:gap-3">
+                {shown.map(ide => {
+                  const on = chosen[ide.key] === true;
+                  return (
+                    <button
+                      key={ide.key}
+                      type="button"
+                      onClick={() => setChosen(c => ({ ...c, [ide.key]: !on }))}
+                      className={`flex w-full flex-col items-center gap-2 rounded-xl border p-3 transition-all sm:w-28 sm:p-4 ${
+                        on
+                          ? 'border-primary bg-primary/5 shadow-sm'
+                          : 'border-border/60 hover:border-border'
+                      } ${anyInstalled ? '' : 'opacity-50'}`}
+                    >
+                      <img
+                        src={ide.logo}
+                        alt=""
+                        className={
+                          ide.invertDark ? 'size-7 sm:size-8 dark:invert' : 'size-7 sm:size-8'
+                        }
+                      />
+                      <span className="text-xs font-medium">{ide.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex flex-col items-center gap-3">
+                <Button
+                  className="w-full max-w-xs sm:w-auto sm:min-w-40"
+                  disabled={detected === null}
+                  onClick={() => setStep('agent')}
+                >
                   Continue
                 </Button>
-              ) : (
-                <Button variant="outline" className="min-w-40" onClick={() => setStep('github')}>
-                  Skip for now
-                </Button>
-              )}
-              <p className="text-center text-xs text-muted-foreground">
-                {agentConnected
-                  ? 'Change this anytime in Settings → Coding agent.'
-                  : 'Skip if you prefer — connect one anytime in Settings → Coding agent.'}
-              </p>
+                <p className="text-center text-xs text-muted-foreground text-balance">
+                  You can change this anytime in Settings → Capture sources.
+                </p>
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {step === 'github' && (
-          <div className="flex flex-col items-center gap-6 text-center">
-            {connected ? (
-              <>
-                <div className="grid size-14 place-items-center rounded-full bg-green-500/10 text-green-600 animate-in zoom-in-50 duration-300 dark:text-green-400">
-                  <GithubMark className="size-7" />
-                </div>
-                <div className="space-y-1.5">
-                  <h1 className="text-xl font-semibold tracking-tight">GitHub connected</h1>
-                  <p className="text-sm text-muted-foreground">
-                    Signed in as {gh.status?.login ? `@${gh.status.login}` : 'your account'}. Push
-                    and fetch will just work.
-                  </p>
-                </div>
-              </>
-            ) : gh.device ? (
-              <>
-                <div className="space-y-1.5">
-                  <h1 className="text-xl font-semibold tracking-tight">
-                    Enter this code in your browser
-                  </h1>
-                  <p className="text-sm text-muted-foreground">
-                    Waiting for you to approve OpenPrompt — this screen moves on by itself once you
-                    do.
-                  </p>
-                </div>
-                <code className="rounded-lg border bg-muted px-4 py-2.5 font-mono text-xl tracking-[0.3em]">
-                  {gh.device.userCode}
-                </code>
-                <div className="flex flex-wrap items-center justify-center gap-2">
+          {step === 'agent' && (
+            <div className="flex flex-col gap-4 sm:gap-6">
+              <div className="space-y-1.5 text-center">
+                <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+                  Connect a coding agent
+                </h1>
+                <p className="text-sm text-muted-foreground text-balance">
+                  Optional. Connect a local agent CLI to write commit messages and improve prompts
+                  on your machine.
+                </p>
+              </div>
+              <div className="min-w-0 text-left">
+                {/* Same component as Settings → Coding agent: one detect-and-
+                    connect implementation, so what is proven here runs later. */}
+                <AgentSetup compact onConnected={() => setAgentConnected(true)} />
+              </div>
+              <div className="flex flex-col items-center gap-3">
+                {agentConnected ? (
+                  <Button
+                    className="w-full max-w-xs sm:w-auto sm:min-w-40"
+                    onClick={() => setStep('github')}
+                  >
+                    Continue
+                  </Button>
+                ) : (
                   <Button
                     variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      navigator.clipboard
-                        .writeText(gh.device!.userCode)
-                        .then(() => toast('Code copied'))
-                        .catch(() => {})
-                    }
+                    className="w-full max-w-xs sm:w-auto sm:min-w-40"
+                    onClick={() => setStep('github')}
                   >
-                    Copy code
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={gh.cancelOauth}>
-                    Cancel
-                  </Button>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="grid size-14 place-items-center rounded-full bg-muted">
-                  <GithubMark className="size-7" />
-                </div>
-                <div className="space-y-1.5">
-                  <h1 className="text-xl font-semibold tracking-tight">Connect GitHub</h1>
-                  <p className="text-sm text-muted-foreground">
-                    Connect your account so OpenPrompt can fetch and push for you.
-                  </p>
-                </div>
-                <div className="flex flex-col items-center gap-3">
-                  <Button
-                    className="min-w-40"
-                    disabled={gh.busy}
-                    onClick={() => void gh.startOauth()}
-                  >
-                    {gh.busy ? 'Opening browser…' : 'Connect with GitHub'}
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => void finish()}>
                     Skip for now
                   </Button>
-                  <p className="text-center text-xs text-muted-foreground">
-                    You can connect anytime in Settings → GitHub.
-                  </p>
-                </div>
-              </>
-            )}
-          </div>
-        )}
+                )}
+                <p className="text-center text-xs text-muted-foreground text-balance">
+                  {agentConnected
+                    ? 'Change this anytime in Settings → Coding agent.'
+                    : 'Skip if you prefer — connect one anytime in Settings → Coding agent.'}
+                </p>
+              </div>
+            </div>
+          )}
 
-        {step === 'done' && (
-          <div className="flex flex-col items-center gap-4 py-6 text-center">
-            <style>{`@keyframes op-draw { to { stroke-dashoffset: 0; } }`}</style>
-            <div className="grid size-16 place-items-center rounded-full bg-green-500/10 text-green-600 animate-in zoom-in-50 duration-300 dark:text-green-400">
-              <svg width="34" height="34" viewBox="0 0 24 24" fill="none">
-                <path
-                  d="M20 6L9 17l-5-5"
-                  stroke="currentColor"
-                  strokeWidth="2.4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeDasharray="24"
-                  strokeDashoffset="24"
-                  style={{ animation: 'op-draw 0.5s ease-out 0.25s forwards' }}
-                />
-              </svg>
+          {step === 'github' && (
+            <div className="flex flex-col items-center gap-4 text-center sm:gap-6">
+              {connected ? (
+                <>
+                  <div className="grid size-12 place-items-center rounded-full bg-green-500/10 text-green-600 animate-in zoom-in-50 duration-300 sm:size-14 dark:text-green-400">
+                    <GithubMark className="size-6 sm:size-7" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+                      GitHub connected
+                    </h1>
+                    <p className="text-sm text-muted-foreground text-balance">
+                      Signed in as {gh.status?.login ? `@${gh.status.login}` : 'your account'}. Push
+                      and fetch will just work.
+                    </p>
+                  </div>
+                </>
+              ) : gh.device ? (
+                <>
+                  <div className="space-y-1.5">
+                    <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+                      Enter this code in your browser
+                    </h1>
+                    <p className="text-sm text-muted-foreground text-balance">
+                      Waiting for you to approve OpenPrompt — this screen moves on by itself once
+                      you do.
+                    </p>
+                  </div>
+                  <code className="max-w-full rounded-lg border bg-muted px-3 py-2 font-mono text-base tracking-wider break-all sm:px-4 sm:py-2.5 sm:text-xl sm:tracking-[0.3em] sm:break-normal">
+                    {gh.device.userCode}
+                  </code>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        navigator.clipboard
+                          .writeText(gh.device!.userCode)
+                          .then(() => toast('Code copied'))
+                          .catch(() => {})
+                      }
+                    >
+                      Copy code
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={gh.cancelOauth}>
+                      Cancel
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="grid size-12 place-items-center rounded-full bg-muted sm:size-14">
+                    <GithubMark className="size-6 sm:size-7" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+                      Connect GitHub
+                    </h1>
+                    <p className="text-sm text-muted-foreground text-balance">
+                      Connect your account so OpenPrompt can fetch and push for you.
+                    </p>
+                  </div>
+                  <div className="flex w-full flex-col items-center gap-3">
+                    <Button
+                      className="w-full max-w-xs sm:w-auto sm:min-w-40"
+                      disabled={gh.busy}
+                      onClick={() => void gh.startOauth()}
+                    >
+                      {gh.busy ? 'Opening browser…' : 'Connect with GitHub'}
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => void finish()}>
+                      Skip for now
+                    </Button>
+                    <p className="text-center text-xs text-muted-foreground text-balance">
+                      You can connect anytime in Settings → GitHub.
+                    </p>
+                  </div>
+                </>
+              )}
             </div>
-            <div className="space-y-1">
-              <h1 className="text-xl font-semibold tracking-tight">You&apos;re all set</h1>
-              <p className="text-sm text-muted-foreground">
-                OpenPrompt is capturing in the background.
-              </p>
+          )}
+
+          {step === 'done' && (
+            <div className="flex flex-col items-center gap-4 py-4 text-center sm:py-6">
+              <style>{`@keyframes op-draw { to { stroke-dashoffset: 0; } }`}</style>
+              <div className="grid size-14 place-items-center rounded-full bg-green-500/10 text-green-600 animate-in zoom-in-50 duration-300 sm:size-16 dark:text-green-400">
+                <svg width="34" height="34" viewBox="0 0 24 24" fill="none">
+                  <path
+                    d="M20 6L9 17l-5-5"
+                    stroke="currentColor"
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeDasharray="24"
+                    strokeDashoffset="24"
+                    style={{ animation: 'op-draw 0.5s ease-out 0.25s forwards' }}
+                  />
+                </svg>
+              </div>
+              <div className="space-y-1">
+                <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+                  You&apos;re all set
+                </h1>
+                <p className="text-sm text-muted-foreground text-balance">
+                  OpenPrompt is capturing in the background.
+                </p>
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );

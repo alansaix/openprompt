@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import { type View } from '@/components/app-sidebar';
 import { AuthPage } from '@/components/auth-page';
+import { AppUserMenu } from '@/components/app-user-menu';
 import { CreateProjectDialog } from '@/components/create-project-dialog';
 import { ProfileView } from '@/components/profile-view';
 import { SettingsView } from '@/components/settings-view';
@@ -233,6 +234,22 @@ function App() {
     setWorkspaceTab('prompts');
   };
 
+  const appUser = {
+    name: session.name,
+    email: session.email,
+    picture: session.picture,
+  };
+
+  const openView = (v: View) => {
+    setView(v);
+    if (v === 'prompts') setWorkspaceTab('prompts');
+  };
+
+  const signOut = async () => {
+    await googleSignOut(session);
+    setSession(null);
+  };
+
   const handleCreate = async (name: string, folders: string[]) => {
     try {
       const s = await createProject(name, folders);
@@ -316,19 +333,9 @@ function App() {
         <ProjectWorkspace
           project={selectedProject}
           projects={projects}
-          user={{
-            name: session.name,
-            email: session.email,
-            picture: session.picture,
-          }}
-          onView={v => {
-            setView(v);
-            if (v === 'prompts') setWorkspaceTab('prompts');
-          }}
-          onSignOut={async () => {
-            await googleSignOut(session);
-            setSession(null);
-          }}
+          user={appUser}
+          onView={openView}
+          onSignOut={signOut}
           onSelectProject={id => {
             setSelected(id);
             setWorkspaceTab('prompts');
@@ -391,8 +398,11 @@ function App() {
         />
       ) : (
         <>
-          <SiteHeader title="OpenPrompt" />
-          <Empty className="border-0 py-16">
+          <SiteHeader
+            title="OpenPrompt"
+            actions={<AppUserMenu user={appUser} onView={openView} onSignOut={signOut} />}
+          />
+          <Empty className="min-h-0 flex-1 border-0 py-16">
             <EmptyHeader>
               <EmptyTitle>No project yet</EmptyTitle>
               <EmptyDescription>

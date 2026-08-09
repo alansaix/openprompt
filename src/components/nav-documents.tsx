@@ -67,9 +67,21 @@ export function NavDocuments({
 }) {
   const { isMobile } = useSidebar();
   const [pendingDelete, setPendingDelete] = React.useState<Project | null>(null);
-  const [renaming, setRenaming] = React.useState<{ id: string; name: string } | null>(null);
+  const [renaming, setRenaming] = React.useState<{
+    id: string;
+    name: string;
+    original: string;
+  } | null>(null);
+  const renameInputRef = React.useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    if (renaming) renameInputRef.current?.focus();
+  }, [renaming?.id]);
+
   const commitRename = () => {
-    if (renaming && renaming.name.trim()) onRename(renaming.id, renaming.name.trim());
+    if (!renaming) return;
+    const next = renaming.name.trim();
+    if (next && next !== renaming.original) onRename(renaming.id, next);
     setRenaming(null);
   };
 
@@ -81,11 +93,12 @@ export function NavDocuments({
           <SidebarMenuItem key={p.id}>
             {renaming?.id === p.id ? (
               <Input
+                ref={renameInputRef}
                 autoFocus
                 className="h-10"
                 value={renaming.name}
                 maxLength={MAX_PROJECT_NAME_LEN}
-                onChange={e => setRenaming({ id: p.id, name: e.target.value })}
+                onChange={e => setRenaming({ ...renaming, name: e.target.value })}
                 onBlur={commitRename}
                 onKeyDown={e => {
                   if (e.key === 'Enter') commitRename();
@@ -150,8 +163,11 @@ export function NavDocuments({
                       className="w-40"
                       side={isMobile ? 'bottom' : 'right'}
                       align={isMobile ? 'end' : 'start'}
+                      finalFocus={false}
                     >
-                      <DropdownMenuItem onClick={() => setRenaming({ id: p.id, name: p.name })}>
+                      <DropdownMenuItem
+                        onClick={() => setRenaming({ id: p.id, name: p.name, original: p.name })}
+                      >
                         <PencilIcon />
                         <span>Rename</span>
                       </DropdownMenuItem>

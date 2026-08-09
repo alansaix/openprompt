@@ -161,9 +161,13 @@ fn viking_commit(task: &Value) -> Result<String, String> {
         ));
     }
     std::fs::write(dir.join(format!("task-{ts}.md")), &l2).map_err(|e| e.to_string())?;
+    viking_rebuild_levels(project_id)?;
+    Ok(viking_uri(project_id))
+}
 
-    // Rebuild L0/L1 from the newest task files.
-    let mut tasks: Vec<(i64, String)> = std::fs::read_dir(&dir)
+/// Every stored task transcript on disk, newest first.
+fn viking_task_entries(dir: &PathBuf) -> Result<Vec<(i64, String)>, String> {
+    let mut tasks: Vec<(i64, String)> = std::fs::read_dir(dir)
         .map_err(|e| e.to_string())?
         .flatten()
         .filter_map(|e| {
@@ -173,24 +177,70 @@ fn viking_commit(task: &Value) -> Result<String, String> {
         })
         .collect();
     tasks.sort_by_key(|(ts, _)| -*ts);
+    Ok(tasks)
+}
 
+fn task_goal(body: &str) -> String {
+    body.lines()
+        .find_map(|l| l.strip_prefix("Goal: "))
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+        .unwrap_or("Untitled task")
+        .to_string()
+}
+
+/// Rebuild L0/L1 from whatever task-*.md files remain.
+fn viking_rebuild_levels(project_id: &str) -> Result<(), String> {
+    let dir = viking_session_dir(project_id);
+    if !dir.exists() {
+        return Ok(());
+    }
+    let tasks = viking_task_entries(&dir)?;
     let l0: String = tasks
         .iter()
         .take(8)
-        .filter_map(|(ts, body)| {
-            let goal = body.lines().find_map(|l| l.strip_prefix("Goal: "))?;
-            Some(format!("- {ts}: {}\n", truncate_chars(goal, 90)))
-        })
+        .map(|(ts, body)| format!("- {ts}: {}\n", truncate_chars(&task_goal(body), 90)))
         .collect();
     std::fs::write(dir.join(".abstract.md"), &l0).map_err(|e| e.to_string())?;
-
     let l1: String = tasks
         .iter()
         .take(4)
         .map(|(_, body)| truncate_chars(body, 2000) + "\n\n---\n\n")
         .collect();
     std::fs::write(dir.join(".overview.md"), &l1).map_err(|e| e.to_string())?;
-    Ok(viking_uri(project_id))
+    Ok(())
+}
+
+/// Saved agent tasks for one project — what the Agent Mode context manager lists.
+pub fn list_context_tasks(project_id: &str) -> Vec<Value> {
+    let dir = viking_session_dir(project_id);
+    if !dir.exists() {
+        return vec![];
+    }
+    viking_task_entries(&dir)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(ts, body)| {
+            json!({
+                "id": ts.to_string(),
+                "at": ts,
+                "goal": task_goal(&body),
+            })
+        })
+        .collect()
+}
+
+/// Drop one saved task and rebuild the summary levels from what remains.
+pub fn delete_context_task(project_id: &str, task_id: i64) -> Result<(), String> {
+    let dir = viking_session_dir(project_id);
+    let path = dir.join(format!("task-{task_id}.md"));
+    if !path.exists() {
+        return Err("That saved task wasn't found.".into());
+    }
+    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    viking_rebuild_levels(project_id)?;
+    crate::commands::scan::mark_dirty(project_id);
+    Ok(())
 }
 
 /// The stored task transcripts (L2), newest first, as (viking URI, content)
@@ -235,6 +285,7 @@ pub fn clear_context(project_id: &str) -> Result<usize, String> {
     }
     let n = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
     std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    crate::commands::scan::mark_dirty(project_id);
     Ok(n)
 }
 
@@ -272,6 +323,7 @@ pub fn status(project_id: &str) -> Value {
         "usage": crate::gateway::usage(),
         "contextUri": viking_uri(project_id),
         "contextTasks": tasks_stored,
+        "contextItems": list_context_tasks(project_id),
         "contextAbstract": std::fs::read_to_string(dir.join(".abstract.md")).unwrap_or_default(),
     })
 }

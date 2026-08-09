@@ -2,6 +2,7 @@ import * as React from 'react';
 import { toast } from 'sonner';
 import {
   ArrowDownToLineIcon,
+  CheckIcon,
   ChevronDownIcon,
   FolderIcon,
   GitBranchIcon,
@@ -35,7 +36,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { FileDiff } from '@/components/diff-sheet';
 import { AppUserMenu, type AppUser } from '@/components/app-user-menu';
 import {
@@ -56,7 +56,7 @@ import {
 } from '@/components/workspace/detail-panes';
 import { HistoryPane } from '@/components/workspace/history-pane';
 import { PromptsPane } from '@/components/workspace/prompts-pane';
-import { selectClass, type DateSort, type SourceFilter } from '@/components/workspace/shared';
+import { type DateSort, type SourceFilter } from '@/components/workspace/shared';
 import {
   getChanges,
   gitAction,
@@ -69,6 +69,7 @@ import {
   openUrl,
   projectFolders,
   revertPrompt,
+  revertChange,
   suggestCommit,
   type FileChange,
   type GitBranches,
@@ -177,6 +178,24 @@ export function ProjectWorkspace({
     name: string;
     from: string;
   } | null>(null);
+  const newBranchNameRef = React.useRef<HTMLInputElement>(null);
+
+  // Native text inputs don't scroll on wheel/trackpad; attach a non-passive
+  // listener so long branch names can be scrubbed horizontally.
+  React.useEffect(() => {
+    const el = newBranchNameRef.current;
+    if (!el || newBranch === null) return;
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      const delta = e.deltaX !== 0 ? e.deltaX : e.deltaY;
+      if (delta === 0) return;
+      e.preventDefault();
+      el.scrollLeft += delta;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [newBranch !== null]);
+
   const [confirmDiscard, setConfirmDiscard] = React.useState<string[] | null>(null);
   // branch-menu dialogs: null / false = closed
   const [renameTo, setRenameTo] = React.useState<string | null>(null);
@@ -395,6 +414,21 @@ export function ProjectWorkspace({
         if (res.reverted.length) toast(`Reverted ${res.reverted.length} file(s)`);
         if (res.skipped.length)
           toast.warning(`Skipped (changed since this prompt): ${res.skipped.join(', ')}`);
+        return getChanges(promptId).then(setPromptChanges);
+      })
+      .then(onPromptReverted)
+      .catch(e => toast.error(String(e)))
+      .finally(() => setPromptBusy(false));
+  };
+
+  const revertPromptFile = (change: FileChange) => {
+    if (!promptId) return;
+    setPromptBusy(true);
+    revertChange(change.id)
+      .then(res => {
+        if (res.reverted.length) toast(`Reverted ${change.path}`);
+        if (res.skipped.length)
+          toast.warning(`Skipped ${change.path} — the file changed again since this prompt`);
         return getChanges(promptId).then(setPromptChanges);
       })
       .then(onPromptReverted)
@@ -804,6 +838,7 @@ export function ProjectWorkspace({
                   .catch(() => {})
               }
               onRevert={revertSelectedPrompt}
+              onDiscardFile={revertPromptFile}
             />
           ) : tab === 'changes' ? (
             diff ? (
@@ -856,7 +891,7 @@ export function ProjectWorkspace({
       </div>
 
       <AlertDialog open={newBranch !== null} onOpenChange={o => !o && setNewBranch(null)}>
-        <AlertDialogContent>
+        <AlertDialogContent className="data-[size=default]:sm:max-w-md">
           <AlertDialogHeader>
             <AlertDialogTitle>New branch</AlertDialogTitle>
             <AlertDialogDescription>
@@ -864,43 +899,87 @@ export function ProjectWorkspace({
               pull request.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-2">
             <div className="flex items-center gap-2">
-              <select
-                className={selectClass}
-                aria-label="Branch prefix"
-                value={newBranch?.prefix ?? ''}
-                onChange={e => setNewBranch(b => b && { ...b, prefix: e.target.value })}
-              >
-                {BRANCH_PREFIXES.map(p => (
-                  <option key={p || 'none'} value={p}>
-                    {p ? `${p}/` : 'no prefix'}
-                  </option>
-                ))}
-              </select>
-              <Input
-                autoFocus
-                className="h-8 flex-1"
-                placeholder="branch-name"
-                value={newBranch?.name ?? ''}
-                onChange={e => setNewBranch(b => b && { ...b, name: e.target.value })}
-              />
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      variant="outline"
+                      className="h-9 shrink-0 gap-1.5 px-2.5 text-sm font-normal"
+                      aria-label="Branch prefix"
+                    />
+                  }
+                >
+                  {newBranch?.prefix ? `${newBranch.prefix}/` : 'no prefix'}
+                  <ChevronDownIcon className="size-3.5 shrink-0 opacity-50" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-44">
+                  {BRANCH_PREFIXES.map(p => {
+                    const label = p ? `${p}/` : 'no prefix';
+                    const selected = (newBranch?.prefix ?? '') === p;
+                    return (
+                      <DropdownMenuItem
+                        key={p || 'none'}
+                        className="flex items-center justify-between"
+                        onClick={() => setNewBranch(b => b && { ...b, prefix: p })}
+                      >
+                        <span>{label}</span>
+                        {selected ? <CheckIcon className="size-3.5 shrink-0" /> : null}
+                      </DropdownMenuItem>
+                    );
+                  })}
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      variant="outline"
+                      className="h-9 min-w-0 flex-1 justify-between gap-1.5 px-2.5 text-sm font-normal"
+                      aria-label="Based on"
+                    />
+                  }
+                >
+                  <span className="truncate">{newBranch?.from || 'Based on'}</span>
+                  <ChevronDownIcon className="size-3.5 shrink-0 opacity-50" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="max-h-72 w-56 overflow-y-auto">
+                  {(branches?.local ?? []).map(b => {
+                    const selected = newBranch?.from === b.name;
+                    return (
+                      <DropdownMenuItem
+                        key={b.name}
+                        className="flex items-center justify-between"
+                        onClick={() => setNewBranch(nb => nb && { ...nb, from: b.name })}
+                      >
+                        <span className="truncate">{b.name}</span>
+                        {selected ? <CheckIcon className="size-3.5 shrink-0" /> : null}
+                      </DropdownMenuItem>
+                    );
+                  })}
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
-            <div className="flex items-center gap-2">
-              <Label className="text-xs text-muted-foreground">Based on</Label>
-              <select
-                className={selectClass}
-                aria-label="Base branch"
-                value={newBranch?.from ?? ''}
-                onChange={e => setNewBranch(b => b && { ...b, from: e.target.value })}
-              >
-                {(branches?.local ?? []).map(b => (
-                  <option key={b.name} value={b.name}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <Input
+              ref={newBranchNameRef}
+              autoFocus
+              className="h-9 w-full"
+              placeholder="branch-name"
+              value={newBranch?.name ?? ''}
+              onChange={e => {
+                const el = e.currentTarget;
+                const atEnd = (el.selectionStart ?? el.value.length) >= el.value.length;
+                setNewBranch(b => b && { ...b, name: el.value });
+                // Controlled updates reset scroll; keep the caret end in view while typing.
+                if (atEnd) {
+                  requestAnimationFrame(() => {
+                    const input = newBranchNameRef.current;
+                    if (input) input.scrollLeft = input.scrollWidth;
+                  });
+                }
+              }}
+            />
           </div>
           <AlertDialogFooter>
             <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
@@ -972,23 +1051,37 @@ export function ProjectWorkspace({
               tab to resolve and commit.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <select
-            className={selectClass}
-            aria-label="Branch to merge"
-            value={mergeFrom ?? ''}
-            onChange={e => setMergeFrom(e.target.value)}
-          >
-            <option value="" disabled>
-              Select a branch…
-            </option>
-            {(branches?.local ?? [])
-              .filter(b => b.name !== branch)
-              .map(b => (
-                <option key={b.name} value={b.name}>
-                  {b.name}
-                </option>
-              ))}
-          </select>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="outline"
+                  className="h-9 w-full justify-between gap-1.5 px-2.5 text-sm font-normal"
+                  aria-label="Branch to merge"
+                />
+              }
+            >
+              <span className="truncate">{mergeFrom || 'Select a branch…'}</span>
+              <ChevronDownIcon className="size-3.5 shrink-0 opacity-50" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
+              {(branches?.local ?? [])
+                .filter(b => b.name !== branch)
+                .map(b => {
+                  const selected = mergeFrom === b.name;
+                  return (
+                    <DropdownMenuItem
+                      key={b.name}
+                      className="flex items-center justify-between"
+                      onClick={() => setMergeFrom(b.name)}
+                    >
+                      <span className="truncate">{b.name}</span>
+                      {selected ? <CheckIcon className="size-3.5 shrink-0" /> : null}
+                    </DropdownMenuItem>
+                  );
+                })}
+            </DropdownMenuContent>
+          </DropdownMenu>
           <AlertDialogFooter>
             <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
             <AlertDialogAction

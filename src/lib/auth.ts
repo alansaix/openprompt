@@ -9,6 +9,9 @@ import {
 import logoSvg from '../assets/logo.svg?raw';
 
 const STORAGE_KEY = 'aipub-google-auth';
+/** Fixed redirect so Cancel can unblock the desktop OAuth listener. */
+const REDIRECT_PORT = 17890;
+const REDIRECT_URI = `http://localhost:${REDIRECT_PORT}`;
 
 export type GoogleProfile = {
   sub?: string;
@@ -117,6 +120,29 @@ export function clearSession() {
   localStorage.removeItem(STORAGE_KEY);
 }
 
+/** Unblocks a pending desktop Google sign-in (local redirect server). */
+export async function cancelGoogleSignIn() {
+  try {
+    await fetch(`${REDIRECT_URI}/?error=access_denied`, {
+      mode: 'no-cors',
+      cache: 'no-store',
+    });
+  } catch {
+    // listener may already be closed
+  }
+}
+
+export function isGoogleSignInCancelled(error: unknown): boolean {
+  const msg = String(error).toLowerCase();
+  return (
+    msg.includes('authorization code not found') ||
+    msg.includes('access_denied') ||
+    msg.includes('user cancelled') ||
+    msg.includes('canceled') ||
+    msg.includes('cancelled')
+  );
+}
+
 export async function googleSignIn(): Promise<AuthSession> {
   const id = clientId();
   const secret = clientSecret();
@@ -127,6 +153,7 @@ export async function googleSignIn(): Promise<AuthSession> {
     clientId: id,
     clientSecret: secret,
     scopes: ['openid', 'email', 'profile'],
+    redirectUri: REDIRECT_URI,
     successHtmlResponse: `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -152,7 +179,7 @@ export async function googleSignIn(): Promise<AuthSession> {
       place-items: center;
       padding: 24px;
       position: relative;
-      overflow: hidden;
+      overflow: auto;
     }
     /* Same soft light washes as the app onboarding dark background */
     .glow {
@@ -178,7 +205,7 @@ export async function googleSignIn(): Promise<AuthSession> {
     }
     .wrap {
       position: relative;
-      width: min(100%, 280px);
+      width: min(100%, 360px);
       text-align: center;
       display: flex;
       flex-direction: column;

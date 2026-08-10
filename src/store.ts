@@ -106,6 +106,30 @@ export type Store = {
 
 export const getStore = () => invoke<Store>('get_store');
 
+/** The four metered operations. `model` is the umbrella over the other three. */
+export type MeteredOp = 'commit' | 'enhance' | 'wording' | 'model';
+
+/**
+ * Plan and quota for the signed-in account, as the website reports it (see
+ * `lib/quota.ts` in openprompt-web). `null` in `limits` / `remaining` means
+ * unlimited — Pro — not zero. `stale` marks a snapshot served from cache
+ * because the server couldn't be reached.
+ */
+export type AccountState = {
+  tier: 'free' | 'pro';
+  used: Record<MeteredOp, number>;
+  limits: Record<MeteredOp, number | null>;
+  remaining: Record<MeteredOp, number | null>;
+  projects: { count: number; limit: number | null };
+  features: { promptContext: boolean; codebaseIndexing: boolean };
+  resetsAt: string | null;
+  resetSeconds: number;
+  stale?: boolean;
+};
+
+/** `refresh` forces a fetch rather than answering from the ~30s cache. */
+export const accountState = (refresh = false) => invoke<AccountState>('account_state', { refresh });
+
 /** Patch app settings. Only the keys passed here change — the backend keeps
  *  the rest, so a partial update can never drop the other toggles. */
 export const saveSettings = (patch: Partial<Settings>) => invoke<Store>('set_settings', patch);

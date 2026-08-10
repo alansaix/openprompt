@@ -106,6 +106,18 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
         return Err(clash);
     }
     let projects = store["projects"].as_array_mut().ok_or("corrupt store")?;
+    // Free plans cap the number of projects. Checked here rather than in the
+    // UI because this command is also reachable from the MCP server, and a
+    // limit only the dashboard knows about is not a limit.
+    if let Some(limit) = crate::account::project_limit() {
+        if projects.len() as u64 >= limit {
+            return Err(format!(
+                "The free plan keeps up to {limit} projects, and you have {}. \
+                 Delete one you're finished with, or upgrade to Pro for unlimited projects.",
+                projects.len()
+            ));
+        }
+    }
     if projects
         .iter()
         .any(|p| p["name"].as_str() == Some(name.as_str()))
@@ -130,7 +142,19 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
         }
     }
     mark_dirty(&id); // index it and write its context file without being asked
+    report_project_count();
     Ok(get_store())
+}
+
+/// Tell the website how many projects exist, so the dashboard can show "3 of 5"
+/// with the app closed. Off-thread and best-effort — this is display, and a
+/// project must not fail to be created because a report didn't send.
+fn report_project_count() {
+    let n = read_store()["projects"]
+        .as_array()
+        .map(|p| p.len())
+        .unwrap_or(0);
+    std::thread::spawn(move || crate::account::report_projects(n));
 }
 
 /// Two projects watching the same folder would make routing ambiguous, so the
@@ -258,6 +282,7 @@ pub fn delete_project(id: String) -> Result<Value, String> {
         ));
     }
     write_store(&store)?;
+    report_project_count(); // freeing a slot should show on the dashboard too
     Ok(get_store())
 }
 

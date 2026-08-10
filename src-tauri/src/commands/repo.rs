@@ -163,7 +163,13 @@ pub fn suggest_commit(folder: String, paths: Vec<String>) -> Result<Value, Strin
     };
     log_line(&format!("commit: agent path failed ({agent_err}), trying the hosted API"));
 
-    match crate::hosted::commit_message(&diff) {
+    // Free-plan allowance. Only this hosted step is metered — the agent above
+    // and the prompt index below are local, so a spent quota still leaves the
+    // button working, just with the offline suggestion.
+    let hosted = crate::account::check(crate::account::Op::Commit)
+        .and_then(|()| crate::hosted::commit_message(&diff));
+
+    match hosted {
         Ok((summary, description)) => Ok(reply(summary, description, "api", &agent_err)),
         Err(api_err) => {
             log_line(&format!("commit: hosted API failed too ({api_err})"));

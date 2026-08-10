@@ -25,7 +25,21 @@ pub fn auth_cancel_sign_in() {
 
 #[tauri::command(async)]
 pub fn auth_sign_out() -> Value {
+    // Drop the cached plan with the session — the next person to sign in on
+    // this machine must not inherit the last one's tier.
+    crate::account::forget();
     crate::auth::sign_out()
+}
+
+/// Plan, quota and project allowance for the signed-in account.
+///
+/// Answers from a ~30s cache; `refresh: true` forces a fetch, which is what the
+/// Settings screen does when it opens so a tier just changed on the website
+/// shows up straight away. Never errors — offline, the last known snapshot
+/// comes back marked `stale`.
+#[tauri::command(async)]
+pub fn account_state(refresh: Option<bool>) -> Value {
+    crate::account::snapshot(refresh == Some(true))
 }
 
 /// The string [`auth_sign_in`] rejects with when the user cancelled, so the UI

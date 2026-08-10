@@ -61,6 +61,10 @@ pub fn add_context_files(
     project_id: String,
     paths: Vec<String>,
 ) -> Result<Value, String> {
+    // Indexing a codebase is the Pro capability; prompt-history context stays
+    // free. Removing files and syncing an index that already exists are not
+    // gated — a plan change must never strand data the user can't clean up.
+    crate::account::check_codebase_indexing()?;
     start_index_job(app, project_id, IndexAction::Add(paths))
 }
 

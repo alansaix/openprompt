@@ -10,6 +10,7 @@
 //! - [`hosted`] — this app's hosted API, the fallback when the local agent can't run
 //! - [`store`] / [`tray`] / [`commands`] — app data + UI bridge
 
+mod account;
 mod acp;
 mod agents;
 mod auth;
@@ -65,6 +66,7 @@ pub fn run() {
             commands::auth_sign_in,
             commands::auth_cancel_sign_in,
             commands::auth_sign_out,
+            commands::account_state,
             commands::auth_cancelled_message,
             commands::get_store,
             commands::get_prompts,
@@ -214,6 +216,18 @@ pub fn run() {
             // a GitHub token revoked while the app was closed should read as
             // disconnected, not as an account that works until the next push
             std::thread::spawn(github::revalidate);
+
+            // Projects created before this build — or on another machine —
+            // have never been reported, so the website would show "0 of 5" for
+            // an account that is actually full. One report at startup fixes
+            // that; after this, create and delete keep it current.
+            std::thread::spawn(|| {
+                let n = read_store()["projects"]
+                    .as_array()
+                    .map(|p| p.len())
+                    .unwrap_or(0);
+                account::report_projects(n);
+            });
 
             // macOS Enhance helper (no-op on Windows/Linux)
             platform::spawn_helpers(app.handle().clone());

@@ -248,7 +248,14 @@ pub fn enhance_chat_draft(project_id: &str, folder: &str, draft: &str) -> Result
         .chars()
         .take(CONTEXT_BUDGET)
         .collect();
-    let api = || crate::hosted::enhance(draft, &context, target_words(draft));
+    // Only the hosted path is metered — the agent branch below is the user's
+    // own CLI on their own machine, which no plan limits. So the check goes
+    // inside the closure, not before the branch: a free account whose Smart
+    // Enhance allowance is spent can still enhance through a connected agent.
+    let api = || {
+        crate::account::check(crate::account::Op::Enhance)?;
+        crate::hosted::enhance(draft, &context, target_words(draft), "full")
+    };
     let out = if crate::acp::enhance_on() {
         let cwd = if std::path::Path::new(folder).is_dir() {
             folder.to_string()
@@ -291,11 +298,19 @@ fn strip_fences(text: &str) -> String {
 /// workspace the IDE has open — read fresh off disk, so what steers the rewrite
 /// is exactly the file the user can see. No file, no context.
 fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
+    // Free-plan allowance, checked before the request rather than after: the
+    // route refuses a spent quota anyway, and failing here means the tray says
+    // why immediately instead of after a round trip. Smart Enhance and Fix
+    // Wording are metered separately, so the mode decides which allowance.
+    crate::account::check(match mode {
+        Mode::Wording => crate::account::Op::Wording,
+        Mode::Full => crate::account::Op::Enhance,
+    })?;
     if mode == Mode::Wording {
         // no context, and a target the size of the draft itself: the route's
         // "aim for about N words" rule then leaves no room to elaborate
         let words = prompt.split_whitespace().count().max(10);
-        return crate::hosted::enhance(prompt, "", words);
+        return crate::hosted::enhance(prompt, "", words, "wording");
     }
     let found = crate::context::enhance_context(source, prompt, CONTEXT_BUDGET);
     if let Some((folder, ctx)) = &found {
@@ -308,6 +323,7 @@ fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
         prompt,
         &found.map(|(_, body)| body).unwrap_or_default(),
         target_words(prompt),
+        "full",
     )
 }
 

@@ -131,7 +131,15 @@ fn post(path: &str, body: &Value) -> Result<Value, String> {
 /// There used to be a retry here that dropped to a 100-word ceiling on HTTP 401,
 /// because the route capped anonymous callers. Nothing is anonymous now, so a
 /// 401 means the session is gone and shrinking the request cannot fix it.
-pub fn enhance(prompt: &str, context: &str, target_words: usize) -> Result<String, String> {
+/// `mode` is `"full"` (Smart Enhance) or `"wording"` (Fix Wording). One route
+/// serves both — they are the same rewrite with different rules — but they are
+/// metered separately, so the route has to be told which button was pressed.
+pub fn enhance(
+    prompt: &str,
+    context: &str,
+    target_words: usize,
+    mode: &str,
+) -> Result<String, String> {
     let p64 = b64(prompt.as_bytes());
     // the context is what gets trimmed — losing the user's own words to make
     // room for background would be the wrong trade
@@ -141,6 +149,7 @@ pub fn enhance(prompt: &str, context: &str, target_words: usize) -> Result<Strin
             "context64": b64(ctx.as_bytes()),
             "language": "English",
             "targetWords": target_words,
+            "mode": mode,
         })
     });
     let v = post("/api/desktop/enhance", &body)?;

@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 
 import { AgentSetup } from '@/components/agent-setup';
 import { GithubCard } from '@/components/github-card';
+import { PlanCard } from '@/components/plan-card';
 import { McpSetupGuide } from '@/components/mcp-setup-guide';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -75,6 +76,9 @@ export function SettingsView({
 
   return (
     <div className={settingsPageClass}>
+      {/* First: what this account may do is the frame for everything below it. */}
+      <PlanCard />
+
       <Card>
         <CardHeader className="border-b">
           <CardTitle className={settingsCardTitleClass}>Appearance</CardTitle>

@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
+import { Spinner } from '@/components/ui/spinner';
 import { cn } from '@/lib/utils';
 import {
   agentStatus,
@@ -29,21 +30,34 @@ import {
 export function AgentSetup({
   compact = false,
   onConnected,
+  onLoaded,
   onFeature,
 }: {
   compact?: boolean;
   onConnected?: (status: AgentStatus) => void;
+  /** Fires once the CLI scan finishes (success or empty result). */
+  onLoaded?: (status: AgentStatus | null) => void;
   /** Settings only: which jobs the connected agents should do. */
   onFeature?: (patch: { enhanceAgent?: boolean; commitAgent?: boolean }) => void;
 }) {
   const [status, setStatus] = React.useState<AgentStatus | null>(null);
   const [busy, setBusy] = React.useState('');
   const [error, setError] = React.useState('');
+  const [scanning, setScanning] = React.useState(true);
 
   React.useEffect(() => {
     agentStatus()
-      .then(setStatus)
-      .catch(e => setError(String(e)));
+      .then(next => {
+        setStatus(next);
+        setScanning(false);
+        onLoaded?.(next);
+      })
+      .catch(e => {
+        setError(String(e));
+        setScanning(false);
+        onLoaded?.(null);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const connect = async (id: string) => {
@@ -72,10 +86,33 @@ export function AgentSetup({
     }
   };
 
+  if (scanning) {
+    return (
+      <div
+        className={cn(
+          'flex flex-col items-center justify-center gap-3 text-center',
+          compact ? 'min-h-[12rem] py-10' : 'py-6'
+        )}
+        role="status"
+        aria-live="polite"
+      >
+        <Spinner className="size-6 text-muted-foreground" />
+        <p className="text-sm text-muted-foreground">
+          {compact
+            ? 'Scanning for installed agent CLIs…'
+            : 'Looking for agent CLIs on this machine…'}
+        </p>
+      </div>
+    );
+  }
+
   if (!status) {
     return (
-      <p className="text-sm text-muted-foreground">
-        {compact ? 'Scanning for installed agent CLIs…' : 'Looking for agent CLIs on this machine…'}
+      <p className="text-sm text-muted-foreground text-balance">
+        {error ||
+          (compact
+            ? 'Could not scan for agent CLIs. Skip for now, or try again in Settings.'
+            : 'Could not look up agent CLIs on this machine.')}
       </p>
     );
   }

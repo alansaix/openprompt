@@ -24,6 +24,65 @@ function GithubMark({ className }: { className?: string }) {
   );
 }
 
+function AgentStep({
+  agentConnected,
+  onConnected,
+  onContinue,
+}: {
+  agentConnected: boolean;
+  onConnected: () => void;
+  onContinue: () => void;
+}) {
+  const [scanning, setScanning] = useState(true);
+
+  return (
+    <div className="flex flex-col gap-4 sm:gap-6">
+      {!scanning && (
+        <div className="space-y-1.5 text-center">
+          <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+            Connect a coding agent
+          </h1>
+          <p className="text-sm text-muted-foreground text-balance">
+            Optional. Connect a local agent CLI to write commit messages and improve prompts on your
+            machine.
+          </p>
+        </div>
+      )}
+      <div
+        className={
+          scanning ? 'flex min-h-[16rem] items-center justify-center' : 'min-w-0 text-left'
+        }
+      >
+        {/* Same component as Settings → Coding agent: one detect-and-
+            connect implementation, so what is proven here runs later. */}
+        <AgentSetup compact onLoaded={() => setScanning(false)} onConnected={onConnected} />
+      </div>
+      {!scanning && (
+        <div className="flex flex-col items-center gap-3">
+          {agentConnected ? (
+            <Button className="w-full max-w-xs sm:w-auto sm:min-w-40" onClick={onContinue}>
+              Continue
+            </Button>
+          ) : (
+            <Button
+              variant="outline"
+              className="w-full max-w-xs sm:w-auto sm:min-w-40"
+              onClick={onContinue}
+            >
+              Skip for now
+            </Button>
+          )}
+          <p className="text-center text-xs text-muted-foreground text-balance">
+            {agentConnected
+              ? 'Change this anytime in Settings → Coding agent.'
+              : 'Skip if you prefer — connect one anytime in Settings → Coding agent.'}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Post-signup setup: pick the detected IDEs to capture from, connect agents,
  * offer to connect GitHub, celebrate, hand back to the app. Everything here
  * can be changed later in Settings. */
@@ -149,45 +208,11 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
           )}
 
           {step === 'agent' && (
-            <div className="flex flex-col gap-4 sm:gap-6">
-              <div className="space-y-1.5 text-center">
-                <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
-                  Connect a coding agent
-                </h1>
-                <p className="text-sm text-muted-foreground text-balance">
-                  Optional. Connect a local agent CLI to write commit messages and improve prompts
-                  on your machine.
-                </p>
-              </div>
-              <div className="min-w-0 text-left">
-                {/* Same component as Settings → Coding agent: one detect-and-
-                    connect implementation, so what is proven here runs later. */}
-                <AgentSetup compact onConnected={() => setAgentConnected(true)} />
-              </div>
-              <div className="flex flex-col items-center gap-3">
-                {agentConnected ? (
-                  <Button
-                    className="w-full max-w-xs sm:w-auto sm:min-w-40"
-                    onClick={() => setStep('github')}
-                  >
-                    Continue
-                  </Button>
-                ) : (
-                  <Button
-                    variant="outline"
-                    className="w-full max-w-xs sm:w-auto sm:min-w-40"
-                    onClick={() => setStep('github')}
-                  >
-                    Skip for now
-                  </Button>
-                )}
-                <p className="text-center text-xs text-muted-foreground text-balance">
-                  {agentConnected
-                    ? 'Change this anytime in Settings → Coding agent.'
-                    : 'Skip if you prefer — connect one anytime in Settings → Coding agent.'}
-                </p>
-              </div>
-            </div>
+            <AgentStep
+              agentConnected={agentConnected}
+              onConnected={() => setAgentConnected(true)}
+              onContinue={() => setStep('github')}
+            />
           )}
 
           {step === 'github' && (

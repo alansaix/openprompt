@@ -28,6 +28,9 @@ struct Conn {
     text: String,
     /// True once the agent reports an idle state (protocol v2 completion).
     idle: bool,
+    /// Approve the agent's permission requests. Agent Mode only - an enhance
+    /// or commit-message ask has no business editing anything.
+    allow: bool,
 }
 
 impl Drop for Conn {
@@ -369,7 +372,37 @@ fn try_spawn(argv: &[String]) -> Result<Conn, String> {
         id: 0,
         text: String::new(),
         idle: false,
+        allow: false,
     })
+}
+
+/// Answer one `session/request_permission`. Agent Mode picks the allow option
+/// the agent itself offered; everything else still cancels. Cancelling
+/// unconditionally is what left sub-tasks reporting "permission denied" and
+/// finishing with no file ever written.
+fn permission_outcome(params: &Value, allow: bool) -> Value {
+    let chosen = if allow {
+        params["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            // allow_always first: one grant covers the rest of the sub-task
+            .find(|o| matches!(o["kind"].as_str(), Some("allow_always")))
+            .or_else(|| {
+                params["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|o| matches!(o["kind"].as_str(), Some("allow_once")))
+            })
+            .and_then(|o| o["optionId"].as_str())
+    } else {
+        None
+    };
+    match chosen {
+        Some(id) => json!({ "outcome": "selected", "optionId": id }),
+        None => json!({ "outcome": "cancelled" }),
+    }
 }
 
 /// Start one resolved command. Which command to run was decided before this - by [`setup_command`] for Connect, by the stored binding for later prompts.
@@ -417,7 +450,8 @@ impl Conn {
                 Some(method) => {
                     if let Some(id) = msg.get("id").filter(|v| !v.is_null()) {
                         let reply = if method == "session/request_permission" {
-                            json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}})
+                            let outcome = permission_outcome(&msg["params"], self.allow);
+                            json!({"jsonrpc":"2.0","id":id,"result":{"outcome":outcome}})
                         } else {
                             json!({"jsonrpc":"2.0","id":id,
                                    "error":{"code":-32601,"message":format!("{method} is not supported")}})
@@ -564,7 +598,7 @@ pub fn prompt(cwd: &str, text: &str) -> Result<String, String> {
         .ok()
         .filter(|c| !c.trim().is_empty())
     {
-        return acp_prompt(&cmd, cwd, text, TIMEOUT);
+        return acp_prompt(&cmd, cwd, text, TIMEOUT, false);
     }
     let ids = available_agent_ids();
     if ids.is_empty() {
@@ -625,14 +659,21 @@ pub fn installed_agent_ids() -> Vec<&'static str> {
         .collect()
 }
 
-/// One prompt to one *specific* connected agent, by id. Answer-sized budget - for enhance, commit messages and planning.
+/// One prompt to one *specific* connected agent, by id. Answer-sized budget, no
+/// permission to touch anything - for enhance and commit messages.
 pub fn prompt_agent(agent_id: &str, cwd: &str, text: &str) -> Result<String, String> {
-    prompt_agent_within(agent_id, cwd, text, TIMEOUT, false)
+    prompt_agent_within(agent_id, cwd, text, TIMEOUT, false, false)
+}
+
+/// Answer-sized, but allowed to look around: the Agent Mode planner has to read
+/// the repo to know what is already done.
+pub fn prompt_agent_plan(agent_id: &str, cwd: &str, text: &str) -> Result<String, String> {
+    prompt_agent_within(agent_id, cwd, text, TIMEOUT, false, true)
 }
 
 /// Same, but sized for an Agent Mode sub-task: a long budget and, in print mode, the flag set that lets the CLI edit files and run commands headlessly.
 pub fn prompt_agent_task(agent_id: &str, cwd: &str, text: &str) -> Result<String, String> {
-    prompt_agent_within(agent_id, cwd, text, TASK_TIMEOUT, true)
+    prompt_agent_within(agent_id, cwd, text, TASK_TIMEOUT, true, true)
 }
 
 /// The Agent Mode building block behind both fronts above.
@@ -642,6 +683,7 @@ fn prompt_agent_within(
     text: &str,
     budget: Duration,
     task: bool,
+    allow: bool,
 ) -> Result<String, String> {
     let a = agent(agent_id).ok_or_else(|| format!("Unknown agent: {agent_id}"))?;
     let b = binding_for(a.id).ok_or_else(|| {
@@ -661,7 +703,7 @@ fn prompt_agent_within(
         .map(str::to_string)
         .or_else(|| command_for(a).map(|(_, c)| c))
         .ok_or_else(|| format!("{} isn't connected - connect it in Settings.", a.label))?;
-    acp_prompt(&command, cwd, text, budget)
+    acp_prompt(&command, cwd, text, budget, allow)
 }
 
 /// Whether an agent error means "out of budget" rather than "broken" - the
@@ -694,7 +736,13 @@ pub fn is_limit_error(err: &str) -> bool {
 }
 
 /// The ACP half of [`prompt`] / [`prompt_agent`]: handshake, one `session/prompt`, pump updates until the reply is complete.
-fn acp_prompt(command: &str, cwd: &str, text: &str, budget: Duration) -> Result<String, String> {
+fn acp_prompt(
+    command: &str,
+    cwd: &str,
+    text: &str,
+    budget: Duration,
+    allow: bool,
+) -> Result<String, String> {
     let (mut c, protocol, meta) = connect(command, Path::new(cwd))?;
     let sid = meta["sessionId"]
         .as_str()
@@ -703,6 +751,7 @@ fn acp_prompt(command: &str, cwd: &str, text: &str, budget: Duration) -> Result<
 
     c.text.clear();
     c.idle = false;
+    c.allow = allow;
     let done = c.call_within(
         "session/prompt",
         json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] }),
@@ -860,6 +909,43 @@ mod tests {
             ("Fix the typo in the README".to_string(), String::new())
         );
         assert_eq!(split_message(""), (String::new(), String::new()));
+    }
+
+    /// An Agent Mode sub-task must answer "yes" to the agent's edit request -
+    /// cancelling is what made every Claude/Codex sub-task finish having
+    /// written nothing. Enhance and commit still refuse.
+    #[test]
+    fn permission_is_granted_only_for_agent_mode() {
+        let params = json!({
+            "options": [
+                { "optionId": "no", "kind": "reject_once" },
+                { "optionId": "yes", "kind": "allow_once" },
+                { "optionId": "always", "kind": "allow_always" },
+            ]
+        });
+        assert_eq!(
+            permission_outcome(&params, true),
+            json!({ "outcome": "selected", "optionId": "always" })
+        );
+        assert_eq!(
+            permission_outcome(&params, false),
+            json!({ "outcome": "cancelled" })
+        );
+        // only a one-shot grant on offer → take it
+        let once = json!({ "options": [{ "optionId": "yes", "kind": "allow_once" }] });
+        assert_eq!(
+            permission_outcome(&once, true),
+            json!({ "outcome": "selected", "optionId": "yes" })
+        );
+        // nothing to say yes to is still an answer, never a hang
+        assert_eq!(
+            permission_outcome(&json!({ "options": [] }), true),
+            json!({ "outcome": "cancelled" })
+        );
+        assert_eq!(
+            permission_outcome(&Value::Null, true),
+            json!({ "outcome": "cancelled" })
+        );
     }
 
     /// Every agent resolves to the command its registry entry documents, and an unknown id is refused rather than guessed at.

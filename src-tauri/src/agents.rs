@@ -581,6 +581,16 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
         publish(app, &task);
     }
 
+    // -- attribute what the sub-tasks just edited to this prompt --
+    // The background scan loop would get there within a tick, but only for
+    // folders a project actually watches, and the diff should be on screen the
+    // moment the run ends rather than up to 15s later.
+    if let Ok(conn) = crate::db::open() {
+        if crate::track::scan(&conn, folder).unwrap_or(0) > 0 {
+            crate::commands::scan::mark_dirty(project_id);
+        }
+    }
+
     // -- persist to OpenViking so the next session picks this up --
     match viking_commit(&task) {
         Ok(uri) => {
@@ -679,10 +689,18 @@ fn plan(
     let ask = format!(
         "{PLAN_ASK_HEAD} where Claude, Codex, Cursor and \
          Antigravity collaborate on one task over the Agent Client Protocol.\n\
-         Break the task below into 1-5 minimal, ordered sub-tasks. For each pick the kind that \
+         First read the repo you are in to establish what is *already implemented* - the \
+         context below records what was asked before, not what landed, and a previous task \
+         may have been planned, blocked or reverted. If the task says \"next\", \"continue\" \
+         or refers to a list (a roadmap, a doc, a checklist), open that list, check each item \
+         against the actual code, and plan the first item that is genuinely not done yet. \
+         Never re-plan work the code already contains.\n\
+         Then break the task into 1-5 minimal, ordered sub-tasks. For each pick the kind that \
          fits best: \"reasoning\" (analysis, design), \"code\" (edits, implementation), \
          \"test\" (verification), \"review\" (checking work), \"docs\" (writing prose), \
          \"research\" (looking things up).\n\
+         Name the concrete target in each title and instruction (file, function, list item), \
+         so the executing agent doesn't have to guess which item you meant.\n\
          Reply with a JSON array only - no prose, no code fences:\n\
          [{{\"title\":\"…\",\"kind\":\"…\",\"instruction\":\"…\"}}]\n\n\
          {}\
@@ -697,7 +715,7 @@ fn plan(
     let cool = crate::gateway::cooling();
     let dead = crate::gateway::exhausted();
     while let Some(id) = pick_agent("plan", available, &tried, &cool, &dead, &[]) {
-        match crate::acp::prompt_agent(id, folder, &ask) {
+        match crate::acp::prompt_agent_plan(id, folder, &ask) {
             Ok(reply) => {
                 crate::gateway::record(id, "ok");
                 if let Some(list) = parse_plan(&reply) {

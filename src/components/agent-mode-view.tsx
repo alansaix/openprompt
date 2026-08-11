@@ -4,6 +4,8 @@ import {
   BrainIcon,
   ChevronDownIcon,
   ChevronUpIcon,
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
   CodeIcon,
   CoinsIcon,
   DatabaseIcon,
@@ -12,7 +14,6 @@ import {
   FlaskConicalIcon,
   GaugeIcon,
   ListTodoIcon,
-  MessageSquarePlusIcon,
   RefreshCwIcon,
   SearchIcon,
   TimerIcon,
@@ -316,11 +317,6 @@ export function AgentModeView({
     void openNewChat();
   };
 
-  // fresh conversation, same remembered context (viking is untouched)
-  const newChat = () => {
-    void openNewChat();
-  };
-
   if (!status) {
     return (
       <div className="flex flex-1 items-center justify-center p-12">
@@ -361,18 +357,6 @@ export function AgentModeView({
           );
         })}
         <div className="ml-auto flex items-center gap-1.5">
-          {(viewingSaved || (liveTask && !liveRunning)) && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 gap-1.5 px-2 text-sm text-muted-foreground"
-              title="Start a fresh conversation - the remembered context is kept"
-              onClick={() => void newChat()}
-            >
-              <MessageSquarePlusIcon className="size-3.5" />
-              New chat
-            </Button>
-          )}
           <Button
             variant="outline"
             size="sm"
@@ -550,9 +534,56 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
       ? Math.max(1, Math.round((task.finishedAt - task.startedAt) / 1000))
       : null;
 
+  const resultIds = task.subtasks.filter(st => st.output).map(st => st.id);
+  const hasMessages = task.messages.length > 0;
+  // Pipeline open by default; result / message sections start collapsed.
+  const [pipelineOpen, setPipelineOpen] = React.useState(true);
+  const [openResults, setOpenResults] = React.useState<ReadonlySet<number>>(() => new Set());
+  const [messagesOpen, setMessagesOpen] = React.useState(false);
+
+  const anyOpen = pipelineOpen || messagesOpen || openResults.size > 0;
+  const setResultOpen = (id: number, open: boolean) => {
+    setOpenResults(prev => {
+      const next = new Set(prev);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+  const collapseAll = () => {
+    setPipelineOpen(false);
+    setOpenResults(new Set());
+    setMessagesOpen(false);
+  };
+  const expandAll = () => {
+    setPipelineOpen(true);
+    setOpenResults(new Set(resultIds));
+    setMessagesOpen(hasMessages);
+  };
+
   return (
     <>
-      <ChainOfThought defaultOpen>
+      <div className="flex items-center justify-end">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-7 gap-1.5 px-2 text-sm font-normal text-muted-foreground"
+          title={
+            anyOpen ? 'Collapse pipeline and all sections' : 'Expand pipeline and all sections'
+          }
+          onClick={() => (anyOpen ? collapseAll() : expandAll())}
+        >
+          {anyOpen ? (
+            <ChevronsDownUpIcon className="size-3.5" />
+          ) : (
+            <ChevronsUpDownIcon className="size-3.5" />
+          )}
+          {anyOpen ? 'Collapse all' : 'Expand all'}
+        </Button>
+      </div>
+
+      <ChainOfThought open={pipelineOpen} onOpenChange={setPipelineOpen}>
         <ChainOfThoughtHeader>
           {task.phase === 'planning'
             ? 'Planning the pipeline…'
@@ -587,10 +618,14 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
       {task.subtasks
         .filter(st => st.output)
         .map(st => (
-          <Task key={st.id} defaultOpen={st.status === 'running' || task.phase !== 'running'}>
+          <Task
+            key={st.id}
+            open={openResults.has(st.id)}
+            onOpenChange={open => setResultOpen(st.id, open)}
+          >
             <TaskTrigger title={`${st.id}. ${st.title} - ${label(st.agent)}`} />
             <TaskContent>
-              <MessageResponse className="text-sm font-normal leading-relaxed">
+              <MessageResponse className="min-w-0 overflow-x-auto text-sm font-normal leading-relaxed break-words [&_[data-streamdown=code-block]]:my-3">
                 {st.output}
               </MessageResponse>
             </TaskContent>
@@ -598,8 +633,8 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
         ))}
 
       {/* The raw agent-to-agent channel, for the curious */}
-      {task.messages.length > 0 && (
-        <Task defaultOpen={false}>
+      {hasMessages && (
+        <Task open={messagesOpen} onOpenChange={setMessagesOpen}>
           <TaskTrigger title={`Agent-to-agent messages (${task.messages.length})`} />
           <TaskContent>
             <div className="divide-y rounded-lg border bg-card">

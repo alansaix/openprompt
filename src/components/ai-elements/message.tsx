@@ -275,7 +275,11 @@ const streamdownPlugins = { cjk, code };
 export const MessageResponse = memo(
   ({ className, ...props }: MessageResponseProps) => (
     <Streamdown
-      className={cn('size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0', className)}
+      className={cn(
+        // w-full (not size-full): height:100% stretches code blocks in chat panes
+        'w-full min-w-0 max-w-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0',
+        className
+      )}
       plugins={streamdownPlugins}
       {...props}
     />

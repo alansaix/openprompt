@@ -40,7 +40,7 @@ getrandom = "0.2"
 core-foundation = "0.10"
 # Swizzles the enhance popup's NSWindow into a non-activating NSPanel. A
 # plain NSWindow cannot draw over ANOTHER app's fullscreen Space no matter
-# which collection behaviors it sets (tauri#9556 / #11488) — the window class
+# which collection behaviors it sets (tauri#9556 / #11488) - the window class
 # itself has to be NSPanel. Git dep: the plugin is not on crates.io.
 tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2" }
 

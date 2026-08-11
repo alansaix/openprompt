@@ -1,5 +1,5 @@
-// The right-hand detail views: a prompt's diff, a commit's contents, and —
-// when the top switcher is on Agents — the collaborative pipeline.
+// The right-hand detail views: a prompt's diff, a commit's contents, and -
+// when the top switcher is on Agents - the collaborative pipeline.
 
 import * as React from 'react';
 import { CopyIcon, GitBranchIcon, Undo2Icon } from 'lucide-react';
@@ -19,11 +19,29 @@ import { AgentModeView } from '@/components/agent-mode-view';
 import { FileDiff } from '@/components/diff-sheet';
 import { type FileChange, type GitCommit, type Prompt } from '@/store';
 
-/** Agent Mode replaces the whole right-hand detail area when the top view
- *  switcher is flipped — the left sidebar (Prompts / Changes / History) stays
- *  exactly where it is, so switching views never moves the layout. */
-export function AgentModePane({ projectId, folder }: { projectId: string; folder: string }) {
-  return <AgentModeView projectId={projectId} folder={folder} />;
+/** Agent Mode fills the right pane; the left sidebar lists saved chats. */
+export function AgentModePane({
+  projectId,
+  folder,
+  selectedChatId,
+  onSelectChat,
+  onContextChanged,
+}: {
+  projectId: string;
+  folder: string;
+  selectedChatId: string | null;
+  onSelectChat: (id: string | null) => void;
+  onContextChanged?: () => void;
+}) {
+  return (
+    <AgentModeView
+      projectId={projectId}
+      folder={folder}
+      selectedChatId={selectedChatId}
+      onSelectChat={onSelectChat}
+      onContextChanged={onContextChanged}
+    />
+  );
 }
 
 export function PromptDiffPane({
@@ -225,8 +243,8 @@ export function CommitDetailPane({
               onClick={() => onOpenPath(f.path)}
             >
               <span className="min-w-0 flex-1 truncate font-normal leading-relaxed">{f.path}</span>
-              <span className="ml-auto shrink-0 text-xs text-diff-add-fg">+{f.added ?? '—'}</span>
-              <span className="shrink-0 text-xs text-diff-del-fg">-{f.removed ?? '—'}</span>
+              <span className="ml-auto shrink-0 text-xs text-diff-add-fg">+{f.added ?? '-'}</span>
+              <span className="shrink-0 text-xs text-diff-del-fg">-{f.removed ?? '-'}</span>
             </button>
           ))}
         </div>

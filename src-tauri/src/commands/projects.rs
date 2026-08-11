@@ -1,8 +1,4 @@
-//! Project CRUD and the prompt/file-change reads the dashboard polls.
-//!
-//! A project *is* its folders: folders are the routing key that files a
-//! captured prompt under a project, so most of the care here is about keeping
-//! that mapping unambiguous.
+//! Project CRUD and prompt/file-change reads.
 
 use serde_json::{json, Value};
 
@@ -11,16 +7,10 @@ use crate::store::{now_ms, project_path, read_store, write_store};
 use super::{log_line, scan::mark_dirty};
 
 /// `(async)` matters here: a plain `#[tauri::command]` runs on the **main
-/// thread**, and this one opens SQLite and serializes prompts for every
-/// project — 30 times a minute, because the dashboard polls it every 2s.
-/// Anything heavy on that thread is a frozen window.
 #[tauri::command(async)]
 pub fn get_store() -> Value {
     let mut store = read_store();
-    // Attach each project's newest prompts from SQLite. 200 matches the
-    // "Load older" page size — anything past it arrives via `get_prompts`
-    // keyset pagination, so the 2s poll doesn't serialize history it already
-    // delivered a thousand times.
+    // Attach each project's newest prompts from SQLite.
     if let Ok(conn) = crate::db::open() {
         for p in store["projects"].as_array_mut().into_iter().flatten() {
             if let Some(id) = p["id"].as_str().map(str::to_string) {
@@ -31,8 +21,7 @@ pub fn get_store() -> Value {
     store
 }
 
-/// Reject folders that don't exist, and normalize away trailing slashes so
-/// prefix matching in [`crate::store::project_for_folder`] is exact.
+/// Reject folders that don't exist, and normalize away trailing slashes so prefix matching in [`crate::store::project_for_folder`] is exact.
 fn clean_folders(folders: &[String]) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = vec![];
     for f in folders {
@@ -56,8 +45,7 @@ fn clean_folders(folders: &[String]) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Every folder any project watches — the scan set. A project is its folders,
-/// so there is no separate notion of "recently used" any more.
+/// Every folder any project watches - the scan set. A project is its folders, so there is no separate notion of "recently used" any more.
 fn watched_folders(store: &Value) -> Vec<String> {
     crate::store::all_watched_folders(store)
         .into_iter()
@@ -65,8 +53,7 @@ fn watched_folders(store: &Value) -> Vec<String> {
         .collect()
 }
 
-/// "Load older" pagination: one keyset page of prompts older than the cursor.
-/// `project_id` None = all projects. Page size fixed at 200.
+/// "Load older" pagination: one keyset page of prompts older than the cursor. `project_id` None = all projects. Page size fixed at 200.
 #[tauri::command(async)]
 pub fn get_prompts(project_id: Option<String>, before_at: i64, before_id: i64) -> Vec<Value> {
     crate::db::open()
@@ -79,8 +66,7 @@ const MAX_PROJECT_NAME_LEN: usize = 40;
 
 const MAX_PROJECT_FOLDERS: usize = 5;
 
-/// A project is a name plus the folders it watches — at least one, because the
-/// folders are what route prompts and file changes to it.
+/// A project is a name plus the folders it watches - at least one, because the folders are what route prompts and file changes to it.
 #[tauri::command(async)]
 pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, String> {
     let name = name.trim().to_string();
@@ -94,7 +80,7 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
     }
     let folders = clean_folders(&folders)?;
     if folders.is_empty() {
-        return Err("Add at least one project folder — prompts are matched to a project by the folder they were typed in".into());
+        return Err("Add at least one project folder - prompts are matched to a project by the folder they were typed in".into());
     }
     if folders.len() > MAX_PROJECT_FOLDERS {
         return Err(format!(
@@ -130,8 +116,7 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
         "name": name,
         "createdAt": now_ms(),
         "folders": folders,
-        // every project is monitored from the moment it exists; pausing is an
-        // explicit choice, not something a new project has to be promoted out of
+        // every project is monitored from the moment it exists; pausing is an explicit choice, not something a new project has to be promoted out of
         "active": true,
         "prompts": []
     }));
@@ -147,8 +132,6 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
 }
 
 /// Tell the website how many projects exist, so the dashboard can show "3 of 5"
-/// with the app closed. Off-thread and best-effort — this is display, and a
-/// project must not fail to be created because a report didn't send.
 fn report_project_count() {
     let n = read_store()["projects"]
         .as_array()
@@ -157,8 +140,7 @@ fn report_project_count() {
     std::thread::spawn(move || crate::account::report_projects(n));
 }
 
-/// Two projects watching the same folder would make routing ambiguous, so the
-/// second one is refused. `skip_id` is the project being edited.
+/// Two projects watching the same folder would make routing ambiguous, so the second one is refused. `skip_id` is the project being edited.
 fn folder_owner(store: &Value, folders: &[String], skip_id: &str) -> Option<String> {
     for f in folders {
         let owner = crate::store::project_for_folder(store, f)?;
@@ -176,9 +158,7 @@ fn folder_owner(store: &Value, folders: &[String], skip_id: &str) -> Option<Stri
     None
 }
 
-/// Replace the folders a project watches. Seeds the change baseline for any
-/// newly added folder so the first edit there isn't reported as a whole-repo
-/// diff.
+/// Replace the folders a project watches.
 #[tauri::command(async)]
 pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, String> {
     let folders = clean_folders(&folders)?;
@@ -257,12 +237,6 @@ pub fn set_favorite(id: String, favorite: bool) -> Result<Value, String> {
 }
 
 /// Delete a project and everything it owns: its prompts, file-change history,
-/// index, folder baselines, and the `.openprompt` files written into its
-/// folders. Nothing of it should survive except the user's own source.
-///
-/// Order matters. The folders and the generated files have to be dealt with
-/// *before* the project leaves store.json, because everything that identifies
-/// them lives on the project object.
 #[tauri::command(async)]
 pub fn delete_project(id: String) -> Result<Value, String> {
     let mut store = read_store();
@@ -286,10 +260,7 @@ pub fn delete_project(id: String) -> Result<Value, String> {
     Ok(get_store())
 }
 
-/// Pause or resume monitoring for one project. Projects run in parallel, so
-/// this is a per-project switch — turning one on never turns another off.
-/// Resuming re-seeds the change baseline so the gap while it was paused isn't
-/// reported as one giant diff against the next prompt.
+/// Pause or resume monitoring for one project.
 #[tauri::command(async)]
 pub fn set_project_active(id: String, active: bool) -> Result<Value, String> {
     let mut store = read_store();
@@ -312,9 +283,7 @@ pub fn set_project_active(id: String, active: bool) -> Result<Value, String> {
     Ok(get_store())
 }
 
-/// Manual "check for file changes now" — the capture path and the background
-/// scan loop do it on their own. Scans one project's folders, or every watched
-/// folder when `id` names no project.
+/// Manual "check for file changes now" - the capture path and the background
 #[tauri::command(async)]
 pub fn scan_project(id: String) -> Result<Value, String> {
     let store = read_store();
@@ -324,7 +293,7 @@ pub fn scan_project(id: String) -> Result<Value, String> {
         _ => watched_folders(&store),
     };
     if folders.is_empty() {
-        return Err("No project folders to scan — add a folder to a project first.".into());
+        return Err("No project folders to scan - add a folder to a project first.".into());
     }
     for f in folders {
         let _ = crate::track::scan(&conn, &f);
@@ -332,9 +301,7 @@ pub fn scan_project(id: String) -> Result<Value, String> {
     Ok(get_store())
 }
 
-/// File changes attributed to one prompt, for the diff view. Scans the
-/// prompt's folder first: opening the diff is exactly when a stale record
-/// shows, so edits the 15s background loop hasn't seen yet are caught here.
+/// File changes attributed to one prompt, for the diff view.
 #[tauri::command(async)]
 pub fn get_changes(prompt_id: String) -> Result<Vec<Value>, String> {
     let id: i64 = prompt_id.parse().map_err(|_| "Bad prompt id".to_string())?;
@@ -350,8 +317,7 @@ pub fn get_changes(prompt_id: String) -> Result<Vec<Value>, String> {
     Ok(crate::track::changes_for_prompt(&conn, id))
 }
 
-/// Revert one prompt's file changes; returns {reverted: [...], skipped: [...]}
-/// where skipped files were modified again since (left untouched).
+/// Revert one prompt's file changes; returns {reverted: [...], skipped: [...]} where skipped files were modified again since (left untouched).
 #[tauri::command(async)]
 pub fn revert_prompt(id: String) -> Result<Value, String> {
     let prompt_id: i64 = id.parse().map_err(|_| "Bad prompt id".to_string())?;
@@ -370,8 +336,7 @@ pub fn revert_prompt(id: String) -> Result<Value, String> {
     crate::track::revert_prompt(&conn, &folder, prompt_id)
 }
 
-/// Revert a single file of one prompt — the per-file discard in the diff
-/// view. Returns the same {reverted, skipped} shape as `revert_prompt`.
+/// Revert a single file of one prompt - the per-file discard in the diff view. Returns the same {reverted, skipped} shape as `revert_prompt`.
 #[tauri::command(async)]
 pub fn revert_change(change_id: String) -> Result<Value, String> {
     let cid: i64 = change_id.parse().map_err(|_| "Bad change id".to_string())?;
@@ -403,7 +368,3 @@ pub fn revert_change(change_id: String) -> Result<Value, String> {
 }
 
 // -- git (see git.rs) --
-//
-// Prompt changes and repository changes are deliberately separate commands:
-// `get_changes` is "what this prompt did", `git_project` is "what is
-// uncommitted in this project right now". Neither is a subset of the other.

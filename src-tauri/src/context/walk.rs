@@ -1,8 +1,4 @@
-//! Turning a user-chosen folder into indexable files: what to skip, what
-//! counts as source, and the reindex job that reads them.
-//!
-//! The skip lists are the interesting part — an index that swallows
-//! `node_modules` or an `id_rsa` is worse than no index.
+//! Discover indexable files under a folder (skip lists + reindex).
 
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -56,11 +52,7 @@ const SKIP_SUFFIXES: [&str; 8] = [
     ".pb.go",
 ];
 
-/// Files that may hold a credential. A generated context is copied into the
-/// database and then into prompts sent to a model, so this list is not a
-/// tidiness filter like the ones above — a miss here leaks a secret. Dotfiles
-/// (`.env`, `.env.local`) are already skipped by the walk; these are the ones
-/// that slip past it, which is exactly how `env.local` got indexed in testing.
+/// Files that may hold a credential.
 const SKIP_SECRET_NAMES: [&str; 5] = ["credentials", "id_rsa", "id_ed25519", "npmrc", "netrc"];
 
 const SKIP_SECRET_SUFFIXES: [&str; 7] = [
@@ -130,8 +122,7 @@ pub(super) fn collect_tree(root: &Path) -> Vec<(String, String)> {
     out
 }
 
-/// Emit index progress, throttled so the webview isn't flooded (every-file IPC
-/// freezes the UI). Always emits the first, last, and every 25th tick.
+/// Emit index progress, throttled so the webview isn't flooded (every-file IPC freezes the UI). Always emits the first, last, and every 25th tick.
 fn emit_progress(
     on_progress: &mut Option<&mut dyn FnMut(Value)>,
     phase: &str,
@@ -156,8 +147,6 @@ fn emit_progress(
 }
 
 /// Rebuild the universal project index: (1) files changed by saved prompts,
-/// (2) the project's folders plus user-added files/folders, (3) Agent Mode's
-/// OpenViking task transcripts. Replaces `context_files` for the project.
 pub fn reindex(
     conn: &Connection,
     project_id: &str,
@@ -165,7 +154,7 @@ pub fn reindex(
 ) -> Result<Value, String> {
     let store = read_store();
     let changes = prompt_change_paths(conn, project_id);
-    // A project's own folders are part of its index now — the codebase is the
+    // A project's own folders are part of its index now - the codebase is the
     // context, not just the files prompts happened to touch. User-added roots
     // stay on top for anything outside those folders.
     let mut roots = crate::store::project_folders(&store, project_id);
@@ -229,7 +218,7 @@ pub fn reindex(
         }
     }
 
-    // (3) Agent Mode outcomes — the OpenViking task transcripts are project
+    // (3) Agent Mode outcomes - the OpenViking task transcripts are project
     // memory too, so the one index carries what the agents did alongside the
     // codebase and the CLI/IDE prompts. Stored under their viking:// URIs.
     let agent_tasks = crate::agents::viking_task_files(project_id);
@@ -242,10 +231,6 @@ pub fn reindex(
     }
 
     // One transaction, held as briefly as possible: everything else in the app
-    // that touches SQLite (the dashboard poll, the capture watcher, an
-    // IDE-spawned --mcp process) waits on this write lock, and busy_timeout is
-    // 3s. So no progress events in here — reporting is done before and after,
-    // not per row.
     let total = files.len();
     emit_progress(&mut on_progress, "indexing", 0, total, "", "write");
     conn.execute_batch("BEGIN").map_err(err)?;

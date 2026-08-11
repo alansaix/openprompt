@@ -11,15 +11,7 @@ import {
   type GitHubStatus,
 } from '@/store';
 
-/**
- * The GitHub sign-in flow, shared by Settings and the onboarding step so both
- * behave identically.
- *
- * Browser sign-in is GitHub's device flow: we ask for a code, send the user to
- * github.com to approve it, then poll until they do. The poll interval is
- * GitHub's to decide — it tells us to back off when we ask too often — so the
- * next tick is always scheduled from the interval in its reply.
- */
+/** The GitHub sign-in flow, shared by Settings and the onboarding step so both behave identically. */
 export function useGithubConnect() {
   const [status, setStatus] = useState<GitHubStatus | null>(null);
   const [device, setDevice] = useState<GitHubDevice | null>(null);
@@ -41,7 +33,7 @@ export function useGithubConnect() {
       if (Date.now() > deadline) {
         setDevice(null);
         setBusy(false);
-        toast.error('The GitHub code expired — start again.');
+        toast.error('The GitHub code expired - start again.');
         return;
       }
       try {
@@ -78,7 +70,7 @@ export function useGithubConnect() {
       await navigator.clipboard.writeText(d.userCode).catch(() => {});
       await openUrl(d.verificationUri);
       toast.message('Approve OpenPrompt in your browser', {
-        description: `Enter the code ${d.userCode} — it's already on your clipboard.`,
+        description: `Enter the code ${d.userCode} - it's already on your clipboard.`,
       });
     } catch (e) {
       setBusy(false);

@@ -1,41 +1,4 @@
-//! Agent Mode: the connected CLIs (Claude, Codex, Cursor, Antigravity)
-//! working one task together as a pipeline.
-//!
-//! How a task runs:
-//! 1. **Plan** — the best available "reasoning" agent decomposes the goal into
-//!    ordered sub-tasks, each tagged with a kind (`code`, `reasoning`, `docs`…).
-//! 2. **Route** — every sub-task is assigned to the agent whose model suits
-//!    that kind best ([`ROUTES`]), restricted to agents connected in Settings.
-//! 3. **Execute + relay** — sub-tasks run in order. Each agent receives the
-//!    goal, the persistent OpenViking context, and the handoff messages the
-//!    previous agents wrote — that message log *is* the agent-to-agent
-//!    channel, so agents build on each other instead of starting over.
-//! 4. **Failover** — when an agent answers with a quota / rate / token-limit
-//!    error ([`crate::acp::is_limit_error`]), the sub-task moves to the next
-//!    routed agent with the full message log attached. The pipeline never
-//!    stops for a limit; the switch itself becomes a message so the next agent
-//!    knows what happened.
-//! 5. **Commit** — the finished task is written into the OpenViking store
-//!    (below), so the next task — or a brand-new session after this chat is
-//!    long gone — starts from what was learned.
-//!
-//! ## The OpenViking context store
-//!
-//! Persistent context follows the OpenViking file-system paradigm
-//! (<https://docs.openviking.ai>): a `viking://` tree of plain files under the
-//! app data dir, three levels per session so prompts load context on demand
-//! instead of wholesale:
-//!
-//! ```text
-//! ~/.openprompt/viking/user/default/sessions/<project>/
-//! ├── .abstract.md    # L0 — ~100 tokens, one line per past task
-//! ├── .overview.md    # L1 — ~2k tokens, per-task outcomes
-//! └── task-<ts>.md    # L2 — full transcript, loaded only if an agent asks
-//! ```
-//!
-//! Pipeline prompts carry L0+L1 only; L2 stays on disk. Talking to the CLIs
-//! happens over ACP / print mode via [`crate::acp`] — this module never spawns
-//! a process itself.
+//! Agent Mode pipeline: plan → route → execute → failover → viking context.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,20 +12,13 @@ use crate::store::now_ms;
 /// Event the UI listens on; every state transition emits the whole task.
 const EVENT: &str = "agent-pipeline";
 
-/// Opening words of the planning ask. Shared with capture::parse for the same
-/// reason as [`crate::acp::COMMIT_ASK_HEAD`]: the CLIs log every ask we send
-/// as a `user` turn, so without a marker to drop, the pipeline's own machine-
-/// written prompts come back into the prompt list as if the user typed them.
+/// Opening words of the planning ask.
 pub const PLAN_ASK_HEAD: &str = "You are the planning agent in a multi-agent pipeline";
 
-/// Stable marker inside every sub-task ask — the head itself starts with the
-/// executing agent's name, so this following phrase is what capture matches.
+/// Stable marker inside every sub-task ask - the head itself starts with the executing agent's name, so this following phrase is what capture matches.
 pub const SUBTASK_ASK_MARK: &str = "one agent in a collaborative multi-agent pipeline";
 
-/// Sub-task kind → agents in preference order. First healthy win; the rest
-/// are the failover chain. Antigravity sits ahead of Claude on code/test so
-/// a Claude quota-over doesn't leave every execution stuck on Cursor until
-/// the last failover — Gemini takes the next slot while Claude cools.
+/// Sub-task kind → agents in preference order.
 const ROUTES: &[(&str, &[&str])] = &[
     ("plan", &["claude", "antigravity", "codex", "cursor"]),
     ("reasoning", &["claude", "antigravity", "codex", "cursor"]),
@@ -81,8 +37,7 @@ fn route(kind: &str) -> &'static [&'static str] {
         .unwrap_or(&["claude", "codex", "cursor", "antigravity"])
 }
 
-/// Cap on what one agent's output contributes to the next agent's prompt —
-/// relaying everything verbatim is how pipelines blow their own windows.
+/// Cap on what one agent's output contributes to the next agent's prompt - relaying everything verbatim is how pipelines blow their own windows.
 const HANDOFF_CHARS: usize = 4000;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -105,7 +60,7 @@ pub fn viking_uri(project_id: &str) -> String {
     format!("viking://user/default/sessions/{project_id}/")
 }
 
-/// L0 + L1 of the project's session directory — what a prompt can afford.
+/// L0 + L1 of the project's session directory - what a prompt can afford.
 fn viking_load(project_id: &str) -> String {
     let dir = viking_session_dir(project_id);
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
@@ -130,8 +85,6 @@ fn truncate_chars(s: &str, n: usize) -> String {
 }
 
 /// Persist a finished task: full transcript at L2, then rebuild the L0
-/// abstract and L1 overview from the newest task files. Newest-first, bounded,
-/// so the levels keep their token budgets no matter how long the project runs.
 fn viking_commit(task: &Value) -> Result<String, String> {
     let project_id = task["projectId"].as_str().unwrap_or("unknown");
     let dir = viking_session_dir(project_id);
@@ -143,7 +96,7 @@ fn viking_commit(task: &Value) -> Result<String, String> {
     let mut l2 = format!("# Task {ts}\n\nGoal: {goal}\n\n## Sub-tasks\n");
     for st in task["subtasks"].as_array().into_iter().flatten() {
         l2.push_str(&format!(
-            "\n### {} — {} ({})\nAgent: {}\n\n{}\n",
+            "\n### {} - {} ({})\nAgent: {}\n\n{}\n",
             st["id"],
             st["title"].as_str().unwrap_or(""),
             st["status"].as_str().unwrap_or(""),
@@ -211,7 +164,7 @@ fn viking_rebuild_levels(project_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Saved agent tasks for one project — what the Agent Mode context manager lists.
+/// Saved agent tasks for one project - what the Agent Mode context manager lists.
 pub fn list_context_tasks(project_id: &str) -> Vec<Value> {
     let dir = viking_session_dir(project_id);
     if !dir.exists() {
@@ -243,10 +196,163 @@ pub fn delete_context_task(project_id: &str, task_id: i64) -> Result<(), String>
     Ok(())
 }
 
+/// Load one saved task transcript for the Agent Mode chat view.
+pub fn get_context_task(project_id: &str, task_id: i64) -> Result<Value, String> {
+    let dir = viking_session_dir(project_id);
+    let path = dir.join(format!("task-{task_id}.md"));
+    let body = std::fs::read_to_string(&path).map_err(|_| "That saved task wasn't found.".to_string())?;
+    Ok(parse_task_transcript(project_id, task_id, &body))
+}
+
+/// Parse the L2 markdown written by [`viking_commit`] into a chat-shaped payload.
+fn parse_task_transcript(project_id: &str, task_id: i64, body: &str) -> Value {
+    let goal = task_goal(body);
+    let mut subtasks: Vec<Value> = Vec::new();
+    let mut messages: Vec<Value> = Vec::new();
+    let mut section = "";
+    let mut cur_id: Option<i64> = None;
+    let mut cur_title = String::new();
+    let mut cur_status = String::new();
+    let mut cur_agent = String::new();
+    let mut cur_output = String::new();
+
+    let flush_subtask = |subs: &mut Vec<Value>,
+                         id: &mut Option<i64>,
+                         title: &mut String,
+                         status: &mut String,
+                         agent: &mut String,
+                         output: &mut String| {
+        let Some(sid) = *id else {
+            return;
+        };
+        subs.push(json!({
+            "id": sid,
+            "title": title.clone(),
+            "instruction": "",
+            "status": if status.is_empty() { "done" } else { status.as_str() },
+            "agent": if agent.is_empty() { Value::Null } else { json!(agent) },
+            "kind": "code",
+            "output": output.trim().to_string(),
+            "attempts": [],
+        }));
+        *id = None;
+        title.clear();
+        status.clear();
+        agent.clear();
+        output.clear();
+    };
+
+    for line in body.lines() {
+        if line == "## Sub-tasks" {
+            flush_subtask(
+                &mut subtasks,
+                &mut cur_id,
+                &mut cur_title,
+                &mut cur_status,
+                &mut cur_agent,
+                &mut cur_output,
+            );
+            section = "subtasks";
+            continue;
+        }
+        if line == "## Agent-to-agent messages" {
+            flush_subtask(
+                &mut subtasks,
+                &mut cur_id,
+                &mut cur_title,
+                &mut cur_status,
+                &mut cur_agent,
+                &mut cur_output,
+            );
+            section = "messages";
+            continue;
+        }
+        if section == "subtasks" {
+            if let Some(rest) = line.strip_prefix("### ") {
+                flush_subtask(
+                    &mut subtasks,
+                    &mut cur_id,
+                    &mut cur_title,
+                    &mut cur_status,
+                    &mut cur_agent,
+                    &mut cur_output,
+                );
+                // "1 - Title (done)" or "1 - Title (failed)"
+                let (head, status) = match rest.rsplit_once(" (") {
+                    Some((h, s)) => (h, s.trim_end_matches(')')),
+                    None => (rest, "done"),
+                };
+                let (id_raw, title) = match head.split_once(" - ") {
+                    Some((i, t)) => (i.trim(), t.trim()),
+                    None => (head.trim(), head.trim()),
+                };
+                cur_id = id_raw.parse().ok().or(Some(subtasks.len() as i64 + 1));
+                cur_title = title.to_string();
+                cur_status = status.to_string();
+                continue;
+            }
+            if let Some(agent) = line.strip_prefix("Agent: ") {
+                cur_agent = agent.trim().to_string();
+                continue;
+            }
+            if cur_id.is_some() {
+                if !cur_output.is_empty() {
+                    cur_output.push('\n');
+                }
+                cur_output.push_str(line);
+            }
+            continue;
+        }
+        if section == "messages" {
+            // "[from → to] text"
+            if let Some(rest) = line.strip_prefix('[') {
+                if let Some((route, text)) = rest.split_once("] ") {
+                    let (from, to) = match route.split_once(" → ") {
+                        Some((f, t)) => (f.trim(), t.trim()),
+                        None => ("-", "-"),
+                    };
+                    messages.push(json!({
+                        "from": from,
+                        "to": to,
+                        "kind": "handoff",
+                        "text": text,
+                        "at": task_id,
+                    }));
+                }
+            }
+        }
+    }
+    flush_subtask(
+        &mut subtasks,
+        &mut cur_id,
+        &mut cur_title,
+        &mut cur_status,
+        &mut cur_agent,
+        &mut cur_output,
+    );
+
+    let planner = subtasks
+        .first()
+        .and_then(|s| s["agent"].as_str())
+        .map(|s| s.to_string());
+
+    json!({
+        "id": task_id,
+        "projectId": project_id,
+        "goal": goal,
+        "phase": "done",
+        "startedAt": task_id,
+        "finishedAt": task_id,
+        "planner": planner,
+        "folder": "",
+        "contextUri": viking_uri(project_id),
+        "subtasks": subtasks,
+        "messages": messages,
+        "error": null,
+    })
+}
+
 /// The stored task transcripts (L2), newest first, as (viking URI, content)
-/// pairs — what the universal project index ingests so Enhance and search see
-/// what the agents did, not only what the user prompted. Bounded so a
-/// long-running project doesn't swell the index.
 pub fn viking_task_files(project_id: &str) -> Vec<(String, String)> {
     let dir = viking_session_dir(project_id);
     let mut tasks: Vec<(i64, String, String)> = std::fs::read_dir(&dir)
@@ -267,11 +373,10 @@ pub fn viking_task_files(project_id: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Drop the in-memory conversation so the view starts fresh. The persisted
-/// OpenViking context survives — new chat, same project memory.
+/// Drop the in-memory conversation so the view starts fresh. The persisted OpenViking context survives - new chat, same project memory.
 pub fn new_chat() -> Result<(), String> {
     if RUNNING.load(Ordering::SeqCst) {
-        return Err("A task is running — stop it before starting a new chat.".into());
+        return Err("A task is running - stop it before starting a new chat.".into());
     }
     *TASK.lock().unwrap() = None;
     Ok(())
@@ -297,8 +402,6 @@ fn publish(app: &tauri::AppHandle, task: &Value) {
 }
 
 /// What the Agent Mode view renders when it opens: the running/last task, the
-/// agents that can take part right now, the routing table, and where the
-/// persistent context lives.
 pub fn status(project_id: &str) -> Value {
     let available = crate::acp::available_agent_ids();
     let routes: Vec<Value> = ROUTES
@@ -318,8 +421,7 @@ pub fn status(project_id: &str) -> Value {
         "task": TASK.lock().unwrap().clone(),
         "available": available,
         "routes": routes,
-        // per-agent plan, provider windows, activity and cooldown state —
-        // the gateway's view of the fleet (see crate::gateway)
+        // per-agent plan, provider windows, activity and cooldown state - the gateway's view of the fleet (see crate::gateway)
         "usage": crate::gateway::usage(),
         "contextUri": viking_uri(project_id),
         "contextTasks": tasks_stored,
@@ -332,8 +434,7 @@ pub fn cancel() {
     CANCEL.store(true, Ordering::SeqCst);
 }
 
-/// Kick off a pipeline for `goal` in `folder`. One at a time — a second task
-/// while one runs is a user mistake worth surfacing, not queueing silently.
+/// Kick off a pipeline for `goal` in `folder`. One at a time - a second task while one runs is a user mistake worth surfacing, not queueing silently.
 pub fn start(
     app: tauri::AppHandle,
     project_id: String,
@@ -345,10 +446,10 @@ pub fn start(
         return Err("Describe the task first.".into());
     }
     if crate::acp::available_agent_ids().is_empty() {
-        return Err("No agent is connected — connect one in Settings first.".into());
+        return Err("No agent is connected - connect one in Settings first.".into());
     }
     if RUNNING.swap(true, Ordering::SeqCst) {
-        return Err("An agent task is already running — cancel it first.".into());
+        return Err("An agent task is already running - cancel it first.".into());
     }
     CANCEL.store(false, Ordering::SeqCst);
     std::thread::spawn(move || {
@@ -358,14 +459,9 @@ pub fn start(
     Ok(())
 }
 
-/// The whole pipeline, on its own thread. Every transition is published, so
-/// the UI is a pure render of the emitted task.
+/// The whole pipeline, on its own thread. Every transition is published, so the UI is a pure render of the emitted task.
 fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
-    // The goal is this project's prompt like any IDE prompt — stored under its
-    // own "agent" source so the list shows what the user asked. The machine-
-    // written plan/sub-task asks the CLIs log are dropped by capture instead
-    // (see PLAN_ASK_HEAD / SUBTASK_ASK_MARK), so file changes made by the run
-    // attribute to this prompt, not to pipeline internals.
+    // The goal is this project's prompt like any IDE prompt - stored under its
     if let Ok(conn) = crate::db::open() {
         // edits already on disk belong to the previous prompt of this folder
         let _ = crate::track::scan(&conn, folder);
@@ -377,7 +473,7 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
     }
     let available = crate::acp::available_agent_ids();
     // One universal context: the agents' own memory (viking L0/L1) plus the
-    // project index digest Git Mode maintains — codebase, tech stack, and the
+    // project index digest Git Mode maintains - codebase, tech stack, and the
     // CLI/IDE prompts captured so far all reach the pipeline too.
     let mut context = viking_load(project_id);
     if let Ok(digest) = crate::context::ide_digest(project_id) {
@@ -478,7 +574,7 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
                     "pipeline",
                     "pipeline",
                     "error",
-                    &format!("[{title}] every routed agent failed — {e}"),
+                    &format!("[{title}] every routed agent failed - {e}"),
                 );
             }
         }
@@ -488,8 +584,7 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
     // -- persist to OpenViking so the next session picks this up --
     match viking_commit(&task) {
         Ok(uri) => {
-            // the transcript just written is part of the universal project
-            // index — let the scan loop fold it in on its next tick
+            // the transcript just written is part of the universal project index - let the scan loop fold it in on its next tick
             crate::commands::scan::mark_dirty(project_id);
             push_message(
                 &mut task,
@@ -516,7 +611,7 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
         app,
         task,
         if failed { "error" } else { "done" },
-        failed.then(|| "Some sub-tasks failed — see the pipeline log.".to_string()),
+        failed.then(|| "Some sub-tasks failed - see the pipeline log.".to_string()),
     );
 }
 
@@ -535,21 +630,12 @@ fn push_message(task: &mut Value, from: &str, to: &str, kind: &str, text: &str) 
     }
 }
 
-/// Who gets the handoff after sub-task `i` — the next pending sub-task's agent.
+/// Who gets the handoff after sub-task `i` - the next pending sub-task's agent.
 fn next_agent_of(task: &Value, i: usize) -> Option<&str> {
     task["subtasks"].as_array()?.get(i + 1)?["agent"].as_str()
 }
 
 /// Best connected agent for `kind`.
-///
-/// Order of filters:
-/// 1. must be connected and not already tried this sub-task
-/// 2. hard-skip [`crate::gateway::exhausted`] (provider says quota over)
-/// 3. prefer agents not on an error cooldown
-/// 4. prefer agents that haven't run a sub-task yet this pipeline (`used`) —
-///    so Cursor and Antigravity share work instead of Cursor taking all three
-/// 5. fall back to a cooling agent only when every remaining candidate is
-///    cooling (never resurrect an exhausted one)
 fn pick_agent(
     kind: &str,
     available: &[&str],
@@ -583,9 +669,7 @@ fn pick_agent(
         .copied()
 }
 
-/// Ask the planning agent to decompose the goal. Falls back through the plan
-/// route on limit errors like any other sub-task; if no plan can be produced
-/// at all, the goal runs as a single `code` sub-task rather than not at all.
+/// Ask the planning agent to decompose the goal.
 fn plan(
     folder: &str,
     goal: &str,
@@ -599,7 +683,7 @@ fn plan(
          fits best: \"reasoning\" (analysis, design), \"code\" (edits, implementation), \
          \"test\" (verification), \"review\" (checking work), \"docs\" (writing prose), \
          \"research\" (looking things up).\n\
-         Reply with a JSON array only — no prose, no code fences:\n\
+         Reply with a JSON array only - no prose, no code fences:\n\
          [{{\"title\":\"…\",\"kind\":\"…\",\"instruction\":\"…\"}}]\n\n\
          {}\
          Task: {goal}",
@@ -639,8 +723,7 @@ fn plan(
     Err("Planning failed: every available agent is out of quota.".into())
 }
 
-/// Pull the JSON array out of a model reply that may be wrapped in prose or
-/// code fences — take everything from the first `[` to the last `]`.
+/// Pull the JSON array out of a model reply that may be wrapped in prose or code fences - take everything from the first `[` to the last `]`.
 fn parse_plan(reply: &str) -> Option<Vec<Value>> {
     let start = reply.find('[')?;
     let end = reply.rfind(']')?;
@@ -653,10 +736,7 @@ fn parse_plan(reply: &str) -> Option<Vec<Value>> {
     (!list.is_empty()).then_some(list)
 }
 
-/// Run sub-task `i`, failing over along its route. A limit error moves to the
-/// next agent with the same prompt — the message log travels with it, so no
-/// context is lost in the switch. Other errors also fail over (a dead CLI
-/// shouldn't stall the pipeline), but are recorded as failures, not limits.
+/// Run sub-task `i`, failing over along its route.
 fn execute(
     app: &tauri::AppHandle,
     task: &mut Value,
@@ -669,7 +749,7 @@ fn execute(
     let kind = task["subtasks"][i]["kind"].as_str().unwrap_or("code").to_string();
     let mut tried: Vec<String> = Vec::new();
     let mut last_err = String::new();
-    // Agents that already finished (or are finishing) a sub-task this run —
+    // Agents that already finished (or are finishing) a sub-task this run -
     // used to spread work; failover ignores this so a working agent can still
     // take over.
     let used = agents_used(task, i);
@@ -682,8 +762,7 @@ fn execute(
         let ask = subtask_prompt(task, i, id, goal, context);
         task["subtasks"][i]["agent"] = json!(id);
         publish(app, task);
-        // Task-sized budget + task flags: a sub-task edits files and runs
-        // commands, which the answer-sized prompt_agent would kill at 120s.
+        // Task-sized budget + task flags: a sub-task edits files and runs commands, which the answer-sized prompt_agent would kill at 120s.
         match crate::acp::prompt_agent_task(id, folder, &ask) {
             Ok(out) => {
                 crate::gateway::record(id, "ok");
@@ -706,11 +785,11 @@ fn execute(
                         "failover",
                         &if limit {
                             format!(
-                                "[{title}] {id} hit its usage limit — continuing on {next} \
+                                "[{title}] {id} hit its usage limit - continuing on {next} \
                                  with the full context. Nothing was lost."
                             )
                         } else {
-                            format!("[{title}] {id} failed ({e}) — retrying on {next}.")
+                            format!("[{title}] {id} failed ({e}) - retrying on {next}.")
                         },
                     );
                     publish(app, task);
@@ -727,8 +806,6 @@ fn execute(
 }
 
 /// Agents already assigned to earlier sub-tasks (done or still running), used
-/// to spread work across the roster. `skip` is the current index so a
-/// re-pick mid-failover doesn't count this row as "already used".
 fn agents_used(task: &Value, skip: usize) -> Vec<String> {
     task["subtasks"]
         .as_array()
@@ -746,8 +823,7 @@ fn agents_used(task: &Value, skip: usize) -> Vec<String> {
         .collect()
 }
 
-/// The prompt one executor sees: persistent context, the goal, everything the
-/// previous agents handed off, then its own instruction.
+/// The prompt one executor sees: persistent context, the goal, everything the previous agents handed off, then its own instruction.
 fn subtask_prompt(task: &Value, i: usize, agent_id: &str, goal: &str, context: &str) -> String {
     let label = crate::acp::agent(agent_id).map(|a| a.label).unwrap_or(agent_id);
     let st = &task["subtasks"][i];
@@ -766,7 +842,7 @@ fn subtask_prompt(task: &Value, i: usize, agent_id: &str, goal: &str, context: &
         "You are {label}, {SUBTASK_ASK_MARK} (Claude, Codex, \
          Cursor, Antigravity over the Agent Client Protocol). Earlier sub-tasks were done by other \
          agents; their handoff messages are below. Do ONLY your sub-task, then reply with your \
-         result. Be concrete and self-contained — the next agent sees your reply verbatim.\n\n\
+         result. Be concrete and self-contained - the next agent sees your reply verbatim.\n\n\
          {}## Overall goal\n{goal}\n\n\
          {}## Your sub-task ({} of {}, kind: {})\n{}\n",
         if context.is_empty() {
@@ -790,8 +866,7 @@ fn subtask_prompt(task: &Value, i: usize, agent_id: &str, goal: &str, context: &
 mod tests {
     use super::*;
 
-    /// Every kind routes to a full failover chain, and picking skips what was
-    /// already tried — the mechanism uninterrupted switching rests on.
+    /// Every kind routes to a full failover chain, and picking skips what was already tried - the mechanism uninterrupted switching rests on.
     #[test]
     fn routing_and_failover_order() {
         assert_eq!(route("code")[0], "cursor");
@@ -839,8 +914,7 @@ mod tests {
         );
     }
 
-    /// Cooldown steers around an agent; exhausted (provider quota over) is a
-    /// hard skip — Claude at 100% must never be the "last resort".
+    /// Cooldown steers around an agent; exhausted (provider quota over) is a hard skip - Claude at 100% must never be the "last resort".
     #[test]
     fn cooldown_steers_exhausted_is_hard_skip() {
         let avail = ["claude", "codex", "cursor", "antigravity"];
@@ -892,15 +966,14 @@ mod tests {
 
         assert!(parse_plan("no json here").is_none());
         assert!(parse_plan("[]").is_none());
-        // more than five sub-tasks is over-decomposition — capped
+        // more than five sub-tasks is over-decomposition - capped
         let many: Vec<String> = (0..8)
             .map(|i| format!("{{\"title\":\"t{i}\",\"kind\":\"code\",\"instruction\":\"x\"}}"))
             .collect();
         assert_eq!(parse_plan(&format!("[{}]", many.join(","))).unwrap().len(), 5);
     }
 
-    /// The relay prompt actually carries the goal, the context, and the
-    /// previous agents' handoffs — the agent-to-agent channel end to end.
+    /// The relay prompt actually carries the goal, the context, and the previous agents' handoffs - the agent-to-agent channel end to end.
     #[test]
     fn subtask_prompt_carries_the_relay() {
         let mut task = json!({

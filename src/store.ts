@@ -22,19 +22,11 @@ export type Project = {
   name: string;
   createdAt: number;
   prompts: Prompt[];
-  /**
-   * The workspace folders this project owns. A prompt typed in an IDE is filed
-   * under the project whose folder contains it — folders are the routing key,
-   * so a project must have at least one. Longest match wins for nested repos.
-   */
+  /** The workspace folders this project owns. */
   folders?: string[];
   /** Pre-multi-folder single path; read as `folders: [path]` if present. */
   path?: string;
-  /**
-   * Whether this project is being monitored. All projects run in parallel and
-   * a new one starts active; this is a per-project pause, not a selection.
-   * Missing means active, so projects created before this keep working.
-   */
+  /** Whether this project is being monitored. */
   active?: boolean;
   // per-project context (see src-tauri/src/context.rs); missing = "" / on
   instructions?: string;
@@ -52,11 +44,9 @@ export type Settings = {
   // capture-engine toggles (disk/ax default on; mcp default off);
   // a missing key means "on"
   engines?: Record<string, boolean>;
-  /** Connected agent roster written by `connectAgent`. Enhance, Commit and
-   *  Agent Mode all use only this set. Legacy singular `agent` is migrated on
-   *  the next bind/unbind. */
+  /** Connected agent roster written by `connectAgent`. */
   agents?: AgentBinding[];
-  /** Legacy single binding — still read until migrated into `agents`. */
+  /** Legacy single binding - still read until migrated into `agents`. */
   agent?: AgentBinding;
   /** Which jobs the connected agents do. Absent means "on while anyone is
    *  connected". With zero connections, the hosted OpenPrompt API covers both. */
@@ -66,7 +56,7 @@ export type Settings = {
 export type AgentBinding = {
   /** The validated command, e.g. `npx -y @agentclientprotocol/claude-agent-acp`. */
   command: string;
-  /** Which row of the agent table this is — `claude`, `gemini`, `codex`… */
+  /** Which row of the agent table this is - `claude`, `gemini`, `codex`… */
   agentId: string;
   label?: string | null;
   /** ACP protocol version the agent negotiated. */
@@ -84,7 +74,7 @@ export type AgentBinding = {
 export type AgentRow = {
   id: string;
   label: string;
-  /** The CLI it fronts — what you install and sign in to. */
+  /** The CLI it fronts - what you install and sign in to. */
   cli: string;
   cliFound: boolean;
   cliPath: string | null;
@@ -109,12 +99,7 @@ export const getStore = () => invoke<Store>('get_store');
 /** The four metered operations. `model` is the umbrella over the other three. */
 export type MeteredOp = 'commit' | 'enhance' | 'wording' | 'model';
 
-/**
- * Plan and quota for the signed-in account, as the website reports it (see
- * `lib/quota.ts` in openprompt-web). `null` in `limits` / `remaining` means
- * unlimited — Pro — not zero. `stale` marks a snapshot served from cache
- * because the server couldn't be reached.
- */
+/** Plan and quota for the signed-in account, as the website reports it (see `lib/quota.ts` in openprompt-web). */
 export type AccountState = {
   tier: 'free' | 'pro';
   used: Record<MeteredOp, number>;
@@ -130,7 +115,7 @@ export type AccountState = {
 /** `refresh` forces a fetch rather than answering from the ~30s cache. */
 export const accountState = (refresh = false) => invoke<AccountState>('account_state', { refresh });
 
-/** Patch app settings. Only the keys passed here change — the backend keeps
+/** Patch app settings. Only the keys passed here change - the backend keeps
  *  the rest, so a partial update can never drop the other toggles. */
 export const saveSettings = (patch: Partial<Settings>) => invoke<Store>('set_settings', patch);
 
@@ -143,7 +128,7 @@ export const createProject = (name: string, folders: string[]) =>
 export const setProjectFolders = (id: string, folders: string[]) =>
   invoke<Store>('set_project_folders', { id, folders });
 
-/** Missing `active` means monitored — keeps pre-existing projects working. */
+/** Missing `active` means monitored - keeps pre-existing projects working. */
 export const isActive = (p: Project) => p.active !== false;
 export const setProjectActive = (id: string, active: boolean) =>
   invoke<Store>('set_project_active', { id, active });
@@ -179,7 +164,7 @@ export const revertChange = (changeId: string) =>
 // Deliberately separate from FileChange above. A FileChange is what one prompt
 // did; a GitFile is what is uncommitted in the folder right now. A prompt's
 // change can already be committed, and the working tree holds edits no prompt
-// made — the UI never adds the two together.
+// made - the UI never adds the two together.
 
 export type GitFile = {
   /** Repo-root-relative, like `git status` reports it. */
@@ -231,7 +216,7 @@ export type GitCommit = {
   email: string;
   at: number;
   refs: string;
-  /** Full parent hashes, first-parent first — what the branch graph is drawn from. */
+  /** Full parent hashes, first-parent first - what the branch graph is drawn from. */
   parents: string[];
   subject: string;
   /** Commit message body (lines after the subject), if any. */
@@ -300,7 +285,7 @@ export type AgentStatus = {
   bound: boolean;
   /** Every connected binding (the universal roster). */
   bindings: AgentBinding[];
-  /** First connected binding, or `{}` — kept for older callers. */
+  /** First connected binding, or `{}` - kept for older callers. */
   binding: Partial<AgentBinding>;
   /** Every agent OpenPrompt can launch, and its state on this machine. */
   agents: AgentRow[];
@@ -325,7 +310,7 @@ export type AgentTaskKind = 'plan' | 'reasoning' | 'review' | 'code' | 'test' | 
 export type AgentAttempt = {
   agent: string;
   error: string;
-  /** True when the error was a quota / rate / token limit — the failover case. */
+  /** True when the error was a quota / rate / token limit - the failover case. */
   limit: boolean;
   at: number;
 };
@@ -348,7 +333,7 @@ export type AgentPipelineMessage = {
   text: string;
   at: number;
 };
-/** The whole pipeline run — also the payload of every `agent-pipeline` event. */
+/** The whole pipeline run - also the payload of every `agent-pipeline` event. */
 export type AgentTask = {
   id: number;
   projectId: string;
@@ -363,22 +348,17 @@ export type AgentTask = {
   contextUri: string;
   error: string | null;
 };
-/** One provider-reported rate-limit gauge. Every agent has a live source
- *  now: Codex's session snapshot, Claude's own usage endpoint, Cursor's
- *  dashboard summary, Antigravity's local language server. */
+/** One provider-reported rate-limit gauge. */
 export type AgentUsageWindow = {
   /** "5-hour", "current session", "monthly · included usage", "Gemini · weekly"… */
   label: string;
   usedPercent: number;
   /** Epoch ms when the window resets, when the provider reported it. */
   resetsAt: number | null;
-  /** A per-model or sub-pool window — running dry doesn't exhaust the agent. */
+  /** A per-model or sub-pool window - running dry doesn't exhaust the agent. */
   soft?: boolean;
 };
-/** Per-agent usage as the gateway sees it (src-tauri/src/gateway.rs): the
- *  subscription plan when a local file names it, provider windows when
- *  reported, our own activity counts, and the limit-cooldown state routing
- *  steers around. */
+/** Per-agent usage as the gateway sees it (src-tauri/src/gateway.rs): the subscription plan when a local file names it, provider windows when reported, our own. */
 export type AgentUsage = {
   id: string;
   label: string;
@@ -405,7 +385,7 @@ export type AgentUsage = {
   /** Set while the agent sits out routing after a limit error. */
   cooldownUntil: number | null;
   /** Set when the provider's own snapshot says the quota is over (≥95% of a
-   *  window used) — routing switches away before a call ever fails. */
+   *  window used) - routing switches away before a call ever fails. */
   exhaustedUntil: number | null;
 };
 export type AgentContextItem = {
@@ -417,11 +397,11 @@ export type AgentContextItem = {
 export type AgentModeStatus = {
   running: boolean;
   task: AgentTask | null;
-  /** Agent ids installed on this machine — the pipeline's roster. */
+  /** Agent ids installed on this machine - the pipeline's roster. */
   available: string[];
   /** Sub-task kind → agent preference order (first installed wins). */
   routes: { kind: AgentTaskKind; agents: string[] }[];
-  /** Per-agent plan, windows, activity and cooldown — the usage panel. */
+  /** Per-agent plan, windows, activity and cooldown - the usage panel. */
   usage: AgentUsage[];
   /** Where the persistent context lives (OpenViking file-system paradigm). */
   contextUri: string;
@@ -441,21 +421,22 @@ export const clearAgentContext = (projectId: string) =>
   invoke<{ cleared: number }>('agent_clear_context', { projectId });
 export const deleteAgentContextTask = (projectId: string, taskId: string) =>
   invoke<{ deleted: boolean }>('agent_delete_context_task', { projectId, taskId });
+/** Load one saved viking task as an AgentTask for the chat detail view. */
+export const getAgentContextTask = (projectId: string, taskId: string) =>
+  invoke<AgentTask>('agent_get_context_task', { projectId, taskId });
 /** Drop the in-memory task so Agent Mode shows a fresh conversation.
  *  The persisted viking context is kept. Fails while a task is running. */
 export const newAgentChat = () => invoke<{ cleared: boolean }>('agent_new_chat');
-/** Smart Enhance for the Agent Mode composer — returns the rewritten draft. */
+/** Smart Enhance for the Agent Mode composer - returns the rewritten draft. */
 export const enhanceAgentDraft = (projectId: string, folder: string, text: string) =>
   invoke<{ text: string }>('agent_enhance_draft', { projectId, folder, text });
 
-/** rtk, the token saver (github.com/rtk-ai/rtk): a CLI proxy that compresses
- *  the bash output agents read. OpenPrompt installs its hooks per connected
- *  agent and shows the measured savings in Agent Mode. */
+/** rtk, the token saver (github.com/rtk-ai/rtk): a CLI proxy that compresses the bash output agents read. */
 export type RtkStatus = {
   installed: boolean;
   version: string | null;
   on: boolean;
-  /** First lines of `rtk gain` — the savings dashboard. */
+  /** First lines of `rtk gain` - the savings dashboard. */
   gain: string | null;
 };
 export const rtkStatus = () => invoke<RtkStatus>('rtk_status');
@@ -470,9 +451,7 @@ export const connectAgent = (agent: string) =>
 export const disconnectAgent = (agent?: string) =>
   invoke<AgentStatus>('acp_unbind', { agent: agent ?? null });
 
-/** Commit message for the selected files, written by a connected agent's CLI
- *  from their diff (staged + unstaged + new files). Falls back to OpenPrompt
- *  cloud, then to the prompts whose tracked changes touched them. */
+/** Commit message for the selected files, written by a connected agent's CLI from their diff (staged + unstaged + new files). */
 export const suggestCommit = (folder: string, paths: string[]) =>
   invoke<{
     summary: string;
@@ -520,13 +499,11 @@ export const githubDevicePoll = (deviceCode: string) =>
   );
 export const openUrl = (url: string) => invoke('open_url', { url });
 
-/** Clone a GitHub repo (`owner/repo` or a URL) into `destDir`, using the
- *  connected token when present so private repos work. Returns the path of
- *  the new clone, ready to attach as a project folder. */
+/** Clone a GitHub repo (`owner/repo` or a URL) into `destDir`, using the connected token when present so private repos work. */
 export const githubClone = (repo: string, destDir: string) =>
   invoke<{ path: string; name: string }>('github_clone', { repo, destDir });
 
-/** Tray enhance popup state — polled while the panel is open. */
+/** Tray enhance popup state - polled while the panel is open. */
 export type EnhanceStatus = {
   available: boolean;
   busy: boolean;
@@ -610,4 +587,7 @@ export const syncContext = (projectId: string) =>
 
 /** Write (or remove) OpenPrompt.context.mdc in the project folder. */
 export const syncIdeContext = (projectId: string, write: boolean) =>
-  invoke<{ folder: string; written: string[] }>('sync_ide_context', { projectId, write });
+  invoke<{ folders: string[]; written: string[]; failed: { folder: string; why: string }[] }>(
+    'sync_ide_context',
+    { projectId, write }
+  );

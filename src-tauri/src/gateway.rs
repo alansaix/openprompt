@@ -1,31 +1,4 @@
-//! Per-agent usage, plans and limit-aware routing — the observability and
-//! resiliency slice of an agent gateway (the idea agentgateway.dev applies to
-//! fleet traffic), scaled down to one desktop app. Every pipeline call is
-//! recorded, a limit error puts the agent on cooldown so routing steers
-//! around it while it recovers, and the Agent Mode view renders what each
-//! provider reports about the user's plan and rate-limit windows.
-//!
-//! Where the numbers come from, per agent — always the user's own sign-in,
-//! read the same way each tool's own usage screen (and the community usage
-//! monitors) read it. Nothing is sent anywhere except the provider that
-//! issued the credential:
-//! - **Codex** — the newest `~/.codex/sessions/**` rollout embeds `token_count`
-//!   events carrying the provider's own `rate_limits` snapshot (used %, window
-//!   length, reset time, plan); the plan is also a claim in the `auth.json`
-//!   id-token JWT, which works even before the first session.
-//! - **Claude** — live used-% per window from Anthropic's usage endpoint (the
-//!   same data the `/usage` screen renders), authenticated with the OAuth
-//!   token Claude Code keeps in `~/.claude/.credentials.json` or the macOS
-//!   keychain. When that's unavailable (API-key sign-in, offline), actual
-//!   tokens measured from the `~/.claude/projects/**` session logs are shown
-//!   instead.
-//! - **Cursor** — the dashboard's `usage-summary` endpoint, authenticated
-//!   with the session token the IDE keeps in its local `state.vscdb`:
-//!   monthly included-usage and named-model pools, plan tier, cycle reset.
-//! - **Antigravity** — the IDE's own language server serves a quota summary
-//!   on 127.0.0.1 (per-pool 5-hour and weekly buckets, plan tier); its port
-//!   and CSRF token come from the process table, so this works whenever the
-//!   IDE is running.
+//! Per-agent usage, plans, and limit-aware routing for Agent Mode.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -38,10 +11,7 @@ use crate::store::now_ms;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const WEEK_MS: u64 = 7 * DAY_MS;
 
-/// How long a limit error keeps an agent out of preferred routing. Codex
-/// reports exact reset times but the other CLIs word their limits as prose,
-/// so one modest pause beats guessing per provider — and routing still uses
-/// a cooling agent when it is the only one left.
+/// How long a limit error keeps an agent out of preferred routing.
 const COOLDOWN_MS: u64 = 30 * 60 * 1000;
 
 // ---- pipeline call log (our own traffic through the agents) ----
@@ -89,8 +59,7 @@ fn save_log(log: &Value) {
     }
 }
 
-/// Record one pipeline call's outcome for `agent_id`: `"ok"`, `"limit"` or
-/// `"error"`. A limit starts the cooldown clock.
+/// Record one pipeline call's outcome for `agent_id`: `"ok"`, `"limit"` or `"error"`. A limit starts the cooldown clock.
 pub fn record(agent_id: &str, outcome: &str) {
     let now = now_ms();
     with_log(|log| {
@@ -109,13 +78,10 @@ pub fn record(agent_id: &str, outcome: &str) {
     });
 }
 
-/// A provider window this full counts as "quota over" for routing — the
-/// point of switching *before* the call fails, not after.
+/// A provider window this full counts as "quota over" for routing - the point of switching *before* the call fails, not after.
 const EXHAUSTED_PCT: f64 = 95.0;
 
 /// Agents the provider already says are out of budget (≥95% of a hard
-/// window). Routing hard-skips these — calling Claude at 100% session only
-/// wastes a round-trip and shows up as a useless "Claude: error" chip.
 pub fn exhausted() -> Vec<String> {
     crate::acp::AGENTS
         .iter()
@@ -125,9 +91,6 @@ pub fn exhausted() -> Vec<String> {
 }
 
 /// Agents to steer around: a recorded limit-error cooldown, or a
-/// provider-reported exhausted window. Prefer non-cooling candidates; only
-/// fall back to a cooling (error-cooldown) agent when nothing else is left —
-/// never to an [`exhausted`] one (see [`crate::agents::pick_agent`]).
 pub fn cooling() -> Vec<String> {
     let now = now_ms();
     let mut out: Vec<String> = with_log(|log| {
@@ -146,11 +109,7 @@ pub fn cooling() -> Vec<String> {
     out
 }
 
-/// When a set of provider windows says "quota over", until when — the latest
-/// reset among the windows at ≥ [`EXHAUSTED_PCT`], or one cooldown period
-/// when the provider didn't say. None while there's budget left. Windows
-/// flagged `soft` (a per-model or named-model pool) never exhaust the whole
-/// agent — other models keep working when one pool runs dry.
+/// When a set of provider windows says "quota over", until when - the latest
 fn windows_exhausted_until(windows: &[Value]) -> Option<u64> {
     windows
         .iter()
@@ -160,8 +119,7 @@ fn windows_exhausted_until(windows: &[Value]) -> Option<u64> {
         .max()
 }
 
-/// The provider-reported limit windows for one agent, from its live source
-/// (all cached, so this is safe inside the routing loop).
+/// The provider-reported limit windows for one agent, from its live source (all cached, so this is safe inside the routing loop).
 fn provider_windows(agent_id: &str) -> Vec<Value> {
     match agent_id {
         "codex" => codex_rate_limits_cached()
@@ -208,8 +166,7 @@ fn newest_rollouts(limit: usize) -> Vec<PathBuf> {
     files.into_iter().take(limit).map(|(_, p)| p).collect()
 }
 
-/// [`codex_rate_limits`] behind a 60 s cache — `cooling()` runs inside the
-/// routing loop and must not re-read megabytes of session log per pick.
+/// [`codex_rate_limits`] behind a 60 s cache - `cooling()` runs inside the routing loop and must not re-read megabytes of session log per pick.
 fn codex_rate_limits_cached() -> Option<Value> {
     let now = now_ms();
     let mut guard = CODEX_RL_SNAP.lock().unwrap();
@@ -224,8 +181,6 @@ fn codex_rate_limits_cached() -> Option<Value> {
 }
 
 /// The provider's own limit snapshot: the last `rate_limits` object in the
-/// newest sessions. Codex attaches it to `token_count` events, so the last
-/// one in the freshest file is the current state.
 fn codex_rate_limits() -> Option<Value> {
     for path in newest_rollouts(3) {
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
@@ -256,8 +211,7 @@ fn window_label(minutes: u64) -> String {
     }
 }
 
-/// The primary/secondary windows out of a Codex `rate_limits` snapshot, as
-/// the gauge rows the UI renders.
+/// The primary/secondary windows out of a Codex `rate_limits` snapshot, as the gauge rows the UI renders.
 fn codex_windows(rl: &Value) -> Vec<Value> {
     ["primary", "secondary"]
         .iter()
@@ -278,7 +232,7 @@ fn codex_windows(rl: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// "plus" → "Plus" — plan ids are lowercase in every provider file.
+/// "plus" → "Plus" - plan ids are lowercase in every provider file.
 fn title_case(s: &str) -> String {
     let mut c = s.chars();
     match c.next() {
@@ -288,8 +242,6 @@ fn title_case(s: &str) -> String {
 }
 
 /// Codex plan: the fresh `rate_limits.plan_type` when a session reported one,
-/// else the `chatgpt_plan_type` claim in the auth.json id-token — decoded
-/// offline, the way `codex login status` itself reads it.
 fn codex_plan(rl: Option<&Value>) -> Option<String> {
     if let Some(p) = rl.and_then(|r| r["plan_type"].as_str()) {
         return Some(title_case(p));
@@ -308,8 +260,7 @@ fn codex_plan(rl: Option<&Value>) -> Option<String> {
         .map(title_case)
 }
 
-/// Claude plan from `~/.claude.json`: `organizationType` is `claude_pro`,
-/// `claude_max`, `claude_enterprise`… — strip the prefix and show the tier.
+/// Claude plan from `~/.claude.json`: `organizationType` is `claude_pro`, `claude_max`, `claude_enterprise`… - strip the prefix and show the tier.
 fn claude_plan() -> Option<String> {
     let p = crate::paths::home_dir().join(".claude.json");
     let v: Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
@@ -319,10 +270,7 @@ fn claude_plan() -> Option<String> {
 
 // ---- live provider usage (each tool's own usage source, user's own sign-in) ----
 
-/// One cache for all live snapshots. Only successful fetches are cached (5
-/// minutes) — Anthropic's usage endpoint 429s when polled too often. Failed
-/// fetches are not cached so a reload or refresh retries immediately instead
-/// of showing empty gauges for a minute after one bad call.
+/// One cache for all live snapshots.
 fn live_cached(key: &'static str, fetch: fn() -> Option<Value>) -> Option<Value> {
     let now = now_ms();
     {
@@ -368,8 +316,6 @@ fn oauth_token_from_credentials(raw: &str) -> Option<String> {
 }
 
 /// Claude Code's OAuth credentials: login keychain on macOS (item
-/// "Claude Code-credentials"), else `~/.claude/.credentials.json`. A stale
-/// file must not block a fresh keychain token — reconnect writes keychain first.
 fn claude_oauth_token() -> Option<String> {
     #[cfg(target_os = "macos")]
     if let Some(raw) = keychain_credentials() {
@@ -402,9 +348,7 @@ fn keychain_credentials() -> Option<String> {
     None
 }
 
-/// The undocumented endpoint Claude Code's own `/usage` screen calls —
-/// per-window `utilization` (0–100) and `resets_at`. Subscription sign-ins
-/// only; API-key users get a 401 and fall back to measured tokens.
+/// The undocumented endpoint Claude Code's own `/usage` screen calls -
 fn claude_live_fetch() -> Option<Value> {
     let token = claude_oauth_token()?;
     http_get(
@@ -416,9 +360,7 @@ fn claude_live_fetch() -> Option<Value> {
     )
 }
 
-/// The gauge rows out of a Claude usage response. Per-model weekly buckets
-/// (Opus/Sonnet, on plans that have them) are `soft`: one model's pool
-/// running dry doesn't exhaust the agent.
+/// The gauge rows out of a Claude usage response.
 fn claude_windows(v: &Value) -> Vec<Value> {
     [
         ("five_hour", "current session", false),
@@ -459,8 +401,6 @@ fn cursor_state_db() -> PathBuf {
 }
 
 /// The dashboard cookie, derived from the session JWT the IDE keeps in its
-/// state database: `WorkosCursorSessionToken=<user id>%3A%3A<jwt>`, where
-/// the user id is the tail of the JWT's `sub` claim ("auth0|user_x" → "user_x").
 fn cursor_cookie_from_token(token: &str) -> Option<String> {
     let token = token.trim().trim_matches('"');
     let payload = token.split('.').nth(1)?;
@@ -501,8 +441,6 @@ fn cursor_plan(v: &Value) -> Option<String> {
 }
 
 /// Cursor meters two monthly pools inside one billing cycle: everything
-/// included in the plan, and the named-model (API) sub-pool. The sub-pool is
-/// `soft` — running it dry still leaves auto-model usage working.
 fn cursor_windows(v: &Value) -> Vec<Value> {
     let resets = v["billingCycleEnd"].as_str().and_then(iso_ms);
     let plan = &v["individualUsage"]["plan"];
@@ -526,8 +464,6 @@ fn cursor_windows(v: &Value) -> Vec<Value> {
 // -- Antigravity: the IDE's own language server, on loopback --
 
 /// The Antigravity language server announces itself in the process table
-/// with its CSRF token as an argument; its HTTPS port is dynamic, so it's
-/// read from the socket list. Both are what the IDE's own UI uses.
 #[cfg(unix)]
 fn antigravity_server() -> Option<(String, Vec<u16>)> {
     let out = std::process::Command::new("ps")
@@ -569,8 +505,7 @@ fn antigravity_server() -> Option<(String, Vec<u16>)> {
     None
 }
 
-/// Loopback ports `pid` listens on — lsof (macOS, most Linux) with an
-/// `ss` fallback (Linux without lsof).
+/// Loopback ports `pid` listens on - lsof (macOS, most Linux) with an `ss` fallback (Linux without lsof).
 #[cfg(unix)]
 fn listening_ports(pid: u32) -> Vec<u16> {
     let parse = |text: &str, needle: &str| -> Vec<u16> {
@@ -612,9 +547,7 @@ fn listening_ports(pid: u32) -> Vec<u16> {
     }
 }
 
-/// POST to the language server. It serves HTTPS with a self-signed loopback
-/// certificate, so verification is off — the peer is 127.0.0.1 and the
-/// request is authenticated by the CSRF token from its own process args.
+/// POST to the language server.
 fn antigravity_call(port: u16, csrf: &str, method: &str) -> Option<Value> {
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(5)))
@@ -638,8 +571,7 @@ fn antigravity_call(port: u16, csrf: &str, method: &str) -> Option<Value> {
         .ok()
 }
 
-/// Quota summary + plan name from the running IDE, normalized to
-/// `{ "groups": [...], "plan": "Pro" }`.
+/// Quota summary + plan name from the running IDE, normalized to `{ "groups": [...], "plan": "Pro" }`.
 fn antigravity_live_fetch() -> Option<Value> {
     let (csrf, ports) = antigravity_server()?;
     for port in ports {
@@ -678,15 +610,12 @@ fn antigravity_group(name: &str) -> String {
 }
 
 /// Gauge rows out of the quota summary: each model pool's 5-hour and weekly
-/// buckets. The first pool (Gemini, the default models) gates the agent;
-/// the third-party pools are `soft`.
 fn antigravity_windows(v: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     for (gi, g) in v["groups"].as_array().into_iter().flatten().enumerate() {
         let group = antigravity_group(g["displayName"].as_str().unwrap_or(""));
         let mut buckets: Vec<&Value> = g["buckets"].as_array().into_iter().flatten().collect();
-        // the provider lists weekly first; show the short window on top,
-        // like every other agent's card
+        // the provider lists weekly first; show the short window on top, like every other agent's card
         buckets.sort_by_key(|b| b["window"].as_str() == Some("weekly"));
         for b in buckets {
             let remaining = b["remainingFraction"].as_f64().unwrap_or(1.0);
@@ -708,9 +637,7 @@ fn antigravity_windows(v: &Value) -> Vec<Value> {
 
 // ---- measured Claude usage (actual tokens, from its own session logs) ----
 
-/// Epoch ms from an ISO-8601 UTC timestamp ("2026-08-05T19:22:33.123Z") —
-/// the only shape Claude Code writes. Hand-rolled (days-from-civil) rather
-/// than pulling in chrono for one field.
+/// Epoch ms from an ISO-8601 UTC timestamp ("2026-08-05T19:22:33.123Z") -
 fn iso_ms(ts: &str) -> Option<u64> {
     if ts.len() < 19 {
         return None;
@@ -731,17 +658,14 @@ fn iso_ms(ts: &str) -> Option<u64> {
         .checked_add(h * 3_600_000 + mi * 60_000 + s * 1000)
 }
 
-/// (hour bucket → tokens, requests) for one Claude transcript. Every
-/// assistant turn logs its exact `message.usage`; all four counters are
-/// summed, since input, output and cache traffic all draw on the plan.
+/// (hour bucket → tokens, requests) for one Claude transcript.
 fn claude_file_hours(path: &PathBuf) -> Vec<(u64, u64, u64)> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return vec![];
     };
     let mut hours: HashMap<u64, (u64, u64)> = HashMap::new();
     for line in text.lines() {
-        // cheap pre-filter: the expensive JSON parse only runs on turns
-        // that actually carry a usage record
+        // cheap pre-filter: the expensive JSON parse only runs on turns that actually carry a usage record
         if !line.contains("\"usage\"") {
             continue;
         }
@@ -768,9 +692,6 @@ fn claude_file_hours(path: &PathBuf) -> Vec<(u64, u64, u64)> {
 }
 
 /// Actual Claude usage summed into the current 5-hour and 7-day windows,
-/// measured from `~/.claude/projects/**` (subagent transcripts included —
-/// they draw on the same quota). Per-file cache keyed by length: transcripts
-/// are append-only, so only files that grew are re-read.
 fn claude_measured() -> Option<Value> {
     let now = now_ms();
     let root = crate::paths::home_dir().join(".claude").join("projects");
@@ -830,8 +751,7 @@ fn claude_measured() -> Option<Value> {
     })
 }
 
-/// Captured prompts by this source in the last 24h / 7d — real activity, from
-/// the same prompts table Git Mode fills.
+/// Captured prompts by this source in the last 24h / 7d - real activity, from the same prompts table Git Mode fills.
 fn prompt_counts(conn: &rusqlite::Connection, source: &str) -> (u64, u64) {
     let now = now_ms();
     let count = |since: u64| -> u64 {
@@ -845,8 +765,7 @@ fn prompt_counts(conn: &rusqlite::Connection, source: &str) -> (u64, u64) {
     (count(now - DAY_MS), count(now - WEEK_MS))
 }
 
-/// What kind of limit each provider meters — shown so "why did it stop" has
-/// an answer even when the number itself isn't published locally.
+/// What kind of limit each provider meters - shown so "why did it stop" has an answer even when the number itself isn't published locally.
 fn limit_kinds(agent_id: &str) -> &'static str {
     match agent_id {
         "claude" => "5-hour + weekly windows",
@@ -857,20 +776,18 @@ fn limit_kinds(agent_id: &str) -> &'static str {
     }
 }
 
-/// One row per agent in the AGENTS table: plan, provider windows when a file
-/// on disk reports them, our own activity counts, and the cooldown state the
-/// router consults. This is what the Agent Mode usage panel renders.
+/// One row per **connected** agent: plan, provider windows, activity, cooldown.
 pub fn usage() -> Value {
-    // Usage gauges cover every installed CLI; the pipeline roster is the
-    // connected subset (`available_agent_ids`). Dim a row only when the CLI
-    // itself isn't on the machine.
-    let available = crate::acp::installed_agent_ids();
+    // Only the Settings roster — disconnected CLIs stay out of the Usage panel.
+    let connected = crate::acp::available_agent_ids();
+    let installed = crate::acp::installed_agent_ids();
     let conn = crate::db::open().ok();
     let now = now_ms();
     let codex_rl = codex_rate_limits_cached();
 
     let rows: Vec<Value> = crate::acp::AGENTS
         .iter()
+        .filter(|a| connected.contains(&a.id))
         .map(|a| {
             let (p24, p7) = conn
                 .as_ref()
@@ -900,8 +817,7 @@ pub fn usage() -> Value {
                     let windows = live_cached("claude", claude_live_fetch)
                         .map(|v| claude_windows(&v))
                         .unwrap_or_default();
-                    // endpoint unreachable (API-key sign-in, offline) →
-                    // fall back to tokens measured from the session logs
+                    // endpoint unreachable (API-key sign-in, offline) → fall back to tokens measured from the session logs
                     let measured = if windows.is_empty() {
                         claude_measured().unwrap_or(Value::Null)
                     } else {
@@ -928,19 +844,18 @@ pub fn usage() -> Value {
                 }
                 _ => (None, vec![], Value::Null),
             };
-            // provider-reported "quota over" — the proactive switch signal
+            // provider-reported "quota over" - the proactive switch signal
             let exhausted = windows_exhausted_until(&windows);
             json!({
                 "id": a.id,
                 "label": a.label,
-                "installed": available.contains(&a.id),
+                "installed": installed.contains(&a.id),
                 // subscription tier as the provider (or its local files) names it
                 "plan": plan,
                 "limitKinds": limit_kinds(a.id),
-                // provider-reported gauges — every agent has a live source now
+                // provider-reported gauges - every agent has a live source now
                 "windows": windows,
-                // actual usage measured from Claude's own session logs, shown
-                // only when its live endpoint isn't reachable
+                // actual usage measured from Claude's own session logs, shown only when its live endpoint isn't reachable
                 "measured": measured,
                 "prompts24h": p24,
                 "prompts7d": p7,
@@ -959,9 +874,7 @@ pub fn usage() -> Value {
 mod tests {
     use super::*;
 
-    /// The window gauges come straight out of a Codex `rate_limits` snapshot —
-    /// shape copied from a real token_count event (primary = 5h, secondary =
-    /// weekly), including the older `resets_in_seconds` spelling.
+    /// The window gauges come straight out of a Codex `rate_limits` snapshot -
     #[test]
     fn codex_rate_limit_snapshot_becomes_gauges() {
         let rl = json!({
@@ -989,8 +902,6 @@ mod tests {
     }
 
     /// "Quota over" is read out of the provider's own windows, so the
-    /// switch to another agent happens before a call ever fails — and the
-    /// reset time bounds how long routing steers around it.
     #[test]
     fn exhausted_window_is_detected_before_a_call_fails() {
         let rl = |pct: f64| {
@@ -1001,7 +912,7 @@ mod tests {
         };
         assert_eq!(windows_exhausted_until(&rl(50.0)), None);
         assert_eq!(windows_exhausted_until(&rl(94.9)), None);
-        // ≥ 95% on any window counts as over — its reset bounds the cooldown
+        // ≥ 95% on any window counts as over - its reset bounds the cooldown
         assert_eq!(
             windows_exhausted_until(&rl(100.0)),
             Some(4_000_000_000_000u64)
@@ -1016,8 +927,7 @@ mod tests {
         assert_eq!(windows_exhausted_until(&soft), None);
     }
 
-    /// OAuth blob parsing skips empty tokens so callers can fall through to
-    /// another credential source (keychain vs file).
+    /// OAuth blob parsing skips empty tokens so callers can fall through to another credential source (keychain vs file).
     #[test]
     fn oauth_token_from_credentials_skips_empty() {
         let blob = json!({ "claudeAiOauth": { "accessToken": "tok_abc" } });
@@ -1030,8 +940,7 @@ mod tests {
         assert_eq!(oauth_token_from_credentials("not json"), None);
     }
 
-    /// Claude's usage endpoint (the one behind its own /usage screen) becomes
-    /// gauge rows — shape copied from a real response, nulls and all.
+    /// Claude's usage endpoint (the one behind its own /usage screen) becomes gauge rows - shape copied from a real response, nulls and all.
     #[test]
     fn claude_usage_endpoint_becomes_gauges() {
         let v = json!({
@@ -1048,8 +957,7 @@ mod tests {
         assert!(w[0]["resetsAt"].as_u64().unwrap() > 1_700_000_000_000);
         assert_eq!(w[1]["label"], "weekly · all models");
 
-        // per-model buckets appear on plans that have them, but are soft:
-        // Sonnet running dry doesn't exhaust the whole agent
+        // per-model buckets appear on plans that have them, but are soft: Sonnet running dry doesn't exhaust the whole agent
         let v = json!({
             "five_hour": { "utilization": 50.0 },
             "seven_day_sonnet": { "utilization": 97.0, "resets_at": "2026-08-11T00:00:00Z" },
@@ -1059,8 +967,7 @@ mod tests {
         assert_eq!(windows_exhausted_until(&w), None);
     }
 
-    /// Cursor's usage-summary response (shape captured live from the
-    /// dashboard endpoint) becomes plan + two monthly pools.
+    /// Cursor's usage-summary response (shape captured live from the dashboard endpoint) becomes plan + two monthly pools.
     #[test]
     fn cursor_summary_becomes_gauges_and_plan() {
         let v = json!({
@@ -1084,7 +991,7 @@ mod tests {
         assert_eq!(w[0]["label"], "monthly · included usage");
         assert!((w[0]["usedPercent"].as_f64().unwrap() - 6.4747).abs() < 0.001);
         assert!(w[0]["resetsAt"].as_u64().unwrap() > 1_700_000_000_000);
-        // the named-model pool is soft — it can run dry while auto usage works
+        // the named-model pool is soft - it can run dry while auto usage works
         assert_eq!(w[1]["label"], "monthly · named models");
         assert_eq!(w[1]["soft"], true);
 
@@ -1100,8 +1007,6 @@ mod tests {
     }
 
     /// Antigravity's quota summary (shape captured live from the language
-    /// server) becomes per-pool gauges — 5-hour on top, weekly under it,
-    /// third-party pools soft.
     #[test]
     fn antigravity_quota_summary_becomes_gauges() {
         let v = json!({
@@ -1126,14 +1031,11 @@ mod tests {
         assert_eq!(w[1]["label"], "Gemini · weekly");
         assert_eq!(w[2]["label"], "Claude/GPT · weekly");
         assert_eq!(w[2]["soft"], true);
-        // the third-party pool at 99% used doesn't exhaust the agent —
-        // Gemini (the default pool) still has budget
+        // the third-party pool at 99% used doesn't exhaust the agent - Gemini (the default pool) still has budget
         assert_eq!(windows_exhausted_until(&w), None);
     }
 
     /// The measured Claude window is built from real transcript shapes: an
-    /// assistant turn's `message.usage` (all four counters draw on the plan)
-    /// bucketed by its ISO timestamp. Old turns fall out of both windows.
     #[test]
     fn claude_usage_measured_from_transcript_lines() {
         let dir = std::env::temp_dir().join(format!("claude-usage-{}", std::process::id()));
@@ -1152,7 +1054,7 @@ mod tests {
             // round-trip through the same parser domain: build from epoch
             let days = at / 86_400_000;
             let rem = at % 86_400_000;
-            // civil-from-days (inverse of iso_ms) — good enough for a test
+            // civil-from-days (inverse of iso_ms) - good enough for a test
             let z = days as i64 + 719_468;
             let era = z.div_euclid(146_097);
             let doe = (z - era * 146_097) as u64;
@@ -1198,10 +1100,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Hits the real live sources with the developer's own sign-ins —
-    /// ignored by default. `cargo test -- --ignored real_live --nocapture`
-    /// to eyeball every agent's gauges against what each tool's own usage
-    /// screen shows.
+    /// Hits the real live sources with the developer's own sign-ins -
     #[test]
     #[ignore]
     fn real_live_usage() {
@@ -1210,9 +1109,7 @@ mod tests {
         }
     }
 
-    /// Reads the developer's own ~/.claude — ignored by default.
-    /// `cargo test -- --ignored real_claude --nocapture` to eyeball the
-    /// measured windows against what `/usage` shows in the CLI.
+    /// Reads the developer's own ~/.claude - ignored by default.
     #[test]
     #[ignore]
     fn real_claude_usage_measured() {
@@ -1234,8 +1131,6 @@ mod tests {
     }
 
     /// A limit outcome starts the cooldown; recording is bounded to a week so
-    /// the log can't grow forever. Uses the real file path, so entries are
-    /// namespaced under a test-only agent id and cleaned out after.
     #[test]
     fn limit_hits_put_an_agent_on_cooldown() {
         let id = format!("test-agent-{}", std::process::id());

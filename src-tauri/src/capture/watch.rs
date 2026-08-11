@@ -116,25 +116,7 @@ fn read_new_lines(path: &Path, st: &mut FileState) -> Vec<String> {
     lines
 }
 
-/// Attribute the file writes an agent reported in one transcript line. Replay-
-/// safe: re-reading the same line updates the same change row and baseline.
-/// The workspace each transcript has proved it belongs to.
-///
-/// Antigravity is the reason this exists. Claude's transcript carries `cwd` and
-/// Cursor encodes the workspace in its path, so a prompt line alone says which
-/// project it belongs to. Antigravity's says nothing — its brain directory is a
-/// UUID — so its prompts were filed unassigned and then swept by
-/// `purge_unassigned` 30 minutes later unless a file edit happened to re-home
-/// them first. Conversational prompts never edit anything, so they vanished.
-///
-/// Its *edit* lines do carry absolute paths. The first edit in a session
-/// identifies the workspace, and every later prompt in that same transcript
-/// inherits it. Deliberately per-transcript: never another IDE's folder, and
-/// never "whatever project is active" — the two ways this could quietly
-/// misfile someone's prompts.
-///
-/// In memory only. After a restart it re-learns from the next edit, and until
-/// then prompts fall back to the existing unassigned-then-adopted path.
+/// Attribute the file writes an agent reported in one transcript line.
 static TRANSCRIPT_FOLDER: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
 
 /// Remember the workspace an edit in this transcript proved.
@@ -156,8 +138,7 @@ fn record_edits(source: &str, path: &Path, line: &Value) {
     if edits.is_empty() {
         return;
     }
-    // a disabled source captures no prompts — its edits would land on some
-    // other source's prompt
+    // a disabled source captures no prompts - its edits would land on some other source's prompt
     if read_store()["settings"]["sources"][source].as_bool() == Some(false) {
         return;
     }
@@ -165,10 +146,7 @@ fn record_edits(source: &str, path: &Path, line: &Value) {
     let store = read_store();
     let from_line = extract_folder(source, path, line);
     for e in edits {
-        // Antigravity's transcript names no workspace — find the watched folder
-        // containing the edited file instead. A file under no project's folder
-        // is not ours to record, so there is no git_root fallback any more:
-        // that used to invent a workspace nobody had configured.
+        // Antigravity's transcript names no workspace - find the watched folder
         let Some(folder) = from_line
             .clone()
             .filter(|f| crate::store::project_for_folder(&store, f).is_some())
@@ -180,8 +158,7 @@ fn record_edits(source: &str, path: &Path, line: &Value) {
             ));
             continue;
         };
-        // this edit just proved which workspace the transcript belongs to —
-        // later prompts in it no longer need one of their own
+        // this edit just proved which workspace the transcript belongs to - later prompts in it no longer need one of their own
         remember_folder(path, &folder);
         let Some(project) = crate::store::project_for_folder(&store, &folder) else {
             continue;
@@ -241,12 +218,8 @@ fn handle_path(path: &Path, states: &States) {
 }
 
 /// The first watched folder a transcript line quotes, with its project.
-/// Matched with a trailing '/' so "/code/site" never claims a line that only
-/// mentions "/code/site-other"; a quoted path is always a file *inside* the
-/// folder, so the separator is there to match.
 fn folder_mentioned(raw: &str, watched: &[(String, String)]) -> Option<(String, String)> {
-    // a Windows path in a JSON line carries escaped separators ("C:\\x\\y") —
-    // flatten both spellings to '/' before comparing
+    // a Windows path in a JSON line carries escaped separators ("C:\\x\\y") - flatten both spellings to '/' before comparing
     let raw = raw.replace("\\\\", "/").replace('\\', "/");
     watched
         .iter()
@@ -255,15 +228,8 @@ fn folder_mentioned(raw: &str, watched: &[(String, String)]) -> Option<(String, 
 }
 
 /// The workspace a transcript proved in lines we no longer replay.
-///
-/// A session opened before OpenPrompt (re)started keeps appending prompts, but
-/// its proof — Antigravity's VIEW_FILE step quoting the workspace's rules file
-/// — was written once at session start, in lines already behind our offset.
-/// The memo that would remember it is in-memory and gone after a restart. So
-/// when a prompt arrives with no folder and no memo, re-read the transcript
-/// from the top and scan for a watched folder; memoize whatever it proves.
 // ponytail: a whole-file read per folderless prompt. Transcripts are a few KB
-// and this runs only until the memo is warm — not worth an offset cache.
+// and this runs only until the memo is warm - not worth an offset cache.
 fn folder_from_history(transcript: &Path) -> Option<String> {
     let text = std::fs::read_to_string(transcript).ok()?;
     let watched = crate::store::all_watched_folders(&read_store());
@@ -273,11 +239,6 @@ fn folder_from_history(transcript: &Path) -> Option<String> {
 }
 
 /// A line that reports no prompt and no edit can still prove the workspace:
-/// Antigravity's tool steps (VIEW_FILE and friends) quote absolute paths — it
-/// reads the project's rules file right at session start — and its transcript
-/// never names a workspace any other way. When a line quotes a watched folder,
-/// remember it for this transcript and re-home the prompts that arrived ahead
-/// of the proof, which is how a chat-only session becomes visible at all.
 fn note_folder_mention(source: &str, transcript: &Path, raw: &str) {
     if remembered_folder(transcript).is_some() {
         return;
@@ -473,17 +434,6 @@ mod tests {
     use super::*;
 
     /// Antigravity's transcript names no workspace, so its prompts used to be
-    /// filed unassigned and deleted 30 minutes later unless a file edit
-    /// re-homed them first — which conversational prompts never do.
-    ///
-    /// An edit in the transcript proves the workspace; later prompts in that
-    /// same transcript inherit it. The invariant that keeps this safe is that
-    /// the memo is per-transcript: one IDE's workspace must never leak into
-    /// another's prompts, which is the failure mode a "use the active project"
-    /// fallback would have.
-    /// Replay this machine's real Antigravity transcript through the same
-    /// logic `handle_path` uses, and report which prompts would now be filed.
-    /// Ignored: it reads the developer's own ~/.gemini and store.
     #[test]
     #[ignore]
     fn replay_real_antigravity_transcript() {
@@ -517,8 +467,6 @@ mod tests {
     }
 
     /// A quoted path proves a workspace only when it is *inside* a watched
-    /// folder — a sibling with the same prefix must not match, and the first
-    /// watched folder quoted wins.
     #[test]
     fn folder_mention_needs_a_real_path_inside() {
         let watched = vec![
@@ -545,8 +493,7 @@ mod tests {
         let anti = PathBuf::from("/h/.gemini/antigravity/brain/abc/.system_generated/logs/transcript.jsonl");
         let other = PathBuf::from("/h/.gemini/antigravity/brain/xyz/.system_generated/logs/transcript.jsonl");
 
-        // nothing proved yet: a prompt still has no folder, and falls back to
-        // the existing unassigned-then-adopted path
+        // nothing proved yet: a prompt still has no folder, and falls back to the existing unassigned-then-adopted path
         assert_eq!(remembered_folder(&anti), None);
 
         remember_folder(&anti, "/w/project-a");

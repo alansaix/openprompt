@@ -1,11 +1,4 @@
-//! Codex transcript format — the CLI, the IDE extension and Codex Desktop all
-//! write the same date-partitioned rollout files:
-//! `~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl`.
-//!
-//! Every line is `{ timestamp, type, payload }`. The first line is a
-//! `session_meta` carrying the workspace (`payload.cwd`); user prompts arrive
-//! as `event_msg` lines with `payload.type == "user_message"`; applied patches
-//! as `event_msg` / `patch_apply_end` with a typed change per file.
+//! Codex rollout transcript format (`~/.codex/sessions/**/rollout-*.jsonl`).
 
 use serde_json::Value;
 
@@ -19,8 +12,7 @@ pub fn matches(path: &str) -> bool {
             .is_some_and(|f| f.starts_with("rollout-"))
 }
 
-/// Texts Codex injects into the stream as user messages nobody typed:
-/// the environment snapshot, AGENTS.md instructions, IDE context.
+/// Texts Codex injects into the stream as user messages nobody typed: the environment snapshot, AGENTS.md instructions, IDE context.
 fn is_injected(t: &str) -> bool {
     let t = t.trim_start();
     ["<environment_context>", "<user_instructions>", "<ide_context>"]
@@ -28,8 +20,7 @@ fn is_injected(t: &str) -> bool {
         .any(|tag| t.starts_with(tag))
 }
 
-/// The same turn also appears as a `response_item` message with role "user" —
-/// only the `event_msg` copy is read, so each prompt is captured once.
+/// The same turn also appears as a `response_item` message with role "user" - only the `event_msg` copy is read, so each prompt is captured once.
 pub fn prompt(line: &Value) -> Option<String> {
     if line["type"].as_str() != Some("event_msg") {
         return None;
@@ -43,8 +34,6 @@ pub fn prompt(line: &Value) -> Option<String> {
 }
 
 /// The workspace lives on the rollout's first line (`session_meta.cwd`), not
-/// on the prompt lines — read it back from the file. One buffered line per
-/// captured prompt, and the watcher memoizes what it proves.
 pub fn folder(path: &std::path::Path) -> Option<String> {
     use std::io::BufRead;
     let f = std::fs::File::open(path).ok()?;
@@ -58,9 +47,6 @@ pub fn folder(path: &std::path::Path) -> Option<String> {
 }
 
 /// Codex reports each applied patch as `patch_apply_end` with a typed change
-/// per file: `add` carries the new content, `delete` the old, `update` only a
-/// unified diff — which may span hunks, so it falls back to Touch and the
-/// recorder re-reads the file from disk.
 pub fn edits(line: &Value) -> Vec<Edit> {
     if line["type"].as_str() != Some("event_msg") {
         return vec![];

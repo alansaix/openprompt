@@ -1,6 +1,51 @@
 //! Cross-platform filesystem roots (macOS, Windows, Linux).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Load KEY=VALUE pairs from a project `.env` into the process env.
+///
+/// Vite only injects `VITE_*` into the webview; Rust reads `std::env` directly.
+/// Without this, `OPENPROMPT_API_BASE` in `.env` is ignored and the app keeps
+/// calling https://openprompt.tech. Existing process env always wins.
+pub fn load_dotenv() {
+    let mut candidates = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join(".env"));
+        candidates.push(cwd.join("..").join(".env"));
+    }
+    // `cargo run` / tauri from `src-tauri/`
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join(".env"));
+
+    for path in candidates {
+        if apply_dotenv(&path) {
+            break;
+        }
+    }
+}
+
+fn apply_dotenv(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() || std::env::var_os(key).is_some() {
+            continue;
+        }
+        let value = value.trim().trim_matches('"').trim_matches('\'');
+        // SAFETY: called once at process start, before other threads.
+        unsafe { std::env::set_var(key, value) };
+    }
+    true
+}
 
 /// User home: `HOME` (Unix) or `USERPROFILE` (Windows).
 pub fn home_dir() -> PathBuf {
@@ -18,11 +63,6 @@ pub fn home_dir() -> PathBuf {
 }
 
 /// App data dir: `~/.openprompt` on all platforms.
-///
-/// The one-time rename below is a data migration, not a name we still use:
-/// builds before the rename wrote to `~/.aipub-agent`, and dropping this line
-/// would strand those users' projects and prompt history. Safe to delete once
-/// no installed client predates the rename.
 pub fn app_data_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
@@ -52,7 +92,7 @@ pub fn transcript_roots() -> Vec<PathBuf> {
     ];
     // Antigravity keeps a separate data dir per surface: the agent manager
     // writes ~/.gemini/antigravity, the CLI antigravity-cli, the IDE
-    // antigravity-ide — each with its own brain/ transcripts.
+    // antigravity-ide - each with its own brain/ transcripts.
     for v in ["antigravity", "antigravity-cli", "antigravity-ide"] {
         roots.push(h.join(".gemini").join(v).join("brain"));
     }
@@ -60,8 +100,7 @@ pub fn transcript_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// Claude Desktop / Cowork local agent sessions. Each session carries its own
-/// sandboxed `.claude/projects/*.jsonl` transcript in here.
+/// Claude Desktop / Cowork local agent sessions. Each session carries its own sandboxed `.claude/projects/*.jsonl` transcript in here.
 fn cowork_sessions_dir() -> PathBuf {
     let h = home_dir();
     let base = if cfg!(target_os = "macos") {

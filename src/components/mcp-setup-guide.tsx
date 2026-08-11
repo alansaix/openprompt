@@ -13,7 +13,7 @@ function CopyBlock({ title, text }: { title: string; text: string }) {
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-medium text-muted-foreground">{title}</span>
+        <span className="text-sm font-medium text-muted-foreground">{title}</span>
         <Button
           variant="outline"
           size="sm"

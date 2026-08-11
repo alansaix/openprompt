@@ -1,18 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 
-/**
- * The OpenPrompt account, as the UI sees it.
- *
- * A thin wrapper over `src-tauri/src/auth.rs` — the OAuth flow, the tokens and
- * the refresh all live in Rust now. That move is what lets the hosted API be
- * authenticated at all: `hosted.rs` has to attach a bearer to every Enhance and
- * commit call, and it could never read the webview's `localStorage`, where the
- * old Google session was kept.
- *
- * Sign-in itself is unchanged from the user's side — still one Google button —
- * but it now goes through Cognito's hosted UI, so the identity is the same one
- * the website and its dashboard use.
- */
+/** The OpenPrompt account, as the UI sees it. */
 
 export type AuthSession = {
   /** Cognito `sub`. The same value the dashboard files usage under. */
@@ -34,7 +22,7 @@ const clean = (status: AuthStatus | null): AuthSession | null => {
   };
 };
 
-/** The session on disk, refreshing nothing — Rust refreshes lazily on use. */
+/** The session on disk, refreshing nothing - Rust refreshes lazily on use. */
 export async function restoreSession(): Promise<AuthSession | null> {
   try {
     return clean(await invoke<AuthStatus>('auth_status'));

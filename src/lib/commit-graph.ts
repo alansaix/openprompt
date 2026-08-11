@@ -1,18 +1,4 @@
-/**
- * Lane assignment for the commit graph — the "which vertical line does this
- * commit sit on, and where do its lines go" half of a GitHub-Desktop-style
- * history view. Pure data: rendering lives in the History pane.
- *
- * The model is one column ("lane") per line of development currently in
- * flight. Walking the log newest-first, a lane is a slot holding the hash of
- * the commit that lane is still waiting to draw. When that commit arrives the
- * lane is handed to its first parent, so a straight run of commits keeps one
- * lane; a merge claims an extra lane for each additional parent, and that lane
- * is freed once the branch it came from is drawn.
- *
- * This relies on the log being topologically ordered (see git.rs): every
- * parent appears below its children, so all edges point downward.
- */
+/** Lane assignment for the commit graph - the "which vertical line does this commit sit on, and where do its lines go" half of a GitHub-Desktop-style history view. */
 
 export type Commit = { hash: string; parents?: string[] };
 
@@ -21,11 +7,7 @@ export type GraphRow = {
   lane: number;
   /** Lanes carrying unrelated work past this row, drawn straight through. */
   through: number[];
-  /**
-   * Lanes above that end at this node, drawn from the top edge down to it.
-   * Usually just this commit's own lane; more than one means branches join
-   * here. Empty for a tip, which has nothing above it.
-   */
+  /** Lanes above that end at this node, drawn from the top edge down to it. */
   incoming: number[];
   /** Lanes below that carry this commit's parents. */
   outgoing: number[];
@@ -65,7 +47,7 @@ export function layoutCommits(commits: Commit[]): CommitGraph {
     const incoming: number[] = [];
     active.forEach((h, i) => h === c.hash && incoming.push(i));
     // Nothing points here when the commit is a tip (a branch head, or simply
-    // the newest commit) — it opens a lane of its own.
+    // the newest commit) - it opens a lane of its own.
     const lane = incoming.length > 0 ? incoming[0]! : free();
 
     // Anything else still in flight just passes this row by.
@@ -81,7 +63,7 @@ export function layoutCommits(commits: Commit[]): CommitGraph {
     // in one column. It deliberately does *not* jump to another lane already
     // waiting for that parent: two lanes then hold the same hash and converge
     // at its node, which keeps the trunk in the leftmost lane instead of
-    // dragging it sideways. Extra parents (a merge) do reuse a waiting lane —
+    // dragging it sideways. Extra parents (a merge) do reuse a waiting lane -
     // that is what pulls a merged-in branch back into its own line.
     const outgoing: number[] = [];
     parents.forEach((p, i) => {
@@ -119,10 +101,7 @@ export const laneColor = (lane: number) => LANE_COLORS[lane % LANE_COLORS.length
 
 export type CommitRef = { label: string; kind: 'head' | 'branch' | 'remote' | 'tag' };
 
-/**
- * `%D` from git log ("HEAD -> main, origin/main, tag: v1.0") as chips.
- * Ordered so the ref a user cares about most comes first.
- */
+/** `%D` from git log ("HEAD -> main, origin/main, tag: v1.0") as chips. */
 export function parseRefs(refs?: string | null): CommitRef[] {
   if (!refs) return [];
   const out: CommitRef[] = [];

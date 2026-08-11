@@ -211,7 +211,7 @@ function App() {
           try {
             if (!(await getStore()).onboarded) setOnboarding(true);
           } catch {
-            /* store unreadable — go straight to the app */
+            /* store unreadable - go straight to the app */
           }
         }}
       />
@@ -258,7 +258,7 @@ function App() {
       if (created) {
         setSelected(created.id);
         goPrompts();
-        toast('Project created — monitoring its folders');
+        toast('Project created - monitoring its folders');
       }
     } catch (e) {
       toast.error(String(e));

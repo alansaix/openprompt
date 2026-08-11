@@ -1,22 +1,4 @@
-//! Tauri commands invoked from the dashboard webview.
-//!
-//! One module per concern, and the split follows what the UI asks for rather
-//! than what the backend happens to own:
-//!
-//! - [`account`] — the OpenPrompt account (Cognito sign-in, see [`crate::auth`])
-//! - [`projects`] — project CRUD, prompt reads, per-prompt file changes
-//! - [`repo`] — git state, GitHub sign-in, commit messages
-//! - [`agent`] — coding-agent CLI detection and connection (see [`crate::acp`])
-//! - [`context`] — per-project instructions and the file index
-//! - [`settings`] — app settings and onboarding
-//! - [`system`] — platform facts, the local model, OS permissions
-//! - [`scan`] — the background loop; not a command at all
-//!
-//! Everything is re-exported flat, so `commands::get_store` still resolves and
-//! the handler list in `lib.rs` never had to learn about the split.
-//!
-//! `(async)` on a command matters: a plain `#[tauri::command]` runs on the
-//! **main thread**, and anything heavy there is a frozen window.
+//! Tauri commands for the dashboard webview. Heavy work must be `async` (not main thread).
 
 pub(crate) mod account;
 pub(crate) mod agent;

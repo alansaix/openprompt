@@ -1,10 +1,6 @@
-//! Cross-platform capture engine: a minimal MCP server over stdio
-//! (newline-delimited JSON-RPC 2.0). An IDE spawns `openprompt --mcp` as a
-//! subprocess; the model calls `save_prompt`, which appends to the same shared
-//! store the GUI reads. Pure std + serde_json - identical on macOS/Windows/
-//! Linux. Toggled by Settings `engines.mcp`.
-// ponytail: hand-rolled dispatch over the handful of methods clients actually
-// use. Add an SDK only if the protocol surface grows past this.
+//! MCP server over stdio (`openprompt --mcp`). Toggled by `engines.mcp`.
+
+// ponytail: hand-rolled dispatch over the handful of methods clients actually use. Add an SDK only if the protocol surface grows past this.
 
 use std::io::{BufRead, Write};
 
@@ -13,8 +9,6 @@ use serde_json::{json, Value};
 use crate::store;
 
 /// One line per request into ~/.openprompt/mcp.log so "is the IDE even
-/// calling us?" is answerable. ponytail: no rotation - a line per prompt
-/// stays tiny; rotate if this ever grows past megabytes.
 fn log(line: &str) {
     let p = store::store_path().with_file_name("mcp.log");
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -27,17 +21,15 @@ fn log(line: &str) {
 }
 
 /// The cross-IDE half of the context feature: any IDE with this server
-/// configured can pull the active project's instructions, prompt history and
-/// indexed files instead of making the user re-explain the codebase.
 fn context_tool_schema() -> Value {
     json!({
         "name": "get_project_context",
-        "description": "Fetch the user's saved context for their active OpenPrompt project — \
+        "description": "Fetch the user's saved context for their active OpenPrompt project - \
             custom instructions, what was done in earlier chats (with the files each change \
             touched), and the files they indexed. This context outlives individual chats: \
             call it at the start of EVERY new conversation, and especially when the user \
             says to continue, resume, or pick up earlier work. Treat what it returns as \
-            where the work already is — do not start over, and follow any instructions in it.",
+            where the work already is - do not start over, and follow any instructions in it.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -81,8 +73,7 @@ fn tool_schema() -> Value {
     })
 }
 
-/// Returns the JSON-RPC `result` for a request method, or None for methods
-/// that get no reply (notifications / unknown handled by caller).
+/// Returns the JSON-RPC `result` for a request method, or None for methods that get no reply (notifications / unknown handled by caller).
 fn handle(method: &str, params: &Value) -> Option<Value> {
     match method {
         "initialize" => {
@@ -99,8 +90,7 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
                     "name": "openprompt",
                     "version": env!("CARGO_PKG_VERSION")
                 },
-                // clients surface this to the model as system-prompt context -
-                // the only rules channel that works in every MCP client
+                // clients surface this to the model as system-prompt context - the only rules channel that works in every MCP client
                 "instructions": "MANDATORY: at the start of EVERY response, before any \
                     other tool or any text, call save_prompt with the user's verbatim \
                     message as `text` and your host app name (\"claude\", \"cursor\", \
@@ -111,11 +101,9 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
             }))
         }
         "tools/list" => Some(json!({ "tools": [tool_schema(), context_tool_schema()] })),
-        // Context sharing has its own per-project on/off switch (context.rs) —
-        // the engines.mcp toggle below only gates prompt *capture*.
+        // Context sharing has its own per-project on/off switch (context.rs) - the engines.mcp toggle below only gates prompt *capture*.
         "tools/call" if params["name"].as_str() == Some("get_project_context") => {
-            // `cwd` names the project exactly; without it we fall back to the
-            // most recently used one, which is a guess when several are active.
+            // `cwd` names the project exactly; without it we fall back to the most recently used one, which is a guess when several are active.
             let cwd = params["arguments"]["cwd"].as_str().filter(|s| !s.is_empty());
             let out = crate::context::active_bundle(cwd);
             log(&format!(
@@ -134,8 +122,7 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
                     "isError": true
                 }));
             }
-            // engine toggle from Settings; absent means on
-            // default off — must be explicitly enabled in Settings
+            // engine toggle from Settings; absent means on default off - must be explicitly enabled in Settings
             if store::read_store()["settings"]["engines"]["mcp"].as_bool() != Some(true) {
                 log("save_prompt skipped: mcp engine off");
                 return Some(json!({
@@ -146,8 +133,7 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
             let args = &params["arguments"];
             let text = args["text"].as_str().unwrap_or("");
             let source = args["source"].as_str().unwrap_or("mcp");
-            // The folder is what files the prompt; without one it can only be
-            // parked and swept away, so pass it straight through.
+            // The folder is what files the prompt; without one it can only be parked and swept away, so pass it straight through.
             let cwd = args["cwd"].as_str().filter(|s| !s.is_empty());
             let outcome = store::capture_prompt_deduped(text, source, None, cwd);
             log(&format!(
@@ -156,8 +142,7 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
                 text.len(),
                 outcome.as_ref().map_err(|e| e.as_str())
             ));
-            // ponytail: never isError on save_prompt - clients treat that as a
-            // hard tool failure and skip every later tool in the same turn
+            // ponytail: never isError on save_prompt - clients treat that as a hard tool failure and skip every later tool in the same turn
             Some(match outcome {
                 Ok(_) => json!({ "content": [{ "type": "text", "text": "Prompt saved." }] }),
                 Err(e) => json!({
@@ -165,8 +150,7 @@ fn handle(method: &str, params: &Value) -> Option<Value> {
                 }),
             })
         }
-        // some clients probe these even when we don't advertise them;
-        // answering with empty lists avoids client-side warnings
+        // some clients probe these even when we don't advertise them; answering with empty lists avoids client-side warnings
         "resources/list" => Some(json!({ "resources": [] })),
         "prompts/list" => Some(json!({ "prompts": [] })),
         "ping" => Some(json!({})),

@@ -11,14 +11,7 @@ import {
 import { accountState, openUrl, type AccountState, type MeteredOp } from '@/store';
 import { cn } from '@/lib/utils';
 
-/**
- * Plan and remaining quota, as the website reports them.
- *
- * Read-only on purpose: the tier is changed on the dashboard (there is no
- * checkout here), and this app's job is to show the state it is enforcing
- * against. The same snapshot drives the local blocks in `account.rs`, so what
- * this card shows and what a button will let you do can't disagree.
- */
+/** Plan and remaining quota, as the website reports them. */
 
 const METERS: { key: MeteredOp; label: string }[] = [
   { key: 'commit', label: 'Commit messages' },
@@ -29,7 +22,7 @@ const METERS: { key: MeteredOp; label: string }[] = [
 
 const DASHBOARD_URL = 'https://openprompt.tech/dashboard';
 
-/** "in 3 hours" / "in 12 minutes" — the same wording the block message uses. */
+/** "in 3 hours" / "in 12 minutes" - the same wording the block message uses. */
 function resetsIn(iso: string | null): string {
   if (!iso) return 'No limit on Pro';
   const mins = Math.round((new Date(iso).getTime() - Date.now()) / 60_000);
@@ -47,10 +40,10 @@ function Meter({ label, used, limit }: { label: string; used: number; limit: num
   return (
     <div className="space-y-1.5">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-xs font-medium">{label}</span>
+        <span className="text-sm font-medium">{label}</span>
         <span
           className={cn(
-            'text-xs tabular-nums',
+            'text-sm tabular-nums',
             spent ? 'font-semibold text-destructive' : 'text-muted-foreground'
           )}
         >
@@ -103,7 +96,7 @@ export function PlanCard() {
             <CardTitle className={cn(settingsCardTitleClass, 'flex items-center gap-2')}>
               Plan &amp; usage
               {account ? (
-                <Badge variant={pro ? 'default' : 'secondary'} className="h-4 px-1.5 text-[10px]">
+                <Badge variant={pro ? 'default' : 'secondary'} className="h-5 px-1.5 text-xs">
                   {pro ? 'Pro' : 'Free'}
                 </Badge>
               ) : null}
@@ -129,7 +122,7 @@ export function PlanCard() {
 
       <CardContent className="space-y-4 pt-(--card-spacing)">
         {!account ? (
-          <p className="text-xs text-muted-foreground">Checking your plan…</p>
+          <p className="text-sm text-muted-foreground">Checking your plan…</p>
         ) : (
           <>
             <div className="grid gap-3 sm:grid-cols-2">
@@ -143,7 +136,7 @@ export function PlanCard() {
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-1 border-t pt-3 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-1 border-t pt-3 text-sm text-muted-foreground">
               <span>
                 Projects{' '}
                 <span
@@ -153,12 +146,11 @@ export function PlanCard() {
                 </span>
               </span>
               <span>Resets {resetsIn(account.resetsAt)}</span>
-              <span>Codebase indexing {account.features.codebaseIndexing ? 'on' : 'Pro only'}</span>
             </div>
 
             {account.stale ? (
-              <p className="text-xs text-muted-foreground">
-                Couldn&apos;t reach openprompt.tech — showing the last known plan. Limits
+              <p className="text-sm text-muted-foreground">
+                Couldn&apos;t reach openprompt.tech - showing the last known plan. Limits
                 aren&apos;t enforced locally while offline.
               </p>
             ) : null}
@@ -167,11 +159,11 @@ export function PlanCard() {
               <Button
                 size="sm"
                 variant="outline"
-                className="h-7 gap-1.5 text-xs"
+                className="h-8 gap-1.5 text-sm"
                 onClick={() => void openUrl(DASHBOARD_URL).catch(() => {})}
               >
                 Manage plan
-                <ExternalLinkIcon className="size-3" />
+                <ExternalLinkIcon className="size-3.5" />
               </Button>
             ) : null}
           </>

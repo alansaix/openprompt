@@ -350,7 +350,7 @@ export function PromptsPane({
               </EmptyMedia>
               <EmptyTitle className="text-base">No prompts yet</EmptyTitle>
               <EmptyDescription>
-                Link a folder, then send prompts from your IDE — they land here.
+                Link a folder, then send prompts from your IDE - they land here.
               </EmptyDescription>
             </EmptyHeader>
           </Empty>

@@ -75,7 +75,7 @@ function AgentStep({
           <p className="text-center text-xs text-muted-foreground text-balance">
             {agentConnected
               ? 'Change this anytime in Settings → Coding agent.'
-              : 'Skip if you prefer — connect one anytime in Settings → Coding agent.'}
+              : 'Skip if you prefer - connect one anytime in Settings → Coding agent.'}
           </p>
         </div>
       )}
@@ -83,9 +83,7 @@ function AgentStep({
   );
 }
 
-/** Post-signup setup: pick the detected IDEs to capture from, connect agents,
- * offer to connect GitHub, celebrate, hand back to the app. Everything here
- * can be changed later in Settings. */
+/** Post-signup setup: pick the detected IDEs to capture from, connect agents, offer to connect GitHub, celebrate, hand back to the app. */
 export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
   const [step, setStep] = useState<Step>('ides');
   const gh = useGithubConnect();
@@ -98,7 +96,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
     invoke<Record<string, boolean>>('detect_ides')
       .then(d => {
         setDetected(d);
-        // everything installed starts selected — one click through is the norm
+        // everything installed starts selected - one click through is the norm
         setChosen(
           Object.fromEntries(
             Object.entries(d)
@@ -126,7 +124,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
     }
   };
 
-  // Nothing left to ask once GitHub is connected — whether it happened just
+  // Nothing left to ask once GitHub is connected - whether it happened just
   // now or on an earlier run. The pause lets the confirmation register.
   const connected = gh.status?.connected === true;
   useEffect(() => {
@@ -137,7 +135,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
   }, [step, connected]);
 
   const anyInstalled = detected !== null && Object.values(detected).some(Boolean);
-  // installed IDEs shown at full brightness; uninstalled hidden — unless
+  // installed IDEs shown at full brightness; uninstalled hidden - unless
   // nothing was detected, then show all dimmed so the step isn't empty
   const shown = IDES.filter(i => !detected || !anyInstalled || detected[i.key]);
 
@@ -163,7 +161,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
                 <p className="text-sm text-muted-foreground text-balance">
                   {anyInstalled
                     ? 'We found these IDEs on your machine. Pick the ones OpenPrompt should capture from.'
-                    : 'No supported IDE detected yet — pick the ones you plan to use.'}
+                    : 'No supported IDE detected yet - pick the ones you plan to use.'}
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-2.5 sm:flex sm:flex-wrap sm:justify-center sm:gap-3">
@@ -239,7 +237,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
                       Enter this code in your browser
                     </h1>
                     <p className="text-sm text-muted-foreground text-balance">
-                      Waiting for you to approve OpenPrompt — this screen moves on by itself once
+                      Waiting for you to approve OpenPrompt - this screen moves on by itself once
                       you do.
                     </p>
                   </div>

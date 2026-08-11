@@ -1,25 +1,4 @@
-//! The OpenPrompt account: sign-in, tokens, and the bearer the hosted API wants.
-//!
-//! Authorization code + PKCE against **Cognito's hosted UI**, with
-//! `identity_provider=Google` so the user still only ever sees Google's consent
-//! screen. Cognito, not Google, is the client — which is the whole point:
-//!
-//! - The app used to talk to Google directly, so it held *Google* tokens. The
-//!   hosted API (openprompt.tech) has no way to trust those, so its enhance and
-//!   commit routes had to accept anonymous callers. Tokens from this flow are
-//!   issued by the same user pool that backs the website, so the API can verify
-//!   them and attribute the call to an account. Signing in here and signing in
-//!   on openprompt.tech land on the same Cognito user — same pool, same app
-//!   client, same Google identity provider — so the two are one account with
-//!   one `sub`, whichever came first. There is no linking step.
-//! - Google's flow required a client *secret* on desktop, which shipped inside
-//!   the bundle for anyone to extract. PKCE needs no secret at all.
-//! - Tokens live here in Rust rather than in the webview's `localStorage`, so
-//!   [`crate::hosted`] can actually attach them (it couldn't reach localStorage)
-//!   and a `0600` file replaces storage any webview script could read.
-//!
-//! Stored beside the GitHub token in `~/.openprompt/auth.json`, same reasoning:
-//! out of `store.json` so a settings export never carries a credential.
+//! OpenPrompt account: Cognito hosted-UI + PKCE (Google IdP). Tokens in `~/.openprompt/auth.json`.
 
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -28,18 +7,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::paths::app_data_dir;
 
-/// Fixed loopback port. Registered once as a callback URL on the Cognito app
-/// client and in Google Cloud Console, so it can't be ephemeral.
+/// Fixed loopback port. Registered once as a callback URL on the Cognito app client and in Google Cloud Console, so it can't be ephemeral.
 const REDIRECT_PORT: u16 = 17890;
 const REDIRECT_URI: &str = "http://localhost:17890";
 
 /// How long to wait for the user to finish in the browser before giving the
-/// port back. Long enough to find a password manager, short enough that a
-/// forgotten tab doesn't hold the port for the session.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Refresh this far before expiry rather than at it, so a token can't die
-/// mid-request.
+/// Refresh this far before expiry rather than at it, so a token can't die mid-request.
 const EXPIRY_SKEW_SECS: u64 = 120;
 
 fn path() -> std::path::PathBuf {
@@ -61,8 +36,7 @@ fn write(v: &Value) -> Result<(), String> {
     let body = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
     let tmp = p.with_extension("json.tmp");
     std::fs::write(&tmp, &body).map_err(|e| e.to_string())?;
-    // Owner-only, set before the rename so the refresh token is never briefly
-    // readable by other accounts on a shared machine.
+    // Owner-only, set before the rename so the refresh token is never briefly readable by other accounts on a shared machine.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -85,8 +59,7 @@ fn b64url(data: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)
 }
 
-/// 32 bytes from the OS CSPRNG, base64url'd. Used for both the PKCE verifier
-/// and the CSRF `state`.
+/// 32 bytes from the OS CSPRNG, base64url'd. Used for both the PKCE verifier and the CSRF `state`.
 fn random_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::getrandom(&mut bytes).map_err(|e| format!("No secure randomness available: {e}"))?;
@@ -99,8 +72,7 @@ fn s256_challenge(verifier: &str) -> String {
 }
 
 fn urlencode(s: &str) -> String {
-    // Only the characters that actually appear in these values: tokens are
-    // base64url, scopes are alphanumeric, the redirect is a known literal.
+    // Only the characters that actually appear in these values: tokens are base64url, scopes are alphanumeric, the redirect is a known literal.
     let mut out = String::with_capacity(s.len() + 8);
     for b in s.bytes() {
         match b {
@@ -116,9 +88,7 @@ fn urlencode(s: &str) -> String {
 
 // -- hosted auth config -------------------------------------------------------
 
-/// Which Cognito to talk to. Served by the website at `/api/desktop/auth-config`
-/// rather than baked in: the hosted-UI domain is generated per environment, and
-/// fetching it means a rotation there doesn't need a new app build here.
+/// Which Cognito to talk to.
 struct AuthConfig {
     domain: String,
     client_id: String,
@@ -176,8 +146,7 @@ fn fetch_config() -> Result<AuthConfig, String> {
     })
 }
 
-/// The domain/client the stored session was minted with, so a refresh works
-/// without another config round trip (and keeps working if the site is down).
+/// The domain/client the stored session was minted with, so a refresh works without another config round trip (and keeps working if the site is down).
 fn saved_config() -> Option<(String, String)> {
     let v = read();
     let domain = v["domain"].as_str().filter(|s| !s.is_empty())?.to_string();
@@ -231,9 +200,7 @@ fn respond(stream: &mut std::net::TcpStream, body: &str) {
     let _ = stream.flush();
 }
 
-/// Page the external browser lands on. Standalone HTML — it is served by this
-/// process to a foreign browser tab, so it can't reference the app's assets.
-/// Logo SVG is inlined for the same reason.
+/// Page the external browser lands on.
 const DONE_PAGE: &str = r##"<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -324,10 +291,6 @@ const DONE_PAGE: &str = r##"<!DOCTYPE html>
 </html>"##;
 
 /// Block until the browser comes back, and return the authorization code.
-///
-/// Non-blocking accept plus a poll: a blocking `accept()` would ignore both the
-/// timeout and [`cancel`], leaving the port held and the UI stuck on a spinner
-/// with no way out.
 fn await_code(listener: TcpListener, state: &str) -> Result<String, String> {
     listener
         .set_nonblocking(true)
@@ -354,8 +317,7 @@ fn await_code(listener: TcpListener, state: &str) -> Result<String, String> {
                     });
                 }
                 if let Some(code) = query_param(line, "code") {
-                    // Without this the redirect could be forged by any page the
-                    // user has open, handing us a code from another session.
+                    // Without this the redirect could be forged by any page the user has open, handing us a code from another session.
                     if query_param(line, "state").as_deref() != Some(state) {
                         respond(&mut stream, DONE_PAGE);
                         return Err("Sign-in state didn't match. Please try again.".into());
@@ -377,8 +339,7 @@ fn await_code(listener: TcpListener, state: &str) -> Result<String, String> {
 /// Marker the UI checks so a deliberate cancel isn't shown as a failure.
 pub const CANCELLED: &str = "Sign-in cancelled.";
 
-/// Unblock a pending [`sign_in`] by walking its own listener through the
-/// error path. Cheaper than plumbing a shared cancel flag into the loop.
+/// Unblock a pending [`sign_in`] by walking its own listener through the error path. Cheaper than plumbing a shared cancel flag into the loop.
 pub fn cancel() {
     let _ = ureq::get(&format!("{REDIRECT_URI}/?error=access_denied"))
         .config()
@@ -498,8 +459,7 @@ pub fn sign_in() -> Result<Value, String> {
     let verifier = random_token()?;
     let state = random_token()?;
 
-    // Bind before opening the browser. The other order loses the race whenever
-    // the browser is already running and redirects immediately.
+    // Bind before opening the browser. The other order loses the race whenever the browser is already running and redirects immediately.
     let listener = TcpListener::bind(("127.0.0.1", REDIRECT_PORT)).map_err(|e| {
         format!("Couldn't listen on port {REDIRECT_PORT} for the sign-in redirect: {e}")
     })?;
@@ -532,8 +492,7 @@ pub fn sign_in() -> Result<Value, String> {
     store_tokens(&cfg.domain, &cfg.client_id, &tokens, None)
 }
 
-/// Forget the session. Best-effort revoke first so the refresh token is dead
-/// server-side too, then clear locally whatever the network did.
+/// Forget the session. Best-effort revoke first so the refresh token is dead server-side too, then clear locally whatever the network did.
 pub fn sign_out() -> Value {
     let v = read();
     if let (Some((domain, client_id)), Some(refresh)) = (
@@ -551,15 +510,6 @@ pub fn sign_out() -> Value {
 }
 
 /// A usable **ID token** for the hosted API, refreshed if it is close to
-/// expiring. `None` means "not signed in" — the caller turns that into a
-/// prompt to sign in rather than a failed request.
-///
-/// The ID token and not the access token, because the route this bearer
-/// reaches forwards it straight to AppSync, and AppSync's user-pool
-/// authorization only accepts an ID token. Sending the access token was why
-/// sign-in worked while every Enhance and commit call came back as a failure:
-/// the website verified the token fine, then AppSync rejected it. The website's
-/// own dashboard already reads with the ID token for the same reason.
 pub fn id_token() -> Option<String> {
     let v = read();
     let id = v["idToken"].as_str().unwrap_or_default().to_string();

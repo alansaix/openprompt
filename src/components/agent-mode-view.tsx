@@ -17,7 +17,6 @@ import {
   SearchIcon,
   TimerIcon,
   SparklesIcon,
-  Trash2Icon,
   WaypointsIcon,
   XCircleIcon,
 } from 'lucide-react';
@@ -44,45 +43,24 @@ import {
   PromptInputFooter,
   PromptInputSubmit,
   PromptInputTextarea,
-  PromptInputTools,
   type PromptInputMessage,
 } from '@/components/ai-elements/prompt-input';
 import { Shimmer } from '@/components/ai-elements/shimmer';
 import { Task, TaskContent, TaskTrigger } from '@/components/ai-elements/task';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { AgentSetup } from '@/components/agent-setup';
 import {
   agentModeStatus,
   cancelAgentTask,
-  clearAgentContext,
-  deleteAgentContextTask,
   enhanceAgentDraft,
+  getAgentContextTask,
   newAgentChat,
   rtkDisable,
   rtkEnable,
   rtkStatus,
   runAgentTask,
-  type AgentContextItem,
   type AgentModeStatus,
   type AgentSubTask,
   type AgentTask,
@@ -101,7 +79,7 @@ const AGENT_LABELS: Record<string, string> = {
 };
 /** Roster order, matching the AGENTS table in acp.rs. */
 const AGENT_IDS = ['claude', 'codex', 'cursor', 'antigravity'] as const;
-const label = (id: string | null | undefined) => (id ? (AGENT_LABELS[id] ?? id) : '—');
+const label = (id: string | null | undefined) => (id ? (AGENT_LABELS[id] ?? id) : '-');
 
 /** Icon per sub-task kind, for the chain-of-thought steps. */
 const KIND_ICONS = {
@@ -113,31 +91,38 @@ const KIND_ICONS = {
   research: SearchIcon,
 } as Record<string, typeof BrainIcon>;
 
-/**
- * Agent Mode: run one task through the collaborative pipeline, rendered as a
- * chat (Vercel AI Elements). The goal is the user message; the pipeline's
- * plan, hand-offs and failovers stream back as the assistant turn — a
- * chain-of-thought of routed sub-tasks, each result rendered as markdown.
- *
- * Everything shown is a render of backend state: the `agent-pipeline` event
- * carries the whole task on every transition, so no pipeline logic lives here.
- */
-export function AgentModeView({ projectId, folder }: { projectId: string; folder: string }) {
+type AgentModeViewProps = {
+  projectId: string;
+  folder: string;
+  /** Saved chat id from the sidebar, or null for the live / new conversation. */
+  selectedChatId: string | null;
+  onSelectChat: (id: string | null) => void;
+  /** Fired when the sidebar list should reload (run finished, etc.). */
+  onContextChanged?: () => void;
+};
+
+/** Agent Mode: run one task through the collaborative pipeline, rendered as a chat (Vercel AI Elements). */
+export function AgentModeView({
+  projectId,
+  folder,
+  selectedChatId,
+  onSelectChat,
+  onContextChanged,
+}: AgentModeViewProps) {
   const [status, setStatus] = React.useState<AgentModeStatus | null>(null);
-  const [task, setTask] = React.useState<AgentTask | null>(null);
+  const [liveTask, setLiveTask] = React.useState<AgentTask | null>(null);
+  const [savedTask, setSavedTask] = React.useState<AgentTask | null>(null);
+  const [loadingSaved, setLoadingSaved] = React.useState(false);
   const [starting, setStarting] = React.useState(false);
   const [showUsage, setShowUsage] = React.useState(false);
-  const [contextOpen, setContextOpen] = React.useState(false);
-  const [clearAllOpen, setClearAllOpen] = React.useState(false);
-  const [deleteTarget, setDeleteTarget] = React.useState<AgentContextItem | null>(null);
-  const [clearing, setClearing] = React.useState(false);
-  const [deletingId, setDeletingId] = React.useState<string | null>(null);
   const [rtk, setRtk] = React.useState<RtkStatus | null>(null);
   const [rtkBusy, setRtkBusy] = React.useState(false);
   // controlled composer draft, so Smart Enhance can rewrite it in place
   const [draft, setDraft] = React.useState('');
   const [enhancing, setEnhancing] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(false);
+  const viewingSaved = selectedChatId !== null;
+  const task = viewingSaved ? savedTask : liveTask;
 
   const loadRtk = React.useCallback(() => {
     return rtkStatus()
@@ -185,8 +170,8 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
         .then(([s, rtkNext]) => {
           setStatus(s);
           setRtk(rtkNext);
-          // adopt the backend's task unless it belongs to another project
-          setTask(t => {
+          // adopt the backend's live task unless it belongs to another project
+          setLiveTask(t => {
             const next = s.task && s.task.projectId === projectId ? s.task : null;
             return next ?? (t && t.projectId === projectId ? t : null);
           });
@@ -205,30 +190,61 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
     void loadStatus(false);
   }, [loadStatus]);
 
+  // Load a saved transcript when the sidebar picks one.
+  React.useEffect(() => {
+    if (!selectedChatId) {
+      setSavedTask(null);
+      setLoadingSaved(false);
+      return;
+    }
+    let alive = true;
+    setLoadingSaved(true);
+    getAgentContextTask(projectId, selectedChatId)
+      .then(t => {
+        if (alive) setSavedTask(t);
+      })
+      .catch(e => {
+        if (alive) {
+          toast.error(String(e));
+          onSelectChat(null);
+        }
+      })
+      .finally(() => {
+        if (alive) setLoadingSaved(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [projectId, selectedChatId, onSelectChat]);
+
   React.useEffect(() => {
     let alive = true;
     const un = listen<AgentTask>('agent-pipeline', e => {
       if (!alive || e.payload.projectId !== projectId) return;
-      setTask(e.payload);
-      // a finished run changes the persisted context — refetch its summary
-      if (e.payload.phase !== 'planning' && e.payload.phase !== 'running') loadStatus();
+      setLiveTask(e.payload);
+      // a finished run changes the persisted context - refresh status + sidebar
+      if (e.payload.phase !== 'planning' && e.payload.phase !== 'running') {
+        void loadStatus();
+        onContextChanged?.();
+      }
     });
     return () => {
       alive = false;
       un.then(f => f());
     };
-  }, [projectId, loadStatus]);
+  }, [projectId, loadStatus, onContextChanged]);
 
-  const running = task?.phase === 'planning' || task?.phase === 'running';
+  const liveRunning = liveTask?.phase === 'planning' || liveTask?.phase === 'running';
+  const running = !viewingSaved && liveRunning;
   const available = status?.available ?? [];
-  const canRun = available.length > 0 && !!folder && !running && !starting;
-  // Who's working right now — planner while planning, the running sub-task's
+  const canRun = available.length > 0 && !!folder && !liveRunning && !starting;
+  // Who's working right now - planner while planning, the running sub-task's
   // agent once the pipeline is underway. Idle = nothing highlighted.
   const activeAgent =
-    task?.phase === 'planning'
-      ? task.planner
-      : task?.phase === 'running'
-        ? (task.subtasks.find(s => s.status === 'running')?.agent ?? null)
+    !viewingSaved && liveTask?.phase === 'planning'
+      ? liveTask.planner
+      : !viewingSaved && liveTask?.phase === 'running'
+        ? (liveTask.subtasks.find(s => s.status === 'running')?.agent ?? null)
         : null;
 
   const start = async (goal: string) => {
@@ -242,17 +258,44 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
     }
   };
 
+  // Leave a saved transcript and clear the live pane (viking stays).
+  const openNewChat = React.useCallback(async () => {
+    if (liveRunning) {
+      toast.error('Stop the running task before starting a new chat.');
+      return false;
+    }
+    try {
+      await newAgentChat();
+      setLiveTask(null);
+      onSelectChat(null);
+      return true;
+    } catch (e) {
+      toast.error(String(e));
+      return false;
+    }
+  }, [liveRunning, onSelectChat]);
+
   const submit = (message: PromptInputMessage) => {
     const goal = message.text.trim();
     if (!goal || !canRun) return;
-    setDraft('');
-    void start(goal);
+    void (async () => {
+      if (viewingSaved) {
+        const ok = await openNewChat();
+        if (!ok) return;
+      }
+      setDraft('');
+      await start(goal);
+    })();
   };
 
   // Same Smart Enhance the tray offers for outside apps, on the in-app draft.
   const enhanceDraft = async () => {
     const text = draft.trim();
     if (!text || enhancing) return;
+    if (viewingSaved) {
+      const ok = await openNewChat();
+      if (!ok) return;
+    }
     setEnhancing(true);
     try {
       const r = await enhanceAgentDraft(projectId, folder, text);
@@ -264,43 +307,18 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
     }
   };
 
-  const clearContext = async () => {
-    setClearing(true);
-    try {
-      const r = await clearAgentContext(projectId);
-      toast(`Cleared ${r.cleared} context file(s)`);
-      setClearAllOpen(false);
-      setContextOpen(false);
-      refresh();
-    } catch (e) {
-      toast.error(String(e));
-    } finally {
-      setClearing(false);
-    }
-  };
-
-  const deleteContextTask = async (item: AgentContextItem) => {
-    setDeletingId(item.id);
-    try {
-      await deleteAgentContextTask(projectId, item.id);
-      toast('Removed saved task');
-      setDeleteTarget(null);
-      refresh();
-    } catch (e) {
-      toast.error(String(e));
-    } finally {
-      setDeletingId(null);
-    }
+  // Typing in the composer while viewing history jumps to a new chat.
+  const onDraftChange = (value: string) => {
+    setDraft(value);
+    if (!viewingSaved || value.length === 0) return;
+    // Leave the saved transcript immediately so more keystrokes don't re-trigger.
+    onSelectChat(null);
+    void openNewChat();
   };
 
   // fresh conversation, same remembered context (viking is untouched)
-  const newChat = async () => {
-    try {
-      await newAgentChat();
-      setTask(null);
-    } catch (e) {
-      toast.error(String(e));
-    }
+  const newChat = () => {
+    void openNewChat();
   };
 
   if (!status) {
@@ -313,8 +331,8 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* Roster + persistent OpenViking context, one slim strip */}
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-card px-3 py-2">
+      {/* Roster + persistent OpenViking context — keep in sync with AgentChatsPane toolbar (h-11) */}
+      <div className="flex h-11 shrink-0 flex-wrap items-center gap-2 border-b bg-card px-3">
         {AGENT_IDS.map(id => {
           const on = available.includes(id);
           const active = activeAgent === id;
@@ -332,7 +350,7 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
                   ? `${label(id)} is working on this task`
                   : on
                     ? `${label(id)} is connected and can take sub-tasks`
-                    : `${label(id)} isn't connected — sub-tasks fail over past it`
+                    : `${label(id)} isn't connected - sub-tasks fail over past it`
               }
             >
               {active && (
@@ -343,12 +361,12 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
           );
         })}
         <div className="ml-auto flex items-center gap-1.5">
-          {task && !running && (
+          {(viewingSaved || (liveTask && !liveRunning)) && (
             <Button
               variant="ghost"
               size="sm"
               className="h-7 gap-1.5 px-2 text-sm text-muted-foreground"
-              title="Start a fresh conversation — the remembered context is kept"
+              title="Start a fresh conversation - the remembered context is kept"
               onClick={() => void newChat()}
             >
               <MessageSquarePlusIcon className="size-3.5" />
@@ -375,16 +393,6 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
             )}
           </Button>
           <Button
-            variant="outline"
-            size="sm"
-            className="h-6 gap-1.5 rounded-sm px-2 text-sm font-normal text-muted-foreground"
-            title={`${status.contextTasks} saved task${status.contextTasks === 1 ? '' : 's'} — manage or delete`}
-            onClick={() => setContextOpen(true)}
-          >
-            <DatabaseIcon className="size-3.5" />
-            {status.contextTasks} saved
-          </Button>
-          <Button
             variant="ghost"
             size="icon"
             className="size-7 text-muted-foreground"
@@ -397,169 +405,64 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
         </div>
       </div>
 
-      <Dialog
-        open={contextOpen}
-        onOpenChange={open => !clearing && !deletingId && setContextOpen(open)}
-      >
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Saved context</DialogTitle>
-            <DialogDescription>
-              Tasks the agents remembered from earlier runs. Delete one, or clear everything.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="max-h-72 space-y-2 overflow-y-auto">
-            {status.contextItems?.length === 0 ? (
-              <p className="text-sm text-muted-foreground">Nothing saved yet.</p>
-            ) : (
-              status.contextItems?.map(item => (
-                <div
-                  key={item.id}
-                  className="flex items-start gap-2 rounded-lg border bg-card px-3 py-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="line-clamp-2 text-sm leading-relaxed">{item.goal}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {new Date(item.at).toLocaleString()}
-                    </p>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-7 shrink-0 text-muted-foreground hover:text-destructive"
-                    title="Delete this saved task"
-                    disabled={!!deletingId || clearing}
-                    onClick={() => setDeleteTarget(item)}
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
-                </div>
-              ))
-            )}
-          </div>
-          <DialogFooter className="gap-2 sm:justify-between">
-            <Button variant="outline" className="h-9" onClick={() => setContextOpen(false)}>
-              Close
-            </Button>
-            {(status.contextItems?.length ?? 0) > 0 && (
-              <Button
-                variant="destructive"
-                className="h-9"
-                disabled={clearing || !!deletingId}
-                onClick={() => setClearAllOpen(true)}
-              >
-                Clear all
-              </Button>
-            )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <AlertDialog open={clearAllOpen} onOpenChange={open => !clearing && setClearAllOpen(open)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Clear all saved context?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This removes all {status.contextTasks} saved task
-              {status.contextTasks === 1 ? '' : 's'} for this project. New chats will start without
-              that memory.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel className="h-9" disabled={clearing}>
-              Cancel
-            </AlertDialogCancel>
-            <AlertDialogAction
-              className="h-9 bg-destructive text-white hover:bg-destructive/90"
-              disabled={clearing}
-              onClick={e => {
-                e.preventDefault();
-                void clearContext();
-              }}
-            >
-              {clearing ? 'Clearing…' : 'Clear all'}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <AlertDialog
-        open={deleteTarget !== null}
-        onOpenChange={open => !deletingId && !open && setDeleteTarget(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete this saved task?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {deleteTarget
-                ? `Remove "${deleteTarget.goal}" from the remembered context. Other saved tasks stay.`
-                : ''}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel className="h-9" disabled={!!deletingId}>
-              Cancel
-            </AlertDialogCancel>
-            <AlertDialogAction
-              className="h-9 bg-destructive text-white hover:bg-destructive/90"
-              disabled={!deleteTarget || !!deletingId}
-              onClick={e => {
-                e.preventDefault();
-                if (deleteTarget) void deleteContextTask(deleteTarget);
-              }}
-            >
-              {deletingId ? 'Deleting…' : 'Delete'}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
       {/* Chat fills the rest; Usage floats over it so opening the panel
           never shifts the conversation down. */}
       <div className="relative min-h-0 flex-1">
         {showUsage && (
           <div className="absolute inset-x-0 top-0 z-20 max-h-full overflow-y-auto border-b bg-card/95 p-4 shadow-md backdrop-blur-sm">
             <div className="mx-auto w-full min-w-0 max-w-5xl space-y-3">
-              <TokenSaverCard
-                rtk={rtk}
-                busy={rtkBusy}
-                onEnable={() => void enableRtk()}
-                onDisable={() => void disableRtk()}
-              />
-              <div className="-mx-1 overflow-x-auto overscroll-x-contain px-1 pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                <div className="flex w-max items-stretch gap-3">
-                  {status.usage.map(u => (
-                    <div key={u.id} className="flex w-60 shrink-0">
-                      <UsageCard usage={u} />
+              {available.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  Connect an agent in Settings to see plan and usage.
+                </p>
+              ) : (
+                <>
+                  <TokenSaverCard
+                    rtk={rtk}
+                    busy={rtkBusy}
+                    onEnable={() => void enableRtk()}
+                    onDisable={() => void disableRtk()}
+                  />
+                  <div className="-mx-1 overflow-x-auto overscroll-x-contain px-1 pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                    <div className="flex w-max items-stretch gap-3">
+                      {status.usage.map(u => (
+                        <div key={u.id} className="flex w-60 shrink-0">
+                          <UsageCard usage={u} />
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
-              </div>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         )}
 
         <Conversation className="h-full min-h-0">
           <ConversationContent className="mx-auto w-full max-w-3xl">
-            {task ? (
+            {viewingSaved && loadingSaved ? (
+              <div className="flex flex-1 items-center justify-center py-16">
+                <Shimmer className="text-sm">Loading saved chat…</Shimmer>
+              </div>
+            ) : task ? (
               <>
                 <Message from="user">
                   <MessageContent>{task.goal}</MessageContent>
                 </Message>
                 <Message from="assistant">
                   <div className="w-full min-w-0 space-y-3">
-                    <PipelineTurn task={task} />
+                    <PipelineTurn task={task} saved={viewingSaved} />
                   </div>
                 </Message>
               </>
             ) : available.length === 0 ? (
-              // same connect interface as Settings — one roster everywhere
+              // same connect interface as Settings - one roster everywhere
               <div className="mx-auto w-full max-w-xl space-y-3 py-10">
                 <div className="space-y-1 text-center">
                   <WaypointsIcon className="mx-auto size-8 text-muted-foreground" />
                   <p className="text-base font-medium">Connect your agents to start</p>
                   <p className="text-sm font-normal leading-relaxed text-muted-foreground">
-                    This is the same roster as Settings — an agent connected here also runs Enhance
+                    This is the same roster as Settings - an agent connected here also runs Enhance
                     and Commit, and disconnecting it removes it everywhere.
                   </p>
                 </div>
@@ -569,7 +472,7 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
               <ConversationEmptyState
                 icon={<WaypointsIcon className="size-8" />}
                 title="Run a task with all your agents"
-                description="Describe a task below — agents plan, split, and run it together."
+                description="Describe a task below - agents plan, split, and run it together."
               >
                 {status.contextAbstract.trim() ? (
                   <div className="mt-2 w-full min-w-0 max-w-3xl space-y-1 text-left">
@@ -588,38 +491,35 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
         </Conversation>
       </div>
 
-      {/* Composer */}
+      {/* Composer stays on saved chats too - typing opens a new chat */}
       <div className="shrink-0 border-t bg-card p-3">
         <div className="mx-auto w-full max-w-3xl">
           <PromptInput onSubmit={submit}>
             <PromptInputBody>
               <PromptInputTextarea
                 value={draft}
-                onChange={e => setDraft(e.target.value)}
+                onChange={e => onDraftChange(e.target.value)}
                 placeholder={
                   available.length === 0
-                    ? 'No agent connected — connect one above to use Agent Mode.'
+                    ? 'No agent connected - connect one above to use Agent Mode.'
                     : !folder
-                      ? 'Link a folder to this project — the agents run inside it.'
-                      : 'Describe a task — it will be planned, split and routed automatically.'
+                      ? 'Link a folder to this project - the agents run inside it.'
+                      : viewingSaved
+                        ? 'Type to start a new chat…'
+                        : 'Describe a task - it will be planned, split and routed automatically.'
                 }
-                disabled={available.length === 0 || !folder || running || enhancing}
+                disabled={available.length === 0 || !folder || liveRunning || enhancing}
               />
             </PromptInputBody>
             <PromptInputFooter>
-              <PromptInputTools>
-                <p className="truncate px-1 text-sm text-muted-foreground">
-                  Claude plans · Cursor/Codex code · auto failover
-                </p>
-              </PromptInputTools>
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="ml-auto flex shrink-0 items-center gap-1">
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
                   className="h-7 gap-1.5 px-2 text-sm font-normal text-muted-foreground"
                   title="Rewrite the draft with project context before running it"
-                  disabled={!draft.trim() || enhancing || running}
+                  disabled={!draft.trim() || enhancing || liveRunning}
                   onClick={enhanceDraft}
                 >
                   <SparklesIcon className={cn('size-3.5', enhancing && 'animate-pulse')} />
@@ -643,10 +543,10 @@ export function AgentModeView({ projectId, folder }: { projectId: string; folder
 
 /** The assistant's side of the run: chain-of-thought of routed sub-tasks,
  *  then each result as markdown, then the raw agent-to-agent channel. */
-function PipelineTurn({ task }: { task: AgentTask }) {
+function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolean }) {
   const running = task.phase === 'planning' || task.phase === 'running';
   const seconds =
-    task.finishedAt && task.finishedAt > task.startedAt
+    !saved && task.finishedAt && task.finishedAt > task.startedAt
       ? Math.max(1, Math.round((task.finishedAt - task.startedAt) / 1000))
       : null;
 
@@ -656,7 +556,7 @@ function PipelineTurn({ task }: { task: AgentTask }) {
         <ChainOfThoughtHeader>
           {task.phase === 'planning'
             ? 'Planning the pipeline…'
-            : `Pipeline — ${task.subtasks.length} sub-task${task.subtasks.length === 1 ? '' : 's'}, planned by ${label(task.planner)}`}
+            : `Pipeline - ${task.subtasks.length} sub-task${task.subtasks.length === 1 ? '' : 's'}, planned by ${label(task.planner)}`}
         </ChainOfThoughtHeader>
         <ChainOfThoughtContent>
           {task.phase === 'planning' && (
@@ -688,7 +588,7 @@ function PipelineTurn({ task }: { task: AgentTask }) {
         .filter(st => st.output)
         .map(st => (
           <Task key={st.id} defaultOpen={st.status === 'running' || task.phase !== 'running'}>
-            <TaskTrigger title={`${st.id}. ${st.title} — ${label(st.agent)}`} />
+            <TaskTrigger title={`${st.id}. ${st.title} - ${label(st.agent)}`} />
             <TaskContent>
               <MessageResponse className="text-sm font-normal leading-relaxed">
                 {st.output}
@@ -737,8 +637,10 @@ function PipelineTurn({ task }: { task: AgentTask }) {
           )}
         >
           {task.phase === 'done' &&
-            `Done${seconds ? ` in ${seconds}s` : ''} — context saved for the next session.`}
-          {task.phase === 'cancelled' && 'Cancelled — finished sub-tasks were kept and saved.'}
+            (saved
+              ? 'Saved chat from an earlier Agent Mode run.'
+              : `Done${seconds ? ` in ${seconds}s` : ''} - context saved for the next session.`)}
+          {task.phase === 'cancelled' && 'Cancelled - finished sub-tasks were kept and saved.'}
           {task.phase === 'error' && (task.error ?? 'The pipeline failed.')}
         </p>
       )}
@@ -761,14 +663,14 @@ function SubTaskStep({ subtask: st }: { subtask: AgentSubTask }) {
       icon={Icon}
       label={
         st.status === 'running' ? (
-          <Shimmer>{`${st.id}. ${st.title} — running on ${label(st.agent)}`}</Shimmer>
+          <Shimmer>{`${st.id}. ${st.title} - running on ${label(st.agent)}`}</Shimmer>
         ) : (
           `${st.id}. ${st.title}`
         )
       }
       description={
         failed
-          ? `Every routed agent failed — last error: ${
+          ? `Every routed agent failed - last error: ${
               st.attempts.at(-1)?.error.slice(0, 200) ?? 'unknown'
             }`
           : `${st.kind} · ${label(st.agent)}${limitSwitches ? ` · continued after ${limitSwitches} usage-limit switch${limitSwitches === 1 ? '' : 'es'}` : ''}`
@@ -792,7 +694,7 @@ function SubTaskStep({ subtask: st }: { subtask: AgentSubTask }) {
   );
 }
 
-/** "in 2h 15m" — how long until an epoch-ms timestamp. */
+/** "in 2h 15m" - how long until an epoch-ms timestamp. */
 function untilText(at: number) {
   const mins = Math.max(1, Math.round((at - Date.now()) / 60_000));
   if (mins >= 24 * 60) return `in ${Math.round(mins / (24 * 60))}d`;
@@ -800,10 +702,7 @@ function untilText(at: number) {
   return `in ${mins}m`;
 }
 
-/**
- * Slim rtk row — enable/disable only. Long install copy and the `rtk gain`
- * dump lived here before; they made the panel feel like a settings page.
- */
+/** Slim rtk row - enable/disable only. */
 function TokenSaverCard({
   rtk,
   busy,
@@ -819,10 +718,10 @@ function TokenSaverCard({
     rtk === null
       ? 'Checking…'
       : !rtk.installed
-        ? 'Not installed — brew install rtk'
+        ? 'Not installed - brew install rtk'
         : rtk.on
-          ? 'On — agents read less bash output'
-          : 'Installed — enable to cut token use';
+          ? 'On - agents read less bash output'
+          : 'Installed - enable to cut token use';
   return (
     <div className="flex items-center gap-3 rounded-xl border bg-card px-4 py-3">
       <CoinsIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -881,10 +780,7 @@ function fmtTokens(n: number) {
   return String(n);
 }
 
-/**
- * Full usage per agent — every window the provider reports (5h, weekly,
- * per-model) — kept short: name, plan, bars, one status chip. No essays.
- */
+/** Full usage per agent - every window the provider reports (5h, weekly, per-model) - kept short: name, plan, bars, one status chip. */
 function UsageCard({ usage: u }: { usage: AgentUsage }) {
   const now = Date.now();
   const exhausted = u.exhaustedUntil != null && u.exhaustedUntil > now;
@@ -946,7 +842,7 @@ function UsageCard({ usage: u }: { usage: AgentUsage }) {
             <p className="text-xs">From session logs</p>
           </div>
         ) : (
-          <p className="text-sm font-normal text-muted-foreground">{status ?? '—'}</p>
+          <p className="text-sm font-normal text-muted-foreground">{status ?? '-'}</p>
         )}
       </div>
 

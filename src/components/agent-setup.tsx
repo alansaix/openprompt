@@ -14,19 +14,7 @@ import {
   type AgentStatus,
 } from '@/store';
 
-/**
- * Detect the coding-agent CLIs on this machine, connect any combination, show
- * what is connected.
- *
- * Connecting is independent per row: connecting Cursor does not disconnect
- * Claude. The connected set is the universal roster for Enhance, Commit and
- * Agent Mode — disconnect one and it stops being used everywhere. With nobody
- * connected, Enhance and Commit use OpenPrompt cloud instead.
- *
- * Connecting is not a preference write: it runs the same ACP handshake the
- * commit path runs (`initialize` + `session/new`), so Connect can only succeed
- * when committing would.
- */
+/** Detect the coding-agent CLIs on this machine, connect any combination, show what is connected. */
 export function AgentSetup({
   compact = false,
   onConnected,
@@ -138,7 +126,7 @@ export function AgentSetup({
         {rows.length === 0 && (
           <p className="p-4 text-sm text-muted-foreground text-balance">
             {compact
-              ? 'No supported agent CLI found on this machine. Install Claude, Codex, Cursor, or Antigravity — or skip for now.'
+              ? 'No supported agent CLI found on this machine. Install Claude, Codex, Cursor, or Antigravity - or skip for now.'
               : 'No agent CLI found. Install Claude, Codex, Cursor, or Antigravity, then connect it here.'}
           </p>
         )}
@@ -147,10 +135,10 @@ export function AgentSetup({
       {!compact && (
         <div className="rounded-xl border px-4 py-3">
           <p className="text-sm font-normal leading-relaxed">Shared roster</p>
-          <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">
+          <p className="text-sm leading-relaxed text-muted-foreground">
             {connectedCount === 0
-              ? 'No agents connected — Enhance and Commit use OpenPrompt cloud. Connect CLIs above to run them locally; Agent Mode also uses only this list.'
-              : `${connectedCount} agent${connectedCount === 1 ? '' : 's'} connected. Enhance, Commit and Agent Mode all share this roster — disconnect one and it drops out of every job, with failover across whoever stays connected.`}
+              ? 'No agents connected - Enhance and Commit use OpenPrompt cloud. Connect CLIs above to run them locally; Agent Mode also uses only this list.'
+              : `${connectedCount} agent${connectedCount === 1 ? '' : 's'} connected. Enhance, Commit and Agent Mode all share this roster - disconnect one and it drops out of every job, with failover across whoever stays connected.`}
           </p>
         </div>
       )}
@@ -208,7 +196,7 @@ function FeatureToggle({
         <Label htmlFor={id} className="font-normal">
           {label}
         </Label>
-        <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">{description}</p>
+        <p className="text-sm leading-relaxed text-muted-foreground">{description}</p>
       </div>
       <SwitchToggle id={id} checked={on} onCheckedChange={onChange} />
     </div>
@@ -280,7 +268,7 @@ function AgentLine({
       )}
       <div className="min-w-0 flex-1 basis-[min(100%,10rem)]">
         <p className="truncate text-sm font-normal leading-relaxed">{agent.label}</p>
-        <p className="truncate text-xs text-muted-foreground sm:text-sm">{detail}</p>
+        <p className="truncate text-sm text-muted-foreground">{detail}</p>
       </div>
       {binding ? (
         <div className="ml-auto flex shrink-0 gap-2">

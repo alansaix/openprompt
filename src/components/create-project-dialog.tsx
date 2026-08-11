@@ -199,8 +199,8 @@ export function CreateProjectDialog({
                   {cloneError && <p className="text-sm text-destructive">{cloneError}</p>}
                   <p className="text-xs text-muted-foreground">
                     {gh?.connected
-                      ? `Cloning as @${gh.login} — private repositories work.`
-                      : 'Public repositories only — connect GitHub in Settings for private ones.'}
+                      ? `Cloning as @${gh.login} - private repositories work.`
+                      : 'Public repositories only - connect GitHub in Settings for private ones.'}
                   </p>
                 </div>
               )}

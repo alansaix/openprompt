@@ -10,10 +10,8 @@ pub fn open_url(url: String) -> Result<(), String> {
 }
 
 /// Same thing, callable from Rust: the OpenPrompt sign-in flow
-/// ([`crate::auth`]) has to open the Cognito hosted UI itself rather than round
-/// -tripping through the webview.
 pub fn open_browser(url: &str) -> Result<(), String> {
-    // ponytail: the OS opener instead of a plugin — three lines, no dependency
+    // ponytail: the OS opener instead of a plugin - three lines, no dependency
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("Only http(s) links can be opened".into());
     }
@@ -43,8 +41,7 @@ pub fn open_browser(url: &str) -> Result<(), String> {
 
 // -- Claude CLI setup (see acp.rs) --
 
-/// Absolute path to invoke this binary as an MCP server - shown in Settings so
-/// users can paste it into each IDE's MCP config.
+/// Absolute path to invoke this binary as an MCP server - shown in Settings so users can paste it into each IDE's MCP config.
 #[tauri::command]
 pub fn mcp_command() -> String {
     std::env::current_exe()

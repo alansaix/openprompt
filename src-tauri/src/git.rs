@@ -1,16 +1,4 @@
-//! Git for the folders projects watch: branch, working-tree changes, commit
-//! history, and the write operations the UI exposes (branch / commit / pull /
-//! push / fetch / discard).
-//!
-//! This is the *repository* side of change tracking and it answers a different
-//! question from [`crate::track`]: track.rs says "what did this prompt change",
-//! git says "what is uncommitted in this folder right now". The two are shown
-//! side by side and must never be conflated — a prompt's changes may already be
-//! committed, and the working tree holds edits no prompt made.
-//!
-//! ponytail: shells out to the `git` CLI instead of linking libgit2 — git is
-//! installed wherever these repos are edited, the porcelain formats are stable,
-//! and this is a few hundred lines against a megabyte of dependency.
+//! Git state and ops for project folders (branch, status, history, commit/pull/push).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -50,13 +38,8 @@ fn git_output(folder: &str, args: &[&str]) -> Result<std::process::Output, Strin
 }
 
 /// Run one git command in `folder`; non-zero exit becomes `Err(stderr)`.
-///
-/// `GIT_TERMINAL_PROMPT=0` matters: a `push` that wants a username would
-/// otherwise block on a terminal this GUI process doesn't have, forever.
-/// When the user connected GitHub in Settings, the token is injected as an
-/// HTTPS auth header for `github.com` only (see `github.rs`).
 fn git(folder: &str, args: &[&str]) -> Result<String, String> {
-    // ponytail: no timeout — commands run on Tauri's async pool, so a stalled
+    // ponytail: no timeout - commands run on Tauri's async pool, so a stalled
     // network op costs a thread, not the window. Add one if that ever bites.
     Ok(String::from_utf8_lossy(&git_output(folder, args)?.stdout).into_owned())
 }
@@ -144,7 +127,7 @@ fn friendly_error(msg: &str) -> String {
         if crate::github::token().is_none() {
             return "Connect GitHub in Settings to fetch and push.".into();
         }
-        return "GitHub sign-in failed — reconnect in Settings.".into();
+        return "GitHub sign-in failed - reconnect in Settings.".into();
     }
     simplify_git_stderr(msg)
 }
@@ -195,16 +178,12 @@ fn line(folder: &str, args: &[&str]) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// The repository root containing `folder`, if any. Everything else keys off
-/// this: `git status` reports paths relative to the root, not to the folder a
-/// project happens to watch.
+/// The repository root containing `folder`, if any.
 pub fn root(folder: &str) -> Option<String> {
     line(folder, &["rev-parse", "--show-toplevel"])
 }
 
-/// Branch and short commit at this instant — stamped onto each captured prompt
-/// so a prompt can be read back against the branch it was typed on.
-/// `(None, _)` on a detached HEAD; `(_, None)` before the first commit.
+/// Branch and short commit at this instant - stamped onto each captured prompt
 pub fn head(folder: &str) -> (Option<String>, Option<String>) {
     if root(folder).is_none() {
         return (None, None);
@@ -247,8 +226,7 @@ fn parse_branch_header(header: &str) -> (Option<String>, Option<String>, i64, i6
     )
 }
 
-/// One changed file in the working tree. `x`/`y` are the porcelain index and
-/// worktree status letters, kept raw so the UI can label them itself.
+/// One changed file in the working tree. `x`/`y` are the porcelain index and worktree status letters, kept raw so the UI can label them itself.
 fn status_entry(entry: &str, from: Option<String>) -> Value {
     let x = &entry[0..1];
     let y = &entry[1..2];
@@ -274,12 +252,6 @@ fn status_entry(entry: &str, from: Option<String>) -> Value {
 }
 
 /// Everything the repository header and the changes list need, from one
-/// `git status`: branch, upstream, ahead/behind, and every changed file.
-///
-/// `-uall` lists every file inside a new directory (`lib/a.js`, `lib/b.js`)
-/// instead of collapsing them to one `lib/` row — matching GitHub Desktop and
-/// the editor's SCM view. Without it, Agent Mode creating a folder of files
-/// only showed the folder in Changes.
 pub fn info(folder: &str) -> Value {
     let Some(root) = root(folder) else {
         return json!({ "folder": folder, "isRepo": false, "files": [], "changed": 0 });
@@ -310,8 +282,7 @@ pub fn info(folder: &str) -> Value {
         "folder": folder,
         "isRepo": true,
         "root": root,
-        // where the watched folder sits inside the repo ("" when it is the
-        // root): status paths are repo-relative, a prompt's are folder-relative
+        // where the watched folder sits inside the repo ("" when it is the root): status paths are repo-relative, a prompt's are folder-relative
         "prefix": line(folder, &["rev-parse", "--show-prefix"]).unwrap_or_default(),
         "branch": branch,
         "upstream": upstream,
@@ -340,16 +311,6 @@ fn is_numstat_line(line: &str) -> bool {
 }
 
 /// Commit history, newest first, with the files each commit touched and the
-/// parents the UI draws the branch graph from.
-///
-/// One `git log --numstat` call rather than one call per commit: the record
-/// separator (0x1e) and field separator (0x1f) can't appear in a commit header.
-///
-/// `--topo-order` rather than the default date order: it guarantees no commit
-/// is listed before one of its children, which is what lets the graph draw
-/// every edge downward. Plain date order can interleave branches so a parent
-/// appears *above* its child (rebases, clock skew), leaving an edge with
-/// nowhere to land.
 pub fn log(folder: &str, limit: usize) -> Result<Vec<Value>, String> {
     if root(folder).is_none() {
         return Err(format!("Not a git repository: {folder}"));
@@ -421,8 +382,7 @@ pub fn log(folder: &str, limit: usize) -> Result<Vec<Value>, String> {
             "email": f[3],
             "at": f[4].parse::<i64>().unwrap_or(0) * 1000,
             "refs": f[5],
-            // full hashes, oldest-first as git lists them: [0] is the branch
-            // this commit continues, the rest are what a merge brought in
+            // full hashes, oldest-first as git lists them: [0] is the branch this commit continues, the rest are what a merge brought in
             "parents": f[6].split_whitespace().collect::<Vec<_>>(),
             "subject": f[7],
             "body": commit_body,
@@ -465,8 +425,7 @@ pub fn branches(folder: &str) -> Result<Value, String> {
     }))
 }
 
-/// The branch feature work starts from: what `origin/HEAD` points at, else the
-/// first of main/master/develop that exists, else the current branch.
+/// The branch feature work starts from: what `origin/HEAD` points at, else the first of main/master/develop that exists, else the current branch.
 fn default_branch(folder: &str) -> Option<String> {
     if let Some(r) = line(
         folder,
@@ -485,8 +444,6 @@ fn default_branch(folder: &str) -> Option<String> {
 }
 
 /// Before/after content of one working-tree file, so the UI can render it with
-/// the same diff view it uses for a prompt's changes. `before` is the committed
-/// version (None = new file), `after` is what's on disk (None = deleted).
 pub fn file_diff(folder: &str, path: &str) -> Result<Value, String> {
     let root = root(folder).ok_or_else(|| format!("Not a git repository: {folder}"))?;
     let rel = safe_rel(path)?;
@@ -507,20 +464,12 @@ pub fn commit_file_diff(folder: &str, commit: &str, path: &str) -> Result<Value,
     Ok(blob_diff_json(&rel, before, after))
 }
 
-/// How much of a patch is worth sending to a model. Past this the summary stops
-/// improving and the round-trip just gets slower.
+/// How much of a patch is worth sending to a model. Past this the summary stops improving and the round-trip just gets slower.
 const MAX_DIFF: usize = 48_000;
 /// Per untracked file, so one generated lockfile can't eat the whole budget.
 const MAX_NEW_FILE: usize = 4_000;
 
 /// Everything that would go into a commit of `paths` (all changed files when
-/// empty), as one patch: staged changes, unstaged changes, and the contents of
-/// files git has never seen.
-///
-/// `git diff HEAD` covers staged *and* unstaged in one pass, which is the whole
-/// point — a file edited after staging must reach the model as its final state,
-/// not as two halves. Untracked files appear in no diff at all, so they are
-/// appended as new-file patches.
 pub fn diff(folder: &str, paths: &[String]) -> Result<String, String> {
     let info = info(folder);
     if info["isRepo"] != true {
@@ -549,7 +498,7 @@ pub fn diff(folder: &str, paths: &[String]) -> Result<String, String> {
             .iter()
             .map(|f| safe_rel(f["path"].as_str().unwrap_or("")).map(|r| pathspec(&r)))
             .collect::<Result<_, _>>()?;
-        // an unborn branch has no HEAD to diff against — only the index exists
+        // an unborn branch has no HEAD to diff against - only the index exists
         let born = git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
         let base = if born { "HEAD" } else { "--cached" };
         let mut args = vec!["diff", "--no-color", base, "--"];
@@ -590,8 +539,6 @@ fn truncate(s: &str, max: usize) -> (&str, bool) {
 }
 
 /// Paths come from `git status` output, but they cross the IPC boundary and
-/// come back — a `..` or an absolute path must never reach the filesystem or
-/// git's pathspec.
 fn safe_rel(path: &str) -> Result<String, String> {
     let p = PathBuf::from(path);
     if p.is_absolute()
@@ -604,17 +551,11 @@ fn safe_rel(path: &str) -> Result<String, String> {
 }
 
 /// `git status` reports paths from the repository root, but a pathspec is
-/// resolved against the *current directory* — which is the watched folder, and
-/// that is not the root when a project watches a subdirectory. `:/` is git's
-/// "from the top of the working tree" pathspec magic, so the two agree again.
 fn pathspec(rel: &str) -> String {
     format!(":/{rel}")
 }
 
-/// Turn what the user typed — `owner/repo`, an HTTPS URL, or an SSH URL — into
-/// the HTTPS clone URL plus the directory name the clone will take. Always
-/// HTTPS regardless of the input form, because that's the transport the
-/// connected GitHub token authenticates (see `github.rs`).
+/// Turn what the user typed - `owner/repo`, an HTTPS URL, or an SSH URL - into
 fn parse_github_repo(input: &str) -> Result<(String, String), String> {
     let s = input.trim().trim_end_matches('/');
     let rest = s
@@ -639,11 +580,7 @@ fn parse_github_repo(input: &str) -> Result<(String, String), String> {
     }
 }
 
-/// Clone a GitHub repository into `dest_dir/<repo>`. The connected GitHub
-/// token is injected the same way fetch/push get it (via [`git_output`]), so
-/// private repositories work when the user signed in — and public ones clone
-/// anonymously without it. Returns `{ path, name }` for the create-project
-/// flow to attach.
+/// Clone a GitHub repository into `dest_dir/<repo>`.
 pub fn clone_github(repo: &str, dest_dir: &str) -> Result<Value, String> {
     let (url, name) = parse_github_repo(repo)?;
     let dest = Path::new(dest_dir);
@@ -653,15 +590,14 @@ pub fn clone_github(repo: &str, dest_dir: &str) -> Result<Value, String> {
     let target = dest.join(&name);
     if target.exists() {
         return Err(format!(
-            "\"{name}\" already exists in that folder — pick another destination"
+            "\"{name}\" already exists in that folder - pick another destination"
         ));
     }
     // `-C dest` only sets the working directory; clone itself doesn't need a repo
     git(dest_dir, &["clone", "--", &url, &name]).map_err(|e| {
-        // friendly_error speaks fetch/push; for a clone, "not found" usually
-        // means a private repo seen without (working) credentials
+        // friendly_error speaks fetch/push; for a clone, "not found" usually means a private repo seen without (working) credentials
         if e.contains("Connect GitHub in Settings") || e.contains("reconnect in Settings") {
-            "Repository not found — if it's private, connect GitHub in Settings first.".into()
+            "Repository not found - if it's private, connect GitHub in Settings first.".into()
         } else {
             e
         }
@@ -673,8 +609,7 @@ pub fn clone_github(repo: &str, dest_dir: &str) -> Result<Value, String> {
     Ok(json!({ "path": path, "name": name }))
 }
 
-/// The write operations, one entry point. Every one of these is user-initiated
-/// from a button in the repository panel.
+/// The write operations, one entry point. Every one of these is user-initiated from a button in the repository panel.
 pub fn action(
     folder: &str,
     action: &str,
@@ -697,8 +632,7 @@ pub fn action(
     };
 
     match action {
-        // GitHub Flow: cut a feature branch off the default branch (or off
-        // whatever the caller names) and switch to it.
+        // GitHub Flow: cut a feature branch off the default branch (or off whatever the caller names) and switch to it.
         "branch" => {
             let name = named()?;
             git(folder, &["check-ref-format", "--branch", name])
@@ -741,7 +675,7 @@ pub fn action(
         "pull" => Ok(json!({ "output": git(folder, &["pull"])?.trim() })),
         "push" => {
             let branch = line(folder, &["symbolic-ref", "--short", "HEAD"])
-                .ok_or("Detached HEAD — check out a branch before pushing")?;
+                .ok_or("Detached HEAD - check out a branch before pushing")?;
             // no upstream yet (a fresh feature branch) → publish it
             let out = if line(folder, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_some() {
                 git(folder, &["push"])?
@@ -751,18 +685,17 @@ pub fn action(
             Ok(json!({ "output": out.trim(), "branch": branch }))
         }
         // Merge another local branch into the current one. A conflicted merge
-        // is left in place on purpose — the conflicts show up in the Changes
+        // is left in place on purpose - the conflicts show up in the Changes
         // tab where the user resolves and commits them, like GitHub Desktop.
         "merge" => {
             let name = named()?;
             match git(folder, &["merge", "--no-edit", name]) {
                 Ok(out) => Ok(json!({ "output": out.trim() })),
-                // a failed merge that left MERGE_HEAD behind is a conflicted
-                // one — that's a state to resolve, not an error to relay raw
+                // a failed merge that left MERGE_HEAD behind is a conflicted one - that's a state to resolve, not an error to relay raw
                 Err(e) => {
                     if line(folder, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_some() {
                         Err(format!(
-                            "Merge conflicts with {name} — resolve them in the Changes tab, then commit"
+                            "Merge conflicts with {name} - resolve them in the Changes tab, then commit"
                         ))
                     } else {
                         Err(e)
@@ -803,8 +736,7 @@ pub fn action(
             git(folder, &["branch", "-D", name])?;
             Ok(json!({ "deleted": name }))
         }
-        // Destructive and irreversible, so it never runs on an implicit "all":
-        // the UI has to name every file it wants thrown away.
+        // Destructive and irreversible, so it never runs on an implicit "all": the UI has to name every file it wants thrown away.
         "discard" => {
             if rels.is_empty() {
                 return Err("Select the files to discard".into());
@@ -840,8 +772,7 @@ mod tests {
         );
     }
 
-    /// One pass over the whole surface: a real repo, an edit, a feature branch,
-    /// a commit, and a discard.
+    /// One pass over the whole surface: a real repo, an edit, a feature branch, a commit, and a discard.
     #[test]
     fn repo_info_branch_commit_discard() {
         let dir = std::env::temp_dir().join(format!("git-test-{}", std::process::id()));
@@ -913,8 +844,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A brand-new directory must expand to its files — not one `lib/` row —
-    /// so Changes matches GitHub Desktop / the editor SCM view.
+    /// A brand-new directory must expand to its files - not one `lib/` row - so Changes matches GitHub Desktop / the editor SCM view.
     #[test]
     fn untracked_directory_lists_each_file() {
         let dir = std::env::temp_dir().join(format!("git-test-udir-{}", std::process::id()));
@@ -959,8 +889,6 @@ mod tests {
     }
 
     /// What gets handed to the agent has to be the *whole* change: a file
-    /// staged, a file edited after staging, and a file git has never seen must
-    /// all show up in one patch, or the commit message describes half the work.
     #[test]
     fn diff_covers_staged_unstaged_and_new_files() {
         let dir = std::env::temp_dir().join(format!("git-test-diff-{}", std::process::id()));
@@ -997,9 +925,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A project may watch a *subdirectory* of a repo. `git status` still
-    /// reports paths from the repo root, so every pathspec we build has to be
-    /// rooted too — otherwise commit and discard silently miss the file.
+    /// A project may watch a *subdirectory* of a repo.
     #[test]
     fn subdirectory_of_a_repo() {
         let dir = std::env::temp_dir().join(format!("git-test-sub-{}", std::process::id()));
@@ -1061,7 +987,7 @@ mod tests {
         );
     }
 
-    /// rename, merge, stash/pop, delete — and the guard rails on each.
+    /// rename, merge, stash/pop, delete - and the guard rails on each.
     #[test]
     fn merge_stash_rename_delete() {
         let dir = std::env::temp_dir().join(format!("git-test-extra-{}", std::process::id()));

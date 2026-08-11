@@ -1,23 +1,16 @@
-//! Coding-agent setup: detect the CLIs on this machine, connect many, drop one.
-//!
-//! Each connection is validated by the real ACP handshake (see [`crate::acp`])
-//! and only then persisted, so a stored binding always means "this worked".
-//! The connected set is the universal roster for Enhance, Commit and Agent Mode.
+//! Detect and connect coding-agent CLIs (ACP handshake before persist).
 
 use serde_json::{json, Value};
 
 use crate::store::{read_store, write_store};
 
-/// What the Settings page shows: what is installed, what is bound, and what
-/// would run. Cheap enough to call on every render — one `--version` per CLI.
+/// What the Settings page shows: what is installed, what is bound, and what would run. Cheap enough to call on every render - one `--version` per CLI.
 #[tauri::command(async)]
 pub fn acp_status() -> Value {
     crate::acp::detect_fresh()
 }
 
 /// Add (or refresh) one agent in the connected roster: run the ACP handshake
-/// against `command` (or whatever discovery finds), and merge it into
-/// `settings.agents` only if the agent answered. Connecting B never disconnects A.
 #[tauri::command(async)]
 pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value, String> {
     let binding = crate::acp::check(agent.as_deref(), command.as_deref())?;
@@ -39,9 +32,7 @@ pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value,
     Ok(crate::acp::detect_fresh())
 }
 
-/// Disconnect one agent (or every agent when `agent` is omitted). Enhance,
-/// Commit and Agent Mode all stop using whoever was removed; with an empty
-/// roster those jobs fall through to OpenPrompt cloud.
+/// Disconnect one agent (or every agent when `agent` is omitted).
 #[tauri::command(async)]
 pub fn acp_unbind(agent: Option<String>) -> Result<Value, String> {
     let mut store = read_store();
@@ -60,8 +51,7 @@ pub fn acp_unbind(agent: Option<String>) -> Result<Value, String> {
     Ok(crate::acp::detect_fresh())
 }
 
-/// The multi-connect list, or a one-element vec migrated from the legacy
-/// singular `settings.agent` / `settings.claude`.
+/// The multi-connect list, or a one-element vec migrated from the legacy singular `settings.agent` / `settings.claude`.
 fn current_agents(store: &Value) -> Vec<Value> {
     if let Some(arr) = store["settings"]["agents"].as_array() {
         return arr.clone();
@@ -78,9 +68,6 @@ fn current_agents(store: &Value) -> Vec<Value> {
 // ---- Agent Mode: the collaborative pipeline (see crate::agents) ----
 
 /// Everything the Agent Mode view needs on open: the running/last task, which
-/// agents can take part, the routing table, and the OpenViking context state.
-/// Pass `refresh: true` when the user hits Refresh — busts cached provider
-/// quotas so usage gauges re-read from disk/API.
 #[tauri::command(async)]
 pub fn agent_mode_status(project_id: String, refresh: Option<bool>) -> Value {
     if refresh == Some(true) {
@@ -89,8 +76,7 @@ pub fn agent_mode_status(project_id: String, refresh: Option<bool>) -> Value {
     crate::agents::status(&project_id)
 }
 
-/// Start a pipeline run for one task. Returns immediately; progress streams on
-/// the `agent-pipeline` event as the plan, hand-offs and failovers happen.
+/// Start a pipeline run for one task. Returns immediately; progress streams on the `agent-pipeline` event as the plan, hand-offs and failovers happen.
 #[tauri::command(async)]
 pub fn agent_run_task(
     app: tauri::AppHandle,
@@ -102,8 +88,7 @@ pub fn agent_run_task(
     Ok(json!({ "started": true }))
 }
 
-/// Stop the running pipeline at the next sub-task boundary. Finished sub-task
-/// results are kept and still committed to the OpenViking store.
+/// Stop the running pipeline at the next sub-task boundary. Finished sub-task results are kept and still committed to the OpenViking store.
 #[tauri::command(async)]
 pub fn agent_cancel_task() -> Value {
     crate::agents::cancel();
@@ -127,8 +112,16 @@ pub fn agent_delete_context_task(project_id: String, task_id: String) -> Result<
     Ok(json!({ "deleted": true }))
 }
 
-/// Rewrite an Agent Mode composer draft — the tray's Smart Enhance, in-app.
-/// Returns the enhanced text; the composer replaces the draft with it.
+/// Load one saved task so Agent Mode can show that chat in the detail pane.
+#[tauri::command(async)]
+pub fn agent_get_context_task(project_id: String, task_id: String) -> Result<Value, String> {
+    let ts: i64 = task_id
+        .parse()
+        .map_err(|_| "Invalid task id.".to_string())?;
+    crate::agents::get_context_task(&project_id, ts)
+}
+
+/// Rewrite an Agent Mode composer draft - the tray's Smart Enhance, in-app. Returns the enhanced text; the composer replaces the draft with it.
 #[tauri::command(async)]
 pub fn agent_enhance_draft(
     project_id: String,
@@ -139,8 +132,7 @@ pub fn agent_enhance_draft(
     Ok(json!({ "text": out }))
 }
 
-/// Start a fresh conversation: drop the in-memory task so the view is empty.
-/// The persisted OpenViking context is kept — new chat, same project memory.
+/// Start a fresh conversation: drop the in-memory task so the view is empty. The persisted OpenViking context is kept - new chat, same project memory.
 #[tauri::command(async)]
 pub fn agent_new_chat() -> Result<Value, String> {
     crate::agents::new_chat()?;
@@ -155,8 +147,7 @@ pub fn rtk_status() -> Value {
     crate::rtk::status()
 }
 
-/// Install rtk hooks for every connected agent. `folder` is the project
-/// folder, needed for the project-scoped integrations (Antigravity).
+/// Install rtk hooks for every connected agent. `folder` is the project folder, needed for the project-scoped integrations (Antigravity).
 #[tauri::command(async)]
 pub fn rtk_enable(folder: Option<String>) -> Result<Value, String> {
     crate::rtk::enable(folder.as_deref())

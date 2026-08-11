@@ -1,8 +1,4 @@
-//! Assembling the context a model actually reads: rank the indexed files
-//! against the draft, then render the budgeted bundle.
-//!
-//! Ranking is deliberately cheap (token overlap, path weighting) — this runs on
-//! every Enhance, and a slow ranker would be felt before a better one was.
+//! Rank indexed files and render the context bundle for Enhance.
 
 use rusqlite::{Connection};
 use serde_json::Value;
@@ -19,14 +15,8 @@ const BUNDLE_BUDGET: usize = 24_000;
 const BUNDLE_PROMPTS: usize = 20;
 
 /// Files listed per prompt in the work log, largest change first.
-///
-/// This is the axis that has no natural bound: a project can be edited a
-/// million times, and one prompt can touch three hundred files. Twenty prompts
-/// were already the cap; without this, a single refactor turns the work log —
-/// and therefore every Enhance request — into a file listing.
 const WORK_LOG_FILES: usize = 5;
-/// Ceiling for the whole "Where we left off" section. Past this the older
-/// entries are dropped, because they are the least useful part of a resume.
+/// Ceiling for the whole "Where we left off" section. Past this the older entries are dropped, because they are the least useful part of a resume.
 pub(super) const WORK_LOG_BUDGET: usize = 4_000;
 
 /// Words worth matching on: short ones ("the", "a", "fix") match everything.
@@ -39,9 +29,6 @@ fn tokens(text: &str) -> std::collections::HashSet<String> {
 }
 
 /// How much a file looks like what the draft is about: how many of the draft's
-/// words it contains, with a path hit worth far more than a body hit — "fix the
-/// login form" should pull up `src/login-form.tsx` ahead of every file that
-/// merely says "login" somewhere.
 // ponytail: substring counting, not BM25. It only has to order a few hundred
 // files well enough to fill a char budget; swap in FTS5 if that stops holding.
 fn score(path: &str, content: &str, want: &std::collections::HashSet<String>) -> usize {
@@ -63,12 +50,6 @@ fn score(path: &str, content: &str, want: &std::collections::HashSet<String>) ->
 }
 
 /// Indexed files rendered as prompt text, stopping once `budget` chars are
-/// used. Whatever doesn't fit is still listed by path, so the model knows the
-/// file exists and can read it itself.
-///
-/// Ordered by relevance to `draft` when there is one (generating from a
-/// codebase indexes far more than a budget can hold, so *which* files make the
-/// cut is the whole game), newest-added first otherwise.
 pub(super) fn render_files(conn: &Connection, project_id: &str, budget: usize, draft: &str) -> String {
     let mut rows: Vec<(String, String)> = conn
         .prepare(
@@ -111,8 +92,7 @@ pub(super) fn render_files(conn: &Connection, project_id: &str, budget: usize, d
     out
 }
 
-/// Show a path relative to the project's folders — the IDE knows its own
-/// workspace; absolute prefixes are noise.
+/// Show a path relative to the project's folders - the IDE knows its own workspace; absolute prefixes are noise.
 fn rel<'a>(folders: &[String], path: &'a str) -> &'a str {
     for f in folders {
         if let Some(r) = path.strip_prefix(f.as_str()) {
@@ -122,8 +102,7 @@ fn rel<'a>(folders: &[String], path: &'a str) -> &'a str {
     path
 }
 
-/// Detected stack, from the indexed paths and manifests. Heuristic on purpose
-/// — the agent can open the manifests itself; this is orientation, not truth.
+/// Detected stack, from the indexed paths and manifests. Heuristic on purpose - the agent can open the manifests itself; this is orientation, not truth.
 pub(super) fn tech_stack(conn: &Connection, project_id: &str) -> String {
     let paths: Vec<String> = conn
         .prepare("SELECT path FROM context_files WHERE project_id = ?1")
@@ -159,8 +138,7 @@ pub(super) fn tech_stack(conn: &Connection, project_id: &str) -> String {
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     ranked.truncate(5);
 
-    // needles are quoted/spaced to fit how each manifest writes dep names
-    // (plain "react" would also match preact); misses are fine — orientation
+    // needles are quoted/spaced to fit how each manifest writes dep names (plain "react" would also match preact); misses are fine - orientation
     const FRAMEWORKS: [(&str, &str); 16] = [
         ("\"react\"", "React"),
         ("\"next\"", "Next.js"),
@@ -215,8 +193,7 @@ pub(super) fn tech_stack(conn: &Connection, project_id: &str) -> String {
     out
 }
 
-/// The story so far, from captured history: how long, how much, and the files
-/// the work keeps returning to.
+/// The story so far, from captured history: how long, how much, and the files the work keeps returning to.
 pub(super) fn evolution(conn: &Connection, project_id: &str, folders: &[String]) -> String {
     let (n, first, last): (i64, i64, i64) = conn
         .query_row(
@@ -243,8 +220,8 @@ pub(super) fn evolution(conn: &Connection, project_id: &str, folders: &[String])
         d => format!("{d} days ago"),
     };
     let mut out = format!(
-        "\n## How this project has evolved\n\n{n} prompts captured — the first {}, \
-         the latest {} — via {}.\n",
+        "\n## How this project has evolved\n\n{n} prompts captured - the first {}, \
+         the latest {} - via {}.\n",
         age(first),
         age(last),
         sources.join(", ")
@@ -269,17 +246,6 @@ pub(super) fn evolution(conn: &Connection, project_id: &str, folders: &[String])
 }
 
 /// The work log: recent prompts newest-first, each with the files it changed.
-/// This is what makes a fresh chat resumable — a prompt list says what was
-/// asked, but "asked X, and these four files moved" says where the work got to.
-/// Tidy a captured prompt for display without changing what it says.
-///
-/// Whitespace only: newlines and runs of spaces collapse to one space, the
-/// first letter is capitalised, and a sentence-ending period is added. That is
-/// the whole of "fix the grammar" that can be done without a model — and a
-/// model is the wrong tool here, because this runs on every autosync and
-/// because anything that can rephrase will eventually rephrase away the detail
-/// that made the prompt worth keeping. Typos survive on purpose: "applicatio"
-/// is the user's word, and guessing at it is rewriting.
 pub(super) fn tidy(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut space = false;
@@ -306,10 +272,6 @@ pub(super) fn tidy(text: &str) -> String {
 }
 
 /// How one file changed, from the before/after snapshots tracking kept.
-///
-/// ponytail: a multiset difference over lines, not a real diff — the counts
-/// agree with a diff for edits, and treat a pure move as no change, which for a
-/// one-line summary is the more useful answer anyway.
 pub(super) fn describe_change(before: Option<&str>, after: Option<&str>) -> String {
     match (before, after) {
         (None, Some(a)) => format!("added, {} lines", a.lines().count()),
@@ -394,9 +356,6 @@ pub(super) fn render_work_log(conn: &Connection, project_id: &str, folders: &[St
 }
 
 /// Everything one project knows, as standalone markdown: instructions, tracked
-/// folder, the work log, and the indexed files *with contents*. This is what
-/// gets handed to a different IDE (clipboard or MCP) so the user doesn't
-/// restart from zero. See [`ide_digest`] for the slimmer on-disk variant.
 pub fn bundle(project_id: &str) -> Result<String, String> {
     let store = read_store();
     let name = project_name(&store, project_id)?;
@@ -432,18 +391,15 @@ pub(super) fn project_name(store: &Value, project_id: &str) -> Result<String, St
 
 // -- project context file (one file any IDE can read) --
 
-/// [`bundle`] for whichever project is active — the entry point for IDEs, which
-/// have no idea which project the user picked. Honors the context on/off
-/// switch: off means the IDE gets nothing rather than stale material.
+/// [`bundle`] for whichever project is active - the entry point for IDEs, which
 pub fn active_bundle(cwd: Option<&str>) -> Result<String, String> {
     let store = read_store();
     let conn = crate::db::open()?;
-    // An IDE that names its workspace gets that exact project; otherwise fall
-    // back to whichever active project saw the newest prompt.
+    // An IDE that names its workspace gets that exact project; otherwise fall back to whichever active project saw the newest prompt.
     let project = match cwd.and_then(|c| crate::store::project_for_folder(&store, c)) {
         Some(id) => id,
         None => crate::store::current_project(&store, &conn)
-            .ok_or("No active project — create one, or un-pause an existing one.")?,
+            .ok_or("No active project - create one, or un-pause an existing one.")?,
     };
     if !crate::store::is_active(&store, &project) {
         return Err("That project is paused in OpenPrompt.".into());

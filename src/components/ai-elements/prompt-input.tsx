@@ -382,7 +382,7 @@ export type PromptInputActionAddAttachmentsProps = ComponentProps<typeof Dropdow
   label?: string;
 };
 
-/** base-ui menu items hand their `onSelect` a BaseUIEvent, not a DOM Event —
+/** base-ui menu items hand their `onSelect` a BaseUIEvent, not a DOM Event -
  *  derive the type from the component so version bumps keep it honest. */
 type ItemSelectEvent = Parameters<
   NonNullable<ComponentProps<typeof DropdownMenuItem>['onSelect']>

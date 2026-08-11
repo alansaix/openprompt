@@ -21,14 +21,7 @@ import {
 } from '@/components/workspace/shared';
 import { getStore, saveSettings, type Settings, type Store } from '@/store';
 
-/**
- * The Settings page: coding agents, GitHub, capture sources, app behaviour,
- * MCP.
- *
- * Lifted out of App.tsx, which was carrying the whole page inline. Each card is
- * self-contained; the only shared state is the settings patch helper, because a
- * write here rebuilds the whole settings object on the backend.
- */
+/** The Settings page: coding agents, GitHub, capture sources, app behaviour, MCP. */
 const CAPTURE_SOURCES = [
   ['claude', 'Claude Desktop'],
   ['cursor', 'Cursor'],
@@ -67,7 +60,7 @@ export function SettingsView({
       toast('Settings saved');
     } catch (e) {
       toast.error(String(e));
-      // the write may have landed before a later step failed — show what's on disk
+      // the write may have landed before a later step failed - show what's on disk
       getStore()
         .then(onSaved)
         .catch(() => {});
@@ -116,7 +109,7 @@ export function SettingsView({
         <CardHeader className="border-b">
           <CardTitle className={settingsCardTitleClass}>Coding agents</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            Connect any combination of CLIs. Enhance, Commit and Agent Mode all share that roster —
+            Connect any combination of CLIs. Enhance, Commit and Agent Mode all share that roster -
             disconnect one and it drops out everywhere. If none are connected, OpenPrompt cloud
             handles Enhance and Commit instead.
           </CardDescription>
@@ -209,7 +202,7 @@ export function SettingsView({
               </Label>
               <p className={settingsBodyTextClass}>
                 Optional backup: IDEs can also forward prompts through a local MCP server. Off by
-                default — turn on to see setup steps.
+                default - turn on to see setup steps.
               </p>
             </div>
           </div>
@@ -304,7 +297,7 @@ function ThemeOption({
         </div>
         {active && <CheckIcon className="size-4 text-primary" aria-hidden />}
       </div>
-      <p className="mt-2 text-xs leading-relaxed text-muted-foreground sm:text-sm">{description}</p>
+      <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{description}</p>
     </button>
   );
 }

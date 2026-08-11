@@ -1,15 +1,4 @@
-//! GitHub credentials for git push/fetch over HTTPS.
-//!
-//! Two ways in: the OAuth **device flow** (the user approves in a browser, no
-//! token typed anywhere) and a pasted personal access token as the fallback.
-//! Both end up as one token here.
-//!
-//! Device flow rather than the redirect flow on purpose: a desktop app can't
-//! keep a client secret, and GitHub's redirect flow requires one. The device
-//! flow needs only the public client ID.
-//!
-//! Stored separately from `store.json` so a settings export never leaks it.
-//! Git network ops read this via [`token`] and inject it as an HTTP auth header.
+//! GitHub OAuth device-flow / PAT token for HTTPS git. Stored outside `store.json`.
 
 use serde_json::{json, Value};
 
@@ -34,8 +23,7 @@ fn write(v: &Value) -> Result<(), String> {
     let body = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
     let tmp = p.with_extension("json.tmp");
     std::fs::write(&tmp, &body).map_err(|e| e.to_string())?;
-    // Owner-only, set before the rename so the token is never briefly readable
-    // by other accounts on a shared machine.
+    // Owner-only, set before the rename so the token is never briefly readable by other accounts on a shared machine.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -65,7 +53,7 @@ pub fn status() -> Value {
         "login": v["login"],
         "name": v["name"],
         "avatar": v["avatar"],
-        // "oauth" | "token" — Settings says which one is in use
+        // "oauth" | "token" - Settings says which one is in use
         "method": v["method"],
     })
 }
@@ -76,7 +64,7 @@ pub fn connect(token: &str, method: &str) -> Result<Value, String> {
     if token.is_empty() {
         return Err("Paste a GitHub personal access token".into());
     }
-    let user = api_user(token)?.ok_or("GitHub rejected that token — check it hasn't expired and has the repo scope")?;
+    let user = api_user(token)?.ok_or("GitHub rejected that token - check it hasn't expired and has the repo scope")?;
     write(&json!({
         "token": token,
         "login": user["login"],
@@ -87,8 +75,7 @@ pub fn connect(token: &str, method: &str) -> Result<Value, String> {
     Ok(status())
 }
 
-/// OAuth client ID: the one the UI passes (`VITE_GITHUB_CLIENT_ID`), else the
-/// build/run environment. No secret is involved — device flow doesn't use one.
+/// OAuth client ID: the one the UI passes (`VITE_GITHUB_CLIENT_ID`), else the build/run environment. No secret is involved - device flow doesn't use one.
 fn client_id(from_ui: Option<&str>) -> Result<String, String> {
     from_ui
         .map(str::trim)
@@ -107,8 +94,7 @@ fn client_id(from_ui: Option<&str>) -> Result<String, String> {
         })
 }
 
-/// Step 1 of the device flow: ask GitHub for a code the user types in the
-/// browser. The caller opens `verificationUri` and polls [`device_poll`].
+/// Step 1 of the device flow: ask GitHub for a code the user types in the browser. The caller opens `verificationUri` and polls [`device_poll`].
 pub fn device_authorize(ui_client_id: Option<&str>) -> Result<Value, String> {
     let id = client_id(ui_client_id)?;
     let v = post_json(
@@ -133,8 +119,7 @@ pub fn device_authorize(ui_client_id: Option<&str>) -> Result<Value, String> {
     }))
 }
 
-/// Step 2: has the user approved yet? `pending` while they're still in the
-/// browser, `connected` once the token is stored.
+/// Step 2: has the user approved yet? `pending` while they're still in the browser, `connected` once the token is stored.
 pub fn device_poll(ui_client_id: Option<&str>, device_code: &str) -> Result<Value, String> {
     let id = client_id(ui_client_id)?;
     let v = post_json(
@@ -160,7 +145,7 @@ pub fn device_poll(ui_client_id: Option<&str>, device_code: &str) -> Result<Valu
 
 fn device_error(code: &str, v: &Value) -> String {
     match code {
-        "expired_token" => "The code expired before it was approved — start again.".into(),
+        "expired_token" => "The code expired before it was approved - start again.".into(),
         "access_denied" => "Authorization was cancelled in the browser.".into(),
         "unsupported_grant_type" | "incorrect_client_credentials" | "unauthorized_client" => {
             "This OAuth app can't use the device flow. Enable device flow in its GitHub settings."
@@ -176,8 +161,7 @@ fn device_error(code: &str, v: &Value) -> String {
 fn post_json(url: &str, body: &Value) -> Result<Value, String> {
     ureq::post(url)
         .config()
-        // device-flow errors arrive as a JSON body, sometimes with a 4xx —
-        // turning those into transport errors would hide the reason
+        // device-flow errors arrive as a JSON body, sometimes with a 4xx - turning those into transport errors would hide the reason
         .http_status_as_error(false)
         .build()
         .header("Accept", "application/json")
@@ -194,11 +178,7 @@ pub fn disconnect() -> Result<Value, String> {
     Ok(status())
 }
 
-/// Forget a token GitHub no longer accepts — revoked from the browser, expired,
-/// or its scopes pulled. Run at startup so Settings can't keep claiming an
-/// account is connected when the next push is going to fail.
-///
-/// Only a definite rejection clears it: being offline is not being revoked.
+/// Forget a token GitHub no longer accepts - revoked from the browser, expired,
 pub fn revalidate() {
     let Some(token) = token() else { return };
     if let Ok(None) = api_user(&token) {
@@ -206,9 +186,7 @@ pub fn revalidate() {
     }
 }
 
-/// Who a token belongs to. `Ok(None)` means GitHub rejected it; `Err` means we
-/// couldn't ask (offline, DNS, proxy) — the two must never be confused, or a
-/// flaky network would sign the user out.
+/// Who a token belongs to.
 fn api_user(token: &str) -> Result<Option<Value>, String> {
     let res = ureq::get("https://api.github.com/user")
         .config()

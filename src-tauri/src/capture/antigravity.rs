@@ -1,11 +1,4 @@
-//! Antigravity transcript format. Every surface writes the same
-//! `brain/<uuid>/.system_generated/logs/transcript.jsonl`, but each surface
-//! keeps its own data dir: `~/.gemini/antigravity` (agent manager),
-//! `~/.gemini/antigravity-cli`, `~/.gemini/antigravity-ide`.
-//!
-//! The transcript never names a workspace — the brain dir is a UUID — so
-//! folder attribution happens in watch.rs: the first edit in a session proves
-//! the workspace and later prompts inherit it.
+//! Antigravity transcript format (`brain/<uuid>/.../transcript.jsonl`).
 
 use serde_json::Value;
 
@@ -40,13 +33,12 @@ pub fn edits(line: &Value) -> Vec<Edit> {
         return vec![];
     };
     // the diff block is only there once the write completed, and it is
-    // truncated to the changed hunks — enough to know *which* file
+    // truncated to the changed hunks - enough to know *which* file
     // changed, not enough to rebuild it
     if !c.contains("[diff_block_start]") {
         return vec![];
     }
-    // "The following changes were made by the <tool> tool to: <path>.
-    //  If relevant, proactively run…"
+    // "The following changes were made by the <tool> tool to: <path>. If relevant, proactively run…"
     let Some(rest) = c.split(" tool to: ").nth(1) else {
         return vec![];
     };
@@ -70,11 +62,8 @@ pub fn edits(line: &Value) -> Vec<Edit> {
 }
 
 /// Rebuild both sides of Antigravity's `[diff_block_start] … [diff_block_end]`
-/// hunk — ' ' context, '-' removed, '+' added, '\' no-newline marker — so the
-/// truncated diff becomes a plain substitution, which the recorder can reverse
-/// off the file on disk to recover its pre-edit content.
 // ponytail: one hunk only. Reversing several independently would rebuild a
-// state the file never had, and a wrong `before` is a wrong revert — so a
+// state the file never had, and a wrong `before` is a wrong revert - so a
 // multi-hunk step falls back to Touch (no diff on that one step, exact after).
 fn hunk_to_change(content: &str) -> Option<Change> {
     let block = strip_tag(content, "[diff_block_start]", "[diff_block_end]")?;

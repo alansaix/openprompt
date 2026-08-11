@@ -1,14 +1,6 @@
-//! SQLite prompt store (`~/.openprompt/prompts.db`) with an FTS5 index.
-//!
-//! Replaces the per-project `prompts` arrays that used to live in store.json:
-//! a capture is one INSERT instead of a full-file rewrite, which stays fast at
-//! millions of rows. store.json keeps projects and settings.
-//!
-//! ponytail: `prompts_fts` is still maintained by triggers but nothing queries
-//! it since Enhance moved to reading the context file. Kept because the UI's
-//! client-side prompt search is the obvious thing to move onto it; drop the
-//! table and its triggers if that never happens.
-// ponytail: connection opened per operation, no pool — captures are seconds
+//! SQLite prompt store (`~/.openprompt/prompts.db`) with FTS5.
+
+// ponytail: connection opened per operation, no pool - captures are seconds
 // apart. WAL + busy_timeout make the GUI and IDE-spawned --mcp processes
 // safe concurrent writers.
 
@@ -26,8 +18,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-/// Open the shared DB, creating the schema on first use and draining any
-/// prompts still living in store.json from pre-SQLite versions.
+/// Open the shared DB, creating the schema on first use and draining any prompts still living in store.json from pre-SQLite versions.
 pub fn open() -> Result<Connection, String> {
     let p = db_path();
     if let Some(dir) = p.parent() {
@@ -36,13 +27,7 @@ pub fn open() -> Result<Connection, String> {
     let conn = Connection::open(&p).map_err(err)?;
     conn.busy_timeout(Duration::from_secs(3)).map_err(err)?;
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
-    // Schema setup once per process instead of on every open. Measured: no-op
-    // DDL does *not* take a write lock, so this was never the source of a
-    // stall — but `migrate_from_json` re-reads and re-parses store.json on
-    // every call, and the dashboard polls 30 times a minute. Pure waste.
-    //
-    // Deliberately not a `Once`: a failed init must be retryable, and both
-    // halves are idempotent, so two threads racing here is harmless.
+    // Schema setup once per process instead of on every open.
     static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     use std::sync::atomic::Ordering::{Acquire, Release};
     if !READY.load(Acquire) {
@@ -54,8 +39,7 @@ pub fn open() -> Result<Connection, String> {
 }
 
 pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
-    // baseline v1 was keyed by project_id; v2 is keyed by the workspace
-    // folder itself. Old snapshots just get dropped — the next scan re-seeds.
+    // baseline v1 was keyed by project_id; v2 is keyed by the workspace folder itself. Old snapshots just get dropped - the next scan re-seeds.
     if conn
         .prepare("SELECT project_id FROM baseline LIMIT 0")
         .is_ok()
@@ -136,7 +120,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         END;
         -- ~50-line chunks of the same files, so retrieval ranks the relevant
         -- part of a big file instead of its first N chars. `embedding` is a
-        -- leftover from the removed vector arm — kept so existing databases
+        -- leftover from the removed vector arm - kept so existing databases
         -- open without a migration; nothing writes or reads it anymore.
         CREATE TABLE IF NOT EXISTS context_chunks(
             id INTEGER PRIMARY KEY,
@@ -168,13 +152,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         END;",
     )
     .map_err(err)?;
-    // A database that already had context_files rows gets an empty index — the
-    // triggers only cover writes from here on — so backfill once.
-    //
-    // Gated on user_version, not on a row count: `COUNT(*)` against an
-    // external-content FTS5 table reads the *content* table, so it reports
-    // every row while the index itself is still empty. That check silently
-    // never fired, and retrieval returned nothing at all.
+    // A database that already had context_files rows gets an empty index - the
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap_or(0);
@@ -184,8 +162,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         conn.pragma_update(None, "user_version", 1).map_err(err)?;
     }
     if version < 2 {
-        // chunk whatever was indexed before chunks existed, so retrieval
-        // doesn't go dark until the next reindex; fresh DBs no-op
+        // chunk whatever was indexed before chunks existed, so retrieval doesn't go dark until the next reindex; fresh DBs no-op
         let rows: Vec<(String, String, String)> = conn
             .prepare("SELECT project_id, path, content FROM context_files")
             .and_then(|mut st| {
@@ -200,11 +177,6 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
     }
     if version < 3 {
         // Until capture::parse learned to drop them, OpenPrompt's own asks to
-        // the Claude CLI came back through the transcript watcher as user
-        // prompts. Delete what already landed, so the work log and the
-        // generated context file stop quoting our instructions at the user.
-        // Their `changes` rows go too — the file edits belong to whatever the
-        // agent did for that ask, not to anything the user asked for.
         let like = |head: &str| format!("%{head}%");
         for pat in [
             like(crate::acp::COMMIT_ASK_HEAD),
@@ -235,8 +207,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// One-time move of prompts out of store.json into the DB (idempotent:
-/// runs only while store.json still has non-empty prompts arrays).
+/// One-time move of prompts out of store.json into the DB (idempotent: runs only while store.json still has non-empty prompts arrays).
 fn migrate_from_json(conn: &Connection) -> Result<(), String> {
     let mut store = crate::store::read_store();
     let has_any = store["projects"].as_array().is_some_and(|a| {
@@ -270,11 +241,6 @@ fn migrate_from_json(conn: &Connection) -> Result<(), String> {
 }
 
 /// Insert one prompt; Ok(false) means it was dropped as a duplicate
-/// (same dedupe rules as the old JSON path).
-///
-/// The branch and commit are read here rather than passed in: "which branch was
-/// this typed on" is only true at capture time, and every capture path (IDE
-/// transcripts, MCP, Enhance) goes through this one function.
 pub fn insert(
     conn: &Connection,
     project_id: &str,
@@ -359,8 +325,6 @@ pub fn recent_prompts(conn: &Connection, project_id: &str, limit: usize) -> Vec<
 }
 
 /// One keyset page of prompts strictly older than the (before_at, before_id)
-/// cursor, newest first. `project_id` None = all projects. Keyset instead of
-/// OFFSET so page N is as cheap as page 1 at any depth.
 pub fn prompts_page(
     conn: &Connection,
     project_id: Option<&str>,
@@ -412,17 +376,15 @@ pub fn set_favorite(conn: &Connection, prompt_id: i64, favorite: bool) -> Result
     Ok(())
 }
 
-/// Chunk size: enough lines to carry a whole function, small enough that a
-/// hit points at the relevant part of a big file rather than all of it.
+/// Chunk size: enough lines to carry a whole function, small enough that a hit points at the relevant part of a big file rather than all of it.
 const CHUNK_LINES: usize = 50;
 /// …and a char ceiling so minified/long-line files can't produce huge chunks.
 const CHUNK_MAX_CHARS: usize = 2_500;
 /// Candidates each retrieval arm (BM25, vector) feeds into the fusion.
 const ARM_CANDIDATES: usize = 50;
-/// Reciprocal-rank-fusion constant — the standard 60 from the RRF paper.
+/// Reciprocal-rank-fusion constant - the standard 60 from the RRF paper.
 const RRF_K: f64 = 60.0;
-/// Recency bonus ≈ half a top rank: enough to break near-ties toward files
-/// the user's prompts just touched, never enough to bury a strong text match.
+/// Recency bonus ≈ half a top rank: enough to break near-ties toward files the user's prompts just touched, never enough to bury a strong text match.
 const RECENT_BONUS: f64 = 0.5 / (RRF_K + 1.0);
 /// Change rows consulted for that bonus.
 const RECENT_CHANGES: usize = 30;
@@ -445,15 +407,13 @@ fn chunk_lines(content: &str) -> Vec<String> {
         out.push(cur);
     }
     if out.is_empty() {
-        // an empty file still gets one (empty) chunk so its path stays
-        // searchable — the fts `path` column only exists on chunk rows
+        // an empty file still gets one (empty) chunk so its path stays searchable - the fts `path` column only exists on chunk rows
         out.push(String::new());
     }
     out
 }
 
-/// Replace the chunk rows for one file. The fts triggers keep `chunks_fts`
-/// in step.
+/// Replace the chunk rows for one file. The fts triggers keep `chunks_fts` in step.
 pub fn replace_chunks(
     conn: &Connection,
     project_id: &str,
@@ -476,8 +436,7 @@ pub fn replace_chunks(
     Ok(())
 }
 
-/// Paths this project's latest prompts touched — the recency signal for
-/// ranking, newest changes first.
+/// Paths this project's latest prompts touched - the recency signal for ranking, newest changes first.
 fn recent_change_paths(
     conn: &Connection,
     project_id: &str,
@@ -494,23 +453,14 @@ fn recent_change_paths(
     .unwrap_or_default()
 }
 
-/// Indexed files of one project ranked against `draft`, best first. Each hit
-/// is `(path, excerpt)` — the file's best-matching chunks in file order, not
-/// the whole file.
-///
-/// Two signals: BM25 over ~50-line chunks (`path` weighted 10× the body) and
-/// a small bonus for files the project's recent prompts changed. Recency only
-/// boosts chunks that already matched — it must never inject an unrelated
-/// file. (A vector arm existed once; it cost a 45 MB model download for a
-/// tie-break BM25 + recency already handles, so it went.)
+/// Indexed files of one project ranked against `draft`, best first.
 pub fn rank_context_files(
     conn: &Connection,
     project_id: &str,
     draft: &str,
     limit: usize,
 ) -> Vec<(String, String)> {
-    // >3 chars keeps "the"/"fix" from matching everything; quoting makes any
-    // user text valid FTS5 syntax rather than a query-language injection
+    // >3 chars keeps "the"/"fix" from matching everything; quoting makes any user text valid FTS5 syntax rather than a query-language injection
     let toks: std::collections::HashSet<String> = draft
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
@@ -544,7 +494,7 @@ pub fn rank_context_files(
         return vec![];
     }
 
-    // chunk meta for the candidates only — never the whole project's text
+    // chunk meta for the candidates only - never the whole project's text
     let ids: Vec<String> = score.keys().map(i64::to_string).collect();
     let mut meta: std::collections::HashMap<i64, (String, i64, String)> =
         std::collections::HashMap::new();
@@ -611,16 +561,7 @@ pub fn rank_context_files(
         .collect()
 }
 
-/// Everything a project owns, across every table. `folders` is the project's
-/// folder list, read *before* it leaves store.json — the baseline table is
-/// keyed by folder, so once the project is gone there is nothing left to
-/// identify its snapshots by.
-///
-/// The baseline used to be left behind on purpose ("per-folder, not
-/// per-project — they stay valid"), which was true when folders were global.
-/// Since folders belong to projects it just leaks: a full text snapshot of
-/// every file, kept forever. That one comment cost 260 MB on the author's
-/// machine before anyone noticed.
+/// Everything a project owns, across every table.
 pub fn delete_project_data(conn: &Connection, project_id: &str, folders: &[String]) -> usize {
     let mut rows = 0;
     for sql in [
@@ -639,12 +580,7 @@ pub fn delete_project_data(conn: &Connection, project_id: &str, folders: &[Strin
     rows
 }
 
-/// Drop baseline snapshots for folders no project owns any more — the arrears
-/// of every folder ever pointed at a project and later removed.
-///
-/// `owned` must include **paused** projects: pausing is temporary, and dropping
-/// a paused project's baseline would make the first scan after resuming report
-/// the whole tree as changed.
+/// Drop baseline snapshots for folders no project owns any more - the arrears
 pub fn gc_baselines(conn: &Connection, owned: &[String]) -> usize {
     let all: Vec<String> = conn
         .prepare("SELECT DISTINCT folder FROM baseline")
@@ -700,9 +636,7 @@ mod tests {
         (n("prompts"), n("changes"), n("context_files"), n("baseline"))
     }
 
-    /// Deleting a project must leave nothing behind in any table — the baseline
-    /// especially, which holds a full text snapshot per file and used to be
-    /// kept on purpose.
+    /// Deleting a project must leave nothing behind in any table - the baseline
     #[test]
     fn delete_project_leaves_nothing() {
         let conn = Connection::open_in_memory().unwrap();
@@ -731,8 +665,7 @@ mod tests {
         replace_chunks(conn, project, path, content).unwrap();
     }
 
-    /// Retrieval is what decides which code reaches the model, so the ordering
-    /// rule — path beats body — has to hold, and the index has to track edits.
+    /// Retrieval is what decides which code reaches the model, so the ordering rule - path beats body - has to hold, and the index has to track edits.
     #[test]
     fn ranks_by_path_then_body() {
         let conn = Connection::open_in_memory().unwrap();
@@ -767,8 +700,7 @@ mod tests {
         assert!(rank_context_files(&conn, "p1", "do it", 5).is_empty());
     }
 
-    /// Big files come back as the matching chunk, not the file head — the
-    /// whole point of chunking.
+    /// Big files come back as the matching chunk, not the file head - the whole point of chunking.
     #[test]
     fn ranks_the_relevant_chunk_of_a_big_file() {
         let conn = Connection::open_in_memory().unwrap();
@@ -799,8 +731,7 @@ mod tests {
         );
     }
 
-    /// A file the project's recent prompts changed wins a near-tie, and the
-    /// bonus never conjures a file that didn't match the draft at all.
+    /// A file the project's recent prompts changed wins a near-tie, and the bonus never conjures a file that didn't match the draft at all.
     #[test]
     fn recency_breaks_ties_without_injecting() {
         let conn = Connection::open_in_memory().unwrap();
@@ -831,8 +762,7 @@ mod tests {
         );
     }
 
-    /// The sweep for folders that stopped being owned some other way — removed
-    /// from a project, or deleted while the app was closed.
+    /// The sweep for folders that stopped being owned some other way - removed from a project, or deleted while the app was closed.
     #[test]
     fn gc_drops_only_unowned_baselines() {
         let conn = Connection::open_in_memory().unwrap();
@@ -845,7 +775,7 @@ mod tests {
             .unwrap();
         }
         // a paused project still *owns* its folder, so it must be passed in as
-        // owned — dropping it would make the first scan after resuming report
+        // owned - dropping it would make the first scan after resuming report
         // the entire tree as changed
         let owned = ["/code/live".to_string(), "/code/paused".to_string()];
         assert_eq!(gc_baselines(&conn, &owned), 2);

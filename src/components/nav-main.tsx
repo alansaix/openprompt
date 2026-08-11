@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button';
 import { CirclePlusIcon } from 'lucide-react';
 import { CreateProjectDialog } from '@/components/create-project-dialog';
 
-/** Legacy sidebar entry — create project only. Main UI uses ProjectPicker instead. */
+/** Legacy sidebar entry - create project only. Main UI uses ProjectPicker instead. */
 export function NavMain({ onCreate }: { onCreate: (name: string, folders: string[]) => void }) {
   const [open, setOpen] = React.useState(false);
   return (

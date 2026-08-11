@@ -1,19 +1,4 @@
-//! Plan and quota, as this app sees them.
-//!
-//! The website is the authority: one `GET /api/desktop/account` answers with the
-//! tier, what the account has spent this window, and when the window resets (see
-//! `lib/quota.ts` there). This module caches that answer and enforces it locally
-//! so a spent allowance fails in a millisecond with the reason, instead of after
-//! a round trip with an HTTP code — and so the UI can grey out what the free
-//! plan doesn't include without asking first.
-//!
-//! Local enforcement is a courtesy, not the gate. Every metered route re-checks
-//! server-side, so a stale or edited cache buys nothing: the worst it can do is
-//! let a call through that the server then refuses.
-//!
-//! The last snapshot is written to disk. Offline, the app still knows which plan
-//! it's on, which is the difference between a correctly-greyed Pro feature and a
-//! UI that forgets what the user is paying for whenever the network drops.
+//! Plan/quota cache from `GET /api/desktop/account`. Local check is a courtesy; server re-checks.
 
 use std::sync::Mutex;
 
@@ -21,13 +6,10 @@ use serde_json::{json, Value};
 
 use crate::store::now_ms;
 
-/// How long a cached snapshot is trusted. Short enough that flipping the tier on
-/// the website shows up in the app while the user is still looking at it, long
-/// enough that a burst of Enhance calls doesn't fetch it four times.
+/// How long a cached snapshot is trusted.
 const FRESH_MS: u64 = 30_000;
 
-/// What free accounts get when the server has never been reached. Deliberately
-/// the *free* limits: an unreachable server must not hand out Pro.
+/// What free accounts get when the server has never been reached. Deliberately the *free* limits: an unreachable server must not hand out Pro.
 const FREE_PROJECT_LIMIT: u64 = 5;
 
 static CACHE: Mutex<Option<(u64, Value)>> = Mutex::new(None);
@@ -37,8 +19,6 @@ fn cache_path() -> std::path::PathBuf {
 }
 
 /// The free-plan shape, used before the first successful fetch and whenever the
-/// server can't be reached. `stale: true` is what the UI keys off to say
-/// "showing the last known plan" rather than presenting guesses as fact.
 fn offline_default() -> Value {
     json!({
         "tier": "free",
@@ -46,7 +26,7 @@ fn offline_default() -> Value {
         "limits": { "commit": 10, "enhance": 10, "wording": 20, "model": 30 },
         "remaining": { "commit": 10, "enhance": 10, "wording": 20, "model": 30 },
         "projects": { "count": 0, "limit": FREE_PROJECT_LIMIT },
-        "features": { "promptContext": true, "codebaseIndexing": false },
+        "features": { "promptContext": true, "codebaseIndexing": true },
         "resetsAt": Value::Null,
         "resetSeconds": 86_400,
         "stale": true,
@@ -69,8 +49,7 @@ fn save_disk(v: &Value) {
     let _ = std::fs::write(p, v.to_string());
 }
 
-/// Fetch the account state from the website. `None` when not signed in or the
-/// request failed — callers fall back to the last known snapshot.
+/// Fetch the account state from the website. `None` when not signed in or the request failed - callers fall back to the last known snapshot.
 fn fetch() -> Option<Value> {
     let token = crate::auth::id_token()?;
     let url = format!("{}/api/desktop/account", crate::hosted::base());
@@ -97,10 +76,6 @@ fn fetch() -> Option<Value> {
 }
 
 /// The current snapshot, refetched when the cached one has aged out.
-///
-/// Never fails: an unreachable server yields the last known snapshot (or the
-/// free defaults), marked `stale`. A plan screen that shows nothing because the
-/// network blinked is worse than one showing yesterday's numbers with a note.
 pub fn snapshot(force: bool) -> Value {
     let now = now_ms();
     if !force {
@@ -207,16 +182,11 @@ impl Op {
 }
 
 /// `Ok(())` when `op` may run, `Err(message)` when the free plan's allowance for
-/// it — or for hosted calls overall — is spent.
-///
-/// The umbrella `model` cap is checked first: "you're out of hosted calls
-/// entirely" and "you're out of Smart Enhance" call for different reactions, and
-/// naming the wrong one sends the user looking in the wrong place.
 pub fn check(op: Op) -> Result<(), String> {
     verdict(&snapshot(false), op)
 }
 
-/// Which allowance has run out, if any — the umbrella before the per-feature one.
+/// Which allowance has run out, if any - the umbrella before the per-feature one.
 fn spent_message(snap: &Value, op: Op) -> Option<String> {
     let spent = |key: &str| snap["remaining"][key].as_u64() == Some(0);
     if spent("model") {
@@ -243,23 +213,11 @@ fn verdict(snap: &Value, op: Op) -> Result<(), String> {
         None => Ok(()),
         Some(what) => Err(format!(
             "You've used all of this period's {what} on the free plan. Quota resets {}. \
-             Connect a coding agent in Settings to keep working — what your own agent does \
-             locally is never metered — or upgrade to Pro for unlimited use.",
+             Connect a coding agent in Settings to keep working - what your own agent does \
+             locally is never metered - or upgrade to Pro for unlimited use.",
             resets_in(snap)
         )),
     }
-}
-
-/// Codebase indexing is Pro. Prompt-history context stays free: it is local work
-/// on the user's own machine and costs the hosted account nothing.
-pub fn check_codebase_indexing() -> Result<(), String> {
-    let snap = snapshot(false);
-    if is_pro(&snap) || snap["features"]["codebaseIndexing"].as_bool() == Some(true) {
-        return Ok(());
-    }
-    Err("Indexing a codebase into project context is a Pro feature. \
-         Your prompt history is still indexed and still steers Enhance on the free plan."
-        .into())
 }
 
 /// How many projects this plan allows, or `None` for unlimited.
@@ -269,7 +227,7 @@ pub fn project_limit() -> Option<u64> {
         return None;
     }
     // A number is the cap; anything else (server said `null` for unlimited, or
-    // never answered) falls back to the free cap — the safe reading either way,
+    // never answered) falls back to the free cap - the safe reading either way,
     // since a free account that got no answer must not get unlimited projects.
     Some(
         snap["projects"]["limit"]
@@ -278,8 +236,7 @@ pub fn project_limit() -> Option<u64> {
     )
 }
 
-/// Tell the website how many projects exist, so it can show "3 of 5" with the
-/// app closed. Best-effort: this is display, and a failed report costs nothing.
+/// Tell the website how many projects exist, so it can show "3 of 5" with the app closed. Best-effort: this is display, and a failed report costs nothing.
 pub fn report_projects(count: usize) {
     let Some(token) = crate::auth::id_token() else {
         return;
@@ -296,8 +253,7 @@ pub fn report_projects(count: usize) {
             concat!("OpenPrompt/", env!("CARGO_PKG_VERSION"), " (desktop)"),
         )
         .send_json(json!({ "projectCount": count }));
-    // The response is the updated snapshot — take it rather than making the
-    // next reader fetch again.
+    // The response is the updated snapshot - take it rather than making the next reader fetch again.
     if let Ok(resp) = sent {
         if resp.status().as_u16() < 400 {
             if let Ok(body) = resp.into_body().read_to_string() {
@@ -315,7 +271,7 @@ pub fn report_projects(count: usize) {
     }
 }
 
-/// Drop the cache — after sign-out, or a sign-in as somebody else.
+/// Drop the cache - after sign-out, or a sign-in as somebody else.
 pub fn forget() {
     if let Ok(mut guard) = CACHE.lock() {
         *guard = None;
@@ -327,16 +283,14 @@ pub fn forget() {
 mod tests {
     use super::*;
 
-    /// The reset clock is read off the wire, so a wrong parse shows the user a
-    /// wrong deadline. Check it against dates with known epoch values.
+    /// The reset clock is read off the wire, so a wrong parse shows the user a wrong deadline. Check it against dates with known epoch values.
     #[test]
     fn iso_parses_to_epoch_ms() {
         assert_eq!(iso_to_ms("1970-01-01T00:00:00.000Z"), Some(0));
         assert_eq!(iso_to_ms("2000-01-01T00:00:00.000Z"), Some(946_684_800_000));
         // leap day, and a time component that exercises all three fields
         assert_eq!(iso_to_ms("2024-02-29T13:45:07.000Z"), Some(1_709_214_307_000));
-        // no fractional part — `resetsAt` always has one, but the parser must
-        // not depend on it
+        // no fractional part - `resetsAt` always has one, but the parser must not depend on it
         assert_eq!(iso_to_ms("2026-08-10T00:00:00Z"), Some(1_786_320_000_000));
         // garbage must be rejected, not turned into a confident wrong answer
         assert_eq!(iso_to_ms("tomorrow"), None);
@@ -344,19 +298,17 @@ mod tests {
         assert_eq!(iso_to_ms("2026-08-10"), None);
     }
 
-    /// Free defaults must never read as Pro, or an offline app hands out paid
-    /// features it can't confirm the account has.
+    /// Free defaults must never read as Pro, or an offline app hands out paid features it can't confirm the account has.
     #[test]
     fn offline_default_is_free_and_stale() {
         let d = offline_default();
         assert!(!is_pro(&d));
         assert_eq!(d["stale"], json!(true));
-        assert_eq!(d["features"]["codebaseIndexing"], json!(false));
+        assert_eq!(d["features"]["codebaseIndexing"], json!(true));
         assert_eq!(d["projects"]["limit"], json!(FREE_PROJECT_LIMIT));
     }
 
-    /// A spent allowance must name the limit that ran out — the umbrella cap
-    /// before the per-feature one, since it's the one that blocks everything.
+    /// A spent allowance must name the limit that ran out - the umbrella cap before the per-feature one, since it's the one that blocks everything.
     #[test]
     fn spent_quota_names_the_right_limit() {
         let base = |model: u64, commit: u64| {
@@ -377,8 +329,7 @@ mod tests {
         assert!(msg.contains("hosted model calls"), "{msg}");
     }
 
-    /// The check must stay open when the server was unreachable: a guessed
-    /// allowance would block work the account may be entitled to.
+    /// The check must stay open when the server was unreachable: a guessed allowance would block work the account may be entitled to.
     #[test]
     fn stale_snapshot_does_not_block() {
         let stale = json!({

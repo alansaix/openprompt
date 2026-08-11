@@ -1,18 +1,14 @@
-//! System-tray / menu-bar item: Enhance popup, open, quit.
-//!
-//! When a draft is ready, left-click opens a small styled popup (shadcn buttons
-//! in the webview) instead of burying enhance actions in a native menu. Right-
-//! click still gets the plain Open / Quit menu.
+//! System tray: Enhance popup, open, quit.
 
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Rect, WebviewWindow};
 
-/// Logical size — matches CSS pixels on Retina (PhysicalSize halves the webview).
+/// Logical size - matches CSS pixels on Retina (PhysicalSize halves the webview).
 const POPUP_W: f64 = 300.0;
 const POPUP_H: f64 = 236.0;
 
 pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::MenuBuilder;
-    // Open + Quit only — enhance lives in the popup panel.
+    // Open + Quit only - enhance lives in the popup panel.
     MenuBuilder::new(app)
         .text("open", "Open OpenPrompt")
         .separator()
@@ -20,8 +16,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
         .build()
 }
 
-/// Menu-bar title: "Enhancing…" while a call is in flight, "Enhance" while a
-/// draft is ready, otherwise nothing — just the icon.
+/// Menu-bar title: "Enhancing…" while a call is in flight, "Enhance" while a draft is ready, otherwise nothing - just the icon.
 fn tray_title() -> String {
     if crate::enhance::busy() {
         return "Enhancing…".into();
@@ -49,8 +44,7 @@ pub fn refresh(handle: &tauri::AppHandle) {
     });
 }
 
-/// Set the tray title to a status word with no auto-restore — for in-progress
-/// states like "Enhancing…"; a later flash()/refresh() overwrites it.
+/// Set the tray title to a status word with no auto-restore - for in-progress states like "Enhancing…"; a later flash()/refresh() overwrites it.
 pub fn set_status(handle: &tauri::AppHandle, msg: &str) {
     let h = handle.clone();
     let msg = msg.to_string();
@@ -102,8 +96,7 @@ fn position_popup(win: &WebviewWindow, rect: &Rect) {
     let _ = win.set_position(PhysicalPosition::new(px, py));
 }
 
-/// Left-click on the tray: toggle the enhance popup when a draft is armed,
-/// otherwise open the main window.
+/// Left-click on the tray: toggle the enhance popup when a draft is armed, otherwise open the main window.
 pub fn on_left_click(app: &AppHandle, rect: &Rect) {
     if crate::enhance::available() {
         toggle_popup(app, Some(rect));
@@ -124,10 +117,6 @@ fn toggle_popup(app: &AppHandle, rect: Option<&Rect>) {
         position_popup(&win, rect);
     }
     // show() is enough on macOS: it makeKeyAndOrderFronts the (non-activating)
-    // panel, which becomes key WITHOUT activating the app. set_focus would
-    // activate it — and activating a regular app switches macOS away from
-    // whatever fullscreen Space the user is on, hiding the popup it just
-    // opened.
     let _ = win.show();
     #[cfg(not(target_os = "macos"))]
     let _ = win.set_focus();

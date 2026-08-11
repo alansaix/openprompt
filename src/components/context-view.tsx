@@ -24,6 +24,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Label } from '@/components/ui/label';
+import { cn } from '@/lib/utils';
 import {
   addContextFiles,
   getContext,
@@ -56,10 +57,13 @@ const textareaClass =
 
 function reportSkipped(skipped: SkippedFile[] | undefined) {
   if (!skipped?.length) return;
-  toast.error(
-    `${skipped.length} path${skipped.length > 1 ? 's' : ''} skipped: ` +
-      skipped.map(s => `${s.path.split('/').pop()} (${s.why})`).join(', ')
-  );
+  toast.error(`${skipped.length} path${skipped.length > 1 ? 's' : ''} skipped`, {
+    description:
+      skipped
+        .slice(0, 3)
+        .map(s => `${s.path.split(/[/\\]/).pop()} (${s.why})`)
+        .join(', ') + (skipped.length > 3 ? ` · +${skipped.length - 3} more` : ''),
+  });
 }
 
 function shortPath(p: string) {
@@ -99,7 +103,7 @@ function progressFrom(p: IndexProgress): ProgressState {
   }
   return {
     phase: 'done',
-    label: `Indexed ${p.prompts ?? 0} prompts · ${p.paths ?? 0} paths · ${p.added ?? 0} files`,
+    label: `Indexed ${p.prompts ?? 0} prompts · ${p.added ?? 0} files`,
     pct: 100,
     done: p.added ?? 0,
     total: p.added ?? 0,
@@ -107,10 +111,7 @@ function progressFrom(p: IndexProgress): ProgressState {
 }
 
 function toastResult(r: IndexResult, verb: string) {
-  const extra = r.contextFile ? ` · updated OpenPrompt.context.mdc` : '';
-  toast(
-    `${verb}: ${r.prompts} prompts, ${r.changeFiles} change files, ${r.paths} paths → ${r.files} files${extra}`
-  );
+  toast(`${verb}: ${r.files} file${r.files === 1 ? '' : 's'} indexed`);
 }
 
 export function ContextView({
@@ -154,7 +155,7 @@ export function ContextView({
     load();
   }, [load]);
 
-  // Background index jobs emit `context-index` — never block the UI thread waiting.
+  // Background index jobs emit `context-index` - never block the UI thread waiting.
   useEffect(() => {
     let alive = true;
     const un = listen<IndexProgress>('context-index', e => {
@@ -293,7 +294,7 @@ export function ContextView({
           <CardTitle className={settingsCardTitleClass}>Project folders</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
             These decide what belongs to {project.name}. A prompt typed in an IDE is filed here only
-            if its workspace is one of these folders — prompts from anywhere else are not saved,
+            if its workspace is one of these folders - prompts from anywhere else are not saved,
             even while this project is active.
           </CardDescription>
         </CardHeader>
@@ -354,7 +355,7 @@ export function ContextView({
           <CardTitle className={settingsCardTitleClass}>Settings for {project.name}</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
             Instructions, this project&apos;s saved prompts (with change files), and any paths you
-            add — shareable with any IDE.
+            add - shareable with any IDE.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5 pt-(--card-spacing)">
@@ -377,7 +378,7 @@ export function ContextView({
               </Label>
               <p className={settingsBodyTextClass}>
                 When on, your instructions, saved prompts, and indexed files go with every Enhance
-                and can be shared to other IDEs. Turn off to pause — nothing is deleted.
+                and can be shared to other IDEs. Turn off to pause - nothing is deleted.
               </p>
             </div>
           </div>
@@ -386,7 +387,7 @@ export function ContextView({
             <div>
               <h3 className={settingsSectionTitleClass}>Instructions</h3>
               <p className={settingsBodyTextClass}>
-                Standing rules — stack, conventions, things never to do.
+                Standing rules - stack, conventions, things never to do.
               </p>
             </div>
             <textarea
@@ -413,41 +414,44 @@ export function ContextView({
             <div>
               <h3 className={settingsSectionTitleClass}>Project index</h3>
               <p className={settingsBodyTextClass}>
-                One universal index: saved prompts (from every CLI and IDE) with their change files,
-                the project folders, any paths you add, and Agent Mode&apos;s task memory. Sync
-                picks up new prompts, agent runs and path changes.
+                Indexes saved prompts (with their change files), the project folders, and any
+                folders or files you add. Sync picks up new prompts and refreshes indexed contents.
               </p>
             </div>
 
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 text-sm font-normal">
+              <div className="flex items-center justify-between gap-2">
                 {progress ? (
                   <>
-                    <span className="truncate text-muted-foreground">{progress.label}</span>
-                    <span className="shrink-0 tabular-nums text-muted-foreground">
+                    <span className={cn(settingsBodyTextClass, 'truncate')}>{progress.label}</span>
+                    <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
                       {progress.phase === 'scanning' ? '…' : `${progress.done} / ${progress.total}`}
                     </span>
                   </>
                 ) : !hasIndex ? (
                   <>
-                    <span className="text-muted-foreground">Not indexed yet</span>
-                    <span className="shrink-0 tabular-nums text-muted-foreground">0 / 0</span>
+                    <span className={settingsBodyTextClass}>Not indexed yet</span>
+                    <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
+                      0 / 0
+                    </span>
                   </>
                 ) : (
                   <>
-                    <span className="flex flex-wrap items-center gap-2 text-muted-foreground">
-                      <Badge variant={enabled ? 'secondary' : 'outline'}>
-                        {promptCount.toLocaleString()} prompts
-                      </Badge>
-                      <span>{changeFileCount.toLocaleString()} change files</span>
-                      <span>· {paths.length.toLocaleString()} paths</span>
+                    <span
+                      className={cn(
+                        settingsBodyTextClass,
+                        'flex flex-wrap items-center gap-x-1.5 gap-y-1'
+                      )}
+                    >
+                      <span>{promptCount.toLocaleString()} prompts</span>
+                      <span>· {changeFileCount.toLocaleString()} change files</span>
                       <span>· {fileCount.toLocaleString()} files</span>
                       {agentTaskCount > 0 && (
                         <span title="Agent Mode task transcripts folded into this index">
                           · {agentTaskCount.toLocaleString()} agent tasks
                         </span>
                       )}
-                      {!enabled ? ' · paused' : ''}
+                      {!enabled ? <span>· paused</span> : null}
                     </span>
                   </>
                 )}
@@ -530,7 +534,7 @@ export function ContextView({
                     <span className="truncate leading-relaxed" title={p.path}>
                       {p.path}
                     </span>
-                    <Badge variant="outline" className="ml-auto shrink-0">
+                    <Badge variant="outline" className="ml-auto h-5 shrink-0 text-sm">
                       {p.kind}
                     </Badge>
                     <Button
@@ -556,8 +560,8 @@ export function ContextView({
               <h3 className={settingsSectionTitleClass}>Project context file</h3>
               <p className={settingsBodyTextClass}>
                 Saves instructions, prompts, and indexed paths into{' '}
-                <code className="rounded bg-muted px-1 py-0.5 text-xs">OpenPrompt.context.mdc</code>{' '}
-                in this project&apos;s folder — one file every IDE can read. Sync keeps it up to
+                <code className="rounded bg-muted px-1 py-0.5 text-sm">OpenPrompt.context.mdc</code>{' '}
+                in this project&apos;s folder - one file every IDE can read. Sync keeps it up to
                 date once it exists.
               </p>
             </div>
@@ -569,10 +573,11 @@ export function ContextView({
                   setBusy(true);
                   try {
                     const r = await syncIdeContext(project.id, true);
+                    const n = r.folders.length;
                     toast(
                       r.written.length
-                        ? `Wrote ${r.written.join(', ')} in ${r.folder}`
-                        : `Already up to date in ${r.folder}`
+                        ? `Wrote context file${n > 1 ? `s to ${n} folders` : ''}`
+                        : 'Already up to date'
                     );
                   } catch (e) {
                     toast.error(String(e));
@@ -595,7 +600,7 @@ export function ContextView({
                     const r = await syncIdeContext(project.id, false);
                     toast(
                       r.written.length
-                        ? `Removed ${r.written.join(', ')} from ${r.folder}`
+                        ? `Removed ${r.written.length} context file${r.written.length === 1 ? '' : 's'}`
                         : 'Nothing to remove'
                     );
                   } catch (e) {
@@ -609,9 +614,9 @@ export function ContextView({
                 Remove from project
               </Button>
             </div>
-            <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">
+            <p className={settingsBodyTextClass}>
               Uses the folder from your latest IDE prompt. MCP:{' '}
-              <code className="rounded bg-muted px-1 py-0.5">get_project_context</code>.
+              <code className="rounded bg-muted px-1 py-0.5 text-sm">get_project_context</code>.
             </p>
           </div>
         </CardContent>

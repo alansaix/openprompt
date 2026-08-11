@@ -38,9 +38,7 @@ type Line = {
   hidden?: Line[];
 };
 
-/** Line diff: trim common prefix/suffix, LCS on the changed middle (with a
- *  size cap — huge middles render as full remove + full add), then collapse
- *  long unchanged runs GitHub-style. */
+/** Line diff: trim common prefix/suffix, LCS on the changed middle (with a size cap - huge middles render as full remove + full add), then collapse long. */
 function diffLines(beforeText: string, afterText: string): Line[] {
   // empty text = no lines (''.split gives ['']) so created/deleted files
   // render as pure adds/removes without a phantom empty row
@@ -218,7 +216,7 @@ export function FileDiff({
   const removed = lines.filter(l => l.type === 'del').length;
   return (
     // shrink-0: without it the flex-col scroll parent squeezes each file card
-    // to fit and overflow-hidden clips the rows — diffs must keep their full
+    // to fit and overflow-hidden clips the rows - diffs must keep their full
     // height and let the parent scroll instead
     <div className="shrink-0 overflow-hidden border-b border-border bg-diff-canvas">
       <div className="flex items-center gap-2 border-b border-border bg-diff-panel px-3 py-2.5">
@@ -297,7 +295,7 @@ export function FileDiff({
         </div>
       ) : isBinary ? (
         <p className="px-4 py-8 text-center text-sm text-muted-foreground">
-          Binary file — text diff not shown
+          Binary file - text diff not shown
           {change.beforeSize != null || change.afterSize != null
             ? ` (${change.beforeSize ?? 0} → ${change.afterSize ?? 0} bytes)`
             : ''}
@@ -327,11 +325,7 @@ export function FileDiff({
   );
 }
 
-/** Is this prompt's file still uncommitted in the working tree?
- *
- *  A prompt's paths are relative to the folder it was captured in, git's are
- *  relative to the repository root — `prefix` bridges the two when a project
- *  watches a subdirectory of a repo. `undefined` = we can't tell (no repo). */
+/** Is this prompt's file still uncommitted in the working tree? */
 function uncommitted(git: GitProject | null, change: FileChange): boolean | undefined {
   const repo = git?.repos.find(r => r.isRepo && r.folder === change.folder);
   if (!repo) return undefined;
@@ -339,12 +333,7 @@ function uncommitted(git: GitProject | null, change: FileChange): boolean | unde
   return repo.files.some(f => f.path === full);
 }
 
-/** GitHub-Desktop-style side panel: the prompt itself, every file it changed
- *  with before/after diffs, and a selective revert for just this prompt.
- *
- *  The counts here are *this prompt's*. The project's own uncommitted total is
- *  shown next to them, labelled, and never added in — a prompt's edits may
- *  already be committed and the working tree holds edits no prompt made. */
+/** GitHub-Desktop-style side panel: the prompt itself, every file it changed with before/after diffs, and a selective revert for just this prompt. */
 export function DiffSheet({
   prompt,
   git,
@@ -399,7 +388,7 @@ export function DiffSheet({
       .then(res => {
         if (res.reverted.length) toast(`Discarded ${change.path}`);
         if (res.skipped.length)
-          toast.warning(`Skipped ${change.path} — the file changed again since this prompt`);
+          toast.warning(`Skipped ${change.path} - the file changed again since this prompt`);
         return getChanges(promptId).then(setChanges);
       })
       .then(onReverted)
@@ -472,7 +461,7 @@ export function DiffSheet({
             {prompt?.text}
           </SheetDescription>
           {/* where and when this prompt was typed, including the branch it was
-              typed on — captured at the moment it landed (see git.rs) */}
+              typed on - captured at the moment it landed (see git.rs) */}
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             <Badge variant="outline" className="font-normal">
               {prompt?.source}
@@ -543,7 +532,7 @@ export function DiffSheet({
           {changes.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               No file changes recorded for this prompt. Changes are tracked from the folder your IDE
-              was editing when the prompt was captured — send a prompt from Cursor/Claude first.
+              was editing when the prompt was captured - send a prompt from Cursor/Claude first.
             </p>
           ) : (
             changes.map(c => (

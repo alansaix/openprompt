@@ -8,15 +8,7 @@ import {
 } from '@/components/workspace/shared';
 import { type AuthSession } from '@/lib/auth';
 
-/**
- * The signed-in OpenPrompt account, and the only place to sign out.
- *
- * Fewer fields than this used to show: the app now signs in through Cognito
- * rather than reading Google's userinfo directly, so it sees the three
- * attributes Cognito maps (name, email, picture) instead of Google's full
- * profile. The identifier below is the Cognito `sub` — the same one the website
- * dashboard files this account's Enhance and commit usage under.
- */
+/** The signed-in OpenPrompt account, and the only place to sign out. */
 export function ProfileView({ session }: { session: AuthSession }) {
   const initials = (() => {
     const label = session.name || session.email || '?';
@@ -26,9 +18,9 @@ export function ProfileView({ session }: { session: AuthSession }) {
   })();
 
   const rows: { label: string; value: string }[] = [
-    { label: 'Full name', value: session.name || '—' },
-    { label: 'Email', value: session.email || '—' },
-    { label: 'Account ID', value: session.sub || '—' },
+    { label: 'Full name', value: session.name || '-' },
+    { label: 'Email', value: session.email || '-' },
+    { label: 'Account ID', value: session.sub || '-' },
   ];
 
   return (
@@ -54,9 +46,9 @@ export function ProfileView({ session }: { session: AuthSession }) {
             )}
           </div>
           <div className="min-w-0 flex-1 space-y-0.5">
-            <p className="truncate text-sm font-normal leading-relaxed">{session.name || '—'}</p>
+            <p className="truncate text-sm font-normal leading-relaxed">{session.name || '-'}</p>
             <p className="truncate text-xs text-muted-foreground sm:text-sm">
-              {session.email || '—'}
+              {session.email || '-'}
             </p>
           </div>
         </CardContent>

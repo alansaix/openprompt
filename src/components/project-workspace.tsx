@@ -48,6 +48,7 @@ import {
   useWorkspaceSidebarWidth,
 } from '@/components/project-picker';
 import type { View } from '@/components/app-sidebar';
+import { AgentChatsPane } from '@/components/workspace/agent-chats-pane';
 import { ChangesPane } from '@/components/workspace/changes-pane';
 import {
   AgentModePane,
@@ -82,8 +83,7 @@ import {
 } from '@/store';
 
 export type WorkspaceTab = 'prompts' | 'changes' | 'history';
-/** What the right-hand detail area shows: git details, or the agent pipeline.
- *  The left sidebar is shared by both and never moves when this switches. */
+/** Git mode: Prompts / Changes / History + diffs. Agents mode: saved chats + pipeline. */
 export type WorkspaceMode = 'git' | 'agents';
 
 const BRANCH_PREFIXES = ['feature', 'fix', 'chore', 'dev', 'release', ''] as const;
@@ -168,6 +168,8 @@ export function ProjectWorkspace({
   const [diffLoading, setDiffLoading] = React.useState(false);
   const [openCommit, setOpenCommit] = React.useState<GitCommit | null>(null);
   const [selectedPrompt, setSelectedPrompt] = React.useState<Prompt | null>(null);
+  const [selectedAgentChatId, setSelectedAgentChatId] = React.useState<string | null>(null);
+  const [agentChatsRefresh, setAgentChatsRefresh] = React.useState(0);
   const [promptChanges, setPromptChanges] = React.useState<FileChange[]>([]);
   const [promptBusy, setPromptBusy] = React.useState(false);
   const [summary, setSummary] = React.useState('');
@@ -242,6 +244,7 @@ export function ProjectWorkspace({
   // drop selection when switching projects or folders
   React.useEffect(() => {
     setSelectedPrompt(null);
+    setSelectedAgentChatId(null);
     setOpenPath('');
     setOpenCommit(null);
     setDiff(null);
@@ -396,7 +399,7 @@ export function ProjectWorkspace({
       setDescription(s.description);
       if (s.source === 'prompts') {
         // Could be "not connected" (the user disconnected it) or a real
-        // failure — the backend's reason is the honest thing to show.
+        // failure - the backend's reason is the honest thing to show.
         toast.message(
           s.prompts === 0
             ? 'Wrote the message from the file names'
@@ -428,7 +431,7 @@ export function ProjectWorkspace({
       .then(res => {
         if (res.reverted.length) toast(`Reverted ${change.path}`);
         if (res.skipped.length)
-          toast.warning(`Skipped ${change.path} — the file changed again since this prompt`);
+          toast.warning(`Skipped ${change.path} - the file changed again since this prompt`);
         return getChanges(promptId).then(setPromptChanges);
       })
       .then(onPromptReverted)
@@ -471,7 +474,7 @@ export function ProjectWorkspace({
         className="flex min-w-0 shrink-0 flex-col border-b bg-card sm:min-h-12 sm:flex-row sm:items-stretch"
         style={{ '--workspace-sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
       >
-        {/* Project — always fixed, width matches sidebar below */}
+        {/* Project - always fixed, width matches sidebar below */}
         <div className="flex min-w-0 shrink-0 items-stretch sm:shrink-0">
           <div className="z-10 w-full min-w-0 shrink-0 border-r bg-card sm:w-[var(--workspace-sidebar-width)] sm:min-w-[var(--workspace-sidebar-width)]">
             <ProjectPickerTrigger {...projectPickerProps} />
@@ -482,7 +485,7 @@ export function ProjectWorkspace({
           </div>
         </div>
 
-        {/* Git actions — scroll horizontally; user pinned on sm+ */}
+        {/* Git actions - scroll horizontally; user pinned on sm+ */}
         <div className="flex min-w-0 flex-1 items-stretch border-t sm:border-t-0">
           <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {folders.length > 1 && (
@@ -734,7 +737,7 @@ export function ProjectWorkspace({
       </div>
 
       <div className="flex min-h-0 flex-1">
-        {/* Left column — drag right edge to resize (280–380px on sm+) */}
+        {/* Left column - drag right edge to resize (280–380px on sm+) */}
         <div
           className={
             'relative flex w-full min-w-0 shrink-0 flex-col border-r bg-card ' +
@@ -744,6 +747,13 @@ export function ProjectWorkspace({
         >
           {projectPickerOpen ? (
             <ProjectListPanel {...projectPickerProps} />
+          ) : mode === 'agents' ? (
+            <AgentChatsPane
+              projectId={project.id}
+              selectedId={selectedAgentChatId}
+              onSelect={setSelectedAgentChatId}
+              refreshKey={agentChatsRefresh}
+            />
           ) : (
             <>
               <div className="flex shrink-0 flex-nowrap items-stretch border-b bg-card">
@@ -824,7 +834,13 @@ export function ProjectWorkspace({
         {/* Right: agent pipeline (Agents mode), or the full diff (Git mode) */}
         <div className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex">
           {mode === 'agents' ? (
-            <AgentModePane projectId={project.id} folder={folder || folders[0] || ''} />
+            <AgentModePane
+              projectId={project.id}
+              folder={folder || folders[0] || ''}
+              selectedChatId={selectedAgentChatId}
+              onSelectChat={setSelectedAgentChatId}
+              onContextChanged={() => setAgentChatsRefresh(n => n + 1)}
+            />
           ) : tab === 'prompts' ? (
             <PromptDiffPane
               prompt={selectedPrompt}
@@ -849,7 +865,7 @@ export function ProjectWorkspace({
               <div className="flex flex-1 items-center justify-center p-12">
                 <p className="text-sm text-muted-foreground">
                   {files.length === 0
-                    ? 'No local changes — the working tree is clean.'
+                    ? 'No local changes - the working tree is clean.'
                     : 'Select a file to see what changed since the last commit.'}
                 </p>
               </div>
@@ -1110,7 +1126,7 @@ export function ProjectWorkspace({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete {branch}?</AlertDialogTitle>
             <AlertDialogDescription>
-              The local branch is deleted, unmerged commits included — this cannot be undone. You'll
+              The local branch is deleted, unmerged commits included - this cannot be undone. You'll
               be switched to {branches?.default ?? 'the default branch'} first. A published copy on
               GitHub is not touched.
             </AlertDialogDescription>
@@ -1171,7 +1187,7 @@ export function ProjectWorkspace({
 }
 
 /** The top action button: flips the detail area between Git and Agent Mode.
- *  Only the right pane re-renders — the sidebar keeps its width and content. */
+ *  Only the right pane re-renders - the sidebar keeps its width and content. */
 function ModeSwitcher({
   mode,
   onMode,

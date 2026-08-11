@@ -1,14 +1,4 @@
 //! OpenPrompt: capture IDE prompts into per-project collections.
-//!
-//! Modules:
-//! - [`capture`] — primary engine: watch Cursor/Claude/Antigravity transcripts (all OSes)
-//! - [`mcp`] — optional MCP server (`--mcp`)
-//! - [`enhance`] / [`platform`] — tray Enhance (AX / UI Automation / AT-SPI)
-//! - [`git`] — repository state and operations for the folders projects watch
-//! - [`acp`] — the connected agent CLI over the Agent Client Protocol
-//! - [`auth`] — the OpenPrompt account: Cognito sign-in, federated to Google
-//! - [`hosted`] — this app's hosted API, the fallback when the local agent can't run
-//! - [`store`] / [`tray`] / [`commands`] — app data + UI bridge
 
 mod account;
 mod acp;
@@ -45,6 +35,9 @@ pub(crate) fn show_main_window(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Pull OPENPROMPT_API_BASE (etc.) from the project `.env` - Vite won't.
+    paths::load_dotenv();
+
     // IDE-spawned MCP mode: talk JSON-RPC on stdio, never start the GUI.
     if std::env::args().any(|a| a == "--mcp") {
         mcp::serve_stdio();
@@ -102,6 +95,7 @@ pub fn run() {
             commands::agent_cancel_task,
             commands::agent_clear_context,
             commands::agent_delete_context_task,
+            commands::agent_get_context_task,
             commands::agent_new_chat,
             commands::agent_enhance_draft,
             commands::rtk_status,
@@ -179,17 +173,10 @@ pub fn run() {
             tray_b.build(app)?;
             tray::refresh(app.handle());
 
-            // The embedding model is gone (ranking is BM25 + recency now);
-            // reclaim the ~45 MB the old download left behind.
+            // The embedding model is gone (ranking is BM25 + recency now); reclaim the ~45 MB the old download left behind.
             let _ = std::fs::remove_dir_all(paths::app_data_dir().join("models"));
 
             // The enhance popup must appear over fullscreen apps, like any
-            // other menu-bar item's window. Collection behaviors on a plain
-            // NSWindow only got it over OUR OWN fullscreen Space — over
-            // another app's (Chrome fullscreen, etc.) macOS requires the
-            // window to be a non-activating NSPanel, so swizzle it into one.
-            // Non-activating also means showing it never activates this app,
-            // which is what used to yank the user off the fullscreen Space.
             #[cfg(target_os = "macos")]
             #[allow(deprecated)] // the plugin re-exports the old cocoa crate
             if let Some(popup) = app.get_webview_window("enhance-popup") {
@@ -199,7 +186,7 @@ pub fn run() {
                 #[allow(non_upper_case_globals)]
                 const NSWindowStyleMaskNonactivatingPanel: i32 = 1 << 7;
                 panel.set_style_mask(NSWindowStyleMaskNonactivatingPanel);
-                panel.set_level(25); // NSStatusWindowLevel — above fullscreen apps
+                panel.set_level(25); // NSStatusWindowLevel - above fullscreen apps
                 panel.set_collection_behaviour(
                     NSWindowCollectionBehavior::NSWindowCollectionBehaviorCanJoinAllSpaces
                         | NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary,
@@ -213,14 +200,11 @@ pub fn run() {
             // file-change scanning: its own thread, never the main one
             commands::spawn_scan_loop();
 
-            // a GitHub token revoked while the app was closed should read as
-            // disconnected, not as an account that works until the next push
+            // a GitHub token revoked while the app was closed should read as disconnected, not as an account that works until the next push
             std::thread::spawn(github::revalidate);
 
-            // Projects created before this build — or on another machine —
-            // have never been reported, so the website would show "0 of 5" for
-            // an account that is actually full. One report at startup fixes
-            // that; after this, create and delete keep it current.
+            // Report project count when a session already exists. If nobody is
+            // signed in yet, auth_sign_in reports after the tokens land.
             std::thread::spawn(|| {
                 let n = read_store()["projects"]
                     .as_array()

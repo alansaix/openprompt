@@ -10,8 +10,7 @@ use crate::store::{now_ms, read_store};
 use super::walk::reindex;
 use super::{err, MAX_FILE_BYTES};
 
-/// `(instructions, enabled)` for a project — both stored on the project object
-/// in store.json. Missing means no instructions and context on.
+/// `(instructions, enabled)` for a project - both stored on the project object in store.json. Missing means no instructions and context on.
 pub fn settings(store: &Value, project_id: &str) -> (String, bool) {
     let Some(p) = store["projects"]
         .as_array()
@@ -25,8 +24,7 @@ pub fn settings(store: &Value, project_id: &str) -> (String, bool) {
     )
 }
 
-/// Whether indexed files are fed into Enhance. Off leaves instructions and
-/// prompts alone — same idea as Cursor's codebase-index toggle. Default on.
+/// Whether indexed files are fed into Enhance. Off leaves instructions and prompts alone - same idea as Cursor's codebase-index toggle. Default on.
 pub fn index_on(store: &Value, project_id: &str) -> bool {
     store["projects"]
         .as_array()
@@ -35,8 +33,7 @@ pub fn index_on(store: &Value, project_id: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// A file that can go in a prompt: readable, UTF-8, and small enough. The Err
-/// string is shown to the user, so it says why rather than how it failed.
+/// A file that can go in a prompt: readable, UTF-8, and small enough. The Err string is shown to the user, so it says why rather than how it failed.
 pub(super) fn read_text(p: &Path) -> Result<String, String> {
     let meta = std::fs::metadata(p).map_err(|_| "not found".to_string())?;
     if meta.is_dir() {
@@ -56,13 +53,11 @@ pub(super) fn upsert(conn: &Connection, project_id: &str, path: &str, text: &str
         params![project_id, path, text, now_ms() as i64],
     )
     .map_err(err)?;
-    // the retrieval copy: ~50-line chunks, so ranking can point at the part
-    // of a big file that matches instead of its head
+    // the retrieval copy: ~50-line chunks, so ranking can point at the part of a big file that matches instead of its head
     crate::db::replace_chunks(conn, project_id, path, text)
 }
 
-/// User-added roots (files or folders) for this project's index. Stored on the
-/// project object so the UI can show / delete them without scanning the DB.
+/// User-added roots (files or folders) for this project's index. Stored on the project object so the UI can show / delete them without scanning the DB.
 pub fn user_paths(store: &Value, project_id: &str) -> Vec<String> {
     store["projects"]
         .as_array()

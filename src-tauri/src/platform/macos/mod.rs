@@ -13,10 +13,6 @@ const WATCHED: [(&str, &str); 3] = [
     ("Antigravity", "antigravity"),
 ];
 /// Cursor/Antigravity: capture only from the chat/composer box, never the
-/// code editor - accept the focused field only when its AX label/placeholder/
-/// DOM classes match one of these. "aislash" is the DOM class of Cursor's
-/// chat box. Antigravity's label varies by version ("message input", tiptap,
-/// proseMirror, …). ponytail: string hints against current UIs.
 const CHAT_HINTS: [&str; 16] = [
     "chat",
     "ask",
@@ -170,13 +166,11 @@ pub mod ax {
 
     fn input_from_element(el: &CFType) -> Option<(String, String)> {
         let role = attr_string(el, "AXRole").unwrap_or_default();
-        // rich editors sometimes omit AXValue until first keystroke - treat
-        // missing as empty instead of failing the whole read
+        // rich editors sometimes omit AXValue until first keystroke - treat missing as empty instead of failing the whole read
         let text = attr_string(el, "AXValue").unwrap_or_default();
         let label = element_label(el);
         let role_ok = matches!(role.as_str(), "AXTextArea" | "AXTextField" | "AXComboBox");
-        // Claude/Antigravity contenteditable sometimes reports a generic role
-        // but still exposes AXValue / text-entry role description
+        // Claude/Antigravity contenteditable sometimes reports a generic role but still exposes AXValue / text-entry role description
         let soft_ok = !text.is_empty()
             && (label.contains("text entry")
                 || label.contains("textarea")
@@ -192,8 +186,6 @@ pub mod ax {
     }
 
     /// (text, lowercased label) of the app's focused text field, or None if
-    /// focus is elsewhere. Walks AXParent a few steps - Claude/Antigravity
-    /// often focus an inner node of the composer.
     pub fn focused_input(pid: i32) -> Option<(String, String)> {
         let app = app_element(pid)?;
         let mut el = attr(&app, "AXFocusedUIElement")?;
@@ -206,10 +198,7 @@ pub mod ax {
         None
     }
 
-    /// Try to replace the focused field's value via the AX API. Returns true
-    /// only if a read-back confirms it stuck - rich editors (ProseMirror in
-    /// Claude/Cursor) accept the set call but ignore it, so the caller needs
-    /// the confirmation to decide whether to fall back to paste synthesis.
+    /// Try to replace the focused field's value via the AX API.
     pub fn set_focused_value(pid: i32, text: &str) -> bool {
         let Some(app) = app_element(pid) else {
             return false;
@@ -231,11 +220,6 @@ pub mod ax {
 }
 
 /// Antigravity's Chromium ignores AXManualAccessibility, but the app always
-/// runs with a DevTools port (it appends remote-debugging-port=0 itself);
-/// sending Accessibility.enable over it switches on the native AX tree, and
-/// the tree stays on after the socket closes. ponytail: hand-rolled minimal
-/// WebSocket write (one masked text frame, localhost, fixed key/zero mask)
-/// to avoid a ws dependency.
 mod cdp {
     use std::io::{Read, Write};
     use std::net::TcpStream;
@@ -379,8 +363,7 @@ mod cdp {
         }
     }
 
-    /// Read the focused chat draft via CDP when AX is blind (Antigravity).
-    /// Returns (text, label) or None if focus isn't a chat composer.
+    /// Read the focused chat draft via CDP when AX is blind (Antigravity). Returns (text, label) or None if focus isn't a chat composer.
     pub fn focused_chat_draft(app_support_dir: &str) -> Option<(String, String)> {
         let (port, paths) = page_targets(app_support_dir)?;
         // Exclude monaco/terminal; prefer contenteditable chat composers.
@@ -480,8 +463,6 @@ fn pid_of(app_name: &str) -> Option<i32> {
 }
 
 /// Probe Helper (Renderer) when the main app pid has no focused input.
-/// Cursor has many Plugin/GPU helpers — only touch Renderer pids so Enter
-/// capture stays fast enough that macOS won't disable the event tap.
 fn focused_input_helpers(app_name: &str, main_pid: i32) -> Option<(String, String)> {
     for pid in renderer_pids(app_name, main_pid) {
         ax::enable_electron_ax(pid);
@@ -512,8 +493,7 @@ fn enable_helper_ax(app_name: &str, main_pid: i32) {
     }
 }
 
-/// Tracks frontmost watched app + Enhance eligibility. Prompt capture is in
-/// disk.rs — this loop only feeds the tray Enhance action.
+/// Tracks frontmost watched app + Enhance eligibility. Prompt capture is in disk.rs - this loop only feeds the tray Enhance action.
 pub fn spawn_watcher(handle: tauri::AppHandle) {
     // Rebuild the tray only when Enhance appears/disappears - never on every
     // 200ms poll, and never when the tray itself steals focus (that flicker
@@ -546,8 +526,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                     t.clear();
                 }
             }
-            // tray/menu is frontmost - keep sticky Enhance so the item stays
-            // clickable; do not disarm or refresh here
+            // tray/menu is frontmost - keep sticky Enhance so the item stays clickable; do not disarm or refresh here
             if front == 0 {
                 continue;
             }
@@ -631,8 +610,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                 }
                 None => {
                     miss_streak = miss_streak.saturating_add(1);
-                    // keep the last known draft through brief AX blips so the
-                    // first Enter after startup/focus still has text to save
+                    // keep the last known draft through brief AX blips so the first Enter after startup/focus still has text to save
                     if miss_streak >= 3 {
                         if let Ok(mut t) = LAST_TEXT.lock() {
                             t.clear();

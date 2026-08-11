@@ -10,18 +10,13 @@ import { GITHUB_CLIENT_ID } from './src/app-config';
 
 const host = process.env.TAURI_DEV_HOST;
 
-/**
- * A release built without the GitHub OAuth client ID ships a "Connect with
- * GitHub" button that fails for every user, and nothing catches it until
- * someone tries to push. The ID is inlined at build time, so this is the last
- * moment it can be checked.
- */
+/** A release built without the GitHub OAuth client ID ships a "Connect with GitHub" button that fails for every user, and nothing catches it until someone. */
 function requireGithubClientId(mode: string) {
   const fromEnv = loadEnv(mode, process.cwd(), '').VITE_GITHUB_CLIENT_ID?.trim();
   const id = fromEnv || GITHUB_CLIENT_ID.trim();
   if ((!id || id.endsWith('...')) && !process.env.ALLOW_NO_GITHUB_OAUTH) {
     throw new Error(
-      `No GitHub OAuth client ID (${id ? 'still the placeholder' : 'empty'}) — Settings → ` +
+      `No GitHub OAuth client ID (${id ? 'still the placeholder' : 'empty'}) - Settings → ` +
         'Connect with GitHub would not work in this build.\n' +
         'Set GITHUB_CLIENT_ID in src/app-config.ts, or VITE_GITHUB_CLIENT_ID in .env, ' +
         'or pass ALLOW_NO_GITHUB_OAUTH=1 to ship token-only GitHub auth on purpose.'

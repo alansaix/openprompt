@@ -263,7 +263,7 @@ export function ChangesPane({
     const form = commitFormRef.current;
     if (!form) return;
     // Without a scroll target under the cursor, Tauri/WebKit scrolls the file
-    // list above — consume any wheel that bubbles out of the textareas.
+    // list above - consume any wheel that bubbles out of the textareas.
     const consumeWheel = (e: WheelEvent) => {
       e.preventDefault();
       e.stopPropagation();

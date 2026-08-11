@@ -1,12 +1,4 @@
-//! Per-project context: what goes into the index, and what comes out of it.
-//!
-//! - [`index`] — membership and rows: which files/prompts are indexed (SQLite)
-//! - [`walk`] — filesystem discovery: skip lists, source detection, reindex
-//! - [`bundle`] — ranking and rendering the context a model reads
-//! - [`file`] — the `.openprompt/OpenPrompt.context.mdc` file IDEs read
-//!
-//! Re-exported flat: callers say `context::bundle(...)`, not
-//! `context::bundle::bundle(...)`.
+//! Per-project context index, walk, bundle, and `.openprompt` context file.
 
 pub(crate) mod bundle;
 pub(crate) mod file;
@@ -25,23 +17,20 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-// ponytail: whole files as text in SQLite, same as track.rs's baseline.
-// Content-hash + blob dedupe only if someone indexes a whole monorepo.
+// ponytail: whole files as text in SQLite, same as track.rs's baseline. Content-hash + blob dedupe only if someone indexes a whole monorepo.
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// `db::insert` answers "did it store", not "which row" — the id has to be
-    /// read back.
+    /// `db::insert` answers "did it store", not "which row" - the id has to be read back.
     fn last_prompt_id(conn: &Connection) -> i64 {
         conn.query_row("SELECT id FROM prompts ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
             .unwrap()
     }
 
-    /// The work log must carry the user's own words. Tidying may only touch
-    /// whitespace and the first letter — every word, and every typo, survives.
+    /// The work log must carry the user's own words. Tidying may only touch whitespace and the first letter - every word, and every typo, survives.
     #[test]
     fn tidying_a_prompt_changes_no_words() {
         let raw = "  fix   the login\n  thing its broken  ";
@@ -61,8 +50,6 @@ mod tests {
     }
 
     /// End to end: a captured prompt and its tracked file changes become a
-    /// work-log entry that says what the user asked and what happened to each
-    /// file — the thing someone resuming the project actually needs.
     #[test]
     fn work_log_renders_prompt_and_per_file_changes() {
         let conn = Connection::open_in_memory().unwrap();
@@ -104,8 +91,6 @@ mod tests {
     }
 
     /// The work log has to stay bounded however big the project gets: a
-    /// refactor touching hundreds of files, times hundreds of prompts, must not
-    /// turn every Enhance request into a file listing.
     #[test]
     fn work_log_is_bounded_on_a_huge_project() {
         let conn = Connection::open_in_memory().unwrap();
@@ -140,7 +125,7 @@ mod tests {
         // and it says what it left out rather than silently truncating
         assert!(log.contains("… and 295 more files"), "{}", &log[..400]);
         assert!(log.contains("earlier prompts omitted"));
-        // the newest prompt survives — a resume needs where you are now
+        // the newest prompt survives - a resume needs where you are now
         assert!(log.contains("Prompt number 59"));
         // …and the oldest are the ones dropped
         assert!(!log.contains("Prompt number 0 "));
@@ -206,8 +191,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A user-chosen folder walk drops junk/secrets; ranking still surfaces the
-    /// right file once those contents are materialized.
+    /// A user-chosen folder walk drops junk/secrets; ranking still surfaces the right file once those contents are materialized.
     #[test]
     fn collect_tree_skips_junk_and_ranks() {
         let conn = Connection::open_in_memory().unwrap();
@@ -262,8 +246,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// One project context file: write, idempotent rewrite, remove — plus the
-    /// pointer files every IDE auto-reads.
+    /// One project context file: write, idempotent rewrite, remove - plus the pointer files every IDE auto-reads.
     #[test]
     fn context_file_written_and_removed() {
         let root = std::env::temp_dir().join(format!("ctx-file-{}", std::process::id()));
@@ -303,8 +286,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A user's own AGENTS.md gets a fenced block appended, never rewritten —
-    /// and removal restores it byte-for-byte.
+    /// A user's own AGENTS.md gets a fenced block appended, never rewritten - and removal restores it byte-for-byte.
     #[test]
     fn pointer_respects_user_content() {
         let root = std::env::temp_dir().join(format!("ctx-ptr-{}", std::process::id()));
@@ -332,8 +314,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// The digest's generated sections: detected stack, evolution narrative,
-    /// and workspace-relative paths.
+    /// The digest's generated sections: detected stack, evolution narrative, and workspace-relative paths.
     #[test]
     fn digest_stack_and_evolution() {
         let conn = Connection::open_in_memory().unwrap();
@@ -389,9 +370,6 @@ mod tests {
     }
 
     /// The on/off switch and the instructions both read off the project object,
-    /// and both default to "on / none" for projects that never set them.
-    /// Which workspace Enhance reads its context file from: the IDE the draft
-    /// sits in decides, so two editors open on two projects stay apart.
     #[test]
     fn workspace_follows_the_ide() {
         let conn = Connection::open_in_memory().unwrap();
@@ -423,8 +401,7 @@ mod tests {
             Some("/code/api")
         );
 
-        // a paused project is never "where we are working now" — it falls
-        // through to the newest folder that is still monitored
+        // a paused project is never "where we are working now" - it falls through to the newest folder that is still monitored
         add("off", "antigravity", "/code/off", 3);
         assert_eq!(
             current_workspace(&store, &conn, "antigravity").as_deref(),
@@ -433,8 +410,6 @@ mod tests {
     }
 
     /// The context file lives in a dot-directory so the auto-index can't chase
-    /// its own tail: writing it must never look like a file change. Also covers
-    /// the move off the old top-level location.
     #[test]
     fn context_file_is_invisible_to_the_scanners() {
         let root = std::env::temp_dir().join(format!("ctx-loop-{}", std::process::id()));
@@ -458,7 +433,7 @@ mod tests {
             Some("*")
         );
 
-        // neither walker sees it — this is what breaks the write→rescan→write loop
+        // neither walker sees it - this is what breaks the write→rescan→write loop
         let indexed = collect_tree(&root);
         assert!(
             indexed.iter().all(|(p, _)| !p.contains("openprompt")),

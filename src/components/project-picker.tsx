@@ -478,7 +478,7 @@ function useProjectPickerState({
   };
 }
 
-/** Top-left segment — same width as the sidebar column. */
+/** Top-left segment - same width as the sidebar column. */
 export function ProjectPickerTrigger({
   projects,
   selectedId,

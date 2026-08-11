@@ -1,7 +1,4 @@
-//! The one context file any IDE can read: `.openprompt/OpenPrompt.context.mdc`.
-//!
-//! Written to the workspace folder rather than kept in the app, because the
-//! point is that the user (and their IDE) can see exactly what steers Enhance.
+//! Workspace context file: `.openprompt/OpenPrompt.context.mdc`.
 
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -13,13 +10,7 @@ use super::err;
 use super::index::{index_on, settings};
 use super::walk::reindex;
 
-/// One file for every IDE — not AGENTS.md / CLAUDE.md / Cursor-only rules.
-///
-/// It lives in a dot-directory for a reason beyond tidiness: both tree walks
-/// (here and in [`crate::track`]) skip hidden entries, so rewriting the context
-/// can never register as a file change — which would re-index, which would
-/// rewrite the context, forever. At the workspace root it was inside its own
-/// input.
+/// One file for every IDE - not AGENTS.md / CLAUDE.md / Cursor-only rules.
 pub(super) const CONTEXT_DIR: &str = ".openprompt";
 
 pub(super) const CONTEXT_FILE: &str = ".openprompt/OpenPrompt.context.mdc";
@@ -27,18 +18,11 @@ pub(super) const CONTEXT_FILE: &str = ".openprompt/OpenPrompt.context.mdc";
 /// Where it used to sit; cleaned up whenever the new one is written.
 pub(super) const LEGACY_CONTEXT_FILE: &str = "OpenPrompt.context.mdc";
 
-/// Frontmatter so Cursor treats it as an always-on rule; other IDEs just read
-/// the markdown body.
+/// Frontmatter so Cursor treats it as an always-on rule; other IDEs just read the markdown body.
 const MDC_HEADER: &str =
     "---\ndescription: OpenPrompt saved project context\nalwaysApply: true\n---\n\n";
 
 /// The workspace the user is currently typing in, as best we can tell from a
-/// menu-bar click: the folder of the newest prompt captured from `source` (the
-/// IDE the draft is sitting in), falling back to the newest from any IDE.
-///
-/// The tray hands us a process, not a workspace, so recent capture history is
-/// the signal available. Keying on the IDE first is what keeps two editors open
-/// on two projects apart.
 pub fn current_workspace(store: &Value, conn: &Connection, source: &str) -> Option<String> {
     let newest = |src: Option<&str>| -> Option<String> {
         let sql = "SELECT folder FROM prompts
@@ -50,8 +34,7 @@ pub fn current_workspace(store: &Value, conn: &Connection, source: &str) -> Opti
             .ok()?
             .filter_map(Result::ok)
             .collect();
-        // the newest folder that still belongs to a monitored project — a
-        // deleted or paused project's folder is not where we are working now
+        // the newest folder that still belongs to a monitored project - a deleted or paused project's folder is not where we are working now
         folders.into_iter().find(|f| {
             crate::store::project_for_folder(store, f)
                 .is_some_and(|p| crate::store::is_active(store, &p))
@@ -61,12 +44,6 @@ pub fn current_workspace(store: &Value, conn: &Connection, source: &str) -> Opti
 }
 
 /// The project context file for the workspace an IDE currently has open, read
-/// straight off disk — this is what Enhance sends.
-///
-/// Deliberately the file and not a freshly assembled digest: the file is what
-/// the user can see, edit, and version, so what steers Enhance is exactly what
-/// sits in their repo. No file means no context, and Enhance runs on the raw
-/// draft.
 pub fn context_file_for(source: &str) -> Option<(String, String)> {
     let store = read_store();
     let conn = crate::db::open().ok()?;
@@ -88,13 +65,6 @@ pub fn context_file_for(source: &str) -> Option<(String, String)> {
 }
 
 /// What Enhance sends: the workspace's context file, plus the contents of the
-/// indexed files that actually match this draft, up to `budget` chars.
-///
-/// The context file alone names the key files but carries none of their code —
-/// good for an IDE agent that can open them, useless to a rewrite endpoint that
-/// can't. So the draft picks a handful of files and their contents ride along.
-/// Retrieval only became worth doing once the request limit went from 8 KB to
-/// 40 KB; below that the digest already filled the budget on its own.
 pub fn enhance_context(source: &str, draft: &str, budget: usize) -> Option<(String, String)> {
     let (folder, digest) = context_file_for(source)?;
     let store = read_store();
@@ -133,16 +103,10 @@ pub fn enhance_context(source: &str, draft: &str, budget: usize) -> Option<(Stri
     Some((folder, out))
 }
 
-/// The digest's share of the enhance payload. The context file grows with the
-/// project — every prompt adds a work-log line — and past this size the old
-/// history costs tokens and latency without sharpening the rewrite. The log is
-/// newest-first, so cutting from the bottom drops exactly the oldest entries;
-/// the file-excerpt budget (draft-relevant, ranked) is untouched.
+/// The digest's share of the enhance payload.
 const DIGEST_BUDGET: usize = 12_000;
 
-/// Cut `digest` to `budget` chars on line boundaries, keeping the top — goal,
-/// stack, and the newest work-log entries — and saying that history was cut,
-/// so the model doesn't read the log as complete.
+/// Cut `digest` to `budget` chars on line boundaries, keeping the top - goal,
 fn trim_digest(digest: &str, budget: usize) -> String {
     if digest.chars().count() <= budget {
         return digest.to_string();
@@ -159,17 +123,13 @@ fn trim_digest(digest: &str, budget: usize) -> String {
     out
 }
 
-/// Below this there is no point including a file — a 200-char stub of source
-/// tells the model less than the path already did.
+/// Below this there is no point including a file - a 200-char stub of source tells the model less than the path already did.
 const MIN_FILE_EXCERPT: usize = 400;
 
 /// Even with room to spare, a rewrite doesn't improve past a handful of files.
 const MAX_RELEVANT_FILES: usize = 8;
 
 /// The digest written into the repo: the user's goal, the detected stack,
-/// how the work has evolved, and where it left off. No file contents and no
-/// path inventory — the agent is sitting in the repo and can explore it; what
-/// it can't see is the history, so the history is what this file carries.
 pub fn ide_digest(project_id: &str) -> Result<String, String> {
     let store = read_store();
     let name = project_name(&store, project_id)?;
@@ -179,7 +139,7 @@ pub fn ide_digest(project_id: &str) -> Result<String, String> {
 
     let mut out = format!(
         "# Saved context: {name}\n\nThis is the running context for this project, kept by \
-         OpenPrompt across chats and IDEs. Treat it as where the work already is — pick up \
+         OpenPrompt across chats and IDEs. Treat it as where the work already is - pick up \
          from it rather than starting over, and ask before redoing anything listed below.\n"
     );
     if !instructions.is_empty() {
@@ -192,10 +152,6 @@ pub fn ide_digest(project_id: &str) -> Result<String, String> {
 }
 
 /// Write (`true`) or remove (`false`) `OpenPrompt.context.mdc` in the project's
-/// workspace folder.
-/// Every folder of the project gets its own copy: each one is a workspace an
-/// IDE may be opened on, and each needs the context file sitting there for the
-/// agent to pick up.
 pub fn sync_ide_files(project_id: &str, write: bool) -> Result<Value, String> {
     let store = read_store();
     if write && !settings(&store, project_id).1 {
@@ -203,7 +159,7 @@ pub fn sync_ide_files(project_id: &str, write: bool) -> Result<Value, String> {
     }
     let folders = crate::store::project_folders(&store, project_id);
     if folders.is_empty() {
-        return Err("This project has no folders — add one first.".into());
+        return Err("This project has no folders - add one first.".into());
     }
     let digest = if write {
         Some(ide_digest(project_id)?)
@@ -219,8 +175,7 @@ pub fn sync_ide_files(project_id: &str, write: bool) -> Result<Value, String> {
             continue;
         }
         match write_context_file(root, digest.as_deref()) {
-            // report the full path: "OpenPrompt.context.mdc" alone is useless
-            // when a project watches three folders
+            // report the full path: "OpenPrompt.context.mdc" alone is useless when a project watches three folders
             Ok(files) => written.extend(files.into_iter().map(|f| format!("{folder}/{f}"))),
             Err(why) => failed.push(json!({ "folder": folder, "why": why })),
         }
@@ -238,9 +193,7 @@ pub fn sync_ide_files(project_id: &str, write: bool) -> Result<Value, String> {
     Ok(json!({ "folders": folders, "written": written, "failed": failed }))
 }
 
-/// Refresh the context file in every folder that already has one — called
-/// after each index/sync so a written context never goes stale. No-op where
-/// the file isn't there: writing it is opt-in per folder.
+/// Refresh the context file in every folder that already has one - called
 pub fn refresh_context_file_if_present(project_id: &str) -> Option<Value> {
     let store = read_store();
     if !settings(&store, project_id).1 {
@@ -262,10 +215,7 @@ pub fn refresh_context_file_if_present(project_id: &str) -> Option<Value> {
     Some(json!({ "written": written }))
 }
 
-/// Re-index a project and rewrite its context file. This is the automatic
-/// path: whatever marked the project dirty (a new prompt, a file change, a
-/// fresh project) ends here, so the `.mdc` Enhance reads is never behind the
-/// work it describes.
+/// Re-index a project and rewrite its context file.
 pub fn autosync(conn: &Connection, project_id: &str) -> Result<Value, String> {
     let mut out = reindex(conn, project_id, None)?;
     if let Some(w) = refresh_context_file_if_present(project_id) {
@@ -275,21 +225,11 @@ pub fn autosync(conn: &Connection, project_id: &str) -> Result<Value, String> {
 }
 
 /// Put `digest` into [`CONTEXT_FILE`] under `root`, or delete it with `None`.
-/// Returns the files touched — unchanged content is skipped.
-/// Take our generated files out of a folder that is no longer ours — used when
-/// a folder is dropped from a project, or the project is deleted. Best effort:
-/// a folder the user already deleted is not an error.
 pub fn remove_context_file(root: &std::path::Path) {
     let _ = write_context_file(root, None);
 }
 
-/// The files that make the context load automatically in a fresh chat. The
-/// `.mdc` in `.openprompt/` is auto-read by nothing — Cursor loads
-/// `.cursor/rules/`, Claude Code loads `CLAUDE.md`, Antigravity/Codex load
-/// `AGENTS.md` — so each of those gets a short pointer to it. The Cursor rule
-/// file is ours by name and freely rewritten; AGENTS.md / CLAUDE.md belong to
-/// the user, so they only ever get a marker-fenced block appended, and removal
-/// touches nothing outside the markers.
+/// The files that make the context load automatically in a fresh chat.
 pub(super) const CURSOR_RULE: &str = ".cursor/rules/openprompt.mdc";
 
 const POINTER_HOSTS: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
@@ -299,7 +239,7 @@ pub(super) const POINTER_START: &str = "<!-- openprompt:start -->";
 const POINTER_END: &str = "<!-- openprompt:end -->";
 
 const POINTER_BODY: &str = "At the start of each session, read `.openprompt/OpenPrompt.context.mdc` \
-— OpenPrompt keeps this project's saved context there (goal, tech stack, how the work has \
+- OpenPrompt keeps this project's saved context there (goal, tech stack, how the work has \
 evolved, where it left off). Pick up from that file rather than starting over.";
 
 /// Append the pointer block unless already present. True = file changed.
@@ -322,8 +262,7 @@ fn ensure_pointer(p: &std::path::Path) -> bool {
     .is_ok()
 }
 
-/// Remove our block; delete the file when nothing else is in it. True =
-/// something was removed.
+/// Remove our block; delete the file when nothing else is in it. True = something was removed.
 fn strip_pointer(p: &std::path::Path) -> bool {
     let Ok(cur) = std::fs::read_to_string(p) else {
         return false;
@@ -418,9 +357,6 @@ mod trim_tests {
     use super::trim_digest;
 
     /// An aging project's digest must stop growing the enhance payload: the
-    /// head (goal, stack) and the newest work-log entries survive, the oldest
-    /// history falls off, and the cut is announced so the model doesn't read
-    /// the log as complete.
     #[test]
     fn digest_is_bounded_and_keeps_the_newest() {
         let head = "# Saved context: OP\n\n## Goal\n\nship it\n\n## Where we left off\n\n";
@@ -435,7 +371,7 @@ mod trim_tests {
         assert!(!out.contains("- prompt number 1999"), "oldest history is what goes");
         assert!(out.ends_with("… (older history trimmed)\n"));
 
-        // a small digest passes through untouched — no marker, no cut
+        // a small digest passes through untouched - no marker, no cut
         assert_eq!(trim_digest(head, 2_000), head);
     }
 }

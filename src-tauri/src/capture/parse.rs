@@ -1,8 +1,4 @@
-//! Dispatch one JSONL line to the right tool module, plus the shared types
-//! and filters every tool goes through. Format knowledge lives per tool in
-//! [`super::claude`], [`super::cursor`], [`super::antigravity`],
-//! [`super::codex`] — adding a tool means adding a module and one arm to each
-//! dispatcher here.
+//! Dispatch JSONL lines to per-tool parsers; shared types and filters.
 
 use serde_json::Value;
 
@@ -14,7 +10,7 @@ pub fn source_for(path: &std::path::Path) -> Option<&'static str> {
     if !s.ends_with(".jsonl") {
         return None;
     }
-    // skip nested agent/tool sub-transcripts — parent chat already has the user turn
+    // skip nested agent/tool sub-transcripts - parent chat already has the user turn
     if s.contains("/subagents/") {
         return None;
     }
@@ -33,8 +29,7 @@ pub fn source_for(path: &std::path::Path) -> Option<&'static str> {
     None
 }
 
-/// What an agent did to one file. `Replace` is resolved against the tracked
-/// baseline in track.rs — Cursor reports only the substitution, not the file.
+/// What an agent did to one file. `Replace` is resolved against the tracked baseline in track.rs - Cursor reports only the substitution, not the file.
 pub enum Change {
     Write(String),
     Replace {
@@ -43,14 +38,11 @@ pub enum Change {
         all: bool,
     },
     Delete,
-    /// "this file just changed" — content is re-read from disk. Antigravity
-    /// logs only a truncated diff, which names the file but can't rebuild it.
+    /// "this file just changed" - content is re-read from disk. Antigravity logs only a truncated diff, which names the file but can't rebuild it.
     Touch,
 }
 
-/// One file operation reported in a transcript line. `path` is absolute (as
-/// the IDE wrote it); `before` is the pre-edit content when the IDE recorded
-/// it (Claude does, Cursor doesn't).
+/// One file operation reported in a transcript line.
 pub struct Edit {
     pub path: String,
     pub before: Option<String>,
@@ -83,8 +75,6 @@ pub(super) fn text_from_content(content: &Value) -> String {
 }
 
 /// Workspace folder a prompt belongs to, when the transcript reveals it.
-/// None → capture falls back to the workspace an earlier edit proved, then to
-/// the project's manually set path.
 pub fn extract_folder(source: &str, path: &std::path::Path, line: &Value) -> Option<String> {
     match source {
         "claude" => super::claude::folder(line),
@@ -94,12 +84,9 @@ pub fn extract_folder(source: &str, path: &std::path::Path, line: &Value) -> Opt
     }
 }
 
-/// File operations the agent itself reported in this line — authoritative,
-/// unlike the disk diff in track.rs, which only sees the net result later and
-/// has to guess which prompt caused it. Sources without such a record return
-/// nothing and fall back to the scan.
+/// File operations the agent itself reported in this line - authoritative,
 // ponytail: shell-driven changes (`rm`, `sed`, a build step) and Cursor's
-// ApplyPatch leave no usable record — the disk scan still catches those.
+// ApplyPatch leave no usable record - the disk scan still catches those.
 pub fn extract_edits(source: &str, line: &Value) -> Vec<Edit> {
     match source {
         "claude" => super::claude::edits(line),
@@ -111,20 +98,7 @@ pub fn extract_edits(source: &str, line: &Value) -> Vec<Edit> {
 }
 
 /// Text that means "OpenPrompt itself wrote this, not the user".
-///
-/// Commit-message and Enhance asks go to the Claude CLI over ACP (see acp.rs),
-/// the CLI logs them into ~/.claude/projects, and the watcher reads that back —
-/// so our own instructions land in the work log and in the generated context
-/// file, exactly where the user's real prompts should be.
-///
-/// Filtering here rather than muting the watcher while a call is in flight: the
-/// CLI writes the transcript in its own process on its own schedule, so there
-/// is no window to mute that is both wide enough to catch the write and narrow
-/// enough not to swallow a prompt the user typed meanwhile.
-// ponytail: substring match on the first line of each ask. It costs one scan
-// per captured turn and can't drift, because the asks are built from these same
-// consts. If a user ever types one of these sentences verbatim we drop it —
-// that prompt is indistinguishable from ours, so dropping is the right call.
+// ponytail: substring match on the first line of each ask.
 fn is_generated(t: &str) -> bool {
     // control markers the CLI writes as user turns when a turn is cut short
     if t.starts_with("[Request interrupted by user") {
@@ -162,9 +136,6 @@ mod tests {
     use std::path::Path;
 
     /// Every surface of every tool must be recognized: Antigravity keeps a
-    /// separate data dir per surface (manager / CLI / IDE), and Claude Cowork
-    /// writes a sandboxed ~/.claude/projects inside its own session dir —
-    /// exactly the paths that used to fall through and capture nothing.
     #[test]
     fn source_recognized_for_every_surface() {
         let s = |p: &str| source_for(Path::new(p));
@@ -186,7 +157,7 @@ mod tests {
                 Some("antigravity"),
                 "{dir} transcripts must be captured"
             );
-            // the _full variant duplicates the same turns — one copy is enough
+            // the _full variant duplicates the same turns - one copy is enough
             assert_eq!(
                 s(&format!(
                     "/h/.gemini/{dir}/brain/uuid/.system_generated/logs/transcript_full.jsonl"
@@ -206,9 +177,7 @@ mod tests {
         assert_eq!(s("/h/.claude/projects/x/notes.txt"), None);
     }
 
-    /// Codex logs the user turn twice — as an `event_msg` and again as a
-    /// `response_item` — so only the event copy may be captured, and the
-    /// texts Codex injects itself (environment, AGENTS.md) must not be.
+    /// Codex logs the user turn twice - as an `event_msg` and again as a
     #[test]
     fn codex_prompts_extracted_once() {
         let event = |msg: &str| {
@@ -234,9 +203,6 @@ mod tests {
     }
 
     /// Codex's `patch_apply_end` carries a typed change per file: `add` has
-    /// the new content, `delete` the old, `update` only a unified diff (which
-    /// may span hunks) — so update falls back to Touch. Shapes follow
-    /// codex-rs's FileChange serialization.
     #[test]
     fn codex_patch_edits_extracted() {
         let line = serde_json::json!({
@@ -268,8 +234,7 @@ mod tests {
         assert!(extract_edits("codex", &failed).is_empty());
     }
 
-    /// The workspace lives on the rollout's first line — `session_meta.cwd` —
-    /// and prompt lines carry nothing, so folder() reads it back from disk.
+    /// The workspace lives on the rollout's first line - `session_meta.cwd` - and prompt lines carry nothing, so folder() reads it back from disk.
     #[test]
     fn codex_folder_read_from_session_meta() {
         let dir = std::env::temp_dir().join(format!("codex-test-{}", std::process::id()));
@@ -294,8 +259,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Cowork's `cwd` is its own sandbox, not a workspace: it must not become
-    /// the prompt's folder, so the edit-proves-the-workspace path applies.
+    /// Cowork's `cwd` is its own sandbox, not a workspace: it must not become the prompt's folder, so the edit-proves-the-workspace path applies.
     #[test]
     fn cowork_sandbox_cwd_is_not_a_folder() {
         let line = |cwd: &str| serde_json::json!({ "type": "user", "cwd": cwd });
@@ -315,8 +279,6 @@ mod tests {
     }
 
     /// Shape taken from a real Cursor "select element" transcript line: the
-    /// DOM context lives inside <user_query>, typed text follows the closing
-    /// tag of the HTML Element snippet on the same line.
     #[test]
     fn cursor_element_context_stripped() {
         let line: Value = serde_json::from_str(
@@ -344,8 +306,7 @@ mod tests {
         }
     }
 
-    /// Both shapes are copied from real ~/.claude/projects transcript lines:
-    /// Edit reports the replacement, Write reports the whole file.
+    /// Both shapes are copied from real ~/.claude/projects transcript lines: Edit reports the replacement, Write reports the whole file.
     #[test]
     fn claude_tool_edits_extracted() {
         let edit: Value = serde_json::from_str(
@@ -370,7 +331,7 @@ mod tests {
         assert_eq!(as_write(&e[0].change), "export {}");
         assert_eq!(e[0].before, None); // created
 
-        // a Read result nests filePath under "file" — not a change
+        // a Read result nests filePath under "file" - not a change
         let read: Value = serde_json::from_str(
             r#"{"toolUseResult":{"type":"text","file":{"filePath":"/w/a.md",
             "content":"x","numLines":1}}}"#,
@@ -380,8 +341,7 @@ mod tests {
         assert!(extract_edits("cursor", &edit).is_empty());
     }
 
-    /// Cursor logs the tool *call*, several per assistant message, and never
-    /// the file's prior content — shape taken from a real transcript.
+    /// Cursor logs the tool *call*, several per assistant message, and never the file's prior content - shape taken from a real transcript.
     #[test]
     fn cursor_tool_edits_extracted() {
         let line: Value = serde_json::from_str(
@@ -405,8 +365,6 @@ mod tests {
     }
 
     /// Antigravity logs a prose CODE_ACTION step; the path sits between
-    /// " tool to: " and the sentence that follows. Shape copied from a real
-    /// ~/.gemini/antigravity/brain/*/logs/transcript.jsonl line.
     #[test]
     fn antigravity_code_action_extracted() {
         let prose = "Created At: 2026-07-27T23:54:26+05:30\nThe following changes were made \
@@ -420,8 +378,7 @@ mod tests {
         });
         let e = extract_edits("antigravity", &line);
         assert_eq!(e[0].path, "/w/data/index.ts");
-        // the hunk becomes a substitution, so the pre-edit content can be
-        // recovered by reversing it on the file as it is now
+        // the hunk becomes a substitution, so the pre-edit content can be recovered by reversing it on the file as it is now
         let Change::Replace { old, new, .. } = &e[0].change else {
             panic!("expected a Replace, got Touch");
         };
@@ -437,8 +394,6 @@ mod tests {
     }
 
     /// Claude Code writes its own scaffolding into the transcript as `user`
-    /// turns. Shapes copied from a real ~/.claude/projects transcript — all
-    /// three of these were being stored as if the user had typed them.
     #[test]
     fn claude_harness_turns_ignored() {
         let user_turn = |body: &str, meta: bool| {
@@ -476,10 +431,6 @@ mod tests {
     }
 
     /// OpenPrompt's own asks go to the Claude CLI over ACP, which logs them as
-    /// `user` turns we then read back — so the work log and the generated
-    /// context file filled up with our instructions instead of the user's
-    /// prompts. The heads are the real consts the asks are built from, so this
-    /// keeps failing if someone reworks a prompt and forgets the filter.
     #[test]
     fn openprompt_generated_turns_ignored() {
         let user_turn = |body: &str| {
@@ -510,8 +461,7 @@ mod tests {
             "{} fix ONLY grammar, spelling and awkward phrasing.\n\nPrompt:\n---\nhi\n---",
             crate::enhance::ENHANCE_ASK_HEAD
         )));
-        // …and still dropped when the CLI prefixes a reminder part, which
-        // text_from_content joins ahead of our text
+        // …and still dropped when the CLI prefixes a reminder part, which text_from_content joins ahead of our text
         assert!(dropped(&format!(
             "<system-reminder>be careful</system-reminder>\n{}",
             crate::acp::COMMIT_ASK_HEAD

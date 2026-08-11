@@ -1,4 +1,4 @@
-# Git Mode — technology stack and how the code works
+# Git Mode - technology stack and how the code works
 
 Git Mode is the workspace's default view (the `Git / Agents` switcher in the
 top toolbar). It is everything around the user's own coding activity: OpenPrompt
@@ -45,7 +45,7 @@ IDE / agent window / CLI transcripts        MCP save_prompt        AX chat draft
 
 Three engines, toggled in Settings (`settings.engines.{disk,ax,mcp}`):
 
-### Disk engine (primary, all OSes) — `src-tauri/src/capture/`
+### Disk engine (primary, all OSes) - `src-tauri/src/capture/`
 
 Every prompt an IDE or CLI handles ends up in a transcript file on disk;
 OpenPrompt watches those instead of the apps themselves. Watched roots
@@ -70,20 +70,20 @@ is never imported. Each new line is deduplicated by a hash of `(path, line)`
 
 `parse.rs` dispatches per tool:
 
-- **Cursor** — `role=user` messages with `<user_query>`; the workspace folder
+- **Cursor** - `role=user` messages with `<user_query>`; the workspace folder
   is decoded from the dash-encoded project directory name by probing the
   filesystem. Assistant `tool_use` entries (Write / StrReplace / Delete)
   become authoritative file-edit records.
-- **Claude** — `type=user` lines (not `isMeta`, not harness tags); the folder
+- **Claude** - `type=user` lines (not `isMeta`, not harness tags); the folder
   is the transcript's `cwd` (Cowork sandboxes resolve through the sibling
   `local_*.json` → `userSelectedFolders[0]`). `toolUseResult` Write/Replace
   edits carry `originalFile` for exact before/after.
-- **Antigravity** — `USER_INPUT` + `USER_EXPLICIT` events with
+- **Antigravity** - `USER_INPUT` + `USER_EXPLICIT` events with
   `<USER_REQUEST>`; transcripts carry no folder, so it is recovered from the
   first edit path, quoted folder mentions, or transcript history
   (`TRANSCRIPT_FOLDER` memo, `folder_from_history`). `CODE_ACTION` diff blocks
   become edits.
-- **Codex** — `rollout-*.jsonl` files; prompts are `event_msg` lines with
+- **Codex** - `rollout-*.jsonl` files; prompts are `event_msg` lines with
   `payload.type = "user_message"` (the duplicate `response_item` copy of each
   turn is ignored, as are injected `<environment_context>` /
   `<user_instructions>` texts). The workspace is `session_meta.cwd` on the
@@ -91,7 +91,7 @@ is never imported. Each new line is deduplicated by a hash of `(path, line)`
   write, `delete` → delete, `update` → touch).
 
 Filtered out: subagent transcripts, slash-commands, interruption markers, and
-OpenPrompt's own agent asks (`COMMIT_ASK_HEAD` / `ENHANCE_ASK_HEAD` — the CLIs
+OpenPrompt's own agent asks (`COMMIT_ASK_HEAD` / `ENHANCE_ASK_HEAD` - the CLIs
 log everything we send as a `user` turn, and those must not come back as the
 user's prompts).
 
@@ -102,17 +102,17 @@ Folderless prompts wait in an unassigned bucket; `track::adopt_unassigned`
 claims them when the same source reveals its folder within 10 minutes, and a
 30-minute purge cleans the rest.
 
-### AX engine (agent-window scanning for Enhance) — `src-tauri/src/platform/`
+### AX engine (agent-window scanning for Enhance) - `src-tauri/src/platform/`
 
 The accessibility engine never stores prompts; it reads the **live chat draft**
 in the frontmost Claude / Cursor / Antigravity window (macOS AX every 200 ms,
 Windows UI Automation, Linux AT-SPI) and arms the tray Enhance action when the
 draft is ≥ 15 chars. After enhancing, `platform::apply_enhanced` writes the
 rewritten text back into the chat box (AX set-value, paste fallback via
-`arboard`/`enigo`). Requires the macOS Accessibility permission — `App.tsx`
+`arboard`/`enigo`). Requires the macOS Accessibility permission - `App.tsx`
 polls `ax_trusted` and shows the red banner until granted.
 
-### MCP engine (default off) — `src-tauri/src/mcp.rs`
+### MCP engine (default off) - `src-tauri/src/mcp.rs`
 
 IDEs can spawn the app binary with `--mcp` and get a stdio MCP server named
 `openprompt` with two tools: `save_prompt` (`{text, source?, cwd}` →
@@ -121,9 +121,9 @@ bundle). Logs to `~/.openprompt/mcp.log`.
 
 ## 2. Storage
 
-- **`~/.openprompt/store.json`** — projects (`id`, `name`, `folders`,
+- **`~/.openprompt/store.json`** - projects (`id`, `name`, `folders`,
   `active`, `instructions`, `contextOn`, `indexOn`, `indexPaths`) and settings.
-- **`~/.openprompt/prompts.db`** (SQLite, WAL) — tables:
+- **`~/.openprompt/prompts.db`** (SQLite, WAL) - tables:
 
 | Table                           | Purpose                                                                           |
 | ------------------------------- | --------------------------------------------------------------------------------- |
@@ -141,18 +141,18 @@ Prompts also record the git `branch` and short `commit` at capture time
 
 `context/walk.rs::reindex` builds one **universal index** from, in order:
 
-1. every file the project's prompts changed (`changes` table) — prompts come
+1. every file the project's prompts changed (`changes` table) - prompts come
    from every connected CLI and IDE,
 2. a walk of each project folder and each user-added `indexPaths` root
    (max 600 files per folder; hidden/build/vendor dirs, lockfiles, secrets,
    binaries and files > 256 KB are skipped),
 3. Agent Mode's OpenViking task transcripts (newest 20, stored under their
-   `viking://` URIs) — a finished pipeline run marks the project dirty so the
+   `viking://` URIs) - a finished pipeline run marks the project dirty so the
    next autosync folds it in. The same index flows back the other way: the
    agent pipeline reads the project digest, so both modes share one context.
 
 Retrieval ranks BM25 over ~50-line chunks (path weighted 10× the body) with a
-recency bonus for files the project's recent prompts changed — no model
+recency bonus for files the project's recent prompts changed - no model
 download, nothing to set up. Background jobs stream progress on the
 **`context-index`** Tauri event (`scanning → indexing → done|error`), which
 `context-view.tsx` renders as the progress bar. Commands:
@@ -161,7 +161,7 @@ download, nothing to set up. Background jobs stream progress on the
 The index also feeds the **shared IDE context file**
 `.openprompt/OpenPrompt.context.mdc` (goal, tech stack, evolution, work log),
 kept fresh by autosync and pointed to from `.cursor/rules/openprompt.mdc`,
-`AGENTS.md` and `CLAUDE.md` — so every connected IDE picks the project up
+`AGENTS.md` and `CLAUDE.md` - so every connected IDE picks the project up
 where it was left.
 
 ## 4. Enhance
@@ -188,9 +188,9 @@ End to end (`enhance.rs`):
 
 Two attribution paths converge on the `changes` table (`track.rs`):
 
-- **Transcript edits** — when a parser sees a Write/Replace/Delete tool call,
+- **Transcript edits** - when a parser sees a Write/Replace/Delete tool call,
   `record_edit` stores the exact before/after and rolls the `baseline`.
-- **Disk scans** — `track::scan` walks the folder (skipping `node_modules`,
+- **Disk scans** - `track::scan` walks the folder (skipping `node_modules`,
   `target`, `dist`, binaries, > 512 KB), diffs against `baseline`, and
   attributes differences to the **newest prompt** for that folder. A scan also
   runs right before each new prompt is inserted, so pending edits go to the
@@ -205,8 +205,8 @@ so edits the 15 s loop hasn't seen yet show up immediately.
 
 **Revert:** `revert_prompt` restores each change's `before` only if the file
 on disk still equals the recorded `after`; anything edited since is skipped
-and reported. `revert_change` does the same for a single file — the per-file
-**Discard** button in the diff sheet — while **Revert all files** undoes the
+and reported. `revert_change` does the same for a single file - the per-file
+**Discard** button in the diff sheet - while **Revert all files** undoes the
 whole prompt. Reverted changes are flagged, and prompt rows show
 `changes` / `revertedChanges` counts.
 
@@ -214,9 +214,9 @@ whole prompt. Reverted changes are flagged, and prompt rows show
 
 | Surface                                     | Role                                                                                                                                                                     |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `src/App.tsx`                               | Polls `get_store` every 2 s (the live-update path — no frontend file watcher); merges "Load older" pages (200/page) from `get_prompts`; search/filter/sort in `useMemo`. |
+| `src/App.tsx`                               | Polls `get_store` every 2 s (the live-update path - no frontend file watcher); merges "Load older" pages (200/page) from `get_prompts`; search/filter/sort in `useMemo`. |
 | `src/components/workspace/prompts-pane.tsx` | The Prompts tab: list, source filter, favorites, change counts, manual rescan.                                                                                           |
-| `src/components/workspace/detail-panes.tsx` | `PromptDiffPane` — the selected prompt's text, source/branch badges, per-file diffs, Copy and Revert.                                                                    |
-| `src/components/diff-sheet.tsx`             | `FileDiff` — unified GitHub-style diff (LCS line matching, collapsible context, side-by-side image diffs).                                                               |
+| `src/components/workspace/detail-panes.tsx` | `PromptDiffPane` - the selected prompt's text, source/branch badges, per-file diffs, Copy and Revert.                                                                    |
+| `src/components/diff-sheet.tsx`             | `FileDiff` - unified GitHub-style diff (LCS line matching, collapsible context, side-by-side image diffs).                                                               |
 | `src/components/context-view.tsx`           | Per-project settings: instructions, context/index toggles, index paths (native file dialog), progress via `listen('context-index')`.                                     |
 | `src/store.ts`                              | All types (`Prompt`, `Project`, `FileChange`, `ProjectContext`, `IndexProgress`…) and `invoke` wrappers.                                                                 |

@@ -119,7 +119,7 @@
 }
 
 .dark {
-  /* GitHub Desktop dark — matches desktop app, not github.com dimmed */
+  /* GitHub Desktop dark - matches desktop app, not github.com dimmed */
   --background: #24292e;
   --foreground: #e2e2e2;
   --card: #2a3138;
@@ -151,7 +151,7 @@
   --sidebar-accent-foreground: #e2e2e2;
   --sidebar-border: #424950;
   --sidebar-ring: #2188ff;
-  /* diff viewer — editor gray (darker than sidebar, not pure black) */
+  /* diff viewer - editor gray (darker than sidebar, not pure black) */
   --diff-canvas: #1e2227;
   --diff-panel: #2a3138;
   --diff-add-bg: #1a3321;
@@ -187,7 +187,7 @@
   }
 }
 
-/* Tray enhance popup: frameless transparent window — panel is edge-to-edge */
+/* Tray enhance popup: frameless transparent window - panel is edge-to-edge */
 html.enhance-popup-root,
 html.enhance-popup-root body,
 html.enhance-popup-root #root {

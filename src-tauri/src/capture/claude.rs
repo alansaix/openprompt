@@ -1,9 +1,4 @@
-//! Claude Code transcript format — CLI, Desktop, and Cowork all write it.
-//!
-//! CLI / Desktop sessions land in `~/.claude/projects/**.jsonl`; Cowork (local
-//! agent mode) writes the same format inside its per-session sandbox under
-//! `local-agent-mode-sessions/**/.claude/projects/**.jsonl`, so one matcher
-//! covers both.
+//! Claude Code transcript format (CLI, Desktop, Cowork).
 
 use serde_json::Value;
 
@@ -13,8 +8,7 @@ pub fn matches(path: &str) -> bool {
     path.contains("/.claude/projects/")
 }
 
-/// Openers of a Claude Code slash-command turn — the echo of the command and
-/// its printed output, neither of which the user typed.
+/// Openers of a Claude Code slash-command turn - the echo of the command and its printed output, neither of which the user typed.
 const HARNESS_TAGS: [&str; 2] = ["<command-name>", "<local-command-stdout>"];
 
 pub fn prompt(line: &Value) -> Option<String> {
@@ -27,10 +21,6 @@ pub fn prompt(line: &Value) -> Option<String> {
         }
     }
     // Claude Code injects its own scaffolding as `user` turns: hook and
-    // reminder text is flagged `isMeta`, while a slash command lands as
-    // an untagged turn wrapped in <command-name>/<local-command-stdout>.
-    // None of it is something the user typed, and all of it drowns out
-    // the real prompts in search and in the project context.
     if line["isMeta"].as_bool() == Some(true) {
         return None;
     }
@@ -41,11 +31,7 @@ pub fn prompt(line: &Value) -> Option<String> {
     Some(t)
 }
 
-/// Claude lines carry `cwd` — except Cowork's, whose cwd is its own sandbox
-/// session dir, not a workspace anyone configured. The folder the user
-/// actually attached is recorded next to the sandbox in `local_<id>.json`
-/// (`userSelectedFolders`); a session with none attached has no workspace,
-/// and its prompts rightly stay unassigned.
+/// Claude lines carry `cwd` - except Cowork's, whose cwd is its own sandbox
 pub fn folder(line: &Value) -> Option<String> {
     let cwd = line["cwd"].as_str()?;
     if cwd.replace('\\', "/").contains("/local-agent-mode-sessions/") {
@@ -54,8 +40,7 @@ pub fn folder(line: &Value) -> Option<String> {
     Some(cwd.to_string())
 }
 
-/// `<…>/local-agent-mode-sessions/<a>/<b>/local_X/outputs` → read the sibling
-/// `<…>/<a>/<b>/local_X.json` and return the first attached folder.
+/// `<…>/local-agent-mode-sessions/<a>/<b>/local_X/outputs` → read the sibling `<…>/<a>/<b>/local_X.json` and return the first attached folder.
 fn cowork_selected_folder(cwd: &str) -> Option<String> {
     let slash = cwd.replace('\\', "/");
     let marker = "/local-agent-mode-sessions/";
@@ -78,8 +63,6 @@ mod tests {
     use super::*;
 
     /// Cowork's transcript cwd is its sandbox; the attached folder lives in the
-    /// session's own metadata file. Shape copied from a real
-    /// local-agent-mode-sessions/<a>/<b>/local_<id>.json.
     #[test]
     fn cowork_folder_read_from_session_metadata() {
         let root = std::env::temp_dir().join(format!("cowork-test-{}", std::process::id()));
@@ -99,7 +82,7 @@ mod tests {
         .unwrap();
         assert_eq!(folder(&line(&cwd)).as_deref(), Some("/w/real-project"));
 
-        // a chat-only session records an empty list — still no folder
+        // a chat-only session records an empty list - still no folder
         std::fs::write(sess.join("local_x.json"), r#"{ "userSelectedFolders": [] }"#).unwrap();
         assert_eq!(folder(&line(&cwd)), None);
 
@@ -109,12 +92,10 @@ mod tests {
     }
 }
 
-/// Claude records the outcome in `toolUseResult`: `originalFile` plus either
-/// the whole new `content` or the `oldString`/`newString` it replaced.
+/// Claude records the outcome in `toolUseResult`: `originalFile` plus either the whole new `content` or the `oldString`/`newString` it replaced.
 pub fn edits(line: &Value) -> Vec<Edit> {
     let r = &line["toolUseResult"];
-    // Read results nest their path under "file" — only writes have it
-    // at the top level
+    // Read results nest their path under "file" - only writes have it at the top level
     let Some(path) = r["filePath"].as_str() else {
         return vec![];
     };

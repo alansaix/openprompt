@@ -44,7 +44,7 @@ export function EnhancePopup() {
   };
 
   return (
-    /* One surface, no outer padding — avoids the double-border “layer” at the bottom */
+    /* One surface, no outer padding - avoids the double-border “layer” at the bottom */
     <div className="flex h-full w-full flex-col overflow-hidden rounded-lg border border-border bg-popover">
       <div className="shrink-0 border-b border-border px-3 py-1.5">
         <p className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
@@ -66,7 +66,7 @@ export function EnhancePopup() {
         </div>
       </div>
 
-      {/* Footer: always pinned — never pushed off-screen by a long draft */}
+      {/* Footer: always pinned - never pushed off-screen by a long draft */}
       <div className="shrink-0 space-y-1.5 border-t border-border px-3 py-2">
         {status.busy ? (
           <Button size="sm" className="h-8 w-full whitespace-normal" disabled>

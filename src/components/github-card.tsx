@@ -52,7 +52,7 @@ export function GithubCard() {
             ) : null}
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-normal leading-relaxed">{gh.name || gh.login}</p>
-              <p className="truncate text-xs text-muted-foreground sm:text-sm">
+              <p className="truncate text-sm text-muted-foreground">
                 {gh.login ? `@${gh.login}` : 'Connected'}
                 {gh.method === 'token' ? ' · personal access token' : ' · browser sign-in'}
               </p>
@@ -96,7 +96,7 @@ export function GithubCard() {
               </div>
             </div>
             <p className="text-sm text-muted-foreground">
-              Waiting for you to approve OpenPrompt at {device.verificationUri} — this page updates
+              Waiting for you to approve OpenPrompt at {device.verificationUri} - this page updates
               itself once you do.
             </p>
             <div>
@@ -116,7 +116,7 @@ export function GithubCard() {
               </Button>
             </div>
             <p className="text-sm text-muted-foreground">
-              Opens github.com in your browser to approve OpenPrompt. Nothing to copy in — the token
+              Opens github.com in your browser to approve OpenPrompt. Nothing to copy in - the token
               is stored only on this machine.
             </p>
             {showToken && (
@@ -147,8 +147,8 @@ export function GithubCard() {
                     Save token
                   </Button>
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  Needs the <code className="text-xs">repo</code> scope — create one at{' '}
+                <p className="text-sm text-muted-foreground">
+                  Needs the <code className="text-sm">repo</code> scope - create one at{' '}
                   <a
                     href="https://github.com/settings/tokens"
                     target="_blank"

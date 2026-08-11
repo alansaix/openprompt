@@ -1,7 +1,4 @@
-//! Cross-platform select-all + paste (Enhance write-back fallback).
-//!
-//! macOS: CGEvent + pbcopy — safe from a background thread.
-//! Windows/Linux: enigo (Control+A / Control+V).
+//! Cross-platform select-all + paste for Enhance write-back.
 
 /// Replace the focused field by Select-All + Paste, restoring the clipboard after.
 pub fn paste_replace(text: &str) {
@@ -29,8 +26,7 @@ fn paste_replace_macos(text: &str) {
         let _ = child.wait();
     }
 
-    // ⌘A then ⌘V via CGEvent — must NOT use enigo here: TSM APIs assert
-    // main-queue and crash when called from the enhance worker thread.
+    // ⌘A then ⌘V via CGEvent - must NOT use enigo here: TSM APIs assert main-queue and crash when called from the enhance worker thread.
     key_with_cmd(0); // A
     std::thread::sleep(std::time::Duration::from_millis(40));
     key_with_cmd(9); // V

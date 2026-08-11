@@ -1,4 +1,4 @@
-//! Cursor transcript format — IDE, agent window and CLI all write
+//! Cursor transcript format - IDE, agent window and CLI all write
 //! `~/.cursor/projects/<dash-encoded-folder>/agent-transcripts/**.jsonl`.
 
 use serde_json::Value;
@@ -20,8 +20,7 @@ pub fn prompt(line: &Value) -> Option<String> {
     let t = strip_tag(&t, "<user_query>", "</user_query>")
         .map(str::to_string)
         .unwrap_or(t);
-    // "select element" attachments put DOM context inside user_query,
-    // before the typed text — drop it so only the prompt is saved
+    // "select element" attachments put DOM context inside user_query, before the typed text - drop it so only the prompt is saved
     Some(if t.contains("HTML Element:") || t.contains("DOM Path:") {
         strip_element_context(&t)
     } else {
@@ -29,16 +28,14 @@ pub fn prompt(line: &Value) -> Option<String> {
     })
 }
 
-/// Cursor encodes the workspace in its per-project transcript directory name:
-/// `~/.cursor/projects/<dash-encoded-folder>/agent-transcripts/…`
+/// Cursor encodes the workspace in its per-project transcript directory name: `~/.cursor/projects/<dash-encoded-folder>/agent-transcripts/…`
 pub fn folder(path: &std::path::Path) -> Option<String> {
     let s = crate::paths::path_slash(path);
     let enc = s.split("/.cursor/projects/").nth(1)?.split('/').next()?;
     decode_dashed_path(enc)
 }
 
-/// Cursor logs the tool *call*, several per assistant message, and never the
-/// file's prior content.
+/// Cursor logs the tool *call*, several per assistant message, and never the file's prior content.
 pub fn edits(line: &Value) -> Vec<Edit> {
     if line["role"].as_str() != Some("assistant") {
         return vec![];
@@ -71,11 +68,7 @@ pub fn edits(line: &Value) -> Vec<Edit> {
         .collect()
 }
 
-/// Remove Cursor's element-selection context from a user query. The block is
-/// "DOM Path:" / "Position:" / "React Component:" lines plus an
-/// "HTML Element: <tag …>…</tag>" whose flattened markup can run for lines —
-/// the user's typed text starts right after the closing tag. Repeats are
-/// handled (one block per selected element); everything else is kept.
+/// Remove Cursor's element-selection context from a user query.
 fn strip_element_context(t: &str) -> String {
     let mut kept = String::new();
     let mut rest = t;
@@ -98,7 +91,7 @@ fn strip_element_context(t: &str) -> String {
             if let Some(pos) = rest.find(&close) {
                 rest = &rest[pos + close.len()..];
             } else {
-                rest = tail; // malformed element — drop just this line
+                rest = tail; // malformed element - drop just this line
             }
             continue;
         }
@@ -110,17 +103,6 @@ fn strip_element_context(t: &str) -> String {
 }
 
 /// Cursor's project dir name is the workspace path with every separator (and
-/// space) turned into '-': "Users-alice-code-my-app". That is
-/// ambiguous ('-' may be part of a real name), so decode by walking the real
-/// filesystem: try token joins (longest first, '-' and ' ' variants) and keep
-/// whatever actually exists as a directory. Non-folder workspaces (temp
-/// "workspace.json" multi-root setups) simply fail to resolve → None.
-/// Nothing here is machine-specific: decoding only ever *probes the local
-/// filesystem* of whatever machine the app runs on, starting from that OS's
-/// root — "/" on macOS/Linux, "<drive>:\" on Windows (Cursor puts the drive
-/// letter first in the encoded name, e.g. "c-Users-…"). If the encoded name
-/// doesn't resolve to a real directory on this machine, we return None and
-/// tracking falls back to the project's manually set folder.
 fn decode_dashed_path(enc: &str) -> Option<String> {
     if cfg!(windows) {
         let (drive, rest) = enc.split_once('-')?;
@@ -167,9 +149,6 @@ mod tests {
     use super::*;
 
     /// No machine-specific paths: the test builds its own throwaway tree
-    /// under the OS temp dir, so it runs the same on any macOS/Windows/Linux
-    /// box. The dir names are arbitrary — they only exercise the two tricky
-    /// cases (a real '-' and a real ' ' inside a folder name).
     #[test]
     fn decode_cursor_project_dir() {
         let root = std::env::temp_dir().join(format!("decode-test-{}", std::process::id()));

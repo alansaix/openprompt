@@ -1,8 +1,4 @@
-//! OS-specific Enhance helpers. Prompt *capture* is [`crate::capture`] (all OSes).
-//!
-//! - macOS: Accessibility (AX)
-//! - Windows: UI Automation
-//! - Linux: AT-SPI via Python/gi (best-effort) + paste fallback
+//! OS-specific Enhance helpers (macOS AX, Windows UIA, Linux AT-SPI).
 
 mod paste;
 pub mod shared;

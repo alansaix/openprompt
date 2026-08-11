@@ -1,7 +1,4 @@
 //! App settings and onboarding.
-//!
-//! Every write here rebuilds the whole settings object, so the merge is the
-//! only thing standing between a checkbox and someone's other preferences.
 
 use std::collections::HashMap;
 
@@ -10,12 +7,6 @@ use serde_json::{json, Value};
 use crate::store::{read_store, write_store};
 
 /// Patch settings: every field is optional and anything omitted keeps its
-/// stored value.
-///
-/// This used to take `autostart: bool` / `background: bool` and rewrite the
-/// whole `settings` object. Onboarding writes `settings.sources` without those
-/// two keys, so the UI had nothing to send for them and the whole call failed
-/// to deserialize — both App-behavior checkboxes silently did nothing.
 #[tauri::command(async)]
 pub fn set_settings(
     app: tauri::AppHandle,
@@ -30,8 +21,7 @@ pub fn set_settings(
     let autostart = store["settings"]["autostart"].as_bool().unwrap_or(false);
     use tauri_plugin_autostart::ManagerExt;
     let launcher = app.autolaunch();
-    // The preference is already saved; a launcher failure must not read as
-    // "nothing happened", so it reports itself with the store still written.
+    // The preference is already saved; a launcher failure must not read as "nothing happened", so it reports itself with the store still written.
     if autostart {
         launcher
             .enable()
@@ -66,8 +56,6 @@ fn patch_settings(
 }
 
 /// The merge itself, kept pure so it can be tested without touching disk.
-/// Defaults match what the rest of the app assumes when a key is absent:
-/// autostart off, background on.
 fn merge_settings(
     current: &Value,
     autostart: Option<bool>,
@@ -90,21 +78,18 @@ fn merge_settings(
         // per-IDE capture toggles; a missing key means "on"
         "sources": map(sources, "sources"),
         // capture-engine toggles:
-        //   disk / ax — missing key means on
-        //   mcp — missing key means off (opt-in)
+        // disk / ax - missing key means on
+        // mcp - missing key means off (opt-in)
         "engines": map(engines, "engines"),
     });
-    // Which jobs the connected agent does. Absent means "follow the
-    // connection" (see acp::agent_does), so an untouched key must stay absent —
-    // writing a default here would freeze the answer at whatever was true the
-    // first time any setting was saved.
+    // Which jobs the connected agent does.
     for (key, patch) in [("enhanceAgent", enhance_agent), ("commitAgent", commit_agent)] {
         if let Some(v) = patch.or_else(|| current[key].as_bool()) {
             out[key] = json!(v);
         }
     }
     // This rebuilds the settings object from scratch, so anything it doesn't
-    // name is dropped — and the agent roster is written by acp_bind, not by
+    // name is dropped - and the agent roster is written by acp_bind, not by
     // any of these toggles. Ticking "Run on boot" must not un-bind the CLIs.
     if current["agents"].is_array() {
         out["agents"] = current["agents"].clone();
@@ -122,8 +107,6 @@ fn merge_settings(
 }
 
 /// Persist onboarding choices: which IDEs capture, and that onboarding ran.
-/// `onboarded` lives at the store root, not in `settings` — `set_settings`
-/// rewrites the whole settings object and would silently drop it.
 #[tauri::command(async)]
 pub fn complete_onboarding(sources: HashMap<String, bool>) -> Result<Value, String> {
     let mut store = read_store();
@@ -135,9 +118,7 @@ pub fn complete_onboarding(sources: HashMap<String, bool>) -> Result<Value, Stri
     Ok(store)
 }
 
-/// Which supported IDEs look installed on this machine — the onboarding
-/// signal. Home-dir traces (an IDE that has ever run leaves them) plus the
-/// obvious install locations per OS.
+/// Which supported IDEs look installed on this machine - the onboarding
 #[tauri::command(async)]
 pub fn detect_ides() -> Value {
     let home = crate::paths::home_dir();
@@ -163,8 +144,7 @@ pub fn detect_ides() -> Value {
 mod tests {
     use super::*;
 
-    /// The shape onboarding leaves behind: capture sources, and neither
-    /// App-behavior key. This is what the Settings checkboxes actually meet.
+    /// The shape onboarding leaves behind: capture sources, and neither App-behavior key. This is what the Settings checkboxes actually meet.
     fn onboarded() -> Value {
         json!({ "sources": { "claude": true, "cursor": true } })
     }
@@ -199,8 +179,7 @@ mod tests {
         assert_eq!(s["sources"]["cursor"], true);
     }
 
-    /// An untouched feature toggle must stay absent, so it keeps following the
-    /// connection; an explicit choice must survive every later settings write.
+    /// An untouched feature toggle must stay absent, so it keeps following the connection; an explicit choice must survive every later settings write.
     #[test]
     fn feature_toggles_stay_absent_until_chosen() {
         let s = merge_settings(&onboarded(), None, None, None, None, None, None);
@@ -216,8 +195,6 @@ mod tests {
     }
 
     /// The Claude binding is written by `acp_bind`, and every checkbox on the
-    /// Settings page rewrites this same object. If it didn't survive, ticking
-    /// "Run on boot" would silently send the user back through setup.
     #[test]
     fn a_toggle_does_not_unbind_the_claude_cli() {
         let mut bound = onboarded();
@@ -242,9 +219,6 @@ mod tests {
     }
 
     /// The regression itself: the command used to take `autostart: bool` /
-    /// `background: bool`, so a UI patch that omitted one (it had nothing to
-    /// send — the key wasn't in the store) failed to deserialize and the
-    /// checkbox silently did nothing. Every payload the UI sends must parse.
     #[test]
     fn partial_payloads_deserialize() {
         #[derive(serde::Deserialize)]

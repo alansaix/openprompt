@@ -96,6 +96,10 @@ export function PlanCard() {
   }, []);
 
   const pro = account?.tier === 'pro';
+  const team = account?.tier === 'team';
+  // A seat holder's numbers are their team owner's to set; the owner manages
+  // the roster on the website, so both roles get pointed there.
+  const teamOwner = team && account?.team?.owner === true;
   const projects = account?.projects;
   const projectsFull =
     projects != null && projects.limit !== null && projects.count >= projects.limit;
@@ -108,13 +112,22 @@ export function PlanCard() {
             <CardTitle className={cn(settingsCardTitleClass, 'flex items-center gap-2')}>
               Plan &amp; usage
               {account ? (
-                <Badge variant={pro ? 'default' : 'secondary'} className="h-5 px-1.5 text-xs">
-                  {pro ? 'Pro' : 'Free'}
+                <Badge
+                  variant={pro || team ? 'default' : 'secondary'}
+                  className="h-5 px-1.5 text-xs"
+                >
+                  {team ? (teamOwner ? 'Team owner' : 'Team seat') : pro ? 'Pro' : 'Free'}
                 </Badge>
               ) : null}
             </CardTitle>
             <CardDescription className={settingsCardDescriptionClass}>
-              {pro ? 'Unlimited hosted calls.' : 'Hosted calls reset each period.'}
+              {team
+                ? teamOwner
+                  ? 'Your team plan. Seats and allowances are managed on the website.'
+                  : 'Your seat on this team - already active, nothing to subscribe to.'
+                : pro
+                  ? 'Unlimited hosted calls.'
+                  : 'Hosted calls reset each period.'}
             </CardDescription>
           </div>
           <Button
@@ -177,7 +190,7 @@ export function PlanCard() {
                 className="h-8 gap-1.5 text-sm"
                 onClick={() => void openUrl(DASHBOARD_URL).catch(() => {})}
               >
-                Manage plan
+                {teamOwner ? 'Manage team' : 'Manage plan'}
                 <ExternalLinkIcon className="size-3.5" />
               </Button>
             ) : null}
@@ -231,6 +244,11 @@ export function AgentMeter({ agent }: { agent: AccountState['agent'] }) {
       <p className="text-sm text-muted-foreground">
         {spent ? 'Spent' : `${compact(agent.remaining)} left`} · resets {reset.toLowerCase()}
       </p>
+      {agent.overTokens ? (
+        <p className="text-sm">
+          Extra usage: {compact(agent.overTokens)} tokens · ${(agent.overCost ?? 0).toFixed(2)}
+        </p>
+      ) : null}
     </div>
   );
 }

@@ -125,7 +125,8 @@ export type MeteredOp = 'commit' | 'enhance' | 'wording' | 'model';
 
 /** Plan and quota for the signed-in account, as the website reports it (see `lib/quota.ts` in openprompt-web). */
 export type AccountState = {
-  tier: 'free' | 'pro';
+  /** `team` is a seat on someone's team plan - or, for its root user, the team. */
+  tier: 'free' | 'pro' | 'team';
   used: Record<MeteredOp, number>;
   limits: Record<MeteredOp, number | null>;
   remaining: Record<MeteredOp, number | null>;
@@ -133,6 +134,8 @@ export type AccountState = {
   features: { promptContext: boolean; codebaseIndexing: boolean };
   /** Agent Mode's own meter: Bedrock tokens, capped on Free *and* Pro. */
   agent: AgentAllowance;
+  /** Set only on the team plan: which team, and whether this account runs it. */
+  team?: { teamId: string; owner: boolean; overage: boolean } | null;
   resetsAt: string | null;
   resetSeconds: number;
   stale?: boolean;
@@ -352,6 +355,9 @@ export type AgentAllowance = {
   resetSeconds: number;
   /** False on Free. Agent Mode itself still runs on any connected CLI. */
   available: boolean;
+  /** Team seats with extra usage on: tokens past the share, and their cost in USD. */
+  overTokens?: number;
+  overCost?: number;
 };
 /** Which model backs each mode, what else is available, and what's left of the pool. */
 export type OpenPromptAgentConfig = {

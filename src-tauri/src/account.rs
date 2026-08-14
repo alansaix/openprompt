@@ -297,13 +297,22 @@ fn verdict(snap: &Value, op: Op) -> Result<(), String> {
     if snap["stale"].as_bool() == Some(true) {
         return Ok(());
     }
+    // A team seat has real numbers rather than Free's, and no upgrade of its
+    // own to take - its ceilings are the team owner's to raise.
+    let team = snap["tier"].as_str() == Some("team");
     match spent_message(snap, op) {
         None => Ok(()),
         Some(what) => Err(format!(
-            "You've used all of this period's {what} on the free plan. Quota resets {}. \
+            "You've used all of this period's {what} on {}. Quota resets {}. \
              Connect a coding agent in Settings to keep working - what your own agent does \
-             locally is never metered - or upgrade to Pro for unlimited use.",
-            resets_in(snap)
+             locally is never metered{}",
+            if team { "your team seat" } else { "the free plan" },
+            resets_in(snap),
+            if team {
+                " - or ask your team owner for a larger allowance."
+            } else {
+                " - or upgrade to Pro for unlimited use."
+            }
         )),
     }
 }
@@ -484,5 +493,29 @@ mod tests {
         // …and Pro is never blocked either
         let pro = json!({ "tier": "pro", "remaining": {}, "stale": false });
         assert!(verdict(&pro, Op::Enhance).is_ok());
+    }
+
+    /// A team seat is metered like Free but is not Free: its ceilings are the
+    /// team owner's to raise, so the message must not send it to the Pro page.
+    #[test]
+    fn team_seat_is_metered_with_its_own_wording() {
+        let seat = json!({
+            "tier": "team",
+            "remaining": { "commit": 0, "enhance": 5, "wording": 5, "model": 5 },
+            "resetsAt": Value::Null,
+            "stale": false,
+        });
+        let err = verdict(&seat, Op::Commit).unwrap_err();
+        assert!(err.contains("team seat"), "{err}");
+        assert!(err.contains("team owner"), "{err}");
+        assert!(!err.contains("Pro"), "a seat holder has no Pro upgrade to take: {err}");
+        // …and a seat with allowance left is not blocked at all.
+        let ok = json!({
+            "tier": "team",
+            "remaining": { "commit": 3, "enhance": 5, "wording": 5, "model": 5 },
+            "resetsAt": Value::Null,
+            "stale": false,
+        });
+        assert!(verdict(&ok, Op::Commit).is_ok());
     }
 }

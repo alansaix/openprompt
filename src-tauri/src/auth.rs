@@ -386,18 +386,28 @@ fn post_form(domain: &str, path: &str, form: &[(&str, &str)]) -> Result<Value, S
 }
 
 /// Name, email and picture as Cognito mapped them from the Google account.
-fn fetch_profile(domain: &str, access_token: &str) -> Value {
-    let url = format!("https://{domain}/oauth2/userInfo");
-    let out = ureq::get(&url)
-        .config()
-        .http_status_as_error(false)
-        .build()
-        .header("Authorization", &format!("Bearer {access_token}"))
-        .call()
-        .ok()
-        .and_then(|r| r.into_body().read_to_string().ok())
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
-    out.unwrap_or(json!({}))
+/// The `sub`/`email`/`name`/`picture` claims out of an ID token.
+///
+/// These used to come from a `/oauth2/userInfo` call, which meant a network
+/// round-trip inside every `store_tokens` - including the one on the refresh
+/// path, which `id_token()` reaches on any expired token. The ID token beside it
+/// already carries the same claims, so the call bought nothing.
+///
+/// The signature isn't checked here: this token arrived from Cognito's token
+/// endpoint over TLS, and every field read is display-only. Anything that grants
+/// access re-verifies it server-side.
+fn id_claims(id_token: &str) -> Value {
+    use base64::Engine;
+    id_token
+        .split('.')
+        .nth(1)
+        .and_then(|payload| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(payload)
+                .ok()
+        })
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .unwrap_or(json!({}))
 }
 
 fn store_tokens(
@@ -417,7 +427,8 @@ fn store_tokens(
         .or(keep_refresh)
         .unwrap_or_default();
     let expires_in = tokens["expires_in"].as_u64().unwrap_or(3600);
-    let profile = fetch_profile(cfg_domain, access);
+    let id = tokens["id_token"].as_str().unwrap_or_default();
+    let profile = id_claims(id);
 
     let previous = read();
     let saved = json!({
@@ -425,7 +436,7 @@ fn store_tokens(
         "clientId": client_id,
         "accessToken": access,
         "refreshToken": refresh,
-        "idToken": tokens["id_token"].as_str().unwrap_or_default(),
+        "idToken": id,
         "expiresAt": now_secs() + expires_in,
         "sub": profile["sub"].as_str().or(previous["sub"].as_str()).unwrap_or_default(),
         "email": profile["email"].as_str().or(previous["email"].as_str()).unwrap_or_default(),
@@ -465,8 +476,12 @@ pub fn sign_in() -> Result<Value, String> {
         format!("Couldn't listen on port {REDIRECT_PORT} for the sign-in redirect: {e}")
     })?;
 
+    // `prompt=select_account` is forwarded to Google so the account chooser always
+    // shows - without it Google silently reuses whichever account the browser
+    // profile is already signed into. Cognito only honours `prompt` on managed
+    // login branding (v2); the classic hosted UI drops it.
     let url = format!(
-        "https://{}/oauth2/authorize?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256&identity_provider={}",
+        "https://{}/oauth2/authorize?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256&identity_provider={}&prompt=select_account",
         cfg.domain,
         urlencode(&cfg.client_id),
         urlencode(REDIRECT_URI),
@@ -505,6 +520,15 @@ pub fn sign_out() -> Value {
             "/oauth2/revoke",
             &[("token", refresh), ("client_id", &client_id)],
         );
+        // Revoking kills the token, not the hosted-UI session cookie in the
+        // browser - leave it and the next sign-in silently reuses the same
+        // account instead of reaching Google's chooser. Only the browser can
+        // clear it, so send it there.
+        let _ = crate::commands::open_browser(&format!(
+            "https://{domain}/logout?client_id={}&logout_uri={}",
+            urlencode(&client_id),
+            urlencode(&crate::hosted::base()),
+        ));
     }
     let _ = std::fs::remove_file(path());
     status()
@@ -590,6 +614,23 @@ mod tests {
             s256_challenge(verifier),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
+    }
+
+    #[test]
+    fn id_claims_reads_the_payload_and_survives_junk() {
+        // header.payload.signature, payload = {"sub":"s1","email":"a@b.c","name":"A"}
+        let token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzMSIsImVtYWlsIjoiYUBiLmMiLCJuYW1lIjoiQSJ9.sig";
+        let claims = id_claims(token);
+        assert_eq!(claims["sub"], "s1");
+        assert_eq!(claims["email"], "a@b.c");
+        assert_eq!(claims["name"], "A");
+        // A missing claim reads as null, which store_tokens falls back through.
+        assert!(claims["picture"].is_null());
+
+        // Nothing here may panic: an empty or malformed token just has no claims.
+        for bad in ["", "notatoken", "a.!!!.c", "a.eyJ9.c"] {
+            assert!(id_claims(bad).get("sub").is_none());
+        }
     }
 
     #[test]

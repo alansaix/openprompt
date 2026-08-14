@@ -61,6 +61,12 @@ pub async fn account_state(refresh: Option<bool>) -> Value {
     crate::account::snapshot(refresh)
 }
 
+/// Debounced plan check for UI events (switch project, Agent Mode, …).
+#[tauri::command(async)]
+pub fn account_sync() -> Value {
+    crate::account::sync()
+}
+
 /// The string [`auth_sign_in`] rejects with when the user cancelled, so the UI can drop it silently instead of showing an error.
 #[tauri::command]
 pub fn auth_cancelled_message() -> &'static str {

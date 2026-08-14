@@ -179,6 +179,19 @@ pub fn remove_paths(
     reindex(conn, project_id, on_progress)
 }
 
+/// Drop the materialized index for a project, keeping everything needed to
+/// rebuild it: the user's chosen roots, its prompts, its folders.
+///
+/// This is what a project locked by the plan gets. Deleting the index is safe
+/// precisely because it is derived - re-indexing a reactivated project restores
+/// it from the same sources it was built from - and it means a project the plan
+/// no longer covers stops occupying space and stops being retrievable.
+pub fn purge_index(conn: &Connection, project_id: &str) -> Result<usize, String> {
+    let _ = conn.execute("DELETE FROM context_chunks WHERE project_id = ?1", [project_id]);
+    conn.execute("DELETE FROM context_files WHERE project_id = ?1", [project_id])
+        .map_err(err)
+}
+
 /// Wipe user paths and materialized file contents. Prompts stay in SQLite.
 pub fn clear(conn: &Connection, project_id: &str) -> Result<usize, String> {
     write_user_paths(project_id, &[])?;

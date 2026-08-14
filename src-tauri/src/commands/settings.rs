@@ -16,8 +16,17 @@ pub fn set_settings(
     engines: Option<HashMap<String, bool>>,
     enhance_agent: Option<bool>,
     commit_agent: Option<bool>,
+    agent_mode: Option<Value>,
 ) -> Result<Value, String> {
-    let store = patch_settings(autostart, background, sources, engines, enhance_agent, commit_agent)?;
+    let store = patch_settings(
+        autostart,
+        background,
+        sources,
+        engines,
+        enhance_agent,
+        commit_agent,
+        agent_mode,
+    )?;
     let autostart = store["settings"]["autostart"].as_bool().unwrap_or(false);
     use tauri_plugin_autostart::ManagerExt;
     let launcher = app.autolaunch();
@@ -40,6 +49,7 @@ fn patch_settings(
     engines: Option<HashMap<String, bool>>,
     enhance_agent: Option<bool>,
     commit_agent: Option<bool>,
+    agent_mode: Option<Value>,
 ) -> Result<Value, String> {
     let mut store = read_store();
     store["settings"] = merge_settings(
@@ -50,6 +60,7 @@ fn patch_settings(
         engines,
         enhance_agent,
         commit_agent,
+        agent_mode,
     );
     write_store(&store)?;
     Ok(store)
@@ -64,6 +75,7 @@ fn merge_settings(
     engines: Option<HashMap<String, bool>>,
     enhance_agent: Option<bool>,
     commit_agent: Option<bool>,
+    agent_mode: Option<Value>,
 ) -> Value {
     let map = |patch: Option<HashMap<String, bool>>, key: &str| match patch {
         Some(m) => json!(m),
@@ -87,6 +99,21 @@ fn merge_settings(
         if let Some(v) = patch.or_else(|| current[key].as_bool()) {
             out[key] = json!(v);
         }
+    }
+    // Agent Mode: preferred Build/Test agents and quota failover. Nested so a
+    // Settings checkbox does not wipe a choice made on the Agent page.
+    let mut mode = if current["agentMode"].is_object() {
+        current["agentMode"].clone()
+    } else {
+        json!({})
+    };
+    if let Some(Value::Object(patch)) = agent_mode {
+        for (k, v) in patch {
+            mode[k] = v;
+        }
+    }
+    if mode.as_object().is_some_and(|m| !m.is_empty()) {
+        out["agentMode"] = mode;
     }
     // This rebuilds the settings object from scratch, so anything it doesn't
     // name is dropped - and the agent roster is written by acp_bind, not by
@@ -152,13 +179,13 @@ mod tests {
     /// A patch carries one toggle and must not disturb anything else.
     #[test]
     fn patch_keeps_untouched_settings() {
-        let s = merge_settings(&onboarded(), None, Some(false), None, None, None, None);
+        let s = merge_settings(&onboarded(), None, Some(false), None, None, None, None, None);
         assert_eq!(s["background"], false, "the toggled key is applied");
         assert_eq!(s["autostart"], false, "absent autostart falls back to off");
         assert_eq!(s["sources"]["cursor"], true, "capture sources survive");
 
         // now flip autostart on the result: background must stay off
-        let s = merge_settings(&s, Some(true), None, None, None, None, None);
+        let s = merge_settings(&s, Some(true), None, None, None, None, None, None);
         assert_eq!(s["autostart"], true);
         assert_eq!(s["background"], false, "the other checkbox is not reset");
         assert_eq!(s["sources"]["claude"], true);
@@ -172,6 +199,7 @@ mod tests {
             Some(HashMap::from([("mcp".to_string(), true)])),
             None,
             None,
+            None,
         );
         assert_eq!(s["engines"]["mcp"], true);
         assert_eq!(s["autostart"], true);
@@ -182,16 +210,40 @@ mod tests {
     /// An untouched feature toggle must stay absent, so it keeps following the connection; an explicit choice must survive every later settings write.
     #[test]
     fn feature_toggles_stay_absent_until_chosen() {
-        let s = merge_settings(&onboarded(), None, None, None, None, None, None);
+        let s = merge_settings(&onboarded(), None, None, None, None, None, None, None);
         assert!(s["enhanceAgent"].is_null(), "untouched = follow the connection");
         assert!(s["commitAgent"].is_null());
 
         // an explicit "off" is a real answer and must not be lost
-        let s = merge_settings(&onboarded(), None, None, None, None, Some(false), None);
+        let s = merge_settings(&onboarded(), None, None, None, None, Some(false), None, None);
         assert_eq!(s["enhanceAgent"], false);
-        let s = merge_settings(&s, Some(true), None, None, None, None, Some(false));
+        let s = merge_settings(&s, Some(true), None, None, None, None, Some(false), None);
         assert_eq!(s["enhanceAgent"], false, "survives an unrelated patch");
         assert_eq!(s["commitAgent"], false);
+    }
+
+    /// Agent-page pipeline choices live under settings.agentMode and must
+    /// survive a checkbox write that never mentioned them.
+    #[test]
+    fn agent_mode_survives_unrelated_patches() {
+        let mut current = onboarded();
+        current["agentMode"] = json!({ "build": "claude", "test": false, "failover": true });
+        let s = merge_settings(&current, Some(true), None, None, None, None, None, None);
+        assert_eq!(s["agentMode"]["build"], "claude");
+        assert_eq!(s["agentMode"]["test"], false);
+        let s = merge_settings(
+            &s,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(json!({ "testAgent": "codex" })),
+        );
+        assert_eq!(s["agentMode"]["build"], "claude", "patch merges, it does not replace");
+        assert_eq!(s["agentMode"]["testAgent"], "codex");
+        assert_eq!(s["agentMode"]["test"], false);
     }
 
     /// The Claude binding is written by `acp_bind`, and every checkbox on the
@@ -200,17 +252,17 @@ mod tests {
         let mut bound = onboarded();
         bound["agent"] = json!({ "command": "claude-agent-acp", "agentId": "claude" });
         bound["rtkOn"] = json!(true);
-        let s = merge_settings(&bound, Some(true), None, None, None, None, None);
+        let s = merge_settings(&bound, Some(true), None, None, None, None, None, None);
         assert_eq!(s["agent"]["command"], "claude-agent-acp");
         assert_eq!(s["rtkOn"], true, "token-saver state survives a toggle");
         // and a store that never connected anything gains no empty binding
-        assert!(merge_settings(&onboarded(), None, None, None, None, None, None)["agent"].is_null());
+        assert!(merge_settings(&onboarded(), None, None, None, None, None, None, None)["agent"].is_null());
     }
 
     /// Defaults for a store that has no settings at all (first run).
     #[test]
     fn defaults_match_the_rest_of_the_app() {
-        let s = merge_settings(&Value::Null, None, None, None, None, None, None);
+        let s = merge_settings(&Value::Null, None, None, None, None, None, None, None);
         assert_eq!(s["autostart"], false);
         assert_eq!(
             s["background"], true,
@@ -230,6 +282,7 @@ mod tests {
             engines: Option<HashMap<String, bool>>,
             enhance_agent: Option<bool>,
             commit_agent: Option<bool>,
+            agent_mode: Option<Value>,
         }
         for payload in [
             json!({ "autostart": true }),
@@ -251,6 +304,7 @@ mod tests {
                 args.engines,
                 args.enhance_agent,
                 args.commit_agent,
+                args.agent_mode,
             );
             assert!(s["autostart"].is_boolean() && s["background"].is_boolean());
         }

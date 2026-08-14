@@ -10,6 +10,9 @@ use super::{log_line, scan::mark_dirty};
 #[tauri::command(async)]
 pub fn get_store() -> Value {
     let mut store = read_store();
+    // Which projects the plan no longer covers, resolved once for the whole
+    // list so the UI never has to ask separately - or forget to.
+    let locked = crate::store::locked_project_ids(&store, crate::account::lock_limit());
     // Attach each project's newest prompts from SQLite.
     if let Ok(conn) = crate::db::open() {
         for p in store["projects"].as_array_mut().into_iter().flatten() {
@@ -17,6 +20,10 @@ pub fn get_store() -> Value {
                 p["prompts"] = json!(crate::db::recent_prompts(&conn, &id, 200));
             }
         }
+    }
+    for p in store["projects"].as_array_mut().into_iter().flatten() {
+        let over = p["id"].as_str().is_some_and(|id| locked.iter().any(|l| l == id));
+        p["locked"] = json!(over);
     }
     store
 }
@@ -87,6 +94,7 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
             "A project can have at most {MAX_PROJECT_FOLDERS} folders"
         ));
     }
+    crate::account::sync();
     let mut store = read_store();
     if let Some(clash) = folder_owner(&store, &folders, "") {
         return Err(clash);
@@ -98,7 +106,7 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
     if let Some(limit) = crate::account::project_limit() {
         if projects.len() as u64 >= limit {
             return Err(format!(
-                "The free plan keeps up to {limit} projects, and you have {}. \
+                "Your plan keeps up to {limit} projects, and you have {}. \
                  Delete one you're finished with, or upgrade to Pro for unlimited projects.",
                 projects.len()
             ));
@@ -260,10 +268,30 @@ pub fn delete_project(id: String) -> Result<Value, String> {
     Ok(get_store())
 }
 
+/// What a user is told when they reach for a project their plan no longer covers.
+fn over_limit_message(store: &Value) -> String {
+    let count = store["projects"].as_array().map(Vec::len).unwrap_or(0);
+    let limit = crate::account::lock_limit().unwrap_or(0) as usize;
+    let over = count.saturating_sub(limit);
+    format!(
+        "This project is locked: your plan keeps {limit} projects and you have {count}. \
+         Nothing has been deleted - delete {over} project{} to unlock the rest, \
+         or upgrade to Pro for unlimited projects.",
+        if over == 1 { "" } else { "s" }
+    )
+}
+
 /// Pause or resume monitoring for one project.
 #[tauri::command(async)]
 pub fn set_project_active(id: String, active: bool) -> Result<Value, String> {
+    crate::account::sync();
     let mut store = read_store();
+    // Resuming a locked project would be a way round the cap, so it is refused
+    // rather than silently ignored. Pausing one is still allowed - that is the
+    // user tidying up, and it is what they may be about to delete.
+    if active && crate::store::is_locked(&store, &id) {
+        return Err(over_limit_message(&store));
+    }
     let proj = store["projects"]
         .as_array_mut()
         .ok_or("corrupt store")?

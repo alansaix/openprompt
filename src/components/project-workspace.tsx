@@ -8,6 +8,7 @@ import {
   GitBranchIcon,
   GitMergeIcon,
   GitPullRequestIcon,
+  LockIcon,
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -37,6 +38,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { FileDiff } from '@/components/diff-sheet';
+import { LockedProject } from '@/components/locked-project';
 import { AppUserMenu, type AppUser } from '@/components/app-user-menu';
 import {
   ProjectListPanel,
@@ -120,6 +122,8 @@ type Props = {
   scanning: boolean;
   onRescan: () => void;
   onPromptReverted: () => void;
+  /** Over the plan's project cap - Git mode, Agent mode and its settings are all blocked. */
+  locked?: boolean;
 };
 
 /** GitHub Desktop–style workspace: branch bar, Prompts/Changes tabs in the
@@ -156,6 +160,7 @@ export function ProjectWorkspace({
   scanning,
   onRescan,
   onPromptReverted,
+  locked = false,
 }: Props) {
   const folders = React.useMemo(() => projectFolders(project), [project]);
   const [folder, setFolder] = React.useState(folders[0] ?? '');
@@ -170,6 +175,7 @@ export function ProjectWorkspace({
   const [selectedPrompt, setSelectedPrompt] = React.useState<Prompt | null>(null);
   const [selectedAgentChatId, setSelectedAgentChatId] = React.useState<string | null>(null);
   const [agentChatsRefresh, setAgentChatsRefresh] = React.useState(0);
+  const [agentLiveClearKey, setAgentLiveClearKey] = React.useState(0);
   const [promptChanges, setPromptChanges] = React.useState<FileChange[]>([]);
   const [promptBusy, setPromptBusy] = React.useState(false);
   const [summary, setSummary] = React.useState('');
@@ -485,7 +491,9 @@ export function ProjectWorkspace({
           </div>
         </div>
 
-        {/* Git actions - scroll horizontally; user pinned on sm+ */}
+        {/* Git actions - scroll horizontally; user pinned on sm+.
+            Hidden entirely for a locked project: it isn't monitored, so branch
+            state and commit actions would be acting on data we stopped tracking. */}
         <div className="flex min-w-0 flex-1 items-stretch border-t sm:border-t-0">
           <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {folders.length > 1 && (
@@ -736,23 +744,41 @@ export function ProjectWorkspace({
         </div>
       </div>
 
+      {/* Sidebar stays mounted when locked so the project list isn't covered. */}
       <div className="flex min-h-0 flex-1">
         {/* Left column - drag right edge to resize (280–380px on sm+) */}
         <div
           className={
-            'relative flex w-full min-w-0 shrink-0 flex-col border-r bg-card ' +
+            'relative z-10 flex w-full min-w-0 shrink-0 flex-col border-r bg-card ' +
             'max-sm:w-full sm:w-[var(--workspace-sidebar-width)] sm:min-w-[var(--workspace-sidebar-width)]'
           }
           style={{ '--workspace-sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
         >
           {projectPickerOpen ? (
             <ProjectListPanel {...projectPickerProps} />
+          ) : locked ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              {/* Mobile: full locked message lives in the only visible column */}
+              <div className="min-h-0 flex-1 sm:hidden">
+                <LockedProject project={project} onDelete={onDeleteProject} />
+              </div>
+              <div className="hidden min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center sm:flex">
+                <LockIcon className="size-5 text-destructive" />
+                <p className="text-sm text-muted-foreground text-balance">
+                  This project is locked. Pick another from the list above.
+                </p>
+                <Button size="sm" variant="outline" onClick={() => setProjectPickerOpen(true)}>
+                  Switch project
+                </Button>
+              </div>
+            </div>
           ) : mode === 'agents' ? (
             <AgentChatsPane
               projectId={project.id}
               selectedId={selectedAgentChatId}
               onSelect={setSelectedAgentChatId}
               refreshKey={agentChatsRefresh}
+              onLiveCleared={() => setAgentLiveClearKey(n => n + 1)}
             />
           ) : (
             <>
@@ -831,15 +857,18 @@ export function ProjectWorkspace({
           />
         </div>
 
-        {/* Right: agent pipeline (Agents mode), or the full diff (Git mode) */}
+        {/* Right: locked notice, agent pipeline, or git detail */}
         <div className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex">
-          {mode === 'agents' ? (
+          {locked ? (
+            <LockedProject project={project} onDelete={onDeleteProject} />
+          ) : mode === 'agents' ? (
             <AgentModePane
               projectId={project.id}
               folder={folder || folders[0] || ''}
               selectedChatId={selectedAgentChatId}
               onSelectChat={setSelectedAgentChatId}
               onContextChanged={() => setAgentChatsRefresh(n => n + 1)}
+              liveClearKey={agentLiveClearKey}
             />
           ) : tab === 'prompts' ? (
             <PromptDiffPane

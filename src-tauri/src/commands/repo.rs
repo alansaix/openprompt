@@ -64,6 +64,7 @@ pub fn git_action(
     message: Option<String>,
     paths: Option<Vec<String>>,
 ) -> Result<Value, String> {
+    crate::account::sync();
     let paths = paths.unwrap_or_default();
     crate::git::action(
         &folder,

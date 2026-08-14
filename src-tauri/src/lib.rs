@@ -14,6 +14,7 @@ mod gateway;
 mod git;
 mod github;
 mod mcp;
+mod openprompt_agent;
 mod paths;
 mod platform;
 mod rtk;
@@ -60,6 +61,7 @@ pub fn run() {
             commands::auth_cancel_sign_in,
             commands::auth_sign_out,
             commands::account_state,
+            commands::account_sync,
             commands::auth_cancelled_message,
             commands::get_store,
             commands::get_prompts,
@@ -90,6 +92,7 @@ pub fn run() {
             commands::acp_status,
             commands::acp_bind,
             commands::acp_unbind,
+            commands::acp_set_model,
             commands::agent_mode_status,
             commands::agent_run_task,
             commands::agent_cancel_task,
@@ -98,6 +101,8 @@ pub fn run() {
             commands::agent_get_context_task,
             commands::agent_new_chat,
             commands::agent_enhance_draft,
+            commands::openprompt_agent_config,
+            commands::openprompt_agent_set_model,
             commands::rtk_status,
             commands::rtk_enable,
             commands::rtk_disable,
@@ -129,6 +134,15 @@ pub fn run() {
                 return;
             }
             if window.label() == "main" {
+                if let tauri::WindowEvent::Focused(true) = event {
+                    // Coming back to the app: mint so a dashboard downgrade is
+                    // visible now, not at the next 60s tick. Auth coalesces 15s.
+                    std::thread::spawn(|| {
+                        if crate::auth::id_token().is_some() {
+                            let _ = crate::account::snapshot(true);
+                        }
+                    });
+                }
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     let background = read_store()["settings"]["background"]
                         .as_bool()
@@ -172,6 +186,11 @@ pub fn run() {
                 });
             tray_b.build(app)?;
             tray::refresh(app.handle());
+
+            // Plan/quota: mint a token on a timer so a dashboard downgrade is
+            // visible without opening Settings. Events (project, git, Agent Mode)
+            // call account::sync as well.
+            account::spawn_sync_loop(app.handle().clone());
 
             // The embedding model is gone (ranking is BM25 + recency now); reclaim the ~45 MB the old download left behind.
             let _ = std::fs::remove_dir_all(paths::app_data_dir().join("models"));

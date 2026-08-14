@@ -3,6 +3,7 @@
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::paths::app_data_dir;
@@ -518,7 +519,39 @@ pub fn id_token() -> Option<String> {
     if !id.is_empty() && expires_at > now_secs() + EXPIRY_SKEW_SECS {
         return Some(id);
     }
+    refresh_id_token()
+}
 
+/// Mint a new ID token now, even though the cached one has not expired.
+///
+/// The account's plan lives in Cognito user attributes, and those are only read
+/// into a token when one is *issued* (the pool's pre-token-generation trigger
+/// puts them there). A cached token is therefore a snapshot of the plan as it
+/// was up to an hour ago - which is why a limit changed in the Cognito console
+/// used to need a sign-out and sign-in before either app noticed.
+///
+/// A refresh-token grant re-runs that trigger, so this is what "sign out and
+/// back in" was really doing, minus the sign-in.
+pub fn refresh_id_token() -> Option<String> {
+    // Settings opens two cards that both want a current plan, and the user can
+    // lean on Refresh. Coalescing bursts keeps that from becoming a Cognito call
+    // per card per click, while still being far shorter than any window in which
+    // an attribute could plausibly change.
+    const COALESCE_SECS: u64 = 15;
+    static LAST: Mutex<u64> = Mutex::new(0);
+
+    let now = now_secs();
+    if let Ok(mut last) = LAST.lock() {
+        if now.saturating_sub(*last) < COALESCE_SECS {
+            return read()["idToken"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+        }
+        *last = now;
+    }
+
+    let v = read();
     let refresh = v["refreshToken"].as_str().filter(|s| !s.is_empty())?;
     let (domain, client_id) = saved_config()?;
     match post_form(

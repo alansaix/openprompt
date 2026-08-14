@@ -31,6 +31,7 @@ import {
   Settings2Icon,
   SunIcon,
   UserIcon,
+  WaypointsIcon,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import type { View } from '@/components/app-sidebar';
@@ -116,6 +117,10 @@ export function AppUserMenu({
             </DropdownMenuLabel>
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={() => onView('agents')}>
+            <WaypointsIcon />
+            Agent
+          </DropdownMenuItem>
           <DropdownMenuItem onClick={() => onView('settings')}>
             <Settings2Icon />
             Settings

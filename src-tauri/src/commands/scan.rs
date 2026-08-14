@@ -20,6 +20,7 @@ pub fn spawn_scan_loop() {
         }
         crate::store::purge_unassigned(&conn);
         gc_orphans(&conn, &store);
+        sync_locked_indexes(&conn, &store);
 
         // …then rebuild whatever went stale, and rewrite its context file so
         // Enhance reads something current. Coalesced to one pass per tick: a
@@ -40,6 +41,52 @@ pub fn spawn_scan_loop() {
             }
         }
     });
+}
+
+/// Projects whose index was dropped because the plan stopped covering them.
+///
+/// Remembered so the index can be rebuilt the moment they are covered again -
+/// the whole reason dropping it is safe is that it is derived, and a project
+/// that comes back must not come back empty.
+// ponytail: in-memory, so a restart while a project is locked forgets it. The
+// rebuild is then simply deferred to the next thing that marks it dirty (a
+// prompt, a file change, an index edit). Persist alongside the store if that
+// ever proves too lazy.
+static PURGED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Drop the index of every locked project, and restore the ones that came back.
+fn sync_locked_indexes(conn: &rusqlite::Connection, store: &Value) {
+    let locked = crate::store::locked_project_ids(store, crate::account::lock_limit());
+    let Ok(mut purged) = PURGED.lock() else { return };
+
+    for id in &locked {
+        if purged.contains(id) {
+            continue; // already dropped; nothing rebuilds it while it stays locked
+        }
+        match crate::context::purge_index(conn, id) {
+            Ok(rows) => {
+                if rows > 0 {
+                    log_line(&format!("locked {id}: dropped {rows} indexed files"));
+                }
+                purged.insert(id.clone());
+            }
+            Err(e) => log_line(&format!("locked {id}: could not drop the index: {e}")),
+        }
+    }
+
+    // Unlocked again - deleted, upgraded, or the cap was raised. Re-index from
+    // the sources that were never touched.
+    let restored: Vec<String> = purged
+        .iter()
+        .filter(|id| !locked.iter().any(|l| l == *id))
+        .cloned()
+        .collect();
+    for id in restored {
+        purged.remove(&id);
+        log_line(&format!("unlocked {id}: re-indexing"));
+        mark_dirty(&id);
+    }
 }
 
 /// Projects whose index and context file no longer match reality.

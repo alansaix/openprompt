@@ -1,27 +1,55 @@
 import * as React from 'react';
-import { CheckCircle2Icon, CircleAlertIcon } from 'lucide-react';
+import { CheckCircle2Icon } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
-import { Spinner } from '@/components/ui/spinner';
 import { cn } from '@/lib/utils';
 import {
   agentStatus,
   connectAgent,
   disconnectAgent,
+  setAgentModel,
   type AgentRow,
   type AgentStatus,
 } from '@/store';
 
+/** Model picker on agent / mode rows - same width so every card lines up. */
+export const modelSelectClass =
+  'h-8 w-full min-w-0 rounded-md border border-input bg-background px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
+
+/** Known local CLIs - shown immediately so Connect never waits on a scan spinner. */
+const KNOWN_CLIS: { id: string; label: string; cli: string }[] = [
+  { id: 'claude', label: 'Claude', cli: 'claude' },
+  { id: 'codex', label: 'Codex', cli: 'codex' },
+  { id: 'cursor', label: 'Cursor', cli: 'cursor-agent' },
+  { id: 'antigravity', label: 'Antigravity', cli: 'agy' },
+];
+
+function placeholderRow(k: { id: string; label: string; cli: string }): AgentRow {
+  return {
+    id: k.id,
+    label: k.label,
+    cli: k.cli,
+    cliFound: false,
+    cliPath: null,
+    command: null,
+    via: null,
+    connected: false,
+  };
+}
+
 /** Detect the coding-agent CLIs on this machine, connect any combination, show what is connected. */
 export function AgentSetup({
   compact = false,
+  showRoster = true,
   onConnected,
   onLoaded,
   onFeature,
 }: {
   compact?: boolean;
+  /** Settings hides the CLI list so Enhance/Commit are not mixed with Agent Mode. */
+  showRoster?: boolean;
   onConnected?: (status: AgentStatus) => void;
   /** Fires once the CLI scan finishes (success or empty result). */
   onLoaded?: (status: AgentStatus | null) => void;
@@ -31,124 +59,97 @@ export function AgentSetup({
   const [status, setStatus] = React.useState<AgentStatus | null>(null);
   const [busy, setBusy] = React.useState('');
   const [error, setError] = React.useState('');
-  const [scanning, setScanning] = React.useState(true);
 
   React.useEffect(() => {
     agentStatus()
       .then(next => {
         setStatus(next);
-        setScanning(false);
         onLoaded?.(next);
       })
       .catch(e => {
         setError(String(e));
-        setScanning(false);
         onLoaded?.(null);
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const apply = (next: AgentStatus) => {
+    setStatus(next);
+    onConnected?.(next);
+  };
 
   const connect = async (id: string) => {
     setBusy(id);
     setError('');
     try {
       const next = await connectAgent(id);
-      setStatus(next);
+      apply(next);
       const label = next.agents.find(a => a.id === id)?.label ?? id;
       toast(`${label} connected`);
-      onConnected?.(next);
     } catch (e) {
       setError(String(e));
+      // Refresh so "not installed" / path details stay accurate after a failed try.
+      try {
+        apply(await agentStatus());
+      } catch {
+        /* keep prior */
+      }
     } finally {
       setBusy('');
+    }
+  };
+
+  const pickModel = async (id: string, model: string) => {
+    try {
+      apply(await setAgentModel(id, model));
+    } catch (e) {
+      toast.error(String(e));
     }
   };
 
   const disconnect = async (id: string) => {
     setError('');
     try {
-      setStatus(await disconnectAgent(id));
+      apply(await disconnectAgent(id));
       toast('Agent disconnected');
     } catch (e) {
       toast.error(String(e));
     }
   };
 
-  if (scanning) {
-    return (
-      <div
-        className={cn(
-          'flex flex-col items-center justify-center gap-3 text-center',
-          compact ? 'min-h-[12rem] py-10' : 'py-6'
-        )}
-        role="status"
-        aria-live="polite"
-      >
-        <Spinner className="size-6 text-muted-foreground" />
-        <p className="text-sm text-muted-foreground">
-          {compact
-            ? 'Scanning for installed agent CLIs…'
-            : 'Looking for agent CLIs on this machine…'}
-        </p>
-      </div>
-    );
-  }
-
-  if (!status) {
-    return (
-      <p className="text-sm text-muted-foreground text-balance">
-        {error ||
-          (compact
-            ? 'Could not scan for agent CLIs. Skip for now, or try again in Settings.'
-            : 'Could not look up agent CLIs on this machine.')}
-      </p>
-    );
-  }
-
-  // Onboarding shows only what can actually be connected right now; Settings
-  // lists everything, so an uninstalled agent still tells you it exists.
-  const rows = compact ? status.agents.filter(a => a.command) : status.agents;
-  const connectedCount = status.agents.filter(a => a.connected).length;
+  // Show the known roster right away; merge live detect when it arrives.
+  // Compact (onboarding): always list the four CLIs. Settings: local CLIs only —
+  // the hosted OpenPrompt agent lives on Plan & usage.
+  const rows: AgentRow[] = (
+    compact
+      ? KNOWN_CLIS.map(k => status?.agents.find(a => a.id === k.id) ?? placeholderRow(k))
+      : (status?.agents ?? KNOWN_CLIS.map(placeholderRow))
+  ).filter(a => a.id !== 'openprompt');
 
   return (
     <div className="min-w-0 space-y-3">
-      <div className="min-w-0 divide-y overflow-hidden rounded-xl border">
-        {rows.map(a => (
-          <AgentLine
-            key={a.id}
-            agent={a}
-            busy={busy}
-            compact={compact}
-            onConnect={() => void connect(a.id)}
-            onDisconnect={() => void disconnect(a.id)}
-          />
-        ))}
-        {rows.length === 0 && (
-          <p className="p-4 text-sm text-muted-foreground text-balance">
-            {compact
-              ? 'No supported agent CLI found on this machine. Install Claude, Codex, Cursor, or Antigravity - or skip for now.'
-              : 'No agent CLI found. Install Claude, Codex, Cursor, or Antigravity, then connect it here.'}
-          </p>
-        )}
-      </div>
-
-      {!compact && (
-        <div className="rounded-xl border px-4 py-3">
-          <p className="text-sm font-normal leading-relaxed">Shared roster</p>
-          <p className="text-sm leading-relaxed text-muted-foreground">
-            {connectedCount === 0
-              ? 'No agents connected - Enhance and Commit use OpenPrompt cloud. Connect CLIs above to run them locally; Agent Mode also uses only this list.'
-              : `${connectedCount} agent${connectedCount === 1 ? '' : 's'} connected. Enhance, Commit and Agent Mode all share this roster - disconnect one and it drops out of every job, with failover across whoever stays connected.`}
-          </p>
+      {showRoster && (
+        <div className="min-w-0 divide-y overflow-hidden rounded-xl border">
+          {rows.map(a => (
+            <AgentLine
+              key={a.id}
+              agent={a}
+              busy={busy}
+              compact={compact}
+              onConnect={() => void connect(a.id)}
+              onDisconnect={() => void disconnect(a.id)}
+              onModel={m => void pickModel(a.id, m)}
+            />
+          ))}
         </div>
       )}
 
-      {!compact && onFeature && status.bound && (
+      {!compact && onFeature && status?.bound && (
         <div className="divide-y rounded-xl border">
           <FeatureToggle
             id="commit-agent"
             label="Write commit messages"
-            description="Generate commit messages from staged changes, using the connected agents."
+            description="From staged changes."
             on={status.commitAgent}
             onChange={v => {
               setStatus({ ...status, commitAgent: v });
@@ -158,7 +159,7 @@ export function AgentSetup({
           <FeatureToggle
             id="enhance-agent"
             label="Improve prompts (Enhance)"
-            description="Rewrite tray drafts with project context, using the connected agents."
+            description="With project context."
             on={status.enhanceAgent}
             onChange={v => {
               setStatus({ ...status, enhanceAgent: v });
@@ -177,21 +178,47 @@ export function AgentSetup({
   );
 }
 
-function FeatureToggle({
+/**
+ * Hosted OpenPrompt agent: on when the plan includes it, off otherwise.
+ * No Connect / Disconnect - Pro is the switch. Models are picked in Build / Test.
+ */
+export function OpenPromptAgentPanel({ allowed }: { allowed: boolean }) {
+  return (
+    <div className="min-w-0 overflow-hidden rounded-xl border">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 p-3 sm:gap-3">
+        {allowed ? (
+          <CheckCircle2Icon className="size-5 shrink-0 text-emerald-600 dark:text-emerald-500" />
+        ) : (
+          <span className="size-5 shrink-0" />
+        )}
+        <div className="min-w-0 flex-1 basis-[min(100%,10rem)]">
+          <p className="truncate text-sm font-normal leading-relaxed">OpenPrompt</p>
+          <p className="truncate text-sm text-muted-foreground">
+            {allowed ? 'Connected · included on Pro' : 'Pro plan only.'}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function FeatureToggle({
   id,
   label,
   description,
   on,
   onChange,
+  className,
 }: {
   id: string;
   label: string;
   description: string;
   on: boolean;
   onChange: (on: boolean) => void;
+  className?: string;
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 px-4 py-3">
+    <div className={cn('flex items-center justify-between gap-4 px-4 py-3', className)}>
       <div className="min-w-0 space-y-0.5">
         <Label htmlFor={id} className="font-normal">
           {label}
@@ -240,39 +267,84 @@ function AgentLine({
   compact,
   onConnect,
   onDisconnect,
+  onModel,
 }: {
   agent: AgentRow;
   busy: string;
   compact: boolean;
   onConnect: () => void;
   onDisconnect: () => void;
+  onModel: (model: string) => void;
 }) {
   const working = busy === agent.id;
   const binding = agent.connected ? agent.binding : undefined;
+  // The hosted agent has no CLI, so its "not ready" state is "sign in", not
+  // "install something".
+  const hosted = agent.id === 'openprompt';
   const detail = binding
-    ? `Connected · ${[binding.agent, binding.agentVersion].filter(Boolean).join(' ')}`
+    ? hosted
+      ? 'Connected · hosted'
+      : `Connected · ${[binding.agent, binding.agentVersion].filter(Boolean).join(' ')}`
     : agent.cliVersion
       ? agent.cliVersion
       : agent.command
-        ? 'Ready to connect'
-        : `Install ${agent.cli} first`;
+        ? hosted
+          ? 'Ready · nothing to install'
+          : 'Ready to connect'
+        : hosted
+          ? 'Pro plan only'
+          : 'Install this CLI, then connect';
+
+  // Models the agent listed when it connected. Onboarding stays a one-click
+  // Connect - the choice lives in Settings.
+  const models = compact ? [] : (binding?.models ?? []);
 
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 p-3 sm:gap-3">
+    <div
+      className={cn(
+        'grid items-center gap-x-3 gap-y-2 p-3',
+        compact
+          ? 'grid-cols-[auto_minmax(0,1fr)_auto]'
+          : 'grid-cols-[auto_minmax(0,1fr)] sm:grid-cols-[auto_minmax(0,1fr)_minmax(16rem,22rem)_auto]'
+      )}
+    >
       {binding ? (
         <CheckCircle2Icon className="size-5 shrink-0 text-emerald-600 dark:text-emerald-500" />
-      ) : agent.command ? (
-        <span className="size-5 shrink-0" />
       ) : (
-        <CircleAlertIcon className="size-5 shrink-0 text-muted-foreground/60" />
+        <span className="size-5 shrink-0" />
       )}
-      <div className="min-w-0 flex-1 basis-[min(100%,10rem)]">
+      <div className="min-w-0">
         <p className="truncate text-sm font-normal leading-relaxed">{agent.label}</p>
         <p className="truncate text-sm text-muted-foreground">{detail}</p>
       </div>
-      {binding ? (
-        <div className="ml-auto flex shrink-0 gap-2">
-          {/* Update re-runs the handshake and rewrites this agent's binding. */}
+      {!compact &&
+        (models.length > 0 ? (
+          <select
+            aria-label={`Model for ${agent.label}`}
+            className={cn(modelSelectClass, 'col-span-2 sm:col-span-1')}
+            value={binding?.model ?? ''}
+            disabled={!!busy}
+            onChange={e => onModel(e.target.value)}
+          >
+            <option value="">Default model</option>
+            {models.map(m => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="hidden sm:block" />
+        ))}
+      {hosted ? (
+        <span className="hidden sm:block" />
+      ) : binding ? (
+        <div
+          className={cn(
+            'flex shrink-0 gap-2',
+            !compact && 'col-span-2 justify-end sm:col-span-1 sm:justify-start'
+          )}
+        >
           {!compact && (
             <Button variant="outline" size="sm" disabled={!!busy} onClick={onConnect}>
               {working ? 'Reconnecting…' : 'Update'}
@@ -284,9 +356,12 @@ function AgentLine({
         </div>
       ) : (
         <Button
-          className="ml-auto shrink-0"
+          className={cn(
+            'shrink-0',
+            !compact && 'col-span-2 justify-self-end sm:col-span-1 sm:justify-self-start'
+          )}
           size="sm"
-          disabled={!!busy || !agent.command}
+          disabled={!!busy}
           onClick={onConnect}
         >
           {working ? 'Connecting…' : 'Connect'}

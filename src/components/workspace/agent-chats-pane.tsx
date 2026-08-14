@@ -27,6 +27,7 @@ import {
   agentModeStatus,
   clearAgentContext,
   deleteAgentContextTask,
+  newAgentChat,
   type AgentContextItem,
 } from '@/store';
 
@@ -37,9 +38,17 @@ type Props = {
   onSelect: (id: string | null) => void;
   /** Bump when a run finishes so the list picks up the new transcript. */
   refreshKey?: number;
+  /** After a successful New chat, so the live pane can drop the last run. */
+  onLiveCleared?: () => void;
 };
 
-export function AgentChatsPane({ projectId, selectedId, onSelect, refreshKey = 0 }: Props) {
+export function AgentChatsPane({
+  projectId,
+  selectedId,
+  onSelect,
+  refreshKey = 0,
+  onLiveCleared,
+}: Props) {
   const [items, setItems] = React.useState<AgentContextItem[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [clearAllOpen, setClearAllOpen] = React.useState(false);
@@ -97,7 +106,17 @@ export function AgentChatsPane({ projectId, selectedId, onSelect, refreshKey = 0
           size="sm"
           className="h-7 gap-1.5 rounded-sm px-2 text-sm font-normal"
           title="Start a fresh conversation"
-          onClick={() => onSelect(null)}
+          onClick={() => {
+            void (async () => {
+              try {
+                await newAgentChat();
+                onSelect(null);
+                onLiveCleared?.();
+              } catch (e) {
+                toast.error(String(e));
+              }
+            })();
+          }}
         >
           <PlusIcon className="size-3.5" />
           New chat

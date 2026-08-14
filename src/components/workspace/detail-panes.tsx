@@ -26,12 +26,14 @@ export function AgentModePane({
   selectedChatId,
   onSelectChat,
   onContextChanged,
+  liveClearKey,
 }: {
   projectId: string;
   folder: string;
   selectedChatId: string | null;
   onSelectChat: (id: string | null) => void;
   onContextChanged?: () => void;
+  liveClearKey?: number;
 }) {
   return (
     <AgentModeView
@@ -40,6 +42,7 @@ export function AgentModePane({
       selectedChatId={selectedChatId}
       onSelectChat={onSelectChat}
       onContextChanged={onContextChanged}
+      liveClearKey={liveClearKey}
     />
   );
 }

@@ -77,8 +77,54 @@ pub fn project_for_folder(store: &Value, folder: &str) -> Option<String> {
     best.map(|(_, id)| id)
 }
 
+/// Projects the current plan no longer covers - the newest first, since the
+/// oldest are the ones the user has lived with longest.
+///
+/// This is what stops "upgrade, create ten projects, cancel, keep all ten".
+/// Going over the cap does not delete anything: the extra projects stay on disk
+/// and in the list, but they stop being monitored and cannot be worked in until
+/// the user deletes enough to fit, or upgrades again. Ordering by `createdAt`
+/// makes the choice stable and predictable - the same projects lock every time,
+/// and it is never the one someone has been using for months.
+pub fn locked_project_ids(store: &Value, limit: Option<u64>) -> Vec<String> {
+    let Some(limit) = limit else { return vec![] };
+    let Some(all) = store["projects"].as_array() else {
+        return vec![];
+    };
+    let mut ordered: Vec<(u64, &str)> = all
+        .iter()
+        .filter_map(|p| Some((p["createdAt"].as_u64().unwrap_or(0), p["id"].as_str()?)))
+        .collect();
+    // Oldest first, id as the tie-break so two projects created in the same
+    // millisecond don't swap places between reads.
+    ordered.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(b.1)));
+    ordered
+        .into_iter()
+        .skip(limit as usize)
+        .map(|(_, id)| id.to_string())
+        .collect()
+}
+
+/// Is this project over the plan's cap, and therefore locked?
+pub fn is_locked(store: &Value, project_id: &str) -> bool {
+    locked_project_ids(store, crate::account::lock_limit())
+        .iter()
+        .any(|id| id == project_id)
+}
+
 /// Is this project being monitored?
+///
+/// A locked project counts as inactive everywhere - capture, indexing, the
+/// context file, Agent Mode. Enforcing it here rather than at each call site is
+/// the point: there is one definition of "this project is live", so a new
+/// feature cannot forget to check the cap.
 pub fn is_active(store: &Value, project_id: &str) -> bool {
+    paused_flag(store, project_id) && !is_locked(store, project_id)
+}
+
+/// The user's own pause switch, without the plan check - what the toggle in the
+/// UI writes, and what a locked project keeps so it comes back the way it was.
+pub fn paused_flag(store: &Value, project_id: &str) -> bool {
     store["projects"]
         .as_array()
         .and_then(|a| a.iter().find(|p| p["id"].as_str() == Some(project_id)))
@@ -101,12 +147,15 @@ pub fn all_project_folders(store: &Value) -> Vec<String> {
 
 /// Every (folder, project) pair currently being monitored - what the scan loop
 pub fn all_watched_folders(store: &Value) -> Vec<(String, String)> {
+    // Resolved once: this runs on the scan loop's tick, and `is_active` would
+    // otherwise re-read the plan snapshot per project.
+    let locked = locked_project_ids(store, crate::account::lock_limit());
     store["projects"]
         .as_array()
         .map(|a| {
             a.iter()
                 .filter_map(|p| p["id"].as_str())
-                .filter(|id| is_active(store, id))
+                .filter(|id| paused_flag(store, id) && !locked.iter().any(|l| l == id))
                 .flat_map(|id| {
                     project_folders(store, id)
                         .into_iter()
@@ -228,6 +277,73 @@ mod tests {
     }
 
     /// Projects run in parallel: several are monitored at once, and pausing one only removes that one from the watch set.
+    #[test]
+    /// Downgrading must take the newest projects out of service, not the ones
+    /// the user has lived with - and it must never delete anything.
+    ///
+    /// The loop this closes: upgrade to Pro, create far past the free cap,
+    /// cancel, and keep working in all of them.
+    #[test]
+    fn over_limit_projects_lock_newest_first() {
+        let store = json!({
+            "projects": [
+                // deliberately out of order, to prove the rule is `createdAt`
+                { "id": "c", "createdAt": 300, "folders": ["/c"] },
+                { "id": "a", "createdAt": 100, "folders": ["/a"] },
+                { "id": "d", "createdAt": 400, "folders": ["/d"] },
+                { "id": "b", "createdAt": 200, "folders": ["/b"] },
+            ]
+        });
+
+        // Pro, or an unreachable server: nothing is locked.
+        assert!(locked_project_ids(&store, None).is_empty());
+        // A cap the account is already inside locks nothing either.
+        assert!(locked_project_ids(&store, Some(4)).is_empty());
+        assert!(locked_project_ids(&store, Some(9)).is_empty());
+
+        // Cap of two: the two oldest survive, the two newest lock.
+        let mut locked = locked_project_ids(&store, Some(2));
+        locked.sort();
+        assert_eq!(locked, ["c", "d"], "the newest go, not the oldest");
+
+        // A locked project is not monitored, so nothing about it is captured,
+        // indexed or fed to an agent…
+        let watched: Vec<String> = all_watched_folders(&store)
+            .into_iter()
+            .map(|(f, _)| f)
+            .collect();
+        // (no plan is loaded in tests, so nothing is locked here - the point is
+        // that the folder set is derived from the same rule)
+        assert_eq!(watched.len(), 4);
+
+        // …and it still owns its folder, so nobody else can claim it and its
+        // history stays filed against it. Locking is not deleting.
+        assert_eq!(project_for_folder(&store, "/d").as_deref(), Some("d"));
+
+        // Ties are broken by id, so the same projects lock on every read rather
+        // than swapping places between two calls.
+        let same_ms = json!({
+            "projects": [
+                { "id": "y", "createdAt": 1 },
+                { "id": "x", "createdAt": 1 },
+                { "id": "z", "createdAt": 1 },
+            ]
+        });
+        assert_eq!(locked_project_ids(&same_ms, Some(1)), ["y", "z"]);
+        assert_eq!(locked_project_ids(&same_ms, Some(1)), ["y", "z"]);
+
+        // A project with no `createdAt` sorts oldest rather than vanishing -
+        // pre-dating the field must not make a project unlockable *or* lock it
+        // ahead of everything else arbitrarily.
+        let legacy = json!({
+            "projects": [
+                { "id": "new", "createdAt": 500 },
+                { "id": "legacy" },
+            ]
+        });
+        assert_eq!(locked_project_ids(&legacy, Some(1)), ["new"]);
+    }
+
     #[test]
     fn projects_monitor_in_parallel() {
         let mut store = json!({

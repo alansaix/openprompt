@@ -54,6 +54,7 @@ import { cn } from '@/lib/utils';
 import { AgentSetup } from '@/components/agent-setup';
 import {
   agentModeStatus,
+  ACCOUNT_EVENT,
   cancelAgentTask,
   enhanceAgentDraft,
   getAgentContextTask,
@@ -71,6 +72,7 @@ import {
 
 /** Display names for the pipeline agents (mirrors AGENTS in acp.rs). */
 const AGENT_LABELS: Record<string, string> = {
+  openprompt: 'OpenPrompt',
   claude: 'Claude',
   codex: 'Codex',
   cursor: 'Cursor',
@@ -79,7 +81,7 @@ const AGENT_LABELS: Record<string, string> = {
   openviking: 'OpenViking',
 };
 /** Roster order, matching the AGENTS table in acp.rs. */
-const AGENT_IDS = ['claude', 'codex', 'cursor', 'antigravity'] as const;
+const AGENT_IDS = ['openprompt', 'claude', 'codex', 'cursor', 'antigravity'] as const;
 const label = (id: string | null | undefined) => (id ? (AGENT_LABELS[id] ?? id) : '-');
 
 /** Icon per sub-task kind, for the chain-of-thought steps. */
@@ -100,6 +102,8 @@ type AgentModeViewProps = {
   onSelectChat: (id: string | null) => void;
   /** Fired when the sidebar list should reload (run finished, etc.). */
   onContextChanged?: () => void;
+  /** Bumped when the sidebar New chat button clears the live task. */
+  liveClearKey?: number;
 };
 
 /** Agent Mode: run one task through the collaborative pipeline, rendered as a chat (Vercel AI Elements). */
@@ -109,6 +113,7 @@ export function AgentModeView({
   selectedChatId,
   onSelectChat,
   onContextChanged,
+  liveClearKey = 0,
 }: AgentModeViewProps) {
   const [status, setStatus] = React.useState<AgentModeStatus | null>(null);
   const [liveTask, setLiveTask] = React.useState<AgentTask | null>(null);
@@ -174,7 +179,11 @@ export function AgentModeView({
           // adopt the backend's live task unless it belongs to another project
           setLiveTask(t => {
             const next = s.task && s.task.projectId === projectId ? s.task : null;
-            return next ?? (t && t.projectId === projectId ? t : null);
+            if (next) return next;
+            // Keep the local task only while a run is in flight (first publish
+            // can lag). Otherwise honor a cleared backend (New chat).
+            if (s.running && t && t.projectId === projectId) return t;
+            return null;
           });
         })
         .catch(e => toast.error(String(e)))
@@ -190,6 +199,12 @@ export function AgentModeView({
   React.useEffect(() => {
     void loadStatus(false);
   }, [loadStatus]);
+
+  React.useEffect(() => {
+    if (!liveClearKey) return;
+    setLiveTask(null);
+    setDraft('');
+  }, [liveClearKey]);
 
   // Load a saved transcript when the sidebar picks one.
   React.useEffect(() => {
@@ -234,6 +249,17 @@ export function AgentModeView({
       un.then(f => f());
     };
   }, [projectId, loadStatus, onContextChanged]);
+
+  React.useEffect(() => {
+    let alive = true;
+    const un = listen(ACCOUNT_EVENT, () => {
+      if (alive) void loadStatus(false);
+    });
+    return () => {
+      alive = false;
+      un.then(f => f());
+    };
+  }, [loadStatus]);
 
   const liveRunning = liveTask?.phase === 'planning' || liveTask?.phase === 'running';
   const running = !viewingSaved && liveRunning;
@@ -533,6 +559,11 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
     !saved && task.finishedAt && task.finishedAt > task.startedAt
       ? Math.max(1, Math.round((task.finishedAt - task.startedAt) / 1000))
       : null;
+  const totalTok = taskTokens(task);
+  const plannerTok = tokenDetail(
+    (task.plannerInputTokens ?? 0) || estimateTokens(task.goal ?? ''),
+    task.plannerOutputTokens
+  );
 
   const resultIds = task.subtasks.filter(st => st.output).map(st => st.id);
   const hasMessages = task.messages.length > 0;
@@ -587,7 +618,7 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
         <ChainOfThoughtHeader>
           {task.phase === 'planning'
             ? 'Planning the pipeline…'
-            : `Pipeline - ${task.subtasks.length} sub-task${task.subtasks.length === 1 ? '' : 's'}, planned by ${label(task.planner)}`}
+            : `Pipeline - ${task.subtasks.length} sub-task${task.subtasks.length === 1 ? '' : 's'}, planned by ${label(task.planner)}${totalTok ? ` · ${fmtTokens(totalTok)} tokens` : ''}`}
         </ChainOfThoughtHeader>
         <ChainOfThoughtContent>
           {task.phase === 'planning' && (
@@ -595,6 +626,14 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
               icon={BrainIcon}
               label={<Shimmer>Decomposing the task into routed sub-tasks…</Shimmer>}
               status="active"
+            />
+          )}
+          {task.phase !== 'planning' && plannerTok && (
+            <ChainOfThoughtStep
+              icon={BrainIcon}
+              label="Planning"
+              description={`${label(task.planner)} · ${plannerTok}`}
+              status="complete"
             />
           )}
           {task.subtasks.map(st => (
@@ -614,6 +653,18 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
         </ChainOfThoughtContent>
       </ChainOfThought>
 
+      {totalTok > 0 && (
+        <p className="text-sm text-muted-foreground">
+          {fmtTokens(totalTok)} tokens
+          {task.subtasks.some(st => stepTokens(st) > 0)
+            ? ` · ${task.subtasks
+                .filter(st => stepTokens(st) > 0)
+                .map(st => `${st.id}: ${fmtTokens(stepTokens(st))}`)
+                .join(' · ')}`
+            : ''}
+        </p>
+      )}
+
       {/* Results, as they land */}
       {task.subtasks
         .filter(st => st.output)
@@ -623,7 +674,11 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
             open={openResults.has(st.id)}
             onOpenChange={open => setResultOpen(st.id, open)}
           >
-            <TaskTrigger title={`${st.id}. ${st.title} - ${label(st.agent)}`} />
+            <TaskTrigger
+              title={`${st.id}. ${st.title} - ${label(st.agent)}${
+                stepTokens(st) ? ` · ${fmtTokens(stepTokens(st))} tokens` : ''
+              }`}
+            />
             <TaskContent>
               <MessageResponse className="min-w-0 overflow-x-auto text-sm font-normal leading-relaxed break-words [&_[data-streamdown=code-block]]:my-3">
                 {st.output}
@@ -673,9 +728,10 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
         >
           {task.phase === 'done' &&
             (saved
-              ? 'Saved chat from an earlier Agent Mode run.'
-              : `Done${seconds ? ` in ${seconds}s` : ''} - context saved for the next session.`)}
-          {task.phase === 'cancelled' && 'Cancelled - finished sub-tasks were kept and saved.'}
+              ? `Saved chat from an earlier Agent Mode run${totalTok ? ` · ${fmtTokens(totalTok)} tokens` : ''}.`
+              : `Done${seconds ? ` in ${seconds}s` : ''}${totalTok ? ` · ${fmtTokens(totalTok)} tokens` : ''} - context saved for the next session.`)}
+          {task.phase === 'cancelled' &&
+            `Cancelled${totalTok ? ` · ${fmtTokens(totalTok)} tokens` : ''} - finished sub-tasks were kept and saved.`}
           {task.phase === 'error' && (task.error ?? 'The pipeline failed.')}
         </p>
       )}
@@ -691,6 +747,7 @@ function SubTaskStep({ subtask: st }: { subtask: AgentSubTask }) {
   const status =
     st.status === 'done' || failed ? 'complete' : st.status === 'running' ? 'active' : 'pending';
   const limitSwitches = st.attempts.filter(a => a.limit).length;
+  const tokens = tokenDetailFor(st);
 
   return (
     <ChainOfThoughtStep
@@ -708,7 +765,7 @@ function SubTaskStep({ subtask: st }: { subtask: AgentSubTask }) {
           ? `Every routed agent failed - last error: ${
               st.attempts.at(-1)?.error.slice(0, 200) ?? 'unknown'
             }`
-          : `${st.kind} · ${label(st.agent)}${limitSwitches ? ` · continued after ${limitSwitches} usage-limit switch${limitSwitches === 1 ? '' : 'es'}` : ''}`
+          : `${st.kind} · ${label(st.agent)}${tokens ? ` · ${tokens}` : ''}${limitSwitches ? ` · continued after ${limitSwitches} usage-limit switch${limitSwitches === 1 ? '' : 'es'}` : ''}`
       }
       status={status}
     >
@@ -782,16 +839,18 @@ function TokenSaverCard({
 }
 
 /** Compact gauge for one limit window (5h, weekly, per-model…). */
-function UsageBar({ label, usedPercent, resetsAt }: AgentUsage['windows'][number]) {
+function UsageBar({ label, usedPercent, resetsAt, used, limit }: AgentUsage['windows'][number]) {
   const pct = Math.min(100, Math.max(0, usedPercent));
   const shown = pct > 0 && pct < 1 ? '<1' : String(Math.round(pct));
+  const amount =
+    used != null && limit != null ? `${fmtTokens(used)} / ${fmtTokens(limit)}` : `${shown}%`;
   return (
     <div className="space-y-1">
       <div className="flex items-baseline justify-between gap-2 text-sm">
         <span className="min-w-0 truncate font-normal text-muted-foreground" title={label}>
           {label}
         </span>
-        <span className="shrink-0 tabular-nums text-foreground">{shown}%</span>
+        <span className="shrink-0 tabular-nums text-foreground">{amount}</span>
       </div>
       <div className="h-1.5 overflow-hidden rounded-full bg-muted">
         <div
@@ -813,6 +872,46 @@ function fmtTokens(n: number) {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
   return String(n);
+}
+
+/** ~4 characters per token, for saved chats / CLIs that never stored a count. */
+function estimateTokens(text: string) {
+  const n = text.length;
+  return n === 0 ? 0 : Math.ceil(n / 4);
+}
+
+function stepUsage(st: AgentSubTask) {
+  const input = st.inputTokens ?? 0;
+  const output = st.outputTokens ?? 0;
+  if (input + output > 0) return { input, output };
+  return {
+    input: estimateTokens(st.instruction ?? ''),
+    output: estimateTokens(st.output ?? ''),
+  };
+}
+
+function stepTokens(st: AgentSubTask) {
+  const u = stepUsage(st);
+  return u.input + u.output;
+}
+
+function taskTokens(task: AgentTask) {
+  const planner =
+    (task.plannerInputTokens ?? 0) + (task.plannerOutputTokens ?? 0) ||
+    estimateTokens(task.goal ?? '');
+  return planner + task.subtasks.reduce((n, st) => n + stepTokens(st), 0);
+}
+
+function tokenDetail(input?: number, output?: number) {
+  const i = input ?? 0;
+  const o = output ?? 0;
+  if (i + o === 0) return null;
+  return `${fmtTokens(i + o)} tokens (${fmtTokens(i)} in · ${fmtTokens(o)} out)`;
+}
+
+function tokenDetailFor(st: AgentSubTask) {
+  const u = stepUsage(st);
+  return tokenDetail(u.input, u.output);
 }
 
 /** Full usage per agent - every window the provider reports (5h, weekly, per-model) - kept short: name, plan, bars, one status chip. */

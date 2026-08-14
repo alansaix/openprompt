@@ -21,7 +21,7 @@ import {
 } from '@/components/workspace/shared';
 import { getStore, saveSettings, type Settings, type Store } from '@/store';
 
-/** The Settings page: coding agents, GitHub, capture sources, app behaviour, MCP. */
+/** The Settings page: appearance, Enhance/Commit, GitHub, capture, app behaviour. */
 const CAPTURE_SOURCES = [
   ['claude', 'Claude Desktop'],
   ['cursor', 'Cursor'],
@@ -76,7 +76,7 @@ export function SettingsView({
         <CardHeader className="border-b">
           <CardTitle className={settingsCardTitleClass}>Appearance</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            Customize the theme and visual experience of OpenPrompt.
+            Light, dark, or match the system.
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-(--card-spacing)">
@@ -85,21 +85,21 @@ export function SettingsView({
               active={mounted && theme === 'light'}
               icon={<SunIcon className="size-4 text-amber-500" />}
               title="Light"
-              description="Clean bright interface with soft light tones."
+              description="Bright."
               onClick={() => setTheme('light')}
             />
             <ThemeOption
               active={mounted && theme === 'dark'}
               icon={<MoonIcon className="size-4 text-sky-400" />}
               title="Dark"
-              description="Sleek dark theme optimized for low light environments."
+              description="Dim."
               onClick={() => setTheme('dark')}
             />
             <ThemeOption
               active={mounted && theme === 'system'}
               icon={<MonitorIcon className="size-4 text-emerald-500" />}
               title="System"
-              description="Automatically match your operating system theme setting."
+              description="Follow the OS."
               onClick={() => setTheme('system')}
             />
           </div>
@@ -107,15 +107,13 @@ export function SettingsView({
       </Card>
       <Card>
         <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Coding agents</CardTitle>
+          <CardTitle className={settingsCardTitleClass}>Enhance &amp; Commit</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            Connect any combination of CLIs. Enhance, Commit and Agent Mode all share that roster -
-            disconnect one and it drops out everywhere. If none are connected, OpenPrompt cloud
-            handles Enhance and Commit instead.
+            Use a connected CLI, or the OpenPrompt API.
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-(--card-spacing)">
-          <AgentSetup onFeature={patch => void save(patch)} />
+          <AgentSetup showRoster={false} onFeature={patch => void save(patch)} />
         </CardContent>
       </Card>
 
@@ -125,7 +123,7 @@ export function SettingsView({
         <CardHeader className="border-b">
           <CardTitle className={settingsCardTitleClass}>App behavior</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            How OpenPrompt runs on your computer.
+            Startup and closing the window.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 pt-(--card-spacing)">
@@ -139,9 +137,7 @@ export function SettingsView({
               <Label htmlFor="autostart" className={settingsFieldLabelClass}>
                 Run on boot
               </Label>
-              <p className={settingsBodyTextClass}>
-                Start OpenPrompt automatically when you log in.
-              </p>
+              <p className={settingsBodyTextClass}>Launch at login.</p>
             </div>
           </div>
           <div className="flex items-start gap-3">
@@ -154,11 +150,7 @@ export function SettingsView({
               <Label htmlFor="background" className={settingsFieldLabelClass}>
                 Keep running in background
               </Label>
-              <p className={settingsBodyTextClass}>
-                Closing this window keeps prompt capture and the <strong>OpenPrompt</strong>{' '}
-                menu-bar item running. Quit the app from the menu-bar item. When off, closing the
-                window quits the app.
-              </p>
+              <p className={settingsBodyTextClass}>Stay in the menu bar when this window closes.</p>
             </div>
           </div>
         </CardContent>
@@ -168,8 +160,7 @@ export function SettingsView({
         <CardHeader className="border-b">
           <CardTitle className={settingsCardTitleClass}>Capture engines</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            Transcript capture is the primary path (parallel-safe). MCP is optional. Accessibility
-            is only for the tray Enhance action.
+            How prompts are saved from your IDEs.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 pt-(--card-spacing)">
@@ -183,11 +174,7 @@ export function SettingsView({
               <Label htmlFor="engine-disk" className={settingsFieldLabelClass}>
                 IDE transcripts
               </Label>
-              <p className={settingsBodyTextClass}>
-                Watches each IDE&apos;s on-disk chat logs (Cursor, Claude, Antigravity, Codex) on
-                macOS, Windows, and Linux. Works for parallel chats and needs no Accessibility
-                permission.
-              </p>
+              <p className={settingsBodyTextClass}>Watch on-disk chat logs.</p>
             </div>
           </div>
           <div className="flex items-start gap-3">
@@ -200,10 +187,7 @@ export function SettingsView({
               <Label htmlFor="engine-mcp" className={settingsFieldLabelClass}>
                 MCP server
               </Label>
-              <p className={settingsBodyTextClass}>
-                Optional backup: IDEs can also forward prompts through a local MCP server. Off by
-                default - turn on to see setup steps.
-              </p>
+              <p className={settingsBodyTextClass}>Optional IDE backup. Off by default.</p>
             </div>
           </div>
           <div className="flex items-start gap-3">
@@ -217,10 +201,9 @@ export function SettingsView({
                 Enhance (accessibility)
               </Label>
               <p className={settingsBodyTextClass}>
-                Tray Enhance prompt via macOS Accessibility, Windows UI Automation, or Linux AT-SPI.
-                Not used for saving prompts.
-                {platform === 'macos' && ' Needs Accessibility permission on this Mac.'}
-                {platform === 'linux' && ' Needs python3-gi and gir1.2-atspi-2.0 on Linux.'}
+                Tray Enhance only.
+                {platform === 'macos' && ' Needs Accessibility on this Mac.'}
+                {platform === 'linux' && ' Needs python3-gi and AT-SPI.'}
               </p>
             </div>
           </div>
@@ -232,7 +215,7 @@ export function SettingsView({
           <CardHeader className="border-b">
             <CardTitle className={settingsCardTitleClass}>Connect an IDE (MCP)</CardTitle>
             <CardDescription className={settingsCardDescriptionClass}>
-              Add OpenPrompt as an MCP server in your IDE. Same setup on macOS, Windows, and Linux.
+              Add OpenPrompt as an MCP server.
             </CardDescription>
           </CardHeader>
           <CardContent className="pt-(--card-spacing)">
@@ -245,8 +228,7 @@ export function SettingsView({
         <CardHeader className="border-b">
           <CardTitle className={settingsCardTitleClass}>Capture sources</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            All apps are on by default. Turn one off to stop saving its prompts to the active
-            project.
+            Which apps save prompts to the active project.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 pt-(--card-spacing)">

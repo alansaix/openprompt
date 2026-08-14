@@ -44,11 +44,12 @@ import {
   Settings2Icon,
   SunIcon,
   UserIcon,
+  WaypointsIcon,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import type { Project } from '@/store';
 
-export type View = 'prompts' | 'context' | 'settings' | 'profile';
+export type View = 'prompts' | 'context' | 'settings' | 'agents' | 'profile';
 
 export type SidebarUser = {
   name?: string;
@@ -122,7 +123,7 @@ function NavUser({
                 <SidebarMenuButton
                   size="lg"
                   className="h-12! aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground"
-                  isActive={view === 'settings' || view === 'profile'}
+                  isActive={view === 'settings' || view === 'agents' || view === 'profile'}
                 />
               }
             >
@@ -174,6 +175,10 @@ function NavUser({
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
               <DropdownMenuGroup>
+                <DropdownMenuItem className="h-10! gap-2 px-2" onClick={() => onView('agents')}>
+                  <WaypointsIcon />
+                  Agent
+                </DropdownMenuItem>
                 <DropdownMenuItem className="h-10! gap-2 px-2" onClick={() => onView('settings')}>
                   <Settings2Icon />
                   Settings
@@ -296,7 +301,7 @@ export function AppSidebar({
         <NavMain onCreate={onCreate} />
         <NavDocuments
           projects={projects}
-          selected={view === 'settings' || view === 'profile' ? '' : selected}
+          selected={view === 'settings' || view === 'agents' || view === 'profile' ? '' : selected}
           onSelect={id => {
             onSelectProject(id);
             onView('prompts');

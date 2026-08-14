@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import { ExternalLinkIcon, RefreshCwIcon } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
@@ -7,8 +8,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import {
   settingsCardDescriptionClass,
   settingsCardTitleClass,
+  settingsSectionTitleClass,
 } from '@/components/workspace/shared';
-import { accountState, openUrl, type AccountState, type MeteredOp } from '@/store';
+import { ACCOUNT_EVENT, accountState, openUrl, type AccountState, type MeteredOp } from '@/store';
 import { cn } from '@/lib/utils';
 
 /** Plan and remaining quota, as the website reports them. */
@@ -22,14 +24,20 @@ const METERS: { key: MeteredOp; label: string }[] = [
 
 const DASHBOARD_URL = 'https://openprompt.tech/dashboard';
 
-/** "in 3 hours" / "in 12 minutes" - the same wording the block message uses. */
+/** "in 5h 51m" / "in 12 min" — floor hours so 5h 51m is not shown as 6h. */
 function resetsIn(iso: string | null): string {
   if (!iso) return 'No limit on Pro';
   const mins = Math.round((new Date(iso).getTime() - Date.now()) / 60_000);
   if (Number.isNaN(mins)) return 'Unknown';
+  return formatMins(mins);
+}
+
+function formatMins(mins: number): string {
   if (mins <= 0) return 'Any moment now';
   if (mins < 60) return `in ${mins} min`;
-  return `in ${Math.round(mins / 60)}h`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m === 0 ? `in ${h}h` : `in ${h}h ${m}m`;
 }
 
 function Meter({ label, used, limit }: { label: string; used: number; limit: number | null }) {
@@ -80,7 +88,11 @@ export function PlanCard() {
     // A quota spent in another window, or a reset that has since come round,
     // both show up here without the user reopening the page.
     const t = setInterval(() => load(false), 30_000);
-    return () => clearInterval(t);
+    const un = listen<AccountState>(ACCOUNT_EVENT, e => setAccount(e.payload));
+    return () => {
+      clearInterval(t);
+      void un.then(f => f());
+    };
   }, []);
 
   const pro = account?.tier === 'pro';
@@ -102,9 +114,7 @@ export function PlanCard() {
               ) : null}
             </CardTitle>
             <CardDescription className={settingsCardDescriptionClass}>
-              {pro
-                ? 'Unlimited hosted calls and projects, full codebase indexing.'
-                : 'Hosted calls are capped per period. Work your connected agent does locally is never counted.'}
+              {pro ? 'Unlimited hosted calls.' : 'Hosted calls reset each period.'}
             </CardDescription>
           </div>
           <Button
@@ -120,38 +130,43 @@ export function PlanCard() {
         </div>
       </CardHeader>
 
-      <CardContent className="space-y-4 pt-(--card-spacing)">
+      <CardContent className="space-y-6 pt-(--card-spacing)">
         {!account ? (
           <p className="text-sm text-muted-foreground">Checking your plan…</p>
         ) : (
           <>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {METERS.map(m => (
-                <Meter
-                  key={m.key}
-                  label={m.label}
-                  used={account.used[m.key] ?? 0}
-                  limit={account.limits[m.key]}
-                />
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-1 border-t pt-3 text-sm text-muted-foreground">
-              <span>
+            <section className="space-y-3">
+              <SectionHead
+                title="Hosted calls"
+                detail={
+                  pro
+                    ? 'Unlimited on Pro. Local CLIs are free.'
+                    : `Resets ${resetsIn(account.resetsAt).toLowerCase()}. Local CLIs are free.`
+                }
+              />
+              <div className="grid gap-3 sm:grid-cols-2">
+                {METERS.map(m => (
+                  <Meter
+                    key={m.key}
+                    label={m.label}
+                    used={account.used[m.key] ?? 0}
+                    limit={account.limits[m.key]}
+                  />
+                ))}
+              </div>
+              <p className="text-sm text-muted-foreground">
                 Projects{' '}
                 <span
                   className={cn('tabular-nums', projectsFull && 'font-semibold text-destructive')}
                 >
                   {projects?.count ?? 0} / {projects?.limit ?? '∞'}
                 </span>
-              </span>
-              <span>Resets {resetsIn(account.resetsAt)}</span>
-            </div>
+              </p>
+            </section>
 
             {account.stale ? (
               <p className="text-sm text-muted-foreground">
-                Couldn&apos;t reach openprompt.tech - showing the last known plan. Limits
-                aren&apos;t enforced locally while offline.
+                Couldn&apos;t reach openprompt.tech · showing last known plan.
               </p>
             ) : null}
 
@@ -171,4 +186,55 @@ export function PlanCard() {
       </CardContent>
     </Card>
   );
+}
+
+function SectionHead({ title, detail }: { title: string; detail: string }) {
+  return (
+    <div className="space-y-0.5">
+      <h3 className={settingsSectionTitleClass}>{title}</h3>
+      <p className="text-sm leading-relaxed text-muted-foreground">{detail}</p>
+    </div>
+  );
+}
+
+/**
+ * Agent Mode's meter, separate from the call meters because it counts Bedrock
+ * tokens rather than button presses - and unlike the others it is capped on Pro
+ * as well as Free.
+ */
+export function AgentMeter({ agent }: { agent: AccountState['agent'] }) {
+  if (!agent) return null;
+  const spent = agent.remaining === 0;
+  const pct = Math.min(100, Math.round((agent.tokens / Math.max(1, agent.limit)) * 100));
+  const compact = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+  const reset = agent.resetsAt ? resetsIn(agent.resetsAt) : windowFromSeconds(agent.resetSeconds);
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-sm font-medium">Tokens this window</span>
+        <span
+          className={cn(
+            'text-sm tabular-nums',
+            spent ? 'font-semibold text-destructive' : 'text-muted-foreground'
+          )}
+        >
+          {compact(agent.tokens)} / {compact(agent.limit)}
+        </span>
+      </div>
+      <div className="h-1 overflow-hidden rounded-full bg-muted">
+        <div
+          className={cn('h-full rounded-full', spent ? 'bg-destructive' : 'bg-primary')}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <p className="text-sm text-muted-foreground">
+        {spent ? 'Spent' : `${compact(agent.remaining)} left`} · resets {reset.toLowerCase()}
+      </p>
+    </div>
+  );
+}
+
+function windowFromSeconds(seconds: number | undefined) {
+  return formatMins(Math.round((seconds ?? 0) / 60));
 }

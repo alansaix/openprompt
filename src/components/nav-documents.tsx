@@ -34,13 +34,14 @@ import {
   PauseIcon,
   PlayIcon,
   DownloadIcon,
+  LockIcon,
   MoreHorizontalIcon,
   PencilIcon,
   Settings2Icon,
   Trash2Icon,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { isActive, type Project } from '@/store';
+import { isActive, isLocked, type Project } from '@/store';
 import { Input } from '@/components/ui/input';
 import { MAX_PROJECT_NAME_LEN } from '@/components/nav-main';
 import { cn } from '@/lib/utils';
@@ -115,20 +116,30 @@ export function NavDocuments({
                 >
                   <span
                     className={
-                      isActive(p)
-                        ? 'size-2 shrink-0 rounded-full bg-emerald-500'
-                        : 'size-2 shrink-0 rounded-full border border-muted-foreground/50'
+                      isLocked(p)
+                        ? 'size-2 shrink-0 rounded-full bg-destructive'
+                        : isActive(p)
+                          ? 'size-2 shrink-0 rounded-full bg-emerald-500'
+                          : 'size-2 shrink-0 rounded-full border border-muted-foreground/50'
                     }
-                    title={isActive(p) ? 'Monitoring' : 'Paused'}
+                    title={
+                      isLocked(p)
+                        ? 'Locked - over your plan\u2019s project limit'
+                        : isActive(p)
+                          ? 'Monitoring'
+                          : 'Paused'
+                    }
                   />
                   <span className={isActive(p) ? 'truncate' : 'truncate text-muted-foreground'}>
                     {p.name}
                   </span>
+                  {isLocked(p) && <LockIcon className="ml-1 size-3 shrink-0 text-destructive" />}
                 </SidebarMenuButton>
                 <div className="absolute top-1/2 right-1 z-10 flex -translate-y-1/2 items-center gap-0.5">
                   <button
                     type="button"
                     className={iconBtn}
+                    disabled={isLocked(p)}
                     title={isActive(p) ? 'Pause monitoring' : 'Resume monitoring'}
                     onClick={e => {
                       e.stopPropagation();

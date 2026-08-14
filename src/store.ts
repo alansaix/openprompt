@@ -28,6 +28,12 @@ export type Project = {
   path?: string;
   /** Whether this project is being monitored. */
   active?: boolean;
+  /**
+   * Over the plan's project cap, so not monitored and not workable until the
+   * user deletes enough to fit or upgrades. Computed by the backend on every
+   * `get_store`, never stored - it follows the plan, not the project.
+   */
+  locked?: boolean;
   // per-project context (see src-tauri/src/context.rs); missing = "" / on
   instructions?: string;
   contextOn?: boolean;
@@ -52,6 +58,20 @@ export type Settings = {
    *  connected". With zero connections, the hosted OpenPrompt API covers both. */
   enhanceAgent?: boolean;
   commitAgent?: boolean;
+  /** Agent Mode: preferred Build/Test agents and quota failover. */
+  agentMode?: AgentModeSettings;
+};
+export type AgentModeSettings = {
+  /** Preferred agent id for plan + code. Empty = automatic route. May be `openprompt:modelKey`. */
+  build?: string | null;
+  /** Test sub-tasks. Missing = on. */
+  test?: boolean;
+  /** Preferred agent id for test. Empty = automatic route. May be `openprompt:modelKey`. */
+  testAgent?: string | null;
+  /** Continue on the next connected model when quota runs out. Missing = on. */
+  failover?: boolean;
+  /** Automatic Build/Test run OpenPrompt first. Missing = on. */
+  preferOpenPrompt?: boolean;
 };
 export type AgentBinding = {
   /** The validated command, e.g. `npx -y @agentclientprotocol/claude-agent-acp`. */
@@ -66,6 +86,10 @@ export type AgentBinding = {
   agentVersion?: string | null;
   /** Version of the underlying CLI, when it is on PATH. */
   cliVersion?: string | null;
+  /** Models this agent offered at connect time - empty when it offers no choice. */
+  models?: { id: string; label: string }[];
+  /** The one the user picked, or absent for the CLI's own default. */
+  model?: string | null;
   /** When the handshake last succeeded. */
   at: number;
 };
@@ -107,6 +131,8 @@ export type AccountState = {
   remaining: Record<MeteredOp, number | null>;
   projects: { count: number; limit: number | null };
   features: { promptContext: boolean; codebaseIndexing: boolean };
+  /** Agent Mode's own meter: Bedrock tokens, capped on Free *and* Pro. */
+  agent: AgentAllowance;
   resetsAt: string | null;
   resetSeconds: number;
   stale?: boolean;
@@ -114,6 +140,10 @@ export type AccountState = {
 
 /** `refresh` forces a fetch rather than answering from the ~30s cache. */
 export const accountState = (refresh = false) => invoke<AccountState>('account_state', { refresh });
+
+/** Debounced plan check - same path the app uses on project/git/agent events. */
+export const ACCOUNT_EVENT = 'account';
+export const syncAccount = () => invoke<AccountState>('account_sync');
 
 /** Patch app settings. Only the keys passed here change - the backend keeps
  *  the rest, so a partial update can never drop the other toggles. */
@@ -129,7 +159,9 @@ export const setProjectFolders = (id: string, folders: string[]) =>
   invoke<Store>('set_project_folders', { id, folders });
 
 /** Missing `active` means monitored - keeps pre-existing projects working. */
-export const isActive = (p: Project) => p.active !== false;
+export const isActive = (p: Project) => p.active !== false && !p.locked;
+/** Over the plan's cap: still listed, still on disk, but not workable. */
+export const isLocked = (p: Project) => p.locked === true;
 export const setProjectActive = (id: string, active: boolean) =>
   invoke<Store>('set_project_active', { id, active });
 
@@ -298,6 +330,47 @@ export type AgentStatus = {
 };
 export const agentStatus = () => invoke<AgentStatus>('acp_status');
 
+// -- The hosted OpenPrompt agent: Bedrock models, no local CLI --
+
+/** One Bedrock model on offer. `key` is what gets stored on the account. */
+export type BedrockModelRow = {
+  key: string;
+  label: string;
+  /** Anthropic, OpenAI, Amazon, Qwen, … - Bedrock is multi-vendor. */
+  vendor: string;
+  note: string;
+};
+/** The account's agent-token allowance for the current window. */
+export type AgentAllowance = {
+  tokens: number;
+  turns: number;
+  /** Zero means the plan doesn't include the hosted agent at all (Free). */
+  limit: number;
+  remaining: number;
+  /** The agent pool's *own* window end - six hours, independent of `resetsAt`. */
+  resetsAt: string;
+  resetSeconds: number;
+  /** False on Free. Agent Mode itself still runs on any connected CLI. */
+  available: boolean;
+};
+/** Which model backs each mode, what else is available, and what's left of the pool. */
+export type OpenPromptAgentConfig = {
+  modes: string[];
+  /** mode → model key. */
+  config: Record<string, string>;
+  models: BedrockModelRow[];
+  agent: AgentAllowance;
+  tier: string;
+};
+/** Read the account's agent configuration. Stored server-side, so the web app shows the same choice. */
+export const openpromptAgentConfig = () => invoke<OpenPromptAgentConfig>('openprompt_agent_config');
+/** Point one mode at a different model. */
+export const setOpenpromptAgentModel = (mode: string, model: string) =>
+  invoke<OpenPromptAgentConfig>('openprompt_agent_set_model', { mode, model });
+/** Point several modes at once - Build writes plan + code together. */
+export const setOpenpromptAgentModels = (patch: Record<string, string>) =>
+  invoke<OpenPromptAgentConfig>('openprompt_agent_set_model', { patch });
+
 // -- Agent Mode: the three connected CLIs collaborating on one task --
 //
 // A task is planned by the best available "reasoning" agent, its sub-tasks are
@@ -324,6 +397,9 @@ export type AgentSubTask = {
   status: 'pending' | 'running' | 'done' | 'failed';
   output: string;
   attempts: AgentAttempt[];
+  /** Bedrock tokens for this step. 0 when a local CLI ran it (they don't report). */
+  inputTokens?: number;
+  outputTokens?: number;
 };
 /** One entry of the agent-to-agent channel: hand-offs, failovers, plan notes. */
 export type AgentPipelineMessage = {
@@ -341,6 +417,8 @@ export type AgentTask = {
   goal: string;
   phase: 'planning' | 'running' | 'done' | 'error' | 'cancelled';
   planner: string | null;
+  plannerInputTokens?: number;
+  plannerOutputTokens?: number;
   startedAt: number;
   finishedAt: number | null;
   subtasks: AgentSubTask[];
@@ -357,6 +435,9 @@ export type AgentUsageWindow = {
   resetsAt: number | null;
   /** A per-model or sub-pool window - running dry doesn't exhaust the agent. */
   soft?: boolean;
+  /** Absolute tokens, when the meter is a pool rather than a provider percent. */
+  used?: number;
+  limit?: number;
 };
 /** Per-agent usage as the gateway sees it (src-tauri/src/gateway.rs): the subscription plan when a local file names it, provider windows when reported, our own. */
 export type AgentUsage = {
@@ -450,6 +531,9 @@ export const connectAgent = (agent: string) =>
 /** Drop one agent from the shared roster (or every agent when omitted). */
 export const disconnectAgent = (agent?: string) =>
   invoke<AgentStatus>('acp_unbind', { agent: agent ?? null });
+/** Run this agent's CLI on a specific model; '' hands the choice back to the CLI. */
+export const setAgentModel = (agent: string, model: string) =>
+  invoke<AgentStatus>('acp_set_model', { agent, model });
 
 /** Commit message for the selected files, written by a connected agent's CLI from their diff (staged + unstaged + new files). */
 export const suggestCommit = (folder: string, paths: string[]) =>

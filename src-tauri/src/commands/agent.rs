@@ -15,9 +15,26 @@ pub fn acp_status() -> Value {
 pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value, String> {
     let binding = crate::acp::check(agent.as_deref(), command.as_deref())?;
     let id = binding["agentId"].as_str().unwrap_or("").to_string();
+    // Hosted OpenPrompt follows the plan - nothing to persist, and Connect is
+    // not a real action. Returning the live roster is enough if anything still
+    // calls this.
+    if crate::acp::is_hosted(&id) {
+        return Ok(crate::acp::detect_fresh());
+    }
     let mut store = read_store();
     let mut list = current_agents(&store);
     if let Some(i) = list.iter().position(|b| b["agentId"].as_str() == Some(id.as_str())) {
+        // Reconnecting rewrites the binding; the model the user picked is
+        // theirs, not handshake output, so it survives - unless the agent
+        // stopped offering it.
+        let mut binding = binding;
+        let keep = list[i]["model"].clone();
+        let offered = binding["models"]
+            .as_array()
+            .is_some_and(|ms| ms.iter().any(|m| m["id"] == keep));
+        if offered {
+            binding["model"] = keep;
+        }
         list[i] = binding;
     } else {
         list.push(binding);
@@ -35,6 +52,9 @@ pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value,
 /// Disconnect one agent (or every agent when `agent` is omitted).
 #[tauri::command(async)]
 pub fn acp_unbind(agent: Option<String>) -> Result<Value, String> {
+    if agent.as_deref().is_some_and(crate::acp::is_hosted) {
+        return Ok(crate::acp::detect_fresh());
+    }
     let mut store = read_store();
     let mut list = current_agents(&store);
     if let Some(id) = agent.as_deref().filter(|s| !s.is_empty()) {
@@ -51,18 +71,40 @@ pub fn acp_unbind(agent: Option<String>) -> Result<Value, String> {
     Ok(crate::acp::detect_fresh())
 }
 
+/// Point one connected CLI at a model it offered at connect time. An empty
+/// `model` hands the choice back to the CLI's own default.
+#[tauri::command(async)]
+pub fn acp_set_model(agent: String, model: String) -> Result<Value, String> {
+    let mut store = read_store();
+    let mut list = current_agents(&store);
+    let i = list
+        .iter()
+        .position(|b| b["agentId"].as_str() == Some(agent.as_str()))
+        .ok_or("That agent isn't connected.")?;
+    list[i]["model"] = json!(model.trim());
+    store["settings"]["agents"] = Value::Array(list);
+    write_store(&store)?;
+    Ok(crate::acp::detect_fresh())
+}
+
 /// The multi-connect list, or a one-element vec migrated from the legacy singular `settings.agent` / `settings.claude`.
 fn current_agents(store: &Value) -> Vec<Value> {
-    if let Some(arr) = store["settings"]["agents"].as_array() {
-        return arr.clone();
-    }
-    for key in ["agent", "claude"] {
-        let v = &store["settings"][key];
-        if v.is_object() && v["command"].is_string() {
-            return vec![v.clone()];
+    let raw = if let Some(arr) = store["settings"]["agents"].as_array() {
+        arr.clone()
+    } else {
+        let mut found = Vec::new();
+        for key in ["agent", "claude"] {
+            let v = &store["settings"][key];
+            if v.is_object() && v["command"].is_string() {
+                found = vec![v.clone()];
+                break;
+            }
         }
-    }
-    vec![]
+        found
+    };
+    raw.into_iter()
+        .filter(|b| !b["agentId"].as_str().is_some_and(crate::acp::is_hosted))
+        .collect()
 }
 
 // ---- Agent Mode: the collaborative pipeline (see crate::agents) ----
@@ -72,6 +114,9 @@ fn current_agents(store: &Value) -> Vec<Value> {
 pub fn agent_mode_status(project_id: String, refresh: Option<bool>) -> Value {
     if refresh == Some(true) {
         crate::gateway::invalidate_usage_cache();
+        crate::account::snapshot(true);
+    } else {
+        crate::account::sync();
     }
     crate::agents::status(&project_id)
 }
@@ -84,6 +129,7 @@ pub fn agent_run_task(
     folder: String,
     goal: String,
 ) -> Result<Value, String> {
+    crate::account::sync();
     crate::agents::start(app, project_id, folder, goal)?;
     Ok(json!({ "started": true }))
 }
@@ -128,6 +174,7 @@ pub fn agent_enhance_draft(
     folder: String,
     text: String,
 ) -> Result<Value, String> {
+    crate::account::sync();
     let out = crate::enhance::enhance_chat_draft(&project_id, &folder, &text)?;
     Ok(json!({ "text": out }))
 }
@@ -137,6 +184,40 @@ pub fn agent_enhance_draft(
 pub fn agent_new_chat() -> Result<Value, String> {
     crate::agents::new_chat()?;
     Ok(json!({ "cleared": true }))
+}
+
+// ---- the hosted OpenPrompt agent (see crate::openprompt_agent) ----
+
+/// Which Bedrock model backs each agent mode on this account, plus the catalog
+/// to choose from and the account's agent-token allowance. Read from the API, so
+/// desktop and web always show the same answer.
+#[tauri::command(async)]
+pub fn openprompt_agent_config() -> Result<Value, String> {
+    // The allowance shown here comes from the plan in the caller's token, and
+    // Cognito only writes attributes into a token when it mints one - so mint
+    // one first rather than reporting an hour-old limit. Bursts are coalesced
+    // (see auth::refresh_id_token), so this is free when the Plan card on the
+    // same page has just done it.
+    crate::auth::refresh_id_token();
+    crate::openprompt_agent::config()
+}
+
+/// Point one or more modes at a different model: `{"code":"nova-pro"}`. The
+/// choice is stored on the account, not on this machine.
+#[tauri::command(async)]
+pub fn openprompt_agent_set_model(
+    mode: Option<String>,
+    model: Option<String>,
+    patch: Option<Value>,
+) -> Result<Value, String> {
+    let body = match patch {
+        Some(p) => p,
+        None => match (mode, model) {
+            (Some(mode), Some(model)) => json!({ mode: model }),
+            _ => return Err("Need a mode and model, or a patch.".into()),
+        },
+    };
+    crate::openprompt_agent::set_config(&body)
 }
 
 // ---- rtk, the token saver (see crate::rtk) ----

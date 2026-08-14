@@ -40,8 +40,7 @@ export function GithubCard() {
       <CardHeader className="border-b">
         <CardTitle className={settingsCardTitleClass}>GitHub</CardTitle>
         <CardDescription className={settingsCardDescriptionClass}>
-          Sign in so fetch and push can authenticate. GitHub stopped accepting passwords for git, so
-          without this a push fails with a permission error.
+          Sign in to fetch and push.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4 pt-(--card-spacing)">
@@ -95,10 +94,7 @@ export function GithubCard() {
                 </Button>
               </div>
             </div>
-            <p className="text-sm text-muted-foreground">
-              Waiting for you to approve OpenPrompt at {device.verificationUri} - this page updates
-              itself once you do.
-            </p>
+            <p className="text-sm text-muted-foreground">Waiting for approval in your browser.</p>
             <div>
               <Button variant="ghost" size="sm" onClick={cancelOauth}>
                 Cancel
@@ -115,10 +111,7 @@ export function GithubCard() {
                 {showToken ? 'Hide token option' : 'Use a token instead'}
               </Button>
             </div>
-            <p className="text-sm text-muted-foreground">
-              Opens github.com in your browser to approve OpenPrompt. Nothing to copy in - the token
-              is stored only on this machine.
-            </p>
+            <p className="text-sm text-muted-foreground">Opens GitHub in your browser.</p>
             {showToken && (
               <div className="space-y-1.5 border-t pt-3">
                 <Label htmlFor="gh-token" className={settingsFieldLabelClass}>
@@ -148,16 +141,7 @@ export function GithubCard() {
                   </Button>
                 </div>
                 <p className="text-sm text-muted-foreground">
-                  Needs the <code className="text-sm">repo</code> scope - create one at{' '}
-                  <a
-                    href="https://github.com/settings/tokens"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-medium text-foreground underline-offset-4 hover:underline"
-                  >
-                    github.com/settings/tokens
-                  </a>
-                  .
+                  Needs the <code className="text-sm">repo</code> scope.
                 </p>
               </div>
             )}

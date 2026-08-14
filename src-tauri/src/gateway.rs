@@ -134,6 +134,7 @@ fn provider_windows(agent_id: &str) -> Vec<Value> {
         "antigravity" => live_cached("antigravity", antigravity_live_fetch)
             .map(|v| antigravity_windows(&v))
             .unwrap_or_default(),
+        "openprompt" => openprompt_usage(&crate::account::snapshot(false)).1,
         _ => vec![],
     }
 }
@@ -772,8 +773,40 @@ fn limit_kinds(agent_id: &str) -> &'static str {
         "codex" => "5-hour + weekly windows",
         "cursor" => "monthly included-usage quota",
         "antigravity" => "5-hour + weekly model-pool quotas",
+        "openprompt" => "6-hour token pool",
         _ => "provider quota",
     }
+}
+
+/// The hosted agent's pool, from the same account snapshot Plan & usage shows.
+fn openprompt_usage(snap: &Value) -> (Option<String>, Vec<Value>) {
+    let plan = snap["tier"].as_str().map(|t| match t {
+        "pro" => "Pro".to_string(),
+        "free" => "Free".to_string(),
+        other => title_case(other),
+    });
+    let agent = &snap["agent"];
+    let limit = agent["limit"].as_f64().unwrap_or(0.0);
+    if limit <= 0.0 {
+        return (plan, vec![]);
+    }
+    let tokens = agent["tokens"].as_f64().unwrap_or(0.0);
+    let used = (tokens / limit * 100.0).clamp(0.0, 100.0);
+    let minutes = agent["resetSeconds"].as_u64().unwrap_or(6 * 3600) / 60;
+    let resets = agent["resetsAt"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .and_then(iso_ms);
+    (
+        plan,
+        vec![json!({
+            "label": window_label(minutes),
+            "usedPercent": used,
+            "resetsAt": resets,
+            "used": tokens as u64,
+            "limit": limit as u64,
+        })],
+    )
 }
 
 /// One row per **connected** agent: plan, provider windows, activity, cooldown.
@@ -785,6 +818,7 @@ pub fn usage() -> Value {
     let now = now_ms();
     let codex_rl = codex_rate_limits_cached();
 
+    let account = crate::account::snapshot(false);
     let rows: Vec<Value> = crate::acp::AGENTS
         .iter()
         .filter(|a| connected.contains(&a.id))
@@ -842,6 +876,10 @@ pub fn usage() -> Value {
                         Value::Null,
                     )
                 }
+                "openprompt" => {
+                    let (plan, windows) = openprompt_usage(&account);
+                    (plan, windows, Value::Null)
+                }
                 _ => (None, vec![], Value::Null),
             };
             // provider-reported "quota over" - the proactive switch signal
@@ -849,7 +887,7 @@ pub fn usage() -> Value {
             json!({
                 "id": a.id,
                 "label": a.label,
-                "installed": installed.contains(&a.id),
+                "installed": crate::acp::is_hosted(a.id) || installed.contains(&a.id),
                 // subscription tier as the provider (or its local files) names it
                 "plan": plan,
                 "limitKinds": limit_kinds(a.id),
@@ -899,6 +937,34 @@ mod tests {
         assert_eq!(w.len(), 1);
         assert_eq!(w[0]["label"], "1-hour");
         assert!(w[0]["resetsAt"].is_null());
+    }
+
+    /// The hosted agent's gauge is the account token pool, same numbers as Plan & usage.
+    #[test]
+    fn openprompt_account_snapshot_becomes_a_gauge() {
+        let snap = json!({
+            "tier": "pro",
+            "agent": {
+                "tokens": 1_250_000,
+                "limit": 5_000_000,
+                "resetSeconds": 21_600,
+                "resetsAt": "2026-08-13T06:00:00.000Z",
+                "available": true,
+            }
+        });
+        let (plan, windows) = openprompt_usage(&snap);
+        assert_eq!(plan.as_deref(), Some("Pro"));
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0]["label"], "6-hour");
+        assert!((windows[0]["usedPercent"].as_f64().unwrap() - 25.0).abs() < 0.01);
+        assert_eq!(windows[0]["used"], 1_250_000);
+        assert_eq!(windows[0]["limit"], 5_000_000);
+        assert!(windows[0]["resetsAt"].as_u64().is_some());
+
+        let empty = json!({ "tier": "free", "agent": { "tokens": 0, "limit": 0 } });
+        let (plan, windows) = openprompt_usage(&empty);
+        assert_eq!(plan.as_deref(), Some("Free"));
+        assert!(windows.is_empty());
     }
 
     /// "Quota over" is read out of the provider's own windows, so the

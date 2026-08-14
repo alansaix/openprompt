@@ -293,9 +293,7 @@ export function ContextView({
         <CardHeader className="border-b">
           <CardTitle className={settingsCardTitleClass}>Project folders</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            These decide what belongs to {project.name}. A prompt typed in an IDE is filed here only
-            if its workspace is one of these folders - prompts from anywhere else are not saved,
-            even while this project is active.
+            IDE prompts are saved here only if they were typed in one of these folders.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 pt-(--card-spacing)">
@@ -354,8 +352,7 @@ export function ContextView({
         <CardHeader className="border-b">
           <CardTitle className={settingsCardTitleClass}>Settings for {project.name}</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            Instructions, this project&apos;s saved prompts (with change files), and any paths you
-            add - shareable with any IDE.
+            Instructions, saved prompts, and extra files to share with any IDE.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5 pt-(--card-spacing)">
@@ -377,8 +374,8 @@ export function ContextView({
                 Send with Enhance
               </Label>
               <p className={settingsBodyTextClass}>
-                When on, your instructions, saved prompts, and indexed files go with every Enhance
-                and can be shared to other IDEs. Turn off to pause - nothing is deleted.
+                Include this project&apos;s context in Enhance. Off pauses it without deleting
+                anything.
               </p>
             </div>
           </div>
@@ -387,7 +384,7 @@ export function ContextView({
             <div>
               <h3 className={settingsSectionTitleClass}>Instructions</h3>
               <p className={settingsBodyTextClass}>
-                Standing rules - stack, conventions, things never to do.
+                Standing rules for this project: stack, conventions, and what never to do.
               </p>
             </div>
             <textarea
@@ -414,8 +411,8 @@ export function ContextView({
             <div>
               <h3 className={settingsSectionTitleClass}>Project index</h3>
               <p className={settingsBodyTextClass}>
-                Indexes saved prompts (with their change files), the project folders, and any
-                folders or files you add. Sync picks up new prompts and refreshes indexed contents.
+                Indexes saved prompts, project folders, and paths you add. Sync picks up new prompts
+                and refreshes files.
               </p>
             </div>
 
@@ -559,10 +556,9 @@ export function ContextView({
             <div>
               <h3 className={settingsSectionTitleClass}>Project context file</h3>
               <p className={settingsBodyTextClass}>
-                Saves instructions, prompts, and indexed paths into{' '}
+                Writes instructions, prompts, and indexed paths to{' '}
                 <code className="rounded bg-muted px-1 py-0.5 text-sm">OpenPrompt.context.mdc</code>{' '}
-                in this project&apos;s folder - one file every IDE can read. Sync keeps it up to
-                date once it exists.
+                so other IDEs can read them. Sync keeps the file current.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -615,7 +611,7 @@ export function ContextView({
               </Button>
             </div>
             <p className={settingsBodyTextClass}>
-              Uses the folder from your latest IDE prompt. MCP:{' '}
+              Uses the folder from your latest IDE prompt. IDEs can also call{' '}
               <code className="rounded bg-muted px-1 py-0.5 text-sm">get_project_context</code>.
             </p>
           </div>

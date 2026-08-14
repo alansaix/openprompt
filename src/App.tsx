@@ -2,9 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import { type View } from '@/components/app-sidebar';
+import { LockedProject } from '@/components/locked-project';
 import { AuthPage } from '@/components/auth-page';
 import { AppUserMenu } from '@/components/app-user-menu';
 import { CreateProjectDialog } from '@/components/create-project-dialog';
+import { AgentSettingsView } from '@/components/agent-settings-view';
 import { ProfileView } from '@/components/profile-view';
 import { SettingsView } from '@/components/settings-view';
 import { SiteHeader } from '@/components/site-header';
@@ -23,7 +25,9 @@ import {
   setProjectActive,
   getPrompts,
   getStore,
+  isLocked,
   scanProject,
+  syncAccount,
   type PagedPrompt,
   type Store,
 } from './store';
@@ -80,6 +84,11 @@ function App() {
     const t = setInterval(refresh, 2000);
     return () => clearInterval(t);
   }, [session]);
+
+  useEffect(() => {
+    if (!session) return;
+    void syncAccount();
+  }, [session, selected, workspaceMode]);
 
   const projects = store.projects ?? [];
   const projectIds = projects.map(p => p.id).join('\0');
@@ -187,15 +196,21 @@ function App() {
   };
 
   const selectedProject = projects.find(p => p.id === selected);
+  // A locked project has no live data behind any of its screens - not monitored,
+  // index dropped, context not maintained - so Git mode, Agent mode and its
+  // settings are all replaced rather than shown with stale contents.
+  const projectLocked = !!selectedProject && isLocked(selectedProject);
 
   const title =
     view === 'settings'
       ? 'Settings'
-      : view === 'profile'
-        ? 'Profile'
-        : view === 'context'
-          ? `Settings · ${selectedProject?.name ?? ''}`
-          : (selectedProject?.name ?? 'Prompts');
+      : view === 'agents'
+        ? 'Agent'
+        : view === 'profile'
+          ? 'Profile'
+          : view === 'context'
+            ? `Settings · ${selectedProject?.name ?? ''}`
+            : (selectedProject?.name ?? 'Prompts');
 
   if (!authReady) {
     return <div className="h-full w-full bg-background" />;
@@ -304,6 +319,16 @@ function App() {
             />
           </div>
         </>
+      ) : view === 'agents' ? (
+        <>
+          <SiteHeader title={title} onBack={goPrompts} />
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+            <AgentSettingsView
+              settings={store.settings}
+              onSaved={next => setStore(prev => ({ ...prev, settings: next.settings }))}
+            />
+          </div>
+        </>
       ) : view === 'profile' ? (
         <>
           <SiteHeader title={title} onBack={goPrompts} />
@@ -314,8 +339,10 @@ function App() {
       ) : view === 'context' ? (
         <>
           <SiteHeader title={title} onBack={goPrompts} />
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-            {selectedProject ? (
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-none">
+            {selectedProject && projectLocked ? (
+              <LockedProject project={selectedProject} />
+            ) : selectedProject ? (
               <ContextView project={selectedProject} onStore={setStore} />
             ) : (
               <Empty className="border-0 py-16">
@@ -395,6 +422,7 @@ function App() {
           scanning={scanning}
           onRescan={rescan}
           onPromptReverted={() => getStore().then(setStore)}
+          locked={projectLocked}
         />
       ) : (
         <>

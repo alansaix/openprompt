@@ -42,7 +42,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { paneToolbarClass } from '@/components/workspace/shared';
-import { isActive, type Project } from '@/store';
+import { isActive, isLocked, type Project } from '@/store';
 
 /** Resizable sidebar bounds (px). Current width = min; default & max step up from there. */
 export const SIDEBAR_WIDTH_MIN = 280;
@@ -609,15 +609,30 @@ export function ProjectListPanel({
                       <button
                         type="button"
                         className={
-                          'flex min-w-0 flex-1 items-center gap-2 py-2 pr-8 pl-3 text-left text-sm ' +
+                          'flex min-w-0 flex-1 items-center gap-2 py-2 pr-9 pl-3 text-left text-sm ' +
                           (p.id === s.selectedId ? 'bg-row-selected' : 'hover:bg-muted/80')
                         }
                         onClick={() => s.pick(p.id)}
                       >
-                        <BookOpenIcon className="size-4 shrink-0 opacity-60" />
-                        <span className="truncate font-normal leading-relaxed">{p.name}</span>
+                        <BookOpenIcon
+                          className={
+                            isLocked(p)
+                              ? 'size-4 shrink-0 text-destructive'
+                              : 'size-4 shrink-0 opacity-60'
+                          }
+                          aria-label={isLocked(p) ? 'Locked' : undefined}
+                        />
+                        <span className="min-w-0 flex-1 truncate font-normal leading-relaxed">
+                          {p.name}
+                        </span>
+                        {!isLocked(p) && !isActive(p) && (
+                          <span
+                            className="size-2 shrink-0 rounded-full border border-muted-foreground/50"
+                            title="Monitoring paused"
+                          />
+                        )}
                         {p.id === s.selectedId && (
-                          <ChevronUpIcon className="ml-auto size-4 shrink-0 text-muted-foreground" />
+                          <ChevronUpIcon className="size-4 shrink-0 text-muted-foreground" />
                         )}
                       </button>
                       <DropdownMenu>
@@ -640,7 +655,10 @@ export function ProjectListPanel({
                             <PencilIcon />
                             Rename
                           </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => s.onToggleActive(p.id, !isActive(p))}>
+                          <DropdownMenuItem
+                            disabled={isLocked(p)}
+                            onClick={() => s.onToggleActive(p.id, !isActive(p))}
+                          >
                             {isActive(p) ? <PauseIcon /> : <PlayIcon />}
                             {isActive(p) ? 'Pause monitoring' : 'Resume monitoring'}
                           </DropdownMenuItem>
@@ -687,12 +705,6 @@ export function ProjectListPanel({
                           </DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
-                      {!isActive(p) && (
-                        <span
-                          className="pointer-events-none absolute top-1/2 right-8 size-2 -translate-y-1/2 rounded-full border border-muted-foreground/50"
-                          title="Monitoring paused"
-                        />
-                      )}
                     </>
                   )}
                 </div>

@@ -127,7 +127,7 @@ export function PlanCard() {
                   : 'Your seat on this team - already active, nothing to subscribe to.'
                 : pro
                   ? 'Unlimited hosted calls.'
-                  : 'Hosted calls reset each period.'}
+                  : 'Hosted calls reset each period. Plan changes go through OpenPrompt support.'}
             </CardDescription>
           </div>
           <Button
@@ -190,7 +190,7 @@ export function PlanCard() {
                 className="h-8 gap-1.5 text-sm"
                 onClick={() => void openUrl(DASHBOARD_URL).catch(() => {})}
               >
-                {teamOwner ? 'Manage team' : 'Manage plan'}
+                {teamOwner ? 'Manage team' : 'View plan'}
                 <ExternalLinkIcon className="size-3.5" />
               </Button>
             ) : null}

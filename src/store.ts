@@ -158,6 +158,32 @@ export const projectFolders = (p: Project): string[] =>
 
 export const createProject = (name: string, folders: string[]) =>
   invoke<Store>('create_project', { name, folders });
+/** What the New Repository form fills in, mirroring GitHub Desktop's dialog. */
+export type NewRepository = {
+  name: string;
+  parentDir: string;
+  description?: string;
+  /** Write a README.md (with the description under the title). */
+  readme?: boolean;
+  /** A key from `gitRepositoryOptions().gitignore`, or '' for no file. */
+  gitignore?: string;
+  /** A key from `gitRepositoryOptions().licenses`, or '' for no file. */
+  license?: string;
+};
+/** Start a repository: git init, the chosen files, and an initial commit. */
+export const gitInitRepository = (spec: NewRepository) =>
+  invoke<{ path: string; name: string; committed: boolean }>('git_init_repository', {
+    description: '',
+    readme: true,
+    gitignore: '',
+    license: '',
+    ...spec,
+  });
+/** The templates and licences the form offers, and where its path field starts. */
+export const gitRepositoryOptions = () =>
+  invoke<{ gitignore: string[]; licenses: string[]; defaultPath: string }>(
+    'git_repository_options'
+  );
 export const setProjectFolders = (id: string, folders: string[]) =>
   invoke<Store>('set_project_folders', { id, folders });
 

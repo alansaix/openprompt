@@ -88,6 +88,8 @@ pub fn run() {
             commands::github_device_authorize,
             commands::github_device_poll,
             commands::github_clone,
+            commands::git_init_repository,
+            commands::git_repository_options,
             commands::open_url,
             commands::acp_status,
             commands::acp_bind,

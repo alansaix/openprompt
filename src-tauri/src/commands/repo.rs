@@ -111,6 +111,36 @@ pub fn github_clone(repo: String, dest_dir: String) -> Result<Value, String> {
     crate::git::clone_github(&repo, &dest_dir)
 }
 
+/// Start a fresh repository in `parent_dir/name`: `git init`, whichever of
+/// README / .gitignore / LICENSE were asked for, and an initial commit holding
+/// them - the project-creation dialog's "New repository" route.
+#[tauri::command(async)]
+pub fn git_init_repository(
+    name: String,
+    parent_dir: String,
+    description: Option<String>,
+    readme: Option<bool>,
+    gitignore: Option<String>,
+    license: Option<String>,
+) -> Result<Value, String> {
+    crate::git::init_repository(&crate::git::NewRepository {
+        name: &name,
+        parent: &parent_dir,
+        description: description.as_deref().unwrap_or(""),
+        // The form ticks this by default, and so does a caller that omits it.
+        readme: readme.unwrap_or(true),
+        gitignore: gitignore.as_deref().unwrap_or(""),
+        license: license.as_deref().unwrap_or(""),
+    })
+}
+
+/// What the New Repository form offers: `.gitignore` templates, licences, and
+/// the folder its path field starts in.
+#[tauri::command(async)]
+pub fn git_repository_options() -> Value {
+    crate::git::repository_options()
+}
+
 /// Suggest a commit message for the files about to be committed.
 #[tauri::command(async)]
 pub fn suggest_commit(folder: String, paths: Vec<String>) -> Result<Value, String> {

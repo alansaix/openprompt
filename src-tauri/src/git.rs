@@ -555,6 +555,192 @@ fn pathspec(rel: &str) -> String {
     format!(":/{rel}")
 }
 
+/// The `.gitignore` templates the New Repository form offers.
+///
+/// ponytail: a handful of short lists rather than the full github/gitignore
+/// collection. These cover what the app's own users build; a project edits the
+/// file on day one anyway, and the picker takes a key, so adding one later is a
+/// new entry here and nothing else.
+const GITIGNORE_TEMPLATES: &[(&str, &str)] = &[
+    (
+        "general",
+        "# OS\n.DS_Store\nThumbs.db\n\n# Editors\n.vscode/\n.idea/\n*.swp\n\n# Environment\n.env\n.env.local\n",
+    ),
+    (
+        "node",
+        "node_modules/\ndist/\nbuild/\ncoverage/\n*.log\n.env\n.env.local\n.DS_Store\n.vscode/\n.idea/\n",
+    ),
+    (
+        "rust",
+        "target/\nCargo.lock\n**/*.rs.bk\n.env\n.DS_Store\n.vscode/\n.idea/\n",
+    ),
+    (
+        "python",
+        "__pycache__/\n*.py[cod]\n.venv/\nvenv/\ndist/\nbuild/\n*.egg-info/\n.env\n.DS_Store\n.vscode/\n.idea/\n",
+    ),
+    (
+        "go",
+        "bin/\nvendor/\n*.exe\n*.test\n*.out\n.env\n.DS_Store\n.vscode/\n.idea/\n",
+    ),
+];
+
+/// The licenses the form offers, in full - a licence file with paraphrased
+/// terms is worse than none, so only texts that can be written verbatim are
+/// on the list. `{year}` and `{author}` are filled in at write time.
+const LICENSES: &[(&str, &str)] = &[(
+    "mit",
+    r#"MIT License
+
+Copyright (c) {year} {author}
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+"#,
+)];
+
+/// What the New Repository form can offer, so the UI and the writer agree on
+/// the keys rather than each carrying its own list.
+pub fn repository_options() -> Value {
+    json!({
+        "gitignore": GITIGNORE_TEMPLATES.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+        "licenses": LICENSES.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+        // Where the folder picker starts, the way GitHub Desktop opens on a
+        // sensible parent rather than an empty field.
+        "defaultPath": crate::paths::home_dir().join("Documents").to_string_lossy(),
+    })
+}
+
+/// The year a licence is granted in, without pulling in a date crate.
+fn current_year() -> i64 {
+    // ponytail: seconds since the epoch over 365.2425 days, which is exact
+    // enough for a copyright line for the next few centuries.
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as f64)
+        .unwrap_or(0.0);
+    1970 + (secs / (365.2425 * 86_400.0)) as i64
+}
+
+/// What a new repository is set up with, mirroring the fields the form shows.
+pub struct NewRepository<'a> {
+    pub name: &'a str,
+    pub parent: &'a str,
+    /// Goes into the README under the title. Empty for none.
+    pub description: &'a str,
+    pub readme: bool,
+    /// A key from [`GITIGNORE_TEMPLATES`], or empty for no file.
+    pub gitignore: &'a str,
+    /// A key from [`LICENSES`], or empty for no file.
+    pub license: &'a str,
+}
+
+/// Start a repository the way GitHub Desktop does: `git init`, whichever of
+/// README / .gitignore / LICENSE were asked for, and one commit holding them.
+///
+/// `parent` is the folder to create the project *in*; the repository is
+/// `parent/name`. Refuses to touch a directory that already has anything in it -
+/// scaffolding over somebody's existing work is not recoverable from the UI.
+///
+/// Asking for none of the three files is allowed: the repository is initialised
+/// and left with no commits, which is what `git init` alone would give you.
+pub fn init_repository(spec: &NewRepository) -> Result<Value, String> {
+    let name = spec.name.trim();
+    if name.is_empty() {
+        return Err("Give the repository a name.".into());
+    }
+    // A path separator here would silently create the repo somewhere else.
+    if name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+        return Err("A repository name can't contain a path - just the folder name.".into());
+    }
+    let parent_dir = Path::new(spec.parent);
+    if !parent_dir.is_dir() {
+        return Err(format!("Folder not found: {}", spec.parent));
+    }
+
+    let target = parent_dir.join(name);
+    if target.exists() {
+        let empty = std::fs::read_dir(&target)
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(false);
+        if !empty {
+            return Err(format!(
+                "\"{name}\" already exists in that folder and isn't empty - pick another name."
+            ));
+        }
+    } else {
+        std::fs::create_dir(&target).map_err(|e| format!("Couldn't create {name}: {e}"))?;
+    }
+    let dir = target.to_string_lossy().into_owned();
+
+    // `-b main` rather than whatever `init.defaultBranch` happens to be, so a
+    // new project's first branch is the one the rest of the app assumes.
+    git(&dir, &["init", "-b", "main"])?;
+
+    let mut wrote = false;
+    if spec.readme {
+        let body = match spec.description.trim() {
+            "" => format!("# {name}\n"),
+            d => format!("# {name}\n\n{d}\n"),
+        };
+        std::fs::write(target.join("README.md"), body)
+            .map_err(|e| format!("Couldn't write README.md: {e}"))?;
+        wrote = true;
+    }
+    if let Some((_, body)) = GITIGNORE_TEMPLATES.iter().find(|(k, _)| *k == spec.gitignore) {
+        std::fs::write(target.join(".gitignore"), body)
+            .map_err(|e| format!("Couldn't write .gitignore: {e}"))?;
+        wrote = true;
+    }
+    if let Some((_, text)) = LICENSES.iter().find(|(k, _)| *k == spec.license) {
+        // The name git will sign commits with, so the copyright line matches
+        // the history. A machine with no identity gets a placeholder to edit.
+        let author = line(&dir, &["config", "user.name"]).unwrap_or_else(|| "the authors".into());
+        let body = text
+            .replace("{year}", &current_year().to_string())
+            .replace("{author}", &author);
+        std::fs::write(target.join("LICENSE"), body)
+            .map_err(|e| format!("Couldn't write LICENSE: {e}"))?;
+        wrote = true;
+    }
+
+    if wrote {
+        git(&dir, &["add", "-A"])?;
+        git(&dir, &["commit", "-m", "Initial commit"]).map_err(|e| {
+            // The one failure that isn't our fault and can't be fixed from
+            // here: a machine with no git identity. Say so in git's own terms.
+            if e.contains("Please tell me who you are") || e.contains("unable to auto-detect") {
+                "Git doesn't know who you are yet. Set it once:\n\
+                 git config --global user.name \"Your Name\"\n\
+                 git config --global user.email \"you@example.com\""
+                    .to_string()
+            } else {
+                e
+            }
+        })?;
+    }
+
+    let path = target
+        .canonicalize()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or(dir);
+    Ok(json!({ "path": path, "name": name, "committed": wrote }))
+}
+
 /// Turn what the user typed - `owner/repo`, an HTTPS URL, or an SSH URL - into
 fn parse_github_repo(input: &str) -> Result<(String, String), String> {
     let s = input.trim().trim_end_matches('/');
@@ -770,6 +956,152 @@ mod tests {
             "git {args:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// A new project's repository: initialised, scaffolded, and committed - the
+    /// state GitHub Desktop's "Create New Repository" leaves behind.
+    #[test]
+    fn new_repository_is_initialised_and_committed() {
+        let parent = std::env::temp_dir().join(format!("init-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        std::fs::create_dir_all(&parent).unwrap();
+        let p = parent.to_string_lossy().into_owned();
+
+        let spec = |name: &'static str| NewRepository {
+            name,
+            parent: &p,
+            description: "A demo",
+            readme: true,
+            gitignore: "node",
+            license: "mit",
+        };
+        let made = init_repository(&spec("demo-app")).expect("init");
+        let dir = std::path::PathBuf::from(made["path"].as_str().unwrap());
+        let f = dir.to_string_lossy().into_owned();
+
+        // A repository, on `main`, with nothing left uncommitted…
+        let i = info(&f);
+        assert_eq!(i["isRepo"], true);
+        assert_eq!(i["branch"], "main");
+        assert_eq!(i["changed"], 0, "the scaffold is committed, not left staged");
+        // …holding exactly what the form asked for.
+        let readme = std::fs::read_to_string(dir.join("README.md")).unwrap();
+        assert!(readme.starts_with("# demo-app\n"), "{readme}");
+        assert!(readme.contains("A demo"), "the description goes in the README: {readme}");
+        assert!(std::fs::read_to_string(dir.join(".gitignore"))
+            .unwrap()
+            .contains("node_modules/"));
+        let license = std::fs::read_to_string(dir.join("LICENSE")).unwrap();
+        assert!(license.starts_with("MIT License"), "{license}");
+        assert!(!license.contains("{year}"), "the copyright line is filled in: {license}");
+        let commits = log(&f, 10).unwrap();
+        assert_eq!(commits.len(), 1, "one initial commit");
+        assert_eq!(commits[0]["subject"], "Initial commit");
+
+        // A name that already exists with content in it is refused rather than
+        // scaffolded over - there is no undo for that from the dialog.
+        std::fs::write(dir.join("work.txt"), "mine\n").unwrap();
+        assert!(init_repository(&spec("demo-app")).is_err());
+        // …and a name carrying a path would put the repo somewhere else entirely.
+        assert!(init_repository(&spec("../escape")).is_err());
+        assert!(init_repository(&spec("nested/app")).is_err());
+        assert!(init_repository(&spec("   ")).is_err());
+
+        // Asking for none of the three files leaves a bare repository rather
+        // than an empty commit - what `git init` on its own would give you.
+        let bare = init_repository(&NewRepository {
+            name: "bare-app",
+            parent: &p,
+            description: "",
+            readme: false,
+            gitignore: "",
+            license: "",
+        })
+        .expect("bare init");
+        assert_eq!(bare["committed"], false);
+        let bare_dir = std::path::PathBuf::from(bare["path"].as_str().unwrap());
+        assert!(bare_dir.join(".git").is_dir(), "still a repository");
+        assert!(!bare_dir.join("README.md").exists());
+        assert!(!bare_dir.join("LICENSE").exists());
+
+        // Every key the form offers writes the file it promises.
+        let opts = repository_options();
+        for key in opts["gitignore"].as_array().unwrap() {
+            let k = key.as_str().unwrap();
+            let made = init_repository(&NewRepository {
+                name: &format!("ig-{k}"),
+                parent: &p,
+                description: "",
+                readme: false,
+                gitignore: k,
+                license: "",
+            })
+            .expect("gitignore template");
+            let at = std::path::PathBuf::from(made["path"].as_str().unwrap()).join(".gitignore");
+            assert!(at.is_file(), "{k} wrote no .gitignore");
+        }
+
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    /// Deleting a file and adding another, committed together in one selection -
+    /// the mixed change set, since a deletion has no working-tree file to read
+    /// and a new file has no HEAD blob to diff against.
+    #[test]
+    fn commit_a_deletion_and_a_new_file() {
+        let dir = std::env::temp_dir().join(format!("commit-mix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.to_string_lossy().into_owned();
+        run(&dir, &["init", "-b", "main"]);
+        run(&dir, &["config", "user.email", "t@example.com"]);
+        run(&dir, &["config", "user.name", "Test"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "two\n").unwrap();
+        run(&dir, &["add", "-A"]);
+        run(&dir, &["commit", "-m", "first"]);
+
+        std::fs::remove_file(dir.join("a.txt")).unwrap();
+        std::fs::write(dir.join("c.txt"), "new\n").unwrap();
+
+        // Both show up, and the paths the UI ticks are the ones it sends back.
+        let i = info(&f);
+        let paths: Vec<String> = i["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["path"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(paths, vec!["a.txt".to_string(), "c.txt".to_string()]);
+
+        // Opening either one in the Changes list: the deletion has no "after",
+        // the new file has no "before", and neither is an error.
+        let gone = file_diff(&f, "a.txt").expect("deleted file opens");
+        assert_eq!(gone["before"], "one\n");
+        assert!(gone["after"].is_null());
+        let fresh = file_diff(&f, "c.txt").expect("new file opens");
+        assert!(fresh["before"].is_null());
+        assert_eq!(fresh["after"], "new\n");
+
+        // "Generate message" describes both halves in one diff.
+        let d = diff(&f, &paths).expect("diff");
+        assert!(d.contains("deleted file"), "{d}");
+        assert!(d.contains("new file"), "{d}");
+
+        // …and the commit itself stages the deletion and the addition together.
+        action(&f, "commit", None, None, Some("mixed"), &paths).expect("commit");
+        let after = info(&f);
+        assert_eq!(after["changed"], 0, "nothing left over after the commit");
+        let entry = log(&f, 1).unwrap()[0].clone();
+        let names: Vec<&str> = entry["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x["path"].as_str())
+            .collect();
+        assert!(names.contains(&"a.txt") && names.contains(&"c.txt"), "{entry}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// One pass over the whole surface: a real repo, an edit, a feature branch, a commit, and a discard.

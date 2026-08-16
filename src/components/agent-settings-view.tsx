@@ -6,7 +6,7 @@ import {
   AgentSetup,
   FeatureToggle,
   OpenPromptAgentPanel,
-  modelSelectClass,
+  ModelSelect,
 } from '@/components/agent-setup';
 import { AgentMeter } from '@/components/plan-card';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -19,6 +19,7 @@ import {
   ACCOUNT_EVENT,
   accountState,
   agentStatus,
+  getStore,
   openpromptAgentConfig,
   saveSettings,
   setAgentModel,
@@ -34,16 +35,29 @@ import { cn } from '@/lib/utils';
 
 /** Agent Mode only: connections, usage, Build / Test models, quota failover. */
 export function AgentSettingsView({
-  settings,
+  settings: settingsProp,
   onSaved,
+  className,
 }: {
   settings?: Settings;
-  onSaved: (s: Store) => void;
+  onSaved?: (s: Store) => void;
+  className?: string;
 }) {
+  const [settings, setSettings] = useState<Settings | undefined>(settingsProp);
   const mode = settings?.agentMode ?? {};
   const [account, setAccount] = useState<AccountState | null>(null);
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [hostedModels, setHostedModels] = useState<BedrockModelRow[]>([]);
+
+  useEffect(() => {
+    if (settingsProp) {
+      setSettings(settingsProp);
+      return;
+    }
+    getStore()
+      .then(s => setSettings(s.settings))
+      .catch(() => {});
+  }, [settingsProp]);
 
   useEffect(() => {
     accountState(true)
@@ -76,7 +90,9 @@ export function AgentSettingsView({
 
   const save = async (patch: Settings['agentMode']) => {
     try {
-      onSaved(await saveSettings({ agentMode: { ...mode, ...patch } }));
+      const next = await saveSettings({ agentMode: { ...mode, ...patch } });
+      setSettings(next.settings);
+      onSaved?.(next);
       toast('Settings saved');
     } catch (e) {
       toast.error(String(e));
@@ -86,39 +102,37 @@ export function AgentSettingsView({
   const connected = (status?.agents ?? []).filter(a => a.connected && a.id !== 'openprompt');
 
   return (
-    <div className={settingsPageClass}>
+    <div className={cn(settingsPageClass, className)}>
       <Card>
         <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>OpenPrompt agent</CardTitle>
+          <CardTitle className={settingsCardTitleClass}>Agents</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            Hosted models on your plan.
+            {allowed
+              ? 'OpenPrompt runs on your account with nothing to install. Connect a local CLI as a backup, or to use your own.'
+              : 'Agent Mode runs on any coding-agent CLI you connect below - unmetered, on your own account. The hosted OpenPrompt agent, which needs no CLI at all, is included on Pro.'}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 pt-(--card-spacing)">
-          {account?.agent ? <AgentMeter agent={account.agent} /> : null}
-          <OpenPromptAgentPanel allowed={allowed} />
-          {allowed && (
-            <FeatureToggle
-              id="prefer-openprompt"
-              label="Prioritize OpenPrompt"
-              description="Use OpenPrompt first."
-              on={mode.preferOpenPrompt !== false}
-              onChange={v => void save({ preferOpenPrompt: v })}
-              className="rounded-xl border px-4"
-            />
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Local CLIs</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            Connect a CLI and pick its model.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="pt-(--card-spacing)">
-          <AgentSetup onLoaded={setStatus} onConnected={setStatus} />
+          {/* A pool of zero is not a meter - on Free the hosted agent is not
+              part of the plan, so a 0/0 bar would be reporting on nothing. */}
+          {account?.agent && account.agent.limit > 0 ? <AgentMeter agent={account.agent} /> : null}
+          <div className="min-w-0 divide-y overflow-hidden rounded-xl border">
+            <OpenPromptAgentPanel allowed={allowed} />
+            <AgentSetup framed={false} onLoaded={setStatus} onConnected={setStatus} />
+          </div>
+          <FeatureToggle
+            id="prefer-openprompt"
+            label="Prioritize OpenPrompt"
+            description={
+              allowed
+                ? 'Try the hosted agent first. A connected CLI runs if it is unavailable or out of tokens.'
+                : 'Available on Pro. On Free, Agent Mode always runs on a connected CLI.'
+            }
+            on={allowed && mode.preferOpenPrompt !== false}
+            disabled={!allowed}
+            onChange={v => void save({ preferOpenPrompt: v })}
+            className="rounded-xl border px-4"
+          />
         </CardContent>
       </Card>
 
@@ -229,19 +243,14 @@ function RoleRow({
         <p className="truncate text-sm font-normal leading-relaxed">{title}</p>
         <p className="truncate text-sm text-muted-foreground">{detail}</p>
       </div>
-      <select
-        aria-label={title}
-        className={modelSelectClass}
+      <ModelSelect
+        label={title}
         value={selected}
-        onChange={e => onChange(e.target.value)}
-      >
-        <option value="">Automatic</option>
-        {options.map(o => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-      </select>
+        onChange={onChange}
+        placeholder="Automatic"
+        options={options}
+        className="w-full max-w-none"
+      />
     </div>
   );
 }

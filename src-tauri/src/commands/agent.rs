@@ -13,6 +13,15 @@ pub fn acp_status() -> Value {
 /// Add (or refresh) one agent in the connected roster: run the ACP handshake
 #[tauri::command(async)]
 pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value, String> {
+    // Connecting starts that CLI on this machine, under the user's own account
+    // with that vendor, and lets it read and edit project folders. That is a
+    // permission, not a preference.
+    if let Some(id) = agent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        crate::permissions::require(
+            &format!("cli:{id}"),
+            "start this coding agent on your machine and give it your project folders",
+        )?;
+    }
     let binding = crate::acp::check(agent.as_deref(), command.as_deref())?;
     let id = binding["agentId"].as_str().unwrap_or("").to_string();
     // Hosted OpenPrompt follows the plan - nothing to persist, and Connect is

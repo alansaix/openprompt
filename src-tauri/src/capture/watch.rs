@@ -67,8 +67,15 @@ fn log_line(msg: &str) {
     }
 }
 
+/// Is disk capture running?
+///
+/// Two conditions, not one: the engine has to be switched on *and* the user has
+/// to have granted IDE monitoring. Reading the files an IDE writes - which hold
+/// what was typed into it - is not something a default should decide, so with
+/// no grant nothing is read at all, whatever the toggle says.
 fn engine_on() -> bool {
     read_store()["settings"]["engines"]["disk"].as_bool() != Some(false)
+        && crate::permissions::granted("ide")
 }
 
 fn line_dedupe_id(path: &Path, line: &str) -> String {

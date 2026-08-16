@@ -22,6 +22,7 @@ import { type FileChange, type GitCommit, type Prompt } from '@/store';
 /** Agent Mode fills the right pane; the left sidebar lists saved chats. */
 export function AgentModePane({
   projectId,
+  projectName,
   folder,
   selectedChatId,
   onSelectChat,
@@ -29,6 +30,7 @@ export function AgentModePane({
   liveClearKey,
 }: {
   projectId: string;
+  projectName?: string;
   folder: string;
   selectedChatId: string | null;
   onSelectChat: (id: string | null) => void;
@@ -38,6 +40,7 @@ export function AgentModePane({
   return (
     <AgentModeView
       projectId={projectId}
+      projectName={projectName}
       folder={folder}
       selectedChatId={selectedChatId}
       onSelectChat={onSelectChat}

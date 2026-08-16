@@ -16,6 +16,7 @@ mod github;
 mod mcp;
 mod openprompt_agent;
 mod paths;
+mod permissions;
 mod platform;
 mod rtk;
 mod store;
@@ -64,6 +65,9 @@ pub fn run() {
             commands::account_sync,
             commands::auth_cancelled_message,
             commands::get_store,
+            commands::permission_status,
+            commands::permission_grant,
+            commands::permission_revoke,
             commands::get_prompts,
             commands::create_project,
             commands::rename_project,
@@ -121,6 +125,7 @@ pub fn run() {
             commands::platform,
             commands::detect_ides,
             commands::complete_onboarding,
+            commands::legal_accepted,
             commands::ax_trusted,
             commands::open_accessibility_settings,
             commands::restart_app,

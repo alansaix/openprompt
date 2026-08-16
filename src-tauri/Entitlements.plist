@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Hardened-runtime entitlements, for a Developer ID build that is notarized and
+  distributed directly.
+
+  ⚠️ These are NOT Mac App Store entitlements. MAS requires App Sandbox
+  (com.apple.security.app-sandbox), and OpenPrompt's core does things the
+  sandbox forbids outright - see docs/mac-app-store.md before attempting a MAS
+  build. Adding the sandbox key here without doing that work would produce an
+  app that installs and then silently fails to capture anything.
+-->
+<plist version="1.0">
+<dict>
+    <!-- The app spawns git and the coding-agent CLIs the user installed, which
+         are not bundled and not signed by us. -->
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <!-- Sign-in, the OpenPrompt API, and git over HTTPS. -->
+    <key>com.apple.security.network.client</key>
+    <true/>
+    <!-- The loopback listener the OAuth redirect comes back to (auth.rs). -->
+    <key>com.apple.security.network.server</key>
+    <true/>
+    <!-- Project folders live wherever the user keeps their code. -->
+    <key>com.apple.security.files.user-selected.read-write</key>
+    <true/>
+    <!-- The tray Enhance action reads the focused text field via the
+         Accessibility API, which the user grants in System Settings. -->
+    <key>com.apple.security.automation.apple-events</key>
+    <true/>
+</dict>
+</plist>

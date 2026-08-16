@@ -120,6 +120,27 @@ export type Store = {
 
 export const getStore = () => invoke<Store>('get_store');
 
+export { PRIVACY_URL, TERMS_URL } from '@/lib/legal';
+
+/**
+ * Has this machine accepted the policy that ships with this build?
+ *
+ * Checked on launch: onboarding runs again when it has not, which covers a
+ * decline, a quit before the acceptance step, and a policy that changed since.
+ */
+export const legalAccepted = (version: string) =>
+  invoke<{ accepted: boolean; version: string; acceptedAt: number }>('legal_accepted', { version });
+
+// -- permissions: what the user has agreed to (see src-tauri/src/permissions.rs) --
+
+/** Grants, keyed as `folders:<projectId>` / `agent:<projectId>` / `cli:<id>` / `ide`. */
+export type PermissionState = { granted: Record<string, { grantedAt: number }> };
+export const permissionStatus = () => invoke<PermissionState>('permission_status');
+export const grantPermission = (key: string) =>
+  invoke<PermissionState>('permission_grant', { key });
+export const revokePermission = (key: string) =>
+  invoke<PermissionState>('permission_revoke', { key });
+
 /** The four metered operations. `model` is the umbrella over the other three. */
 export type MeteredOp = 'commit' | 'enhance' | 'wording' | 'model';
 

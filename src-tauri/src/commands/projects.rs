@@ -134,6 +134,10 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
             let _ = crate::track::scan(&conn, &f); // seed the change baseline
         }
     }
+    // Choosing these folders *is* the grant to watch and change them - the
+    // dialog says so before this runs. Recording it here is what makes the
+    // permission visible and revocable in Settings rather than implicit.
+    let _ = crate::permissions::grant(&format!("folders:{id}"));
     mark_dirty(&id); // index it and write its context file without being asked
     report_project_count();
     Ok(get_store())
@@ -247,6 +251,9 @@ pub fn set_favorite(id: String, favorite: bool) -> Result<Value, String> {
 /// Delete a project and everything it owns: its prompts, file-change history,
 #[tauri::command(async)]
 pub fn delete_project(id: String) -> Result<Value, String> {
+    // A project's permissions die with it, so a later project cannot inherit
+    // them by reusing an id.
+    crate::permissions::forget_project(&id);
     let mut store = read_store();
     let folders = crate::store::project_folders(&store, &id);
     // take our generated files back out of the user's repo
@@ -358,6 +365,10 @@ pub fn revert_prompt(id: String) -> Result<Value, String> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|_| "Prompt not found".to_string())?;
+    crate::permissions::require(
+        &format!("folders:{project_id}"),
+        "restore files in this project's folders",
+    )?;
     let folder = folder
         .or_else(|| project_path(&read_store(), &project_id))
         .ok_or("No folder known for this prompt")?;
@@ -376,6 +387,16 @@ pub fn revert_change(change_id: String) -> Result<Value, String> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|_| "Change not found".to_string())?;
+    if let Ok(owner) = conn.query_row::<String, _, _>(
+        "SELECT project_id FROM prompts WHERE id = ?1",
+        [prompt_id],
+        |r| r.get(0),
+    ) {
+        crate::permissions::require(
+            &format!("folders:{owner}"),
+            "restore files in this project's folders",
+        )?;
+    }
     // rows written before the folder column existed fall back like revert_prompt
     let folder = match change_folder {
         Some(f) => f,

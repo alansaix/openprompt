@@ -16,6 +16,7 @@ import {
   ListTodoIcon,
   RefreshCwIcon,
   SearchIcon,
+  Settings2Icon,
   TimerIcon,
   SparklesIcon,
   WaypointsIcon,
@@ -52,8 +53,12 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { AgentSetup } from '@/components/agent-setup';
+import { AgentSettingsView } from '@/components/agent-settings-view';
+import { PermissionDialog } from '@/components/permission-dialog';
+import { permissionKey } from '@/lib/legal';
 import {
   agentModeStatus,
+  permissionStatus,
   ACCOUNT_EVENT,
   cancelAgentTask,
   enhanceAgentDraft,
@@ -96,6 +101,8 @@ const KIND_ICONS = {
 
 type AgentModeViewProps = {
   projectId: string;
+  /** Named in the permission prompt, so the ask is about a project not an id. */
+  projectName?: string;
   folder: string;
   /** Saved chat id from the sidebar, or null for the live / new conversation. */
   selectedChatId: string | null;
@@ -109,18 +116,46 @@ type AgentModeViewProps = {
 /** Agent Mode: run one task through the collaborative pipeline, rendered as a chat (Vercel AI Elements). */
 export function AgentModeView({
   projectId,
+  projectName,
   folder,
   selectedChatId,
   onSelectChat,
   onContextChanged,
   liveClearKey = 0,
 }: AgentModeViewProps) {
+  /** May the agent touch this project? Asked once, then remembered. */
+  const [permitted, setPermitted] = React.useState(false);
+  /** The task waiting on that permission, replayed once it is granted. */
+  const [pendingGoal, setPendingGoal] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!projectId) {
+      setPermitted(false);
+      return;
+    }
+    let alive = true;
+    permissionStatus()
+      .then(p => {
+        if (!alive) return;
+        // Both: watching the folders, and letting a model rewrite them.
+        setPermitted(
+          Boolean(p.granted[permissionKey('folders', projectId)]) &&
+            Boolean(p.granted[permissionKey('agent', projectId)])
+        );
+      })
+      .catch(() => alive && setPermitted(false));
+    return () => {
+      alive = false;
+    };
+  }, [projectId]);
+
   const [status, setStatus] = React.useState<AgentModeStatus | null>(null);
   const [liveTask, setLiveTask] = React.useState<AgentTask | null>(null);
   const [savedTask, setSavedTask] = React.useState<AgentTask | null>(null);
   const [loadingSaved, setLoadingSaved] = React.useState(false);
   const [starting, setStarting] = React.useState(false);
   const [showUsage, setShowUsage] = React.useState(false);
+  const [showSettings, setShowSettings] = React.useState(false);
   const [rtk, setRtk] = React.useState<RtkStatus | null>(null);
   const [rtkBusy, setRtkBusy] = React.useState(false);
   // controlled composer draft, so Smart Enhance can rewrite it in place
@@ -274,7 +309,23 @@ export function AgentModeView({
         ? (liveTask.subtasks.find(s => s.status === 'running')?.agent ?? null)
         : null;
 
+  /**
+   * Run a task, once the user has said this project may be worked on.
+   *
+   * Agent Mode reads and rewrites real files, so it runs against one named
+   * project the user picked and explicitly authorised - never against whatever
+   * folder happens to be open. The backend refuses without both grants; this
+   * asks for the missing one rather than surfacing a refusal.
+   */
   const start = async (goal: string) => {
+    if (!projectId || !folder) {
+      toast.error('Choose a project first - Agent Mode works inside one project’s folders.');
+      return;
+    }
+    if (!permitted) {
+      setPendingGoal(goal);
+      return;
+    }
     setStarting(true);
     try {
       await runAgentTask(projectId, folder, goal);
@@ -352,37 +403,57 @@ export function AgentModeView({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {/* Asked before the first task on this project, not after: Agent Mode
+          reads and rewrites files, so the project it may work on is named and
+          authorised explicitly. */}
+      {pendingGoal !== null && (
+        <PermissionDialog
+          open
+          kind="agent"
+          id={projectId}
+          subject={projectName ? `Project: ${projectName}` : undefined}
+          onOpenChange={open => !open && setPendingGoal(null)}
+          onGranted={() => {
+            const goal = pendingGoal;
+            setPendingGoal(null);
+            setPermitted(true);
+            if (goal) void start(goal);
+          }}
+        />
+      )}
       {/* Roster + persistent OpenViking context — keep in sync with AgentChatsPane toolbar (h-11) */}
-      <div className="flex h-11 shrink-0 flex-wrap items-center gap-2 border-b bg-card px-3">
-        {AGENT_IDS.map(id => {
-          const on = available.includes(id);
-          const active = activeAgent === id;
-          return (
-            <Badge
-              key={id}
-              variant={active ? 'secondary' : 'outline'}
-              className={cn(
-                'h-6 rounded-sm px-2 text-sm font-normal',
-                active && 'gap-1.5 border-primary/30 bg-primary/10 text-foreground',
-                !on && 'opacity-40'
-              )}
-              title={
-                active
-                  ? `${label(id)} is working on this task`
-                  : on
-                    ? `${label(id)} is connected and can take sub-tasks`
-                    : `${label(id)} isn't connected - sub-tasks fail over past it`
-              }
-            >
-              {active && (
-                <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden />
-              )}
-              {label(id)}
-            </Badge>
-          );
-        })}
-        <div className="ml-auto flex items-center gap-1.5">
+      <div className="flex h-11 min-w-0 shrink-0 items-center gap-2 border-b bg-card px-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {AGENT_IDS.map(id => {
+            const on = available.includes(id);
+            const active = activeAgent === id;
+            return (
+              <Badge
+                key={id}
+                variant={active ? 'secondary' : 'outline'}
+                className={cn(
+                  'h-6 shrink-0 rounded-sm px-2 text-sm font-normal',
+                  active && 'gap-1.5 border-primary/30 bg-primary/10 text-foreground',
+                  !on && 'opacity-40'
+                )}
+                title={
+                  active
+                    ? `${label(id)} is working on this task`
+                    : on
+                      ? `${label(id)} is connected and can take sub-tasks`
+                      : `${label(id)} isn't connected - sub-tasks fail over past it`
+                }
+              >
+                {active && (
+                  <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden />
+                )}
+                {label(id)}
+              </Badge>
+            );
+          })}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
           <Button
             variant="outline"
             size="sm"
@@ -392,15 +463,34 @@ export function AgentModeView({
             )}
             title={showUsage ? 'Hide usage panel' : 'Show usage: plan, limits and rtk'}
             aria-expanded={showUsage}
-            onClick={() => setShowUsage(v => !v)}
+            onClick={() => {
+              setShowUsage(v => !v);
+              setShowSettings(false);
+            }}
           >
             <GaugeIcon className="size-3.5" />
-            Usage
+            <span className="hidden sm:inline">Usage</span>
             {showUsage ? (
               <ChevronUpIcon className="size-3.5 opacity-70" />
             ) : (
               <ChevronDownIcon className="size-3.5 opacity-70" />
             )}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className={cn(
+              'size-7 text-muted-foreground',
+              showSettings && 'bg-secondary text-secondary-foreground'
+            )}
+            title={showSettings ? 'Hide agent settings' : 'Agent settings'}
+            aria-expanded={showSettings}
+            onClick={() => {
+              setShowSettings(v => !v);
+              setShowUsage(false);
+            }}
+          >
+            <Settings2Icon />
           </Button>
           <Button
             variant="ghost"
@@ -445,6 +535,17 @@ export function AgentModeView({
                 </>
               )}
             </div>
+          </div>
+        )}
+
+        {showSettings && (
+          <div className="absolute inset-0 z-20 overflow-y-auto border-b bg-card/95 shadow-md backdrop-blur-sm">
+            <AgentSettingsView
+              className="py-4"
+              onSaved={() => {
+                void refresh();
+              }}
+            />
           </div>
         )}
 

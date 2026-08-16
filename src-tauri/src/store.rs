@@ -11,6 +11,12 @@ pub fn store_path() -> PathBuf {
     app_data_dir().join("store.json")
 }
 
+/// A counter that makes two writes in one process pick different temp names.
+fn tmp_seq() -> u64 {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn read_store() -> Value {
     std::fs::read_to_string(store_path())
         .ok()
@@ -27,9 +33,19 @@ pub fn write_store(v: &Value) -> Result<(), String> {
     // atomic: write to a temp file then rename over the real one, so a process
     // killed mid-write can never truncate the store into an empty/corrupt file
     // (which read_store's fallback would then persist as data loss).
-    let tmp = p.with_extension("json.tmp");
+    //
+    // The temp name is unique per write. A fixed one was a bug: two writes
+    // running at once - a settings save while a project indexes, say - wrote
+    // the same path, and whichever renamed second failed with ENOENT because
+    // the first had already moved the file out from under it.
+    let tmp = p.with_extension(format!("json.tmp.{}.{}", std::process::id(), tmp_seq()));
     std::fs::write(&tmp, &body).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    let out = std::fs::rename(&tmp, &p).map_err(|e| e.to_string());
+    // A failed rename leaves the temp file behind; it is ours, so clean it up.
+    if out.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    out
 }
 
 /// Every folder a project watches.
@@ -243,6 +259,28 @@ pub const UNASSIGNED: &str = "";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Concurrent writes must not fight over one temp file.
+    ///
+    /// The regression: a fixed `store.json.tmp` meant two writes landing
+    /// together raced, and the loser failed with ENOENT after the winner
+    /// renamed the shared temp away. Threads here stand in for a settings save
+    /// happening while a project indexes.
+    #[test]
+    fn parallel_writes_do_not_collide() {
+        let names: std::collections::HashSet<String> = (0..64)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    let p = std::path::Path::new("/tmp/store.json");
+                    p.with_extension(format!("json.tmp.{}.{}", std::process::id(), tmp_seq()))
+                        .to_string_lossy()
+                        .into_owned()
+                })
+            })
+            .map(|h| h.join().unwrap())
+            .collect();
+        assert_eq!(names.len(), 64, "every write takes a temp name of its own");
+    }
 
     /// The routing rule the whole app hangs on: a folder picks its project,
     #[test]

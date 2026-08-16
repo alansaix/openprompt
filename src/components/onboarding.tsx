@@ -5,6 +5,8 @@ import { toast } from 'sonner';
 import { AgentSetup } from '@/components/agent-setup';
 import { Button } from '@/components/ui/button';
 import { useGithubConnect } from '@/lib/use-github';
+import { AGENT_LIMITATIONS, LEGAL_UPDATED, permissionKey } from '@/lib/legal';
+import { grantPermission, openUrl, PRIVACY_URL, TERMS_URL } from '@/store';
 import { type Store } from '../store';
 
 const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[] = [
@@ -14,7 +16,7 @@ const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[]
   { key: 'codex', label: 'Codex', logo: '/sources/codex.svg', invertDark: true },
 ];
 
-type Step = 'ides' | 'agent' | 'github' | 'done';
+type Step = 'ides' | 'agent' | 'github' | 'legal' | 'done';
 
 function GithubMark({ className }: { className?: string }) {
   return (
@@ -74,6 +76,8 @@ function AgentStep({
 /** Post-signup setup: pick the detected IDEs to capture from, connect agents, offer to connect GitHub, celebrate, hand back to the app. */
 export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
   const [step, setStep] = useState<Step>('ides');
+  /** Ticked on the acceptance step. Nothing completes without it. */
+  const [acceptedLegal, setAcceptedLegal] = useState(false);
   const gh = useGithubConnect();
   const [detected, setDetected] = useState<Record<string, boolean> | null>(null);
   const [chosen, setChosen] = useState<Record<string, boolean>>({});
@@ -103,12 +107,17 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
     setStep('done');
     try {
       const sources = Object.fromEntries(IDES.map(i => [i.key, chosen[i.key] === true]));
-      const store = await invoke<Store>('complete_onboarding', { sources });
+      // The backend refuses without a version, so declining - or quitting
+      // before this point - leaves `onboarded` false and runs onboarding again.
+      const store = await invoke<Store>('complete_onboarding', {
+        sources,
+        legalVersion: LEGAL_UPDATED,
+      });
       setTimeout(() => onDone(store), 1600); // let the checkmark land
     } catch (e) {
       toast.error(String(e));
       finished.current = false;
-      setStep('github');
+      setStep('legal');
     }
   };
 
@@ -117,7 +126,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
   const connected = gh.status?.connected === true;
   useEffect(() => {
     if (step !== 'github' || !connected) return;
-    const t = setTimeout(() => void finish(), 1200);
+    const t = setTimeout(() => setStep('legal'), 1200);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, connected]);
@@ -179,10 +188,24 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
                 })}
               </div>
               <div className="flex flex-col items-center gap-3">
+                {/* Reading the files an IDE writes means reading what was typed
+                    into it - said here, before the choice, not after. */}
+                <p className="max-w-md text-center text-xs leading-relaxed text-muted-foreground">
+                  OpenPrompt reads the local session files these tools write, to capture your
+                  prompts. They stay on this machine. Capture is best effort - a prompt can be
+                  missed or attributed to the wrong project. You can turn it off in Settings.
+                </p>
                 <Button
                   className="w-full max-w-xs sm:w-auto sm:min-w-40"
                   disabled={detected === null}
-                  onClick={() => setStep('agent')}
+                  onClick={() => {
+                    // Picking IDEs to watch *is* the grant; recording it makes
+                    // it visible and revocable rather than implicit.
+                    if (Object.values(chosen).some(Boolean)) {
+                      void grantPermission(permissionKey('ide')).catch(() => {});
+                    }
+                    setStep('agent');
+                  }}
                 >
                   Continue
                 </Button>
@@ -282,7 +305,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
                     >
                       {gh.busy ? 'Opening browser…' : 'Connect with GitHub'}
                     </Button>
-                    <Button variant="ghost" size="sm" onClick={() => void finish()}>
+                    <Button variant="ghost" size="sm" onClick={() => setStep('legal')}>
                       Skip for now
                     </Button>
                     <p className="text-center text-xs text-muted-foreground text-balance">
@@ -291,6 +314,90 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
                   </div>
                 </>
               )}
+            </div>
+          )}
+
+          {step === 'legal' && (
+            <div className="flex flex-col gap-4 sm:gap-5">
+              <div className="space-y-1.5 text-center">
+                <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+                  Before you start
+                </h1>
+                <p className="text-sm text-muted-foreground text-balance">
+                  OpenPrompt keeps your work on this machine and never sells your data. There are
+                  limits worth knowing before you rely on it.
+                </p>
+              </div>
+
+              <ul className="max-h-56 space-y-2 overflow-y-auto rounded-xl border bg-muted/30 p-3 text-left">
+                {AGENT_LIMITATIONS.map(item => (
+                  <li key={item} className="text-xs leading-relaxed text-muted-foreground">
+                    {item}
+                  </li>
+                ))}
+              </ul>
+
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 size-4 shrink-0"
+                  checked={acceptedLegal}
+                  onChange={e => setAcceptedLegal(e.target.checked)}
+                />
+                <span className="text-sm leading-relaxed">
+                  I have read and accept the{' '}
+                  <button
+                    type="button"
+                    className="underline underline-offset-4"
+                    onClick={e => {
+                      e.preventDefault();
+                      void openUrl(PRIVACY_URL).catch(() => {});
+                    }}
+                  >
+                    Privacy Policy
+                  </button>{' '}
+                  and{' '}
+                  <button
+                    type="button"
+                    className="underline underline-offset-4"
+                    onClick={e => {
+                      e.preventDefault();
+                      void openUrl(TERMS_URL).catch(() => {});
+                    }}
+                  >
+                    Terms of Service
+                  </button>
+                  .
+                </span>
+              </label>
+
+              <div className="flex flex-col items-center gap-3">
+                <Button
+                  className="w-full max-w-xs sm:w-auto sm:min-w-40"
+                  disabled={!acceptedLegal}
+                  onClick={() => void finish()}
+                >
+                  Accept and continue
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    // Declining is not a dead end and not a way in: setup is
+                    // discarded, nothing is marked complete, and onboarding
+                    // starts over - the same place a quit halfway leaves you.
+                    setAcceptedLegal(false);
+                    setChosen({});
+                    setStep('ides');
+                    toast('OpenPrompt needs your acceptance before it can run.');
+                  }}
+                >
+                  Decline
+                </Button>
+                <p className="text-center text-xs text-muted-foreground text-balance">
+                  Both documents are in Settings › Privacy &amp; Terms whenever you want them.
+                </p>
+              </div>
             </div>
           )}
 

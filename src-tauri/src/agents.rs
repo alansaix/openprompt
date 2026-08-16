@@ -541,6 +541,20 @@ pub fn start(
     folder: String,
     goal: String,
 ) -> Result<(), String> {
+    // Which project, and may we? Agent Mode reads and rewrites real files, so
+    // it runs against one named project the user has explicitly authorised -
+    // never against "whatever folder is open".
+    if project_id.trim().is_empty() || folder.trim().is_empty() {
+        return Err("Choose a project first - Agent Mode works inside one project's folders.".into());
+    }
+    crate::permissions::require(
+        &format!("folders:{}", project_id.trim()),
+        "read and change files in this project's folders",
+    )?;
+    crate::permissions::require(
+        &format!("agent:{}", project_id.trim()),
+        "run AI-powered changes on this project",
+    )?;
     let goal = goal.trim().to_string();
     if goal.is_empty() {
         return Err("Describe the task first.".into());

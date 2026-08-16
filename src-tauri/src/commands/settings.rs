@@ -135,14 +135,46 @@ fn merge_settings(
 
 /// Persist onboarding choices: which IDEs capture, and that onboarding ran.
 #[tauri::command(async)]
-pub fn complete_onboarding(sources: HashMap<String, bool>) -> Result<Value, String> {
+pub fn complete_onboarding(
+    sources: HashMap<String, bool>,
+    legal_version: Option<String>,
+) -> Result<Value, String> {
+    // Onboarding is only complete once the policy has been accepted. Refusing
+    // here rather than trusting the UI is what makes "declined" and "quit
+    // halfway" the same thing: `onboarded` stays false, and the next launch
+    // runs onboarding again.
+    let version = legal_version
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .ok_or("Accept the Privacy Policy and Terms to finish setting up.")?;
+
     let mut store = read_store();
     for (k, v) in sources {
         store["settings"]["sources"][k] = json!(v);
     }
+    // Which version was accepted, and when. A later policy carries a later
+    // version, and `legal_accepted` stops matching until it is accepted again.
+    store["settings"]["legal"] = json!({ "acceptedAt": crate::store::now_ms(), "version": version });
     store["onboarded"] = json!(true);
     write_store(&store)?;
     Ok(store)
+}
+
+/// Has this machine accepted the policy that ships with this build?
+///
+/// Read by the app on launch: onboarding is shown again when it has not, which
+/// covers a decline, a quit halfway through, and a policy that has changed
+/// since it was last accepted.
+#[tauri::command(async)]
+pub fn legal_accepted(version: String) -> Value {
+    let store = read_store();
+    let accepted = store["settings"]["legal"]["version"].as_str().unwrap_or("");
+    let at = store["settings"]["legal"]["acceptedAt"].as_u64().unwrap_or(0);
+    json!({
+        "accepted": at > 0 && !accepted.is_empty() && accepted == version.trim(),
+        "version": accepted,
+        "acceptedAt": at,
+    })
 }
 
 /// Which supported IDEs look installed on this machine - the onboarding
@@ -174,6 +206,36 @@ mod tests {
     /// The shape onboarding leaves behind: capture sources, and neither App-behavior key. This is what the Settings checkboxes actually meet.
     fn onboarded() -> Value {
         json!({ "sources": { "claude": true, "cursor": true } })
+    }
+
+    /// The rule the acceptance step exists to enforce, over a settings object
+    /// rather than the real store (see permissions.rs for why).
+    fn accepted_in(settings: &Value, version: &str) -> bool {
+        let stored = settings["legal"]["version"].as_str().unwrap_or("");
+        let at = settings["legal"]["acceptedAt"].as_u64().unwrap_or(0);
+        at > 0 && !stored.is_empty() && stored == version
+    }
+
+    /// Nothing counts as accepted until it is, and only for the version that
+    /// was actually shown - a policy change asks again rather than assuming.
+    #[test]
+    fn acceptance_is_per_version_and_explicit() {
+        let none = json!({});
+        assert!(!accepted_in(&none, "2026-08-15"), "a fresh machine has accepted nothing");
+
+        let accepted =
+            json!({ "legal": { "acceptedAt": 1_700_000_000_000u64, "version": "2026-08-15" } });
+        assert!(accepted_in(&accepted, "2026-08-15"));
+        // A newer policy is a new ask.
+        assert!(!accepted_in(&accepted, "2027-01-01"));
+
+        // Half-written or falsified records are not acceptance.
+        assert!(!accepted_in(&json!({ "legal": { "version": "2026-08-15" } }), "2026-08-15"));
+        assert!(!accepted_in(
+            &json!({ "legal": { "acceptedAt": 1u64, "version": "" } }),
+            "2026-08-15"
+        ));
+        assert!(!accepted_in(&json!({ "legal": true }), "2026-08-15"));
     }
 
     /// A patch carries one toggle and must not disturb anything else.
@@ -309,4 +371,24 @@ mod tests {
             assert!(s["autostart"].is_boolean() && s["background"].is_boolean());
         }
     }
+}
+
+// ---- permissions (see crate::permissions) ----
+
+/// Everything the user has agreed to, for the Permissions section in Settings.
+#[tauri::command(async)]
+pub fn permission_status() -> Value {
+    crate::permissions::list()
+}
+
+/// Record a grant. The UI calls this from the prompt that explained it.
+#[tauri::command(async)]
+pub fn permission_grant(key: String) -> Result<Value, String> {
+    crate::permissions::grant(&key)
+}
+
+/// Take one back. Whatever needed it asks again next time.
+#[tauri::command(async)]
+pub fn permission_revoke(key: String) -> Result<Value, String> {
+    crate::permissions::revoke(&key)
 }

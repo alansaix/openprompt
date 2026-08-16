@@ -1,22 +1,79 @@
 import * as React from 'react';
-import { CheckCircle2Icon } from 'lucide-react';
+import { CheckCircle2Icon, SparklesIcon } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { PermissionDialog } from '@/components/permission-dialog';
+import { permissionKey } from '@/lib/legal';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import {
   agentStatus,
   connectAgent,
+  permissionStatus,
   disconnectAgent,
   setAgentModel,
   type AgentRow,
   type AgentStatus,
 } from '@/store';
 
-/** Model picker on agent / mode rows - same width so every card lines up. */
-export const modelSelectClass =
-  'h-8 w-full min-w-0 rounded-md border border-input bg-background px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
+const DEFAULT_MODEL = '__default';
+
+/** Portaled so the open list isn’t clipped, and wide enough for long model names. */
+export function ModelSelect({
+  label,
+  value,
+  disabled,
+  onChange,
+  options,
+  placeholder = 'Default model',
+  className,
+}: {
+  label: string;
+  value: string;
+  disabled?: boolean;
+  onChange: (v: string) => void;
+  options: { value: string; label: string }[];
+  placeholder?: string;
+  className?: string;
+}) {
+  const items = [
+    { value: DEFAULT_MODEL, label: placeholder },
+    ...options.map(o => ({ value: o.value, label: o.label })),
+  ];
+  return (
+    <Select
+      items={items}
+      value={value || DEFAULT_MODEL}
+      onValueChange={v => onChange(!v || v === DEFAULT_MODEL ? '' : v)}
+      disabled={disabled}
+      modal={false}
+    >
+      <SelectTrigger aria-label={label} className={cn('h-8 w-36 shrink-0', className)}>
+        <SelectValue placeholder={placeholder} className="min-w-0 truncate" />
+      </SelectTrigger>
+      <SelectContent
+        align="start"
+        alignItemWithTrigger={false}
+        className="z-[80] w-max min-w-(--anchor-width) max-w-[min(28rem,calc(100vw-2rem))] overflow-x-visible"
+      >
+        <SelectItem value={DEFAULT_MODEL}>{placeholder}</SelectItem>
+        {options.map(o => (
+          <SelectItem key={o.value} value={o.value}>
+            {o.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
 
 /** Known local CLIs - shown immediately so Connect never waits on a scan spinner. */
 const KNOWN_CLIS: { id: string; label: string; cli: string }[] = [
@@ -43,6 +100,7 @@ function placeholderRow(k: { id: string; label: string; cli: string }): AgentRow
 export function AgentSetup({
   compact = false,
   showRoster = true,
+  framed = true,
   onConnected,
   onLoaded,
   onFeature,
@@ -50,6 +108,8 @@ export function AgentSetup({
   compact?: boolean;
   /** Settings hides the CLI list so Enhance/Commit are not mixed with Agent Mode. */
   showRoster?: boolean;
+  /** False when this list is already inside a shared bordered roster. */
+  framed?: boolean;
   onConnected?: (status: AgentStatus) => void;
   /** Fires once the CLI scan finishes (success or empty result). */
   onLoaded?: (status: AgentStatus | null) => void;
@@ -59,6 +119,15 @@ export function AgentSetup({
   const [status, setStatus] = React.useState<AgentStatus | null>(null);
   const [busy, setBusy] = React.useState('');
   const [error, setError] = React.useState('');
+  /** The agent waiting on permission, if Connect was pressed without one. */
+  const [asking, setAsking] = React.useState<{ id: string; label: string } | null>(null);
+  const [granted, setGranted] = React.useState<Record<string, unknown>>({});
+
+  React.useEffect(() => {
+    permissionStatus()
+      .then(p => setGranted(p.granted))
+      .catch(() => setGranted({}));
+  }, []);
 
   React.useEffect(() => {
     agentStatus()
@@ -76,6 +145,18 @@ export function AgentSetup({
   const apply = (next: AgentStatus) => {
     setStatus(next);
     onConnected?.(next);
+  };
+
+  /**
+   * Connecting starts a program on this machine and hands it project folders,
+   * so the first time asks - with what that means - before anything runs.
+   */
+  const requestConnect = (id: string, label: string) => {
+    if (granted[permissionKey('cli', id)]) {
+      void connect(id);
+      return;
+    }
+    setAsking({ id, label });
   };
 
   const connect = async (id: string) => {
@@ -127,16 +208,16 @@ export function AgentSetup({
   ).filter(a => a.id !== 'openprompt');
 
   return (
-    <div className="min-w-0 space-y-3">
+    <div className={framed ? 'min-w-0 space-y-3' : 'contents'}>
       {showRoster && (
-        <div className="min-w-0 divide-y overflow-hidden rounded-xl border">
+        <div className={framed ? 'min-w-0 divide-y overflow-hidden rounded-xl border' : 'contents'}>
           {rows.map(a => (
             <AgentLine
               key={a.id}
               agent={a}
               busy={busy}
               compact={compact}
-              onConnect={() => void connect(a.id)}
+              onConnect={() => requestConnect(a.id, a.label)}
               onDisconnect={() => void disconnect(a.id)}
               onModel={m => void pickModel(a.id, m)}
             />
@@ -169,6 +250,22 @@ export function AgentSetup({
         </div>
       )}
 
+      {asking && (
+        <PermissionDialog
+          open
+          kind="cli"
+          id={asking.id}
+          subject={`${asking.label} · runs on this machine, under your own account with that vendor`}
+          onOpenChange={open => !open && setAsking(null)}
+          onGranted={() => {
+            const id = asking.id;
+            setAsking(null);
+            setGranted(g => ({ ...g, [permissionKey('cli', id)]: { grantedAt: Date.now() } }));
+            void connect(id);
+          }}
+        />
+      )}
+
       {error && (
         <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
           {error}
@@ -179,24 +276,38 @@ export function AgentSetup({
 }
 
 /**
- * Hosted OpenPrompt agent: on when the plan includes it, off otherwise.
- * No Connect / Disconnect - Pro is the switch. Models are picked in Build / Test.
+ * Hosted OpenPrompt agent: recommended on every plan. No Connect step — sign-in
+ * is the switch. Models are picked in Build / Test.
  */
 export function OpenPromptAgentPanel({ allowed }: { allowed: boolean }) {
   return (
-    <div className="min-w-0 overflow-hidden rounded-xl border">
-      <div className="flex min-w-0 flex-wrap items-center gap-2 p-3 sm:gap-3">
-        {allowed ? (
-          <CheckCircle2Icon className="size-5 shrink-0 text-emerald-600 dark:text-emerald-500" />
-        ) : (
-          <span className="size-5 shrink-0" />
-        )}
-        <div className="min-w-0 flex-1 basis-[min(100%,10rem)]">
-          <p className="truncate text-sm font-normal leading-relaxed">OpenPrompt</p>
-          <p className="truncate text-sm text-muted-foreground">
-            {allowed ? 'Connected · included on Pro' : 'Pro plan only.'}
-          </p>
-        </div>
+    <div
+      className={cn(
+        'flex min-w-0 flex-wrap items-center gap-2 p-3 sm:gap-3',
+        // On Free this is the row worth looking at - it is the one thing here
+        // that needs no CLI - so it is highlighted rather than greyed out.
+        !allowed && 'bg-primary/5 ring-1 ring-inset ring-primary/30'
+      )}
+    >
+      {allowed ? (
+        <CheckCircle2Icon className="size-5 shrink-0 text-emerald-600 dark:text-emerald-500" />
+      ) : (
+        <SparklesIcon className="size-5 shrink-0 text-primary" />
+      )}
+      <div className="min-w-0 flex-1 basis-[min(100%,10rem)]">
+        <p className="flex items-center gap-2 truncate text-sm font-normal leading-relaxed">
+          OpenPrompt
+          {!allowed && (
+            <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-xs font-medium text-primary">
+              Pro
+            </span>
+          )}
+        </p>
+        <p className="truncate text-sm text-muted-foreground">
+          {allowed
+            ? 'Connected · no CLI to install'
+            : 'Included on Pro · no CLI to install. Agent Mode works on Free with a connected CLI.'}
+        </p>
       </div>
     </div>
   );
@@ -209,6 +320,7 @@ export function FeatureToggle({
   on,
   onChange,
   className,
+  disabled = false,
 }: {
   id: string;
   label: string;
@@ -216,16 +328,23 @@ export function FeatureToggle({
   on: boolean;
   onChange: (on: boolean) => void;
   className?: string;
+  disabled?: boolean;
 }) {
   return (
-    <div className={cn('flex items-center justify-between gap-4 px-4 py-3', className)}>
+    <div
+      className={cn(
+        'flex items-center justify-between gap-4 px-4 py-3',
+        disabled && 'opacity-60',
+        className
+      )}
+    >
       <div className="min-w-0 space-y-0.5">
         <Label htmlFor={id} className="font-normal">
           {label}
         </Label>
         <p className="text-sm leading-relaxed text-muted-foreground">{description}</p>
       </div>
-      <SwitchToggle id={id} checked={on} onCheckedChange={onChange} />
+      <SwitchToggle id={id} checked={on} onCheckedChange={onChange} disabled={disabled} />
     </div>
   );
 }
@@ -234,10 +353,12 @@ function SwitchToggle({
   id,
   checked,
   onCheckedChange,
+  disabled = false,
 }: {
   id: string;
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
+  disabled?: boolean;
 }) {
   return (
     <button
@@ -245,9 +366,10 @@ function SwitchToggle({
       type="button"
       role="switch"
       aria-checked={checked}
+      disabled={disabled}
       onClick={() => onCheckedChange(!checked)}
       className={cn(
-        'relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
+        'relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50',
         checked ? 'bg-primary' : 'bg-input dark:bg-input/80'
       )}
     >
@@ -292,7 +414,7 @@ function AgentLine({
           ? 'Ready · nothing to install'
           : 'Ready to connect'
         : hosted
-          ? 'Pro plan only'
+          ? 'Recommended · no CLI to install'
           : 'Install this CLI, then connect';
 
   // Models the agent listed when it connected. Onboarding stays a one-click
@@ -300,51 +422,27 @@ function AgentLine({
   const models = compact ? [] : (binding?.models ?? []);
 
   return (
-    <div
-      className={cn(
-        'grid items-center gap-x-3 gap-y-2 p-3',
-        compact
-          ? 'grid-cols-[auto_minmax(0,1fr)_auto]'
-          : 'grid-cols-[auto_minmax(0,1fr)] sm:grid-cols-[auto_minmax(0,1fr)_minmax(16rem,22rem)_auto]'
-      )}
-    >
+    <div className="flex items-center gap-3 p-3">
       {binding ? (
         <CheckCircle2Icon className="size-5 shrink-0 text-emerald-600 dark:text-emerald-500" />
       ) : (
         <span className="size-5 shrink-0" />
       )}
-      <div className="min-w-0">
-        <p className="truncate text-sm font-normal leading-relaxed">{agent.label}</p>
+      <div className="min-w-[7rem] flex-1">
+        <p className="text-sm font-normal leading-relaxed">{agent.label}</p>
         <p className="truncate text-sm text-muted-foreground">{detail}</p>
       </div>
-      {!compact &&
-        (models.length > 0 ? (
-          <select
-            aria-label={`Model for ${agent.label}`}
-            className={cn(modelSelectClass, 'col-span-2 sm:col-span-1')}
-            value={binding?.model ?? ''}
-            disabled={!!busy}
-            onChange={e => onModel(e.target.value)}
-          >
-            <option value="">Default model</option>
-            {models.map(m => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <span className="hidden sm:block" />
-        ))}
-      {hosted ? (
-        <span className="hidden sm:block" />
-      ) : binding ? (
-        <div
-          className={cn(
-            'flex shrink-0 gap-2',
-            !compact && 'col-span-2 justify-end sm:col-span-1 sm:justify-start'
-          )}
-        >
+      {!compact && models.length > 0 && (
+        <ModelSelect
+          label={`Model for ${agent.label}`}
+          value={binding?.model ?? ''}
+          disabled={!!busy}
+          onChange={onModel}
+          options={models.map(m => ({ value: m.id, label: m.label }))}
+        />
+      )}
+      {hosted ? null : binding ? (
+        <div className="flex shrink-0 gap-1.5">
           {!compact && (
             <Button variant="outline" size="sm" disabled={!!busy} onClick={onConnect}>
               {working ? 'Reconnecting…' : 'Update'}
@@ -355,15 +453,7 @@ function AgentLine({
           </Button>
         </div>
       ) : (
-        <Button
-          className={cn(
-            'shrink-0',
-            !compact && 'col-span-2 justify-self-end sm:col-span-1 sm:justify-self-start'
-          )}
-          size="sm"
-          disabled={!!busy}
-          onClick={onConnect}
-        >
+        <Button className="shrink-0" size="sm" disabled={!!busy} onClick={onConnect}>
           {working ? 'Connecting…' : 'Connect'}
         </Button>
       )}

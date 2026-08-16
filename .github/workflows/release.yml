@@ -1,0 +1,82 @@
+# Build, sign, notarize and publish a macOS release.
+#
+# Push a version tag to run it:
+#
+#     npm version patch && git push --follow-tags
+#
+# It does nothing useful until these repository secrets exist
+# (Settings → Secrets and variables → Actions). See docs/distribution.md for
+# where each value comes from:
+#
+#   APPLE_CERTIFICATE           base64 of your Developer ID .p12
+#                               (`base64 -i cert.p12 | pbcopy`)
+#   APPLE_CERTIFICATE_PASSWORD  the password you set when exporting it
+#   APPLE_SIGNING_IDENTITY      Developer ID Application: Your Name (TEAMID)
+#   APPLE_ID                    your Apple ID email
+#   APPLE_PASSWORD              an app-specific password, not your real one
+#   APPLE_TEAM_ID               the 10-character team id
+#
+# The runner builds a universal binary, so the DMG works on Apple Silicon and
+# Intel alike.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  # Lets you rehearse the whole thing from the Actions tab before tagging.
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    permissions:
+      # The only write this workflow needs: creating the release.
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      # Everything that can fail cheaply, before the slow signed build.
+      - name: Check
+        run: |
+          npx tsc --noEmit
+          cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Build, sign, notarize
+        uses: tauri-apps/tauri-action@v0
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          args: --target universal-apple-darwin
+          tagName: ${{ github.ref_name }}
+          releaseName: OpenPrompt ${{ github.ref_name }}
+          releaseBody: |
+            Download the `.dmg`, open it, and drag OpenPrompt to Applications.
+
+            Signed with a Developer ID certificate and notarized by Apple, so it
+            opens without a security warning. Requires macOS 13 or later.
+          # Published as a draft: check the DMG opens cleanly on a machine that
+          # has never seen it, then hit publish. A bad release cannot be
+          # un-downloaded.
+          releaseDraft: true

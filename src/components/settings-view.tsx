@@ -6,6 +6,8 @@ import { toast } from 'sonner';
 
 import { AgentSetup } from '@/components/agent-setup';
 import { GithubCard } from '@/components/github-card';
+import { LegalView } from '@/components/legal-view';
+import { PermissionsCard } from '@/components/permissions-card';
 import { PlanCard } from '@/components/plan-card';
 import { McpSetupGuide } from '@/components/mcp-setup-guide';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -19,7 +21,7 @@ import {
   settingsFieldLabelClass,
   settingsPageClass,
 } from '@/components/workspace/shared';
-import { getStore, saveSettings, type Settings, type Store } from '@/store';
+import { getStore, saveSettings, type Project, type Settings, type Store } from '@/store';
 
 /** The Settings page: appearance, Enhance/Commit, GitHub, capture, app behaviour. */
 const CAPTURE_SOURCES = [
@@ -31,9 +33,12 @@ const CAPTURE_SOURCES = [
 
 export function SettingsView({
   settings,
+  projects = [],
   onSaved,
 }: {
   settings?: Settings;
+  /** Named so the Permissions card can show project names, not ids. */
+  projects?: Project[];
   onSaved: (s: Store) => void;
 }) {
   const s: Settings = settings ?? { autostart: false, background: true };
@@ -118,6 +123,9 @@ export function SettingsView({
       </Card>
 
       <GithubCard />
+
+      {/* What has been allowed, and how to take it back. */}
+      <PermissionsCard projects={projects} />
 
       <Card>
         <CardHeader className="border-b">
@@ -246,6 +254,9 @@ export function SettingsView({
           ))}
         </CardContent>
       </Card>
+
+      {/* Last, and always present: the policy the rest of this page implements. */}
+      <LegalView />
     </div>
   );
 }

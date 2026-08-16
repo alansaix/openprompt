@@ -6,13 +6,13 @@ import { LockedProject } from '@/components/locked-project';
 import { AuthPage } from '@/components/auth-page';
 import { AppUserMenu } from '@/components/app-user-menu';
 import { CreateProjectDialog } from '@/components/create-project-dialog';
-import { AgentSettingsView } from '@/components/agent-settings-view';
 import { ProfileView } from '@/components/profile-view';
 import { SettingsView } from '@/components/settings-view';
 import { SiteHeader } from '@/components/site-header';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import { Onboarding } from '@/components/onboarding';
+import { LEGAL_UPDATED } from '@/lib/legal';
 import { ContextView } from '@/components/context-view';
 import {
   ProjectWorkspace,
@@ -25,6 +25,7 @@ import {
   setProjectActive,
   getPrompts,
   getStore,
+  legalAccepted,
   isLocked,
   scanProject,
   syncAccount,
@@ -39,6 +40,14 @@ type DateSort = 'newest' | 'oldest';
 function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [onboarding, setOnboarding] = useState(false);
+  /**
+   * Whether the onboarding gate has been checked for this session.
+   *
+   * Nothing renders until it has: the check is async, and showing the main
+   * window first would flash the app at someone who has not finished setting it
+   * up - or accepted the policy.
+   */
+  const [gateChecked, setGateChecked] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [store, setStore] = useState<Store>({ projects: [] });
   const [view, setView] = useState<View>('prompts');
@@ -67,6 +76,41 @@ function App() {
       .then(setSession)
       .finally(() => setAuthReady(true));
   }, []);
+
+  /**
+   * Decide whether onboarding runs, every time there is a session.
+   *
+   * On launch as well as on a fresh sign-in - a restored session used to skip
+   * this entirely, so quitting halfway through setup and reopening dropped you
+   * straight into the app with setup unfinished and the policy unaccepted.
+   *
+   * Two conditions, not one. `onboarded` covers a first run; the acceptance
+   * check covers a decline, a quit before the last step, and a policy that has
+   * changed since it was last accepted.
+   */
+  useEffect(() => {
+    if (!session) {
+      setGateChecked(false);
+      return;
+    }
+    let alive = true;
+    void (async () => {
+      try {
+        const [s, legal] = await Promise.all([getStore(), legalAccepted(LEGAL_UPDATED)]);
+        if (!alive) return;
+        setOnboarding(!s.onboarded || !legal.accepted);
+      } catch {
+        // Store unreadable: onboarding writes it, so run onboarding rather
+        // than opening an app whose setup cannot be confirmed.
+        if (alive) setOnboarding(true);
+      } finally {
+        if (alive) setGateChecked(true);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [session]);
 
   useEffect(() => {
     setOlder([]);
@@ -204,33 +248,23 @@ function App() {
   const title =
     view === 'settings'
       ? 'Settings'
-      : view === 'agents'
-        ? 'Agent'
-        : view === 'profile'
-          ? 'Profile'
-          : view === 'context'
-            ? `Settings · ${selectedProject?.name ?? ''}`
-            : (selectedProject?.name ?? 'Prompts');
+      : view === 'profile'
+        ? 'Profile'
+        : view === 'context'
+          ? `Settings · ${selectedProject?.name ?? ''}`
+          : (selectedProject?.name ?? 'Prompts');
 
   if (!authReady) {
     return <div className="h-full w-full bg-background" />;
   }
 
   if (!session) {
-    return (
-      <AuthPage
-        onSignedIn={async s => {
-          setSession(s);
-          // fresh sign-in on a machine that never ran onboarding → run it;
-          // restored sessions skip this entirely
-          try {
-            if (!(await getStore()).onboarded) setOnboarding(true);
-          } catch {
-            /* store unreadable - go straight to the app */
-          }
-        }}
-      />
-    );
+    return <AuthPage onSignedIn={setSession} />;
+  }
+
+  // The gate has not answered yet - hold, rather than flash the main window.
+  if (!gateChecked) {
+    return <div className="h-full w-full bg-background" />;
   }
 
   if (onboarding) {
@@ -315,16 +349,7 @@ function App() {
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
             <SettingsView
               settings={store.settings}
-              onSaved={next => setStore(prev => ({ ...prev, settings: next.settings }))}
-            />
-          </div>
-        </>
-      ) : view === 'agents' ? (
-        <>
-          <SiteHeader title={title} onBack={goPrompts} />
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-            <AgentSettingsView
-              settings={store.settings}
+              projects={store.projects}
               onSaved={next => setStore(prev => ({ ...prev, settings: next.settings }))}
             />
           </div>

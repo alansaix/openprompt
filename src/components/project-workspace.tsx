@@ -864,6 +864,7 @@ export function ProjectWorkspace({
           ) : mode === 'agents' ? (
             <AgentModePane
               projectId={project.id}
+              projectName={project.name}
               folder={folder || folders[0] || ''}
               selectedChatId={selectedAgentChatId}
               onSelectChat={setSelectedAgentChatId}

@@ -18,6 +18,31 @@ const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[]
 
 type Step = 'ides' | 'agent' | 'github' | 'legal' | 'done';
 
+const SETUP_STEPS: Exclude<Step, 'done'>[] = ['ides', 'agent', 'github', 'legal'];
+
+function OnboardingProgress({ step }: { step: Step }) {
+  const current = step === 'done' ? SETUP_STEPS.length : SETUP_STEPS.indexOf(step);
+  return (
+    <div
+      className="flex justify-center gap-1.5"
+      role="progressbar"
+      aria-label="Setup progress"
+      aria-valuemin={1}
+      aria-valuemax={SETUP_STEPS.length}
+      aria-valuenow={Math.min(current + 1, SETUP_STEPS.length)}
+    >
+      {SETUP_STEPS.map((id, i) => (
+        <div
+          key={id}
+          className={`h-1 w-8 rounded-full transition-colors duration-300 ${
+            i <= current ? 'bg-primary' : 'bg-primary/25'
+          }`}
+        />
+      ))}
+    </div>
+  );
+}
+
 function GithubMark({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden className={className}>
@@ -147,287 +172,290 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
         className="pointer-events-none fixed inset-0 opacity-[0.35] dark:opacity-[0.2] [background-image:linear-gradient(to_right,oklch(0.5_0_0_/_0.06)_1px,transparent_1px),linear-gradient(to_bottom,oklch(0.5_0_0_/_0.06)_1px,transparent_1px)] [background-size:48px_48px] [mask-image:radial-gradient(ellipse_at_center,black_20%,transparent_70%)]"
       />
 
-      <div className="relative mx-auto flex min-h-full w-full max-w-md flex-col justify-center px-4 py-8 sm:px-6 sm:py-10">
-        <div className="w-full animate-in fade-in-0 zoom-in-95 duration-500">
-          {step === 'ides' && (
-            <div className="flex flex-col gap-4 sm:gap-6">
-              <div className="space-y-1.5 text-center">
-                <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
-                  Where do you prompt?
-                </h1>
-                <p className="text-sm text-muted-foreground text-balance">
-                  {anyInstalled
-                    ? 'We found these IDEs on your machine. Pick the ones OpenPrompt should capture from.'
-                    : 'No supported IDE detected yet - pick the ones you plan to use.'}
-                </p>
-              </div>
-              <div className="grid grid-cols-2 gap-2.5 sm:flex sm:flex-wrap sm:justify-center sm:gap-3">
-                {shown.map(ide => {
-                  const on = chosen[ide.key] === true;
-                  return (
-                    <button
-                      key={ide.key}
-                      type="button"
-                      onClick={() => setChosen(c => ({ ...c, [ide.key]: !on }))}
-                      className={`flex w-full flex-col items-center gap-2 rounded-xl border p-3 transition-all sm:w-28 sm:p-4 ${
-                        on
-                          ? 'border-primary bg-primary/5 shadow-sm'
-                          : 'border-border/60 hover:border-border'
-                      } ${anyInstalled ? '' : 'opacity-50'}`}
-                    >
-                      <img
-                        src={ide.logo}
-                        alt=""
-                        className={
-                          ide.invertDark ? 'size-7 sm:size-8 dark:invert' : 'size-7 sm:size-8'
-                        }
-                      />
-                      <span className="text-xs font-medium">{ide.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="flex flex-col items-center gap-3">
-                {/* Reading the files an IDE writes means reading what was typed
+      <div className="relative mx-auto flex min-h-full w-full max-w-md flex-col px-4 py-8 sm:px-6 sm:py-10">
+        <OnboardingProgress step={step} />
+        <div className="flex min-h-0 flex-1 flex-col justify-center pt-8">
+          <div className="w-full animate-in fade-in-0 zoom-in-95 duration-500">
+            {step === 'ides' && (
+              <div className="flex flex-col gap-4 sm:gap-6">
+                <div className="space-y-1.5 text-center">
+                  <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+                    Where do you prompt?
+                  </h1>
+                  <p className="text-sm text-muted-foreground text-balance">
+                    {anyInstalled
+                      ? 'We found these IDEs on your machine. Pick the ones OpenPrompt should capture from.'
+                      : 'No supported IDE detected yet - pick the ones you plan to use.'}
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 sm:flex sm:flex-wrap sm:justify-center sm:gap-3">
+                  {shown.map(ide => {
+                    const on = chosen[ide.key] === true;
+                    return (
+                      <button
+                        key={ide.key}
+                        type="button"
+                        onClick={() => setChosen(c => ({ ...c, [ide.key]: !on }))}
+                        className={`flex w-full flex-col items-center gap-2 rounded-xl border p-3 transition-all sm:w-28 sm:p-4 ${
+                          on
+                            ? 'border-primary bg-primary/5 shadow-sm'
+                            : 'border-border/60 hover:border-border'
+                        } ${anyInstalled ? '' : 'opacity-50'}`}
+                      >
+                        <img
+                          src={ide.logo}
+                          alt=""
+                          className={
+                            ide.invertDark ? 'size-7 sm:size-8 dark:invert' : 'size-7 sm:size-8'
+                          }
+                        />
+                        <span className="text-xs font-medium">{ide.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex flex-col items-center gap-3">
+                  {/* Reading the files an IDE writes means reading what was typed
                     into it - said here, before the choice, not after. */}
-                <p className="max-w-md text-center text-xs leading-relaxed text-muted-foreground">
-                  OpenPrompt reads the local session files these tools write, to capture your
-                  prompts. They stay on this machine. Capture is best effort - a prompt can be
-                  missed or attributed to the wrong project. You can turn it off in Settings.
-                </p>
-                <Button
-                  className="w-full max-w-xs sm:w-auto sm:min-w-40"
-                  disabled={detected === null}
-                  onClick={() => {
-                    // Picking IDEs to watch *is* the grant; recording it makes
-                    // it visible and revocable rather than implicit.
-                    if (Object.values(chosen).some(Boolean)) {
-                      void grantPermission(permissionKey('ide')).catch(() => {});
-                    }
-                    setStep('agent');
-                  }}
-                >
-                  Continue
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={detected === null}
-                  onClick={() => {
-                    setChosen({});
-                    setStep('agent');
-                  }}
-                >
-                  Skip for now
-                </Button>
-                <p className="text-center text-xs text-muted-foreground text-balance">
-                  You can change this anytime in Settings → Capture sources.
-                </p>
-              </div>
-            </div>
-          )}
-
-          {step === 'agent' && (
-            <AgentStep
-              agentConnected={agentConnected}
-              onConnected={() => setAgentConnected(true)}
-              onContinue={() => setStep('github')}
-            />
-          )}
-
-          {step === 'github' && (
-            <div className="flex flex-col items-center gap-4 text-center sm:gap-6">
-              {connected ? (
-                <>
-                  <div className="grid size-12 place-items-center rounded-full bg-green-500/10 text-green-600 animate-in zoom-in-50 duration-300 sm:size-14 dark:text-green-400">
-                    <GithubMark className="size-6 sm:size-7" />
-                  </div>
-                  <div className="space-y-1.5">
-                    <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
-                      GitHub connected
-                    </h1>
-                    <p className="text-sm text-muted-foreground text-balance">
-                      Signed in as {gh.status?.login ? `@${gh.status.login}` : 'your account'}. Push
-                      and fetch will just work.
-                    </p>
-                  </div>
-                </>
-              ) : gh.device ? (
-                <>
-                  <div className="space-y-1.5">
-                    <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
-                      Enter this code in your browser
-                    </h1>
-                    <p className="text-sm text-muted-foreground text-balance">
-                      Waiting for you to approve OpenPrompt - this screen moves on by itself once
-                      you do.
-                    </p>
-                  </div>
-                  <code className="max-w-full rounded-lg border bg-muted px-3 py-2 font-mono text-base tracking-wider break-all sm:px-4 sm:py-2.5 sm:text-xl sm:tracking-[0.3em] sm:break-normal">
-                    {gh.device.userCode}
-                  </code>
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        navigator.clipboard
-                          .writeText(gh.device!.userCode)
-                          .then(() => toast('Code copied'))
-                          .catch(() => {})
+                  <p className="max-w-md text-center text-xs leading-relaxed text-muted-foreground">
+                    OpenPrompt reads the local session files these tools write, to capture your
+                    prompts. They stay on this machine. Capture is best effort - a prompt can be
+                    missed or attributed to the wrong project. You can turn it off in Settings.
+                  </p>
+                  <Button
+                    className="w-full max-w-xs sm:w-auto sm:min-w-40"
+                    disabled={detected === null}
+                    onClick={() => {
+                      // Picking IDEs to watch *is* the grant; recording it makes
+                      // it visible and revocable rather than implicit.
+                      if (Object.values(chosen).some(Boolean)) {
+                        void grantPermission(permissionKey('ide')).catch(() => {});
                       }
-                    >
-                      Copy code
-                    </Button>
-                    <Button variant="ghost" size="sm" onClick={gh.cancelOauth}>
-                      Cancel
-                    </Button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="grid size-12 place-items-center rounded-full bg-muted sm:size-14">
-                    <GithubMark className="size-6 sm:size-7" />
-                  </div>
-                  <div className="space-y-1.5">
-                    <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
-                      Connect GitHub
-                    </h1>
-                    <p className="text-sm text-muted-foreground text-balance">
-                      Connect your account so OpenPrompt can fetch and push for you.
-                    </p>
-                  </div>
-                  <div className="flex w-full flex-col items-center gap-3">
-                    <Button
-                      className="w-full max-w-xs sm:w-auto sm:min-w-40"
-                      disabled={gh.busy}
-                      onClick={() => void gh.startOauth()}
-                    >
-                      {gh.busy ? 'Opening browser…' : 'Connect with GitHub'}
-                    </Button>
-                    <Button variant="ghost" size="sm" onClick={() => setStep('legal')}>
-                      Skip for now
-                    </Button>
-                    <p className="text-center text-xs text-muted-foreground text-balance">
-                      You can connect anytime in Settings → GitHub.
-                    </p>
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-
-          {step === 'legal' && (
-            <div className="flex flex-col gap-4 sm:gap-5">
-              <div className="space-y-1.5 text-center">
-                <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
-                  Before you start
-                </h1>
-                <p className="text-sm text-muted-foreground text-balance">
-                  OpenPrompt keeps your work on this machine and never sells your data. There are
-                  limits worth knowing before you rely on it.
-                </p>
-              </div>
-
-              <ul className="max-h-56 space-y-2 overflow-y-auto rounded-xl border bg-muted/30 p-3 text-left">
-                {AGENT_LIMITATIONS.map(item => (
-                  <li key={item} className="text-xs leading-relaxed text-muted-foreground">
-                    {item}
-                  </li>
-                ))}
-              </ul>
-
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left">
-                <input
-                  type="checkbox"
-                  className="mt-0.5 size-4 shrink-0"
-                  checked={acceptedLegal}
-                  onChange={e => setAcceptedLegal(e.target.checked)}
-                />
-                <span className="text-sm leading-relaxed">
-                  I have read and accept the{' '}
-                  <button
-                    type="button"
-                    className="underline underline-offset-4"
-                    onClick={e => {
-                      e.preventDefault();
-                      void openUrl(PRIVACY_URL).catch(() => {});
+                      setStep('agent');
                     }}
                   >
-                    Privacy Policy
-                  </button>{' '}
-                  and{' '}
-                  <button
-                    type="button"
-                    className="underline underline-offset-4"
-                    onClick={e => {
-                      e.preventDefault();
-                      void openUrl(TERMS_URL).catch(() => {});
+                    Continue
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={detected === null}
+                    onClick={() => {
+                      setChosen({});
+                      setStep('agent');
                     }}
                   >
-                    Terms of Service
-                  </button>
-                  .
-                </span>
-              </label>
-
-              <div className="flex flex-col items-center gap-3">
-                <Button
-                  className="w-full max-w-xs sm:w-auto sm:min-w-40"
-                  disabled={!acceptedLegal}
-                  onClick={() => void finish()}
-                >
-                  Accept and continue
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    // Declining is not a dead end and not a way in: setup is
-                    // discarded, nothing is marked complete, and onboarding
-                    // starts over - the same place a quit halfway leaves you.
-                    setAcceptedLegal(false);
-                    setChosen({});
-                    setStep('ides');
-                    toast('OpenPrompt needs your acceptance before it can run.');
-                  }}
-                >
-                  Decline
-                </Button>
-                <p className="text-center text-xs text-muted-foreground text-balance">
-                  Both documents are in Settings › Privacy &amp; Terms whenever you want them.
-                </p>
+                    Skip for now
+                  </Button>
+                  <p className="text-center text-xs text-muted-foreground text-balance">
+                    You can change this anytime in Settings → Capture sources.
+                  </p>
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {step === 'done' && (
-            <div className="flex flex-col items-center gap-4 py-4 text-center sm:py-6">
-              <style>{`@keyframes op-draw { to { stroke-dashoffset: 0; } }`}</style>
-              <div className="grid size-14 place-items-center rounded-full bg-green-500/10 text-green-600 animate-in zoom-in-50 duration-300 sm:size-16 dark:text-green-400">
-                <svg width="34" height="34" viewBox="0 0 24 24" fill="none">
-                  <path
-                    d="M20 6L9 17l-5-5"
-                    stroke="currentColor"
-                    strokeWidth="2.4"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeDasharray="24"
-                    strokeDashoffset="24"
-                    style={{ animation: 'op-draw 0.5s ease-out 0.25s forwards' }}
+            {step === 'agent' && (
+              <AgentStep
+                agentConnected={agentConnected}
+                onConnected={() => setAgentConnected(true)}
+                onContinue={() => setStep('github')}
+              />
+            )}
+
+            {step === 'github' && (
+              <div className="flex flex-col items-center gap-4 text-center sm:gap-6">
+                {connected ? (
+                  <>
+                    <div className="grid size-12 place-items-center rounded-full bg-green-500/10 text-green-600 animate-in zoom-in-50 duration-300 sm:size-14 dark:text-green-400">
+                      <GithubMark className="size-6 sm:size-7" />
+                    </div>
+                    <div className="space-y-1.5">
+                      <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+                        GitHub connected
+                      </h1>
+                      <p className="text-sm text-muted-foreground text-balance">
+                        Signed in as {gh.status?.login ? `@${gh.status.login}` : 'your account'}.
+                        Push and fetch will just work.
+                      </p>
+                    </div>
+                  </>
+                ) : gh.device ? (
+                  <>
+                    <div className="space-y-1.5">
+                      <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+                        Enter this code in your browser
+                      </h1>
+                      <p className="text-sm text-muted-foreground text-balance">
+                        Waiting for you to approve OpenPrompt - this screen moves on by itself once
+                        you do.
+                      </p>
+                    </div>
+                    <code className="max-w-full rounded-lg border bg-muted px-3 py-2 font-mono text-base tracking-wider break-all sm:px-4 sm:py-2.5 sm:text-xl sm:tracking-[0.3em] sm:break-normal">
+                      {gh.device.userCode}
+                    </code>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          navigator.clipboard
+                            .writeText(gh.device!.userCode)
+                            .then(() => toast('Code copied'))
+                            .catch(() => {})
+                        }
+                      >
+                        Copy code
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={gh.cancelOauth}>
+                        Cancel
+                      </Button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="grid size-12 place-items-center rounded-full bg-muted sm:size-14">
+                      <GithubMark className="size-6 sm:size-7" />
+                    </div>
+                    <div className="space-y-1.5">
+                      <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+                        Connect GitHub
+                      </h1>
+                      <p className="text-sm text-muted-foreground text-balance">
+                        Connect your account so OpenPrompt can fetch and push for you.
+                      </p>
+                    </div>
+                    <div className="flex w-full flex-col items-center gap-3">
+                      <Button
+                        className="w-full max-w-xs sm:w-auto sm:min-w-40"
+                        disabled={gh.busy}
+                        onClick={() => void gh.startOauth()}
+                      >
+                        {gh.busy ? 'Opening browser…' : 'Connect with GitHub'}
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={() => setStep('legal')}>
+                        Skip for now
+                      </Button>
+                      <p className="text-center text-xs text-muted-foreground text-balance">
+                        You can connect anytime in Settings → GitHub.
+                      </p>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {step === 'legal' && (
+              <div className="flex flex-col gap-4 sm:gap-5">
+                <div className="space-y-1.5 text-center">
+                  <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+                    Before you start
+                  </h1>
+                  <p className="text-sm text-muted-foreground text-balance">
+                    OpenPrompt keeps your work on this machine and never sells your data. There are
+                    limits worth knowing before you rely on it.
+                  </p>
+                </div>
+
+                <ul className="max-h-56 space-y-2 overflow-y-auto rounded-xl border bg-muted/30 p-3 text-left">
+                  {AGENT_LIMITATIONS.map(item => (
+                    <li key={item} className="text-xs leading-relaxed text-muted-foreground">
+                      {item}
+                    </li>
+                  ))}
+                </ul>
+
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 size-4 shrink-0"
+                    checked={acceptedLegal}
+                    onChange={e => setAcceptedLegal(e.target.checked)}
                   />
-                </svg>
+                  <span className="text-sm leading-relaxed">
+                    I have read and accept the{' '}
+                    <button
+                      type="button"
+                      className="underline underline-offset-4"
+                      onClick={e => {
+                        e.preventDefault();
+                        void openUrl(PRIVACY_URL).catch(() => {});
+                      }}
+                    >
+                      Privacy Policy
+                    </button>{' '}
+                    and{' '}
+                    <button
+                      type="button"
+                      className="underline underline-offset-4"
+                      onClick={e => {
+                        e.preventDefault();
+                        void openUrl(TERMS_URL).catch(() => {});
+                      }}
+                    >
+                      Terms of Service
+                    </button>
+                    .
+                  </span>
+                </label>
+
+                <div className="flex flex-col items-center gap-3">
+                  <Button
+                    className="w-full max-w-xs sm:w-auto sm:min-w-40"
+                    disabled={!acceptedLegal}
+                    onClick={() => void finish()}
+                  >
+                    Accept and continue
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      // Declining is not a dead end and not a way in: setup is
+                      // discarded, nothing is marked complete, and onboarding
+                      // starts over - the same place a quit halfway leaves you.
+                      setAcceptedLegal(false);
+                      setChosen({});
+                      setStep('ides');
+                      toast('OpenPrompt needs your acceptance before it can run.');
+                    }}
+                  >
+                    Decline
+                  </Button>
+                  <p className="text-center text-xs text-muted-foreground text-balance">
+                    Both documents are in Settings › Privacy &amp; Terms whenever you want them.
+                  </p>
+                </div>
               </div>
-              <div className="space-y-1">
-                <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
-                  You&apos;re all set
-                </h1>
-                <p className="text-sm text-muted-foreground text-balance">
-                  OpenPrompt is capturing in the background.
-                </p>
+            )}
+
+            {step === 'done' && (
+              <div className="flex flex-col items-center gap-4 py-4 text-center sm:py-6">
+                <style>{`@keyframes op-draw { to { stroke-dashoffset: 0; } }`}</style>
+                <div className="grid size-14 place-items-center rounded-full bg-green-500/10 text-green-600 animate-in zoom-in-50 duration-300 sm:size-16 dark:text-green-400">
+                  <svg width="34" height="34" viewBox="0 0 24 24" fill="none">
+                    <path
+                      d="M20 6L9 17l-5-5"
+                      stroke="currentColor"
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeDasharray="24"
+                      strokeDashoffset="24"
+                      style={{ animation: 'op-draw 0.5s ease-out 0.25s forwards' }}
+                    />
+                  </svg>
+                </div>
+                <div className="space-y-1">
+                  <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+                    You&apos;re all set
+                  </h1>
+                  <p className="text-sm text-muted-foreground text-balance">
+                    OpenPrompt is capturing in the background.
+                  </p>
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </div>
     </div>

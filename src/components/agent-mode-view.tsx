@@ -58,6 +58,7 @@ import { PermissionDialog } from '@/components/permission-dialog';
 import { permissionKey } from '@/lib/legal';
 import {
   agentModeStatus,
+  grantPermission,
   permissionStatus,
   ACCOUNT_EVENT,
   cancelAgentTask,
@@ -127,6 +128,13 @@ export function AgentModeView({
   const [permitted, setPermitted] = React.useState(false);
   /** The task waiting on that permission, replayed once it is granted. */
   const [pendingGoal, setPendingGoal] = React.useState<string | null>(null);
+  /**
+   * The task just sent, shown until the backend reports it.
+   *
+   * Without it the conversation stays empty through planning, so a prompt
+   * appears to have been swallowed and only shows up once the work is done.
+   */
+  const [optimisticGoal, setOptimisticGoal] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (!projectId) {
@@ -164,6 +172,13 @@ export function AgentModeView({
   const [refreshing, setRefreshing] = React.useState(false);
   const viewingSaved = selectedChatId !== null;
   const task = viewingSaved ? savedTask : liveTask;
+  // The just-sent task, while the backend has not reported one yet. Dropped the
+  // moment a live task exists, so there is never a duplicate bubble.
+  const pendingSend = !viewingSaved && !liveTask ? optimisticGoal : null;
+
+  React.useEffect(() => {
+    if (liveTask) setOptimisticGoal(null);
+  }, [liveTask]);
 
   const loadRtk = React.useCallback(() => {
     return rtkStatus()
@@ -317,20 +332,31 @@ export function AgentModeView({
    * folder happens to be open. The backend refuses without both grants; this
    * asks for the missing one rather than surfacing a refusal.
    */
-  const start = async (goal: string) => {
+  const start = async (goal: string, justGranted = false) => {
     if (!projectId || !folder) {
       toast.error('Choose a project first - Agent Mode works inside one project’s folders.');
+      setDraft(goal);
       return;
     }
-    if (!permitted) {
+    // `justGranted` matters: this closure captured `permitted` from the render
+    // it was created in, so replaying a task straight after the prompt would
+    // still read the old `false` and ask a second time.
+    if (!permitted && !justGranted) {
       setPendingGoal(goal);
       return;
     }
     setStarting(true);
+    // Show the task in the conversation now, rather than when the backend
+    // first reports it - a prompt that vanishes for the length of a planning
+    // round looks like it was dropped.
+    setOptimisticGoal(goal);
     try {
       await runAgentTask(projectId, folder, goal);
     } catch (e) {
       toast.error(String(e));
+      // The run never started, so give the text back rather than losing it.
+      setOptimisticGoal(null);
+      setDraft(goal);
     } finally {
       setStarting(false);
     }
@@ -356,12 +382,14 @@ export function AgentModeView({
   const submit = (message: PromptInputMessage) => {
     const goal = message.text.trim();
     if (!goal || !canRun) return;
+    // Cleared here so the composer empties as you send; `start` puts it back if
+    // the run never begins - a refused or cancelled task must not eat the text.
+    setDraft('');
     void (async () => {
       if (viewingSaved) {
         const ok = await openNewChat();
         if (!ok) return;
       }
-      setDraft('');
       await start(goal);
     })();
   };
@@ -418,7 +446,15 @@ export function AgentModeView({
             const goal = pendingGoal;
             setPendingGoal(null);
             setPermitted(true);
-            if (goal) void start(goal);
+            // Agent Mode needs folder access as well, and the prompt above
+            // says so ("read this project's files … change them"). Granting
+            // only half would have the backend refuse the run the user just
+            // authorised.
+            void grantPermission(permissionKey('folders', projectId))
+              .catch(() => {})
+              .finally(() => {
+                if (goal) void start(goal, true);
+              });
           }}
         />
       )}
@@ -507,7 +543,7 @@ export function AgentModeView({
 
       {/* Chat fills the rest; Usage floats over it so opening the panel
           never shifts the conversation down. */}
-      <div className="relative min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1 flex-col">
         {showUsage && (
           <div className="absolute inset-x-0 top-0 z-20 max-h-full overflow-y-auto border-b bg-card/95 p-4 shadow-md backdrop-blur-sm">
             <div className="mx-auto w-full min-w-0 max-w-5xl space-y-3">
@@ -549,12 +585,38 @@ export function AgentModeView({
           </div>
         )}
 
-        <Conversation className="h-full min-h-0">
+        {/* A run keeps going while you read an old chat, and "New chat" refuses
+            to interrupt it - so without this there is no way back to the task
+            that is still working. */}
+        {viewingSaved && liveRunning && (
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-primary/5 px-3 py-2">
+            <Shimmer className="text-sm">A task is still running</Shimmer>
+            <Button
+              size="sm"
+              variant="outline"
+              className="ml-auto h-7"
+              onClick={() => onSelectChat(null)}
+            >
+              Back to it
+            </Button>
+          </div>
+        )}
+
+        <Conversation className="min-h-0 flex-1">
           <ConversationContent className="mx-auto w-full max-w-3xl">
             {viewingSaved && loadingSaved ? (
               <div className="flex flex-1 items-center justify-center py-16">
                 <Shimmer className="text-sm">Loading saved chat…</Shimmer>
               </div>
+            ) : pendingSend ? (
+              <>
+                <Message from="user">
+                  <MessageContent>{pendingSend}</MessageContent>
+                </Message>
+                <Message from="assistant">
+                  <Shimmer className="text-sm">Planning…</Shimmer>
+                </Message>
+              </>
             ) : task ? (
               <>
                 <Message from="user">

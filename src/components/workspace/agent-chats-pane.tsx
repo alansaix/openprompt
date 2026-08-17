@@ -1,6 +1,7 @@
 // Agent Mode sidebar: saved viking context as a chat list.
 
 import * as React from 'react';
+import { listen } from '@tauri-apps/api/event';
 import { PlusIcon, Trash2Icon, WaypointsIcon } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -29,6 +30,7 @@ import {
   deleteAgentContextTask,
   newAgentChat,
   type AgentContextItem,
+  type AgentTask,
 } from '@/store';
 
 type Props = {
@@ -50,6 +52,14 @@ export function AgentChatsPane({
   onLiveCleared,
 }: Props) {
   const [items, setItems] = React.useState<AgentContextItem[]>([]);
+  /**
+   * The task running right now, which has no saved transcript yet.
+   *
+   * Runs are written to the context store when they finish, so a task in
+   * flight was invisible here - the list said "No saved chats yet" while the
+   * agent was plainly working, and there was no row to click back to.
+   */
+  const [live, setLive] = React.useState<AgentTask | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [clearAllOpen, setClearAllOpen] = React.useState(false);
   const [deleteTarget, setDeleteTarget] = React.useState<AgentContextItem | null>(null);
@@ -58,7 +68,10 @@ export function AgentChatsPane({
   const load = React.useCallback(() => {
     setLoading(true);
     return agentModeStatus(projectId, false)
-      .then(s => setItems(s.contextItems ?? []))
+      .then(s => {
+        setItems(s.contextItems ?? []);
+        setLive(s.running && s.task?.projectId === projectId ? s.task : null);
+      })
       .catch(e => toast.error(String(e)))
       .finally(() => setLoading(false));
   }, [projectId]);
@@ -66,6 +79,23 @@ export function AgentChatsPane({
   React.useEffect(() => {
     void load();
   }, [load, refreshKey]);
+
+  // The same stream the conversation follows, so the live row appears as the
+  // run starts rather than at the next reload.
+  React.useEffect(() => {
+    let alive = true;
+    const un = listen<AgentTask>('agent-pipeline', e => {
+      if (!alive || e.payload.projectId !== projectId) return;
+      const done = ['done', 'error', 'cancelled'].includes(e.payload.phase);
+      setLive(done ? null : e.payload);
+      // A finished run has a transcript now - pick it up.
+      if (done) void load();
+    });
+    return () => {
+      alive = false;
+      void un.then(f => f());
+    };
+  }, [projectId, load]);
 
   const clearAll = async () => {
     setBusy(true);
@@ -135,9 +165,24 @@ export function AgentChatsPane({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {loading && items.length === 0 ? (
+        {live && (
+          <div className={cn('border-b px-2 py-2', selectedId === null && 'bg-secondary/70')}>
+            <button
+              type="button"
+              className="w-full min-w-0 rounded-md px-1.5 py-1 text-left hover:bg-secondary/50"
+              onClick={() => onSelect(null)}
+            >
+              <p className="line-clamp-2 text-sm font-normal leading-relaxed">{live.goal}</p>
+              <p className="mt-0.5 flex items-center gap-1.5 text-xs text-primary">
+                <span className="size-1.5 animate-pulse rounded-full bg-primary" />
+                {live.phase === 'planning' ? 'Planning…' : 'Running…'}
+              </p>
+            </button>
+          </div>
+        )}
+        {loading && items.length === 0 && !live ? (
           <p className="px-3 py-4 text-sm text-muted-foreground">Loading saved chats…</p>
-        ) : items.length === 0 ? (
+        ) : items.length === 0 && !live ? (
           <Empty className="border-0 py-10">
             <EmptyHeader>
               <EmptyMedia variant="icon">

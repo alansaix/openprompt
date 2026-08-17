@@ -73,15 +73,16 @@ pub fn user_paths(store: &Value, project_id: &str) -> Vec<String> {
 }
 
 fn write_user_paths(project_id: &str, paths: &[String]) -> Result<(), String> {
-    let mut store = read_store();
-    let proj = store["projects"]
-        .as_array_mut()
-        .ok_or("corrupt store")?
-        .iter_mut()
-        .find(|p| p["id"].as_str() == Some(project_id))
-        .ok_or("Project not found")?;
-    proj["indexPaths"] = json!(paths);
-    crate::store::write_store(&store)
+    crate::store::update(|store| {
+        let proj = store["projects"]
+            .as_array_mut()
+            .ok_or("corrupt store")?
+            .iter_mut()
+            .find(|p| p["id"].as_str() == Some(project_id))
+            .ok_or("Project not found")?;
+        proj["indexPaths"] = json!(paths);
+        Ok(())
+    })
 }
 
 /// Absolute paths of files changed by this project's prompts (deduped).

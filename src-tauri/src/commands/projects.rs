@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use crate::store::{now_ms, project_path, read_store, write_store};
+use crate::store::{now_ms, project_path, read_store};
 
 use super::{log_line, scan::mark_dirty};
 
@@ -95,8 +95,8 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
         ));
     }
     crate::account::sync();
-    let mut store = read_store();
-    if let Some(clash) = folder_owner(&store, &folders, "") {
+    let id = crate::store::update(|store| {
+    if let Some(clash) = folder_owner(store, &folders, "") {
         return Err(clash);
     }
     let projects = store["projects"].as_array_mut().ok_or("corrupt store")?;
@@ -128,7 +128,8 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
         "active": true,
         "prompts": []
     }));
-    write_store(&store)?;
+    Ok(id)
+    })?;
     if let Ok(conn) = crate::db::open() {
         for f in crate::store::project_folders(&read_store(), &id) {
             let _ = crate::track::scan(&conn, &f); // seed the change baseline
@@ -182,27 +183,28 @@ pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, St
             "A project can have at most {MAX_PROJECT_FOLDERS} folders"
         ));
     }
-    let mut store = read_store();
-    if let Some(clash) = folder_owner(&store, &folders, &id) {
-        return Err(clash);
-    }
-    // folders being dropped: take our generated files back out of them before
-    // we forget they were ever ours. Their baselines go on the next GC pass.
-    for gone in crate::store::project_folders(&store, &id)
-        .iter()
-        .filter(|f| !folders.contains(f))
-    {
-        crate::context::remove_context_file(std::path::Path::new(gone));
-    }
-    let proj = store["projects"]
-        .as_array_mut()
-        .ok_or("corrupt store")?
-        .iter_mut()
-        .find(|p| p["id"].as_str() == Some(id.as_str()))
-        .ok_or("Project not found")?;
-    proj["folders"] = json!(folders);
-    proj.as_object_mut().map(|o| o.remove("path")); // superseded
-    write_store(&store)?;
+    crate::store::update(|store| {
+        if let Some(clash) = folder_owner(&store, &folders, &id) {
+            return Err(clash);
+        }
+        // folders being dropped: take our generated files back out of them before
+        // we forget they were ever ours. Their baselines go on the next GC pass.
+        for gone in crate::store::project_folders(&store, &id)
+            .iter()
+            .filter(|f| !folders.contains(f))
+        {
+            crate::context::remove_context_file(std::path::Path::new(gone));
+        }
+        let proj = store["projects"]
+            .as_array_mut()
+            .ok_or("corrupt store")?
+            .iter_mut()
+            .find(|p| p["id"].as_str() == Some(id.as_str()))
+            .ok_or("Project not found")?;
+        proj["folders"] = json!(folders);
+        proj.as_object_mut().map(|o| o.remove("path")); // superseded
+        Ok(())
+    })?;
     if let Ok(conn) = crate::db::open() {
         for f in &folders {
             let _ = crate::track::scan(&conn, f);
@@ -223,20 +225,21 @@ pub fn rename_project(id: String, name: String) -> Result<Value, String> {
             "Project name must be {MAX_PROJECT_NAME_LEN} characters or fewer"
         ));
     }
-    let mut store = read_store();
-    let projects = store["projects"].as_array_mut().ok_or("corrupt store")?;
-    if projects
-        .iter()
-        .any(|p| p["name"].as_str() == Some(name.as_str()) && p["id"].as_str() != Some(id.as_str()))
-    {
-        return Err(format!("Project \"{name}\" already exists"));
-    }
-    let proj = projects
-        .iter_mut()
-        .find(|p| p["id"].as_str() == Some(id.as_str()))
-        .ok_or("Project not found")?;
-    proj["name"] = json!(name);
-    write_store(&store)?; // tray picks the new name up via the mtime watcher
+    crate::store::update(|store| {
+        let projects = store["projects"].as_array_mut().ok_or("corrupt store")?;
+        if projects
+            .iter()
+            .any(|p| p["name"].as_str() == Some(name.as_str()) && p["id"].as_str() != Some(id.as_str()))
+        {
+            return Err(format!("Project \"{name}\" already exists"));
+        }
+        let proj = projects
+            .iter_mut()
+            .find(|p| p["id"].as_str() == Some(id.as_str()))
+            .ok_or("Project not found")?;
+        proj["name"] = json!(name);
+        Ok(())
+    })?; // tray picks the new name up via the mtime watcher
     Ok(get_store())
 }
 
@@ -254,23 +257,24 @@ pub fn delete_project(id: String) -> Result<Value, String> {
     // A project's permissions die with it, so a later project cannot inherit
     // them by reusing an id.
     crate::permissions::forget_project(&id);
-    let mut store = read_store();
-    let folders = crate::store::project_folders(&store, &id);
-    // take our generated files back out of the user's repo
-    let _ = crate::context::sync_ide_files(&id, false);
+    crate::store::update(|store| {
+        let folders = crate::store::project_folders(&store, &id);
+        // take our generated files back out of the user's repo
+        let _ = crate::context::sync_ide_files(&id, false);
 
-    store["projects"]
-        .as_array_mut()
-        .ok_or("corrupt store")?
-        .retain(|p| p["id"].as_str() != Some(id.as_str()));
-    if let Ok(conn) = crate::db::open() {
-        let rows = crate::db::delete_project_data(&conn, &id, &folders);
-        log_line(&format!(
-            "deleted project {id}: {rows} rows, {} folders",
-            folders.len()
-        ));
-    }
-    write_store(&store)?;
+        store["projects"]
+            .as_array_mut()
+            .ok_or("corrupt store")?
+            .retain(|p| p["id"].as_str() != Some(id.as_str()));
+        if let Ok(conn) = crate::db::open() {
+            let rows = crate::db::delete_project_data(&conn, &id, &folders);
+            log_line(&format!(
+                "deleted project {id}: {rows} rows, {} folders",
+                folders.len()
+            ));
+        }
+        Ok(())
+    })?;
     report_project_count(); // freeing a slot should show on the dashboard too
     Ok(get_store())
 }
@@ -292,21 +296,22 @@ fn over_limit_message(store: &Value) -> String {
 #[tauri::command(async)]
 pub fn set_project_active(id: String, active: bool) -> Result<Value, String> {
     crate::account::sync();
-    let mut store = read_store();
-    // Resuming a locked project would be a way round the cap, so it is refused
-    // rather than silently ignored. Pausing one is still allowed - that is the
-    // user tidying up, and it is what they may be about to delete.
-    if active && crate::store::is_locked(&store, &id) {
-        return Err(over_limit_message(&store));
-    }
-    let proj = store["projects"]
-        .as_array_mut()
-        .ok_or("corrupt store")?
-        .iter_mut()
-        .find(|p| p["id"].as_str() == Some(id.as_str()))
-        .ok_or("Project not found")?;
-    proj["active"] = json!(active);
-    write_store(&store)?;
+    crate::store::update(|store| {
+        // Resuming a locked project would be a way round the cap, so it is refused
+        // rather than silently ignored. Pausing one is still allowed - that is the
+        // user tidying up, and it is what they may be about to delete.
+        if active && crate::store::is_locked(&store, &id) {
+            return Err(over_limit_message(&store));
+        }
+        let proj = store["projects"]
+            .as_array_mut()
+            .ok_or("corrupt store")?
+            .iter_mut()
+            .find(|p| p["id"].as_str() == Some(id.as_str()))
+            .ok_or("Project not found")?;
+        proj["active"] = json!(active);
+        Ok(())
+    })?;
     if active {
         if let Ok(conn) = crate::db::open() {
             for f in crate::store::project_folders(&read_store(), &id) {

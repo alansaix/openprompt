@@ -217,6 +217,7 @@ export function AgentSetup({
               agent={a}
               busy={busy}
               compact={compact}
+              padded={framed}
               onConnect={() => requestConnect(a.id, a.label)}
               onDisconnect={() => void disconnect(a.id)}
               onModel={m => void pickModel(a.id, m)}
@@ -226,7 +227,7 @@ export function AgentSetup({
       )}
 
       {!compact && onFeature && status?.bound && (
-        <div className="divide-y rounded-xl border">
+        <div className="divide-y">
           <FeatureToggle
             id="commit-agent"
             label="Write commit messages"
@@ -283,10 +284,8 @@ export function OpenPromptAgentPanel({ allowed }: { allowed: boolean }) {
   return (
     <div
       className={cn(
-        'flex min-w-0 flex-wrap items-center gap-2 p-3 sm:gap-3',
-        // On Free this is the row worth looking at - it is the one thing here
-        // that needs no CLI - so it is highlighted rather than greyed out.
-        !allowed && 'bg-primary/5 ring-1 ring-inset ring-primary/30'
+        'flex min-w-0 flex-wrap items-center gap-2 py-3 sm:gap-3',
+        !allowed && 'bg-primary/5'
       )}
     >
       {allowed ? (
@@ -333,7 +332,7 @@ export function FeatureToggle({
   return (
     <div
       className={cn(
-        'flex items-center justify-between gap-4 px-4 py-3',
+        'flex items-center justify-between gap-4 py-3',
         disabled && 'opacity-60',
         className
       )}
@@ -387,6 +386,7 @@ function AgentLine({
   agent,
   busy,
   compact,
+  padded,
   onConnect,
   onDisconnect,
   onModel,
@@ -394,6 +394,7 @@ function AgentLine({
   agent: AgentRow;
   busy: string;
   compact: boolean;
+  padded: boolean;
   onConnect: () => void;
   onDisconnect: () => void;
   onModel: (model: string) => void;
@@ -422,7 +423,7 @@ function AgentLine({
   const models = compact ? [] : (binding?.models ?? []);
 
   return (
-    <div className="flex items-center gap-3 p-3">
+    <div className={cn('flex items-center gap-3 py-3', padded && 'px-3')}>
       {binding ? (
         <CheckCircle2Icon className="size-5 shrink-0 text-emerald-600 dark:text-emerald-500" />
       ) : (

@@ -19,7 +19,7 @@
 
 use serde_json::{json, Value};
 
-use crate::store::{now_ms, read_store, write_store};
+use crate::store::{now_ms, read_store};
 
 /// Where the grants live inside `settings`.
 const KEY: &str = "permissions";
@@ -76,26 +76,30 @@ pub fn revoke(key: &str) -> Result<Value, String> {
 }
 
 fn write(key: &str, at: Option<u64>) -> Result<Value, String> {
-    let key = key.trim();
+    let key = key.trim().to_string();
     if key.is_empty() {
         return Err("Which permission?".into());
     }
-    let mut store = read_store();
-    if !store["settings"][KEY].is_object() {
-        store["settings"][KEY] = json!({});
-    }
-    let map = store["settings"][KEY]
-        .as_object_mut()
-        .ok_or("corrupt permissions")?;
-    match at {
-        Some(at) => {
-            map.insert(key.to_string(), json!({ "grantedAt": at }));
+    // Read and write under one lock. A grant used to be lost whenever another
+    // writer - a background scan during an agent run, say - had read the store
+    // first and wrote its own copy back afterwards.
+    crate::store::update(|store| {
+        if !store["settings"][KEY].is_object() {
+            store["settings"][KEY] = json!({});
         }
-        None => {
-            map.remove(key);
+        let map = store["settings"][KEY]
+            .as_object_mut()
+            .ok_or("corrupt permissions")?;
+        match at {
+            Some(at) => {
+                map.insert(key.clone(), json!({ "grantedAt": at }));
+            }
+            None => {
+                map.remove(&key);
+            }
         }
-    }
-    write_store(&store)?;
+        Ok(())
+    })?;
     Ok(list())
 }
 

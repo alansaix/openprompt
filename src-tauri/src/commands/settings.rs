@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use serde_json::{json, Value};
 
-use crate::store::{read_store, write_store};
+use crate::store::read_store;
 
 /// Patch settings: every field is optional and anything omitted keeps its
 #[tauri::command(async)]
@@ -51,19 +51,21 @@ fn patch_settings(
     commit_agent: Option<bool>,
     agent_mode: Option<Value>,
 ) -> Result<Value, String> {
-    let mut store = read_store();
-    store["settings"] = merge_settings(
-        &store["settings"],
-        autostart,
-        background,
-        sources,
-        engines,
-        enhance_agent,
-        commit_agent,
-        agent_mode,
-    );
-    write_store(&store)?;
-    Ok(store)
+    // Read and write under one lock: a toggle saved while a background writer
+    // held its own copy of the store used to be discarded by it.
+    crate::store::update(|store| {
+        store["settings"] = merge_settings(
+            &store["settings"],
+            autostart,
+            background,
+            sources,
+            engines,
+            enhance_agent,
+            commit_agent,
+            agent_mode,
+        );
+        Ok(store.clone())
+    })
 }
 
 /// The merge itself, kept pure so it can be tested without touching disk.
@@ -148,16 +150,17 @@ pub fn complete_onboarding(
         .filter(|v| !v.is_empty())
         .ok_or("Accept the Privacy Policy and Terms to finish setting up.")?;
 
-    let mut store = read_store();
-    for (k, v) in sources {
-        store["settings"]["sources"][k] = json!(v);
-    }
-    // Which version was accepted, and when. A later policy carries a later
-    // version, and `legal_accepted` stops matching until it is accepted again.
-    store["settings"]["legal"] = json!({ "acceptedAt": crate::store::now_ms(), "version": version });
-    store["onboarded"] = json!(true);
-    write_store(&store)?;
-    Ok(store)
+    crate::store::update(|store| {
+        for (k, v) in sources {
+            store["settings"]["sources"][k] = json!(v);
+        }
+        // Which version was accepted, and when. A later policy carries a later
+        // version, and `legal_accepted` stops matching until it is accepted again.
+        store["settings"]["legal"] =
+            json!({ "acceptedAt": crate::store::now_ms(), "version": version });
+        store["onboarded"] = json!(true);
+        Ok(store.clone())
+    })
 }
 
 /// Has this machine accepted the policy that ships with this build?

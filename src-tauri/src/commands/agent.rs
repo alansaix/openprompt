@@ -2,8 +2,6 @@
 
 use serde_json::{json, Value};
 
-use crate::store::{read_store, write_store};
-
 /// What the Settings page shows: what is installed, what is bound, and what would run. Cheap enough to call on every render - one `--version` per CLI.
 #[tauri::command(async)]
 pub fn acp_status() -> Value {
@@ -30,8 +28,8 @@ pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value,
     if crate::acp::is_hosted(&id) {
         return Ok(crate::acp::detect_fresh());
     }
-    let mut store = read_store();
-    let mut list = current_agents(&store);
+    crate::store::update(|store| {
+    let mut list = current_agents(store);
     if let Some(i) = list.iter().position(|b| b["agentId"].as_str() == Some(id.as_str())) {
         // Reconnecting rewrites the binding; the model the user picked is
         // theirs, not handshake output, so it survives - unless the agent
@@ -54,7 +52,8 @@ pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value,
         s.remove("agent");
         s.remove("claude");
     }
-    write_store(&store)?;
+    Ok(())
+    })?;
     Ok(crate::acp::detect_fresh())
 }
 
@@ -64,19 +63,20 @@ pub fn acp_unbind(agent: Option<String>) -> Result<Value, String> {
     if agent.as_deref().is_some_and(crate::acp::is_hosted) {
         return Ok(crate::acp::detect_fresh());
     }
-    let mut store = read_store();
-    let mut list = current_agents(&store);
-    if let Some(id) = agent.as_deref().filter(|s| !s.is_empty()) {
-        list.retain(|b| b["agentId"].as_str() != Some(id));
-    } else {
-        list.clear();
-    }
-    store["settings"]["agents"] = Value::Array(list);
-    if let Some(s) = store["settings"].as_object_mut() {
-        s.remove("agent");
-        s.remove("claude");
-    }
-    write_store(&store)?;
+    crate::store::update(|store| {
+        let mut list = current_agents(store);
+        if let Some(id) = agent.as_deref().filter(|s| !s.is_empty()) {
+            list.retain(|b| b["agentId"].as_str() != Some(id));
+        } else {
+            list.clear();
+        }
+        store["settings"]["agents"] = Value::Array(list);
+        if let Some(s) = store["settings"].as_object_mut() {
+            s.remove("agent");
+            s.remove("claude");
+        }
+        Ok(())
+    })?;
     Ok(crate::acp::detect_fresh())
 }
 
@@ -84,15 +84,16 @@ pub fn acp_unbind(agent: Option<String>) -> Result<Value, String> {
 /// `model` hands the choice back to the CLI's own default.
 #[tauri::command(async)]
 pub fn acp_set_model(agent: String, model: String) -> Result<Value, String> {
-    let mut store = read_store();
-    let mut list = current_agents(&store);
-    let i = list
-        .iter()
-        .position(|b| b["agentId"].as_str() == Some(agent.as_str()))
-        .ok_or("That agent isn't connected.")?;
-    list[i]["model"] = json!(model.trim());
-    store["settings"]["agents"] = Value::Array(list);
-    write_store(&store)?;
+    crate::store::update(|store| {
+        let mut list = current_agents(store);
+        let i = list
+            .iter()
+            .position(|b| b["agentId"].as_str() == Some(agent.as_str()))
+            .ok_or("That agent isn't connected.")?;
+        list[i]["model"] = json!(model.trim());
+        store["settings"]["agents"] = Value::Array(list);
+        Ok(())
+    })?;
     Ok(crate::acp::detect_fresh())
 }
 

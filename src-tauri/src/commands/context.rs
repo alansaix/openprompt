@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use crate::store::{read_store, write_store};
+use crate::store::read_store;
 
 use super::{projects::get_store, INDEXING};
 
@@ -14,23 +14,24 @@ pub fn set_project_context(
     enabled: Option<bool>,
     index_on: Option<bool>,
 ) -> Result<Value, String> {
-    let mut store = read_store();
-    let proj = store["projects"]
-        .as_array_mut()
-        .ok_or("corrupt store")?
-        .iter_mut()
-        .find(|p| p["id"].as_str() == Some(id.as_str()))
-        .ok_or("Project not found")?;
-    if let Some(text) = instructions {
-        proj["instructions"] = json!(text.trim());
-    }
-    if let Some(on) = enabled {
-        proj["contextOn"] = json!(on);
-    }
-    if let Some(on) = index_on {
-        proj["indexOn"] = json!(on);
-    }
-    write_store(&store)?;
+    crate::store::update(|store| {
+        let proj = store["projects"]
+            .as_array_mut()
+            .ok_or("corrupt store")?
+            .iter_mut()
+            .find(|p| p["id"].as_str() == Some(id.as_str()))
+            .ok_or("Project not found")?;
+        if let Some(text) = instructions {
+            proj["instructions"] = json!(text.trim());
+        }
+        if let Some(on) = enabled {
+            proj["contextOn"] = json!(on);
+        }
+        if let Some(on) = index_on {
+            proj["indexOn"] = json!(on);
+        }
+        Ok(())
+    })?;
     Ok(get_store())
 }
 

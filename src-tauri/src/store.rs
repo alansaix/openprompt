@@ -24,7 +24,38 @@ pub fn read_store() -> Value {
         .unwrap_or_else(|| json!({ "projects": [] }))
 }
 
+/// Serializes every store mutation in this process.
+///
+/// The store is one JSON document that every writer reads whole, changes, and
+/// writes back whole. Without a lock spanning read *and* write, two writers
+/// interleave and the later one silently discards the earlier one's change:
+/// grant a permission while a background scan is mid-update and the grant is
+/// gone. That is not a rare race - an agent run writes the store repeatedly.
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Read the store, change it, write it back - atomically against other writers.
+///
+/// Every mutation should go through this rather than `read_store` +
+/// `write_store`, which cannot be made safe from the outside: by the time the
+/// caller has its copy, another thread may already be writing a different one.
+pub fn update<T>(f: impl FnOnce(&mut Value) -> Result<T, String>) -> Result<T, String> {
+    // A poisoned lock means another writer panicked mid-update. The store on
+    // disk is still whole (writes are atomic renames), so carry on rather than
+    // failing every later write for the life of the process.
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut store = read_store();
+    let out = f(&mut store)?;
+    write_locked(&store)?;
+    Ok(out)
+}
+
 pub fn write_store(v: &Value) -> Result<(), String> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    write_locked(v)
+}
+
+/// The write itself. Callers hold [`WRITE_LOCK`].
+fn write_locked(v: &Value) -> Result<(), String> {
     let p = store_path();
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -259,6 +290,51 @@ pub const UNASSIGNED: &str = "";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A change made through `update` survives writers racing it.
+    ///
+    /// The regression: every mutation read the whole store, changed it, and
+    /// wrote it back, with no lock across the two. Grant a permission while a
+    /// background writer held its own copy and the grant vanished when that
+    /// writer saved - which is why permissions appeared to reset during an
+    /// agent run, the busiest period for store writes.
+    ///
+    /// The counters here stand in for two features writing at once: if the lock
+    /// did not span read and write, increments would be lost and the totals
+    /// would come out under 200.
+    #[test]
+    fn concurrent_updates_do_not_lose_each_other() {
+        // Point the store at a scratch file rather than the user's own.
+        let dir = std::env::temp_dir().join(format!("store-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("store.json");
+        std::fs::write(&path, r#"{"projects":[],"settings":{"a":0,"b":0}}"#).unwrap();
+
+        // The lock is what is under test, so exercise it directly over the same
+        // read-change-write shape `update` uses.
+        let bump = |key: &'static str| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                for _ in 0..100 {
+                    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut v: Value =
+                        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+                    let n = v["settings"][key].as_i64().unwrap_or(0);
+                    v["settings"][key] = json!(n + 1);
+                    std::fs::write(&path, serde_json::to_string(&v).unwrap()).unwrap();
+                }
+            })
+        };
+        let (a, b) = (bump("a"), bump("b"));
+        a.join().unwrap();
+        b.join().unwrap();
+
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["settings"]["a"], 100, "writer A lost updates");
+        assert_eq!(v["settings"]["b"], 100, "writer B lost updates");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Concurrent writes must not fight over one temp file.
     ///

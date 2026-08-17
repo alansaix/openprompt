@@ -116,23 +116,22 @@ export function AgentSettingsView({
           {/* A pool of zero is not a meter - on Free the hosted agent is not
               part of the plan, so a 0/0 bar would be reporting on nothing. */}
           {account?.agent && account.agent.limit > 0 ? <AgentMeter agent={account.agent} /> : null}
-          <div className="min-w-0 divide-y overflow-hidden rounded-xl border">
+          <div className="min-w-0 divide-y">
             <OpenPromptAgentPanel allowed={allowed} />
             <AgentSetup framed={false} onLoaded={setStatus} onConnected={setStatus} />
+            <FeatureToggle
+              id="prefer-openprompt"
+              label="Prioritize OpenPrompt"
+              description={
+                allowed
+                  ? 'Try the hosted agent first. A connected CLI runs if it is unavailable or out of tokens.'
+                  : 'Available on Pro. On Free, Agent Mode always runs on a connected CLI.'
+              }
+              on={allowed && mode.preferOpenPrompt !== false}
+              disabled={!allowed}
+              onChange={v => void save({ preferOpenPrompt: v })}
+            />
           </div>
-          <FeatureToggle
-            id="prefer-openprompt"
-            label="Prioritize OpenPrompt"
-            description={
-              allowed
-                ? 'Try the hosted agent first. A connected CLI runs if it is unavailable or out of tokens.'
-                : 'Available on Pro. On Free, Agent Mode always runs on a connected CLI.'
-            }
-            on={allowed && mode.preferOpenPrompt !== false}
-            disabled={!allowed}
-            onChange={v => void save({ preferOpenPrompt: v })}
-            className="rounded-xl border px-4"
-          />
         </CardContent>
       </Card>
 
@@ -144,7 +143,7 @@ export function AgentSettingsView({
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-(--card-spacing)">
-          <div className="min-w-0 divide-y overflow-hidden rounded-xl border">
+          <div className="min-w-0 divide-y">
             <RoleRow
               title="Build"
               detail="Plan and write code."
@@ -235,8 +234,8 @@ function RoleRow({
   return (
     <div
       className={cn(
-        'grid grid-cols-1 items-center gap-x-3 gap-y-2 p-3 sm:grid-cols-[minmax(0,1fr)_minmax(16rem,22rem)]',
-        nested && 'border-t pt-3'
+        'grid grid-cols-1 items-center gap-x-3 gap-y-2 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(16rem,22rem)]',
+        nested && 'pl-8'
       )}
     >
       <div className="min-w-0">

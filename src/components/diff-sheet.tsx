@@ -38,62 +38,140 @@ type Line = {
   hidden?: Line[];
 };
 
-/** Line diff: trim common ends, LCS on the middle (huge middles become full remove + add), then collapse. */
-function diffLines(beforeText: string, afterText: string): Line[] {
-  // empty text = no lines (''.split gives ['']) so created/deleted files
-  // render as pure adds/removes without a phantom empty row
-  const a = beforeText === '' ? [] : beforeText.split('\n');
-  const b = afterText === '' ? [] : afterText.split('\n');
-  let start = 0;
-  while (start < a.length && start < b.length && a[start] === b[start]) start++;
-  let endA = a.length;
-  let endB = b.length;
-  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
-    endA--;
-    endB--;
-  }
-  const midA = a.slice(start, endA);
-  const midB = b.slice(start, endB);
-  const m = midA.length;
-  const n = midB.length;
-  const keepA = new Array<boolean>(m).fill(false);
-  const keepB = new Array<boolean>(n).fill(false);
-  if (m * n > 0 && m * n <= 250_000) {
-    const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
-    for (let i = m - 1; i >= 0; i--)
-      for (let j = n - 1; j >= 0; j--)
-        dp[i][j] =
-          midA[i] === midB[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-    let i = 0;
-    let j = 0;
-    while (i < m && j < n) {
-      if (midA[i] === midB[j]) {
-        keepA[i++] = true;
-        keepB[j++] = true;
-      } else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
-      else j++;
-    }
-  }
-  const lines: Line[] = [];
-  for (let k = 0; k < start; k++) lines.push({ type: 'ctx', text: a[k], oldN: k + 1, newN: k + 1 });
+/** Split on newlines; treat CRLF and CR as LF so line-ending-only files do not look rewritten. */
+function splitLines(text: string): string[] {
+  if (text === '') return [];
+  return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+}
+
+function lcsKeep(
+  a: string[],
+  b: string[],
+  as: number,
+  ae: number,
+  bs: number,
+  be: number,
+  keepA: boolean[],
+  keepB: boolean[]
+) {
+  const m = ae - as;
+  const n = be - bs;
+  const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+  for (let i = m - 1; i >= 0; i--)
+    for (let j = n - 1; j >= 0; j--)
+      dp[i][j] =
+        a[as + i] === b[bs + j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
   let i = 0;
   let j = 0;
-  while (i < m || j < n) {
-    if (i < m && !keepA[i]) {
-      lines.push({ type: 'del', text: midA[i], oldN: start + i + 1 });
+  while (i < m && j < n) {
+    if (a[as + i] === b[bs + j]) {
+      keepA[as + i] = true;
+      keepB[bs + j] = true;
       i++;
-    } else if (j < n && !keepB[j]) {
-      lines.push({ type: 'add', text: midB[j], newN: start + j + 1 });
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+    else j++;
+  }
+}
+
+/** Unique lines that appear once on each side, in order — git patience-style anchors. */
+function uniqueAnchors(
+  a: string[],
+  b: string[],
+  as: number,
+  ae: number,
+  bs: number,
+  be: number
+): [number, number][] {
+  const countA = new Map<string, number>();
+  const countB = new Map<string, number>();
+  for (let i = as; i < ae; i++) countA.set(a[i]!, (countA.get(a[i]!) ?? 0) + 1);
+  for (let j = bs; j < be; j++) countB.set(b[j]!, (countB.get(b[j]!) ?? 0) + 1);
+  const posB = new Map<string, number>();
+  for (let j = bs; j < be; j++) {
+    const line = b[j]!;
+    if (countB.get(line) === 1 && countA.get(line) === 1) posB.set(line, j);
+  }
+  const anchors: [number, number][] = [];
+  let lastJ = bs - 1;
+  for (let i = as; i < ae; i++) {
+    const j = posB.get(a[i]!);
+    if (j === undefined || j <= lastJ) continue;
+    anchors.push([i, j]);
+    lastJ = j;
+  }
+  return anchors;
+}
+
+function matchRange(
+  a: string[],
+  b: string[],
+  as: number,
+  ae: number,
+  bs: number,
+  be: number,
+  keepA: boolean[],
+  keepB: boolean[]
+) {
+  while (as < ae && bs < be && a[as] === b[bs]) {
+    keepA[as] = true;
+    keepB[bs] = true;
+    as++;
+    bs++;
+  }
+  while (ae > as && be > bs && a[ae - 1] === b[be - 1]) {
+    ae--;
+    be--;
+    keepA[ae] = true;
+    keepB[be] = true;
+  }
+  if (as >= ae || bs >= be) return;
+  const m = ae - as;
+  const n = be - bs;
+  if (m * n <= 250_000) {
+    lcsKeep(a, b, as, ae, bs, be, keepA, keepB);
+    return;
+  }
+  const anchors = uniqueAnchors(a, b, as, ae, bs, be);
+  if (anchors.length === 0) {
+    if (m * n <= 1_000_000) lcsKeep(a, b, as, ae, bs, be, keepA, keepB);
+    return;
+  }
+  let ai = as;
+  let bi = bs;
+  for (const [i, j] of anchors) {
+    matchRange(a, b, ai, i, bi, j, keepA, keepB);
+    keepA[i] = true;
+    keepB[j] = true;
+    ai = i + 1;
+    bi = j + 1;
+  }
+  matchRange(a, b, ai, ae, bi, be, keepA, keepB);
+}
+
+/** Line diff: common ends, then LCS (or unique-line anchors when the middle is large). */
+function diffLines(beforeText: string, afterText: string): Line[] {
+  const a = splitLines(beforeText);
+  const b = splitLines(afterText);
+  const keepA = new Array<boolean>(a.length).fill(false);
+  const keepB = new Array<boolean>(b.length).fill(false);
+  matchRange(a, b, 0, a.length, 0, b.length, keepA, keepB);
+  const lines: Line[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && !keepA[i]) {
+      lines.push({ type: 'del', text: a[i]!, oldN: i + 1 });
+      i++;
+    } else if (j < b.length && !keepB[j]) {
+      lines.push({ type: 'add', text: b[j]!, newN: j + 1 });
       j++;
     } else {
-      lines.push({ type: 'ctx', text: midA[i], oldN: start + i + 1, newN: start + j + 1 });
+      lines.push({ type: 'ctx', text: a[i]!, oldN: i + 1, newN: j + 1 });
       i++;
       j++;
     }
   }
-  const shift = b.length - a.length;
-  for (let k = endA; k < a.length; k++)
-    lines.push({ type: 'ctx', text: a[k], oldN: k + 1, newN: k + 1 + shift });
   // Collapse unchanged runs longer than 7 to 3 lines each side plus an expandable gap.
   const out: Line[] = [];
   let run: Line[] = [];

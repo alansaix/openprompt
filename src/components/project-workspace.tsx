@@ -475,13 +475,38 @@ export function ProjectWorkspace({
   const branch = info?.branch ?? branches?.current ?? null;
   const isRepo = info?.isRepo === true;
 
-  // GitHub Desktop-style PR: a published feature branch opens the GitHub PR form.
-  const prUrl = React.useMemo(() => {
+  // GitHub Desktop-style PR: a feature branch opens the GitHub PR form.
+  // Toolbar shows it only when there is nothing to push; the branch menu
+  // always offers it so you can open a PR without waiting for the Push slot.
+  const githubPrUrl = React.useMemo(() => {
     const m = /github\.com[/:]([^/]+)\/(.+?)(?:\.git)?$/i.exec(info?.remote ?? '');
-    if (!m || !branch || !info?.upstream) return null;
+    if (!m || !branch) return null;
     if (branches?.default && branch === branches.default) return null;
     return `https://github.com/${m[1]}/${m[2]}/pull/new/${encodeURIComponent(branch)}`;
-  }, [info?.remote, info?.upstream, branch, branches?.default]);
+  }, [info?.remote, branch, branches?.default]);
+  const prUrl = githubPrUrl && info?.upstream ? githubPrUrl : null;
+
+  const createPullRequest = () => {
+    if (!githubPrUrl) return;
+    if (!info?.upstream) {
+      if (needsGithub) {
+        toast.message('Connect GitHub to push', {
+          description: 'Open Settings → GitHub and paste a personal access token with repo scope.',
+        });
+        return;
+      }
+      void run(
+        'push',
+        async () => {
+          await gitAction(folder, 'push');
+          await openUrl(githubPrUrl);
+        },
+        'Opening pull request'
+      );
+      return;
+    }
+    openUrl(githubPrUrl).catch(e => toast.error(String(e)));
+  };
 
   const tabBtn = (id: WorkspaceTab, label: string) => (
     <button
@@ -574,6 +599,12 @@ export function ProjectWorkspace({
                             <DropdownMenuItem onClick={() => setMergeFrom('')}>
                               <GitMergeIcon />
                               Merge into {branch}…
+                            </DropdownMenuItem>
+                          )}
+                          {githubPrUrl && (
+                            <DropdownMenuItem onClick={createPullRequest}>
+                              <GitPullRequestIcon />
+                              Create Pull Request
                             </DropdownMenuItem>
                           )}
                           <DropdownMenuSeparator />
@@ -743,7 +774,7 @@ export function ProjectWorkspace({
                           segmentPixelWidth={actionWidth}
                           disabled={!!busy}
                           title={`Open a pull request for ${branch} on GitHub`}
-                          onClick={() => openUrl(prUrl).catch(e => toast.error(String(e)))}
+                          onClick={createPullRequest}
                         >
                           <ToolbarSegment
                             label="Pull request"

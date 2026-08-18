@@ -3,6 +3,7 @@
 pub(crate) mod account;
 pub(crate) mod agent;
 pub(crate) mod context;
+pub(crate) mod notes;
 pub(crate) mod projects;
 pub(crate) mod repo;
 pub(crate) mod scan;
@@ -12,6 +13,7 @@ pub(crate) mod system;
 pub use account::*;
 pub use agent::*;
 pub use context::*;
+pub use notes::*;
 pub use projects::*;
 pub use repo::*;
 pub use scan::*;

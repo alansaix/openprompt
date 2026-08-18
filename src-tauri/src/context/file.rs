@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use crate::store::read_store;
 
-use super::bundle::{evolution, project_name, render_work_log, tech_stack};
+use super::bundle::{evolution, project_name, render_notes, render_work_log, tech_stack};
 use super::err;
 use super::index::{index_on, settings};
 use super::walk::reindex;
@@ -145,6 +145,7 @@ pub fn ide_digest(project_id: &str) -> Result<String, String> {
     if !instructions.is_empty() {
         out.push_str(&format!("\n## Goal & instructions\n\n{instructions}\n"));
     }
+    out.push_str(&render_notes(&conn, project_id));
     out.push_str(&tech_stack(&conn, project_id));
     out.push_str(&evolution(&conn, project_id, &folders));
     out.push_str(&render_work_log(&conn, project_id, &folders));

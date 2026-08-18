@@ -10,9 +10,10 @@ import {
   GitMergeIcon,
   GitPullRequestIcon,
   LockIcon,
-  MessageSquareIcon,
+  NotebookIcon,
   PlusIcon,
   RefreshCwIcon,
+  TextQuoteIcon,
   UploadIcon,
   WaypointsIcon,
 } from 'lucide-react';
@@ -60,6 +61,8 @@ import {
   PromptDiffPane,
 } from '@/components/workspace/detail-panes';
 import { HistoryPane } from '@/components/workspace/history-pane';
+import { NoteEditor } from '@/components/workspace/note-editor';
+import { NotesPane } from '@/components/workspace/notes-pane';
 import { PromptsPane, PromptsToolbar } from '@/components/workspace/prompts-pane';
 import { type DateSort, type SourceFilter } from '@/components/workspace/shared';
 import {
@@ -71,6 +74,7 @@ import {
   gitInfo,
   gitLog,
   githubStatus,
+  createNote,
   openUrl,
   projectFolders,
   revertPrompt,
@@ -87,8 +91,8 @@ import {
 } from '@/store';
 
 export type WorkspaceTab = 'changes' | 'history';
-/** Git: Changes / History. Agents: chats + pipeline. Prompts: captured list + diffs. */
-export type WorkspaceMode = 'git' | 'agents' | 'prompts';
+/** Git: Changes / History. Agents: chats + pipeline. Prompts: captured list + diffs. Notes: Quill. */
+export type WorkspaceMode = 'git' | 'agents' | 'prompts' | 'notes';
 
 const BRANCH_PREFIXES = ['feature', 'fix', 'chore', 'dev', 'release', ''] as const;
 
@@ -174,6 +178,9 @@ export function ProjectWorkspace({
   const [diffLoading, setDiffLoading] = React.useState(false);
   const [openCommit, setOpenCommit] = React.useState<GitCommit | null>(null);
   const [selectedPrompt, setSelectedPrompt] = React.useState<Prompt | null>(null);
+  const [selectedNoteId, setSelectedNoteId] = React.useState<string | null>(null);
+  const [noteTitle, setNoteTitle] = React.useState('');
+  const [notesRefresh, setNotesRefresh] = React.useState(0);
   const [selectedAgentChatId, setSelectedAgentChatId] = React.useState<string | null>(null);
   const [agentChatsRefresh, setAgentChatsRefresh] = React.useState(0);
   const [agentLiveClearKey, setAgentLiveClearKey] = React.useState(0);
@@ -263,6 +270,22 @@ export function ProjectWorkspace({
   React.useEffect(() => {
     if (!folders.includes(folder)) setFolder(folders[0] ?? '');
   }, [folders, folder]);
+
+  React.useEffect(() => {
+    setSelectedNoteId(null);
+    setNoteTitle('');
+  }, [project.id]);
+
+  const createAndSelectNote = React.useCallback(async () => {
+    try {
+      const n = await createNote(project.id);
+      setNoteTitle('');
+      setSelectedNoteId(n.id);
+      setNotesRefresh(k => k + 1);
+    } catch (e) {
+      toast.error(String(e));
+    }
+  }, [project.id]);
 
   React.useEffect(() => {
     githubStatus()
@@ -840,7 +863,7 @@ export function ProjectWorkspace({
           >
             {projectPickerOpen ? (
               <ProjectListPanel {...projectPickerProps} />
-            ) : locked ? (
+            ) : locked && mode !== 'notes' ? (
               <div className="flex min-h-0 flex-1 flex-col">
                 {/* Mobile: full locked message lives in the only visible column */}
                 <div className="min-h-0 flex-1 sm:hidden">
@@ -863,6 +886,17 @@ export function ProjectWorkspace({
                 onSelect={setSelectedAgentChatId}
                 refreshKey={agentChatsRefresh}
                 onLiveCleared={() => setAgentLiveClearKey(n => n + 1)}
+              />
+            ) : mode === 'notes' ? (
+              <NotesPane
+                projectId={project.id}
+                selectedId={selectedNoteId}
+                onSelect={setSelectedNoteId}
+                onCreate={() => void createAndSelectNote()}
+                onRenamed={(id, title) => {
+                  if (id === selectedNoteId) setNoteTitle(title);
+                }}
+                refreshKey={notesRefresh}
               />
             ) : mode === 'prompts' ? (
               <PromptsPane
@@ -935,8 +969,21 @@ export function ProjectWorkspace({
 
           {/* Right: locked notice, agent pipeline, prompts, or git detail */}
           <div className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex">
-            {locked ? (
+            {locked && mode !== 'notes' ? (
               <LockedProject project={project} onDelete={onDeleteProject} />
+            ) : mode === 'notes' ? (
+              <NoteEditor
+                noteId={selectedNoteId}
+                title={noteTitle}
+                onTitle={setNoteTitle}
+                onCreate={() => void createAndSelectNote()}
+                onMissing={() => {
+                  setSelectedNoteId(null);
+                  setNoteTitle('');
+                  setNotesRefresh(k => k + 1);
+                }}
+                onSaved={() => setNotesRefresh(k => k + 1)}
+              />
             ) : mode === 'agents' ? (
               <AgentModePane
                 projectId={project.id}
@@ -1358,7 +1405,7 @@ export function ProjectWorkspace({
   );
 }
 
-/** Far-left icon rail: Git, Agent, Prompts; account at the bottom. */
+/** Far-left icon rail: Git, Agent, Prompts, Notes; account at the bottom. */
 function ActivityRail({
   mode,
   onMode,
@@ -1383,7 +1430,7 @@ function ActivityRail({
               aria-label={label}
               aria-pressed={active}
               className={
-                'flex size-9 items-center justify-center rounded-md transition-colors ' +
+                'flex size-9 items-center justify-center rounded-md transition-colors [&_svg]:size-5 [&_svg]:shrink-0 ' +
                 (active
                   ? 'bg-primary text-primary-foreground'
                   : 'text-muted-foreground hover:bg-muted hover:text-foreground')
@@ -1403,9 +1450,10 @@ function ActivityRail({
       aria-label="Workspace"
       className="flex w-12 shrink-0 flex-col items-center gap-1 border-r bg-card py-2"
     >
-      {item('git', 'Git', <GitBranchIcon className="size-5" />)}
-      {item('agents', 'Agent', <WaypointsIcon className="size-5" />)}
-      {item('prompts', 'Prompts', <MessageSquareIcon className="size-5" />)}
+      {item('git', 'Git', <GitBranchIcon />)}
+      {item('agents', 'Agent', <WaypointsIcon />)}
+      {item('prompts', 'Prompts', <TextQuoteIcon />)}
+      {item('notes', 'Notes', <NotebookIcon />)}
       <div className="mt-auto flex justify-center">
         <AppUserMenu user={user} onView={onView} onSignOut={onSignOut} side="right" align="end" />
       </div>

@@ -223,3 +223,52 @@ html.enhance-popup-root #root {
   max-width: 100%;
   min-width: 0;
 }
+
+.note-editor .ql-toolbar.ql-snow,
+.note-editor .ql-container.ql-snow {
+  border-color: var(--border);
+}
+.note-editor .ql-toolbar.ql-snow {
+  flex-shrink: 0;
+  background: var(--card);
+}
+.note-editor .ql-container.ql-snow {
+  flex: 1;
+  min-height: 0;
+  font-family: inherit;
+  overflow: auto;
+  border-top: 0;
+}
+.note-editor .ql-editor {
+  color: var(--foreground);
+}
+.note-editor .ql-editor.ql-blank::before {
+  color: var(--muted-foreground);
+  font-style: normal;
+}
+.note-editor .ql-stroke {
+  stroke: var(--muted-foreground);
+}
+.note-editor .ql-fill {
+  fill: var(--muted-foreground);
+}
+.note-editor .ql-picker {
+  color: var(--foreground);
+}
+.note-editor .ql-picker-options {
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border-color: var(--border);
+}
+.note-editor .ql-snow.ql-toolbar button:hover,
+.note-editor .ql-snow .ql-toolbar button:hover,
+.note-editor .ql-snow.ql-toolbar button.ql-active,
+.note-editor .ql-snow .ql-toolbar button.ql-active {
+  color: var(--foreground);
+}
+.note-editor .ql-snow.ql-toolbar button:hover .ql-stroke,
+.note-editor .ql-snow .ql-toolbar button:hover .ql-stroke,
+.note-editor .ql-snow.ql-toolbar button.ql-active .ql-stroke,
+.note-editor .ql-snow .ql-toolbar button.ql-active .ql-stroke {
+  stroke: var(--foreground);
+}

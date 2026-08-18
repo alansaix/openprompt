@@ -474,5 +474,32 @@ mod tests {
         assert!(!index_on(&store, "p2"));
         assert!(index_on(&store, "nope"));
     }
+
+    #[test]
+    fn notes_section_omits_empty_and_other_projects() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let empty = crate::db::create_note(&conn, "p1").unwrap();
+        let empty_id: i64 = empty["id"].as_str().unwrap().parse().unwrap();
+        let filled = crate::db::create_note(&conn, "p1").unwrap();
+        let filled_id: i64 = filled["id"].as_str().unwrap().parse().unwrap();
+        crate::db::save_note(&conn, filled_id, "Todo", "{}", "- [ ] ship notes tab").unwrap();
+        let other = crate::db::create_note(&conn, "p2").unwrap();
+        let other_id: i64 = other["id"].as_str().unwrap().parse().unwrap();
+        crate::db::save_note(&conn, other_id, "Secret", "{}", "do not leak").unwrap();
+        // blank title uses Untitled; whitespace-only body is omitted
+        crate::db::save_note(&conn, empty_id, "", "{}", "   ").unwrap();
+
+        let out = render_notes(&conn, "p1");
+        assert!(out.contains("## Notes"), "{out}");
+        assert!(out.contains("### Todo"), "{out}");
+        assert!(out.contains("- [ ] ship notes tab"), "{out}");
+        assert!(!out.contains("Secret"), "{out}");
+        assert!(!out.contains("do not leak"), "{out}");
+        assert!(!out.contains("Untitled"), "{out}");
+
+        crate::db::delete_note(&conn, filled_id).unwrap();
+        assert_eq!(render_notes(&conn, "p1"), "");
+    }
 }
 

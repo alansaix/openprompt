@@ -352,6 +352,38 @@ pub(super) fn render_work_log(conn: &Connection, project_id: &str, folders: &[St
     out
 }
 
+/// User notes as markdown. Empty bodies are omitted so they don't add noise.
+pub(super) fn render_notes(conn: &Connection, project_id: &str) -> String {
+    let rows: Vec<(String, String)> = conn
+        .prepare(
+            "SELECT title, text FROM notes
+             WHERE project_id = ?1 ORDER BY updated_at DESC, id DESC",
+        )
+        .and_then(|mut st| {
+            let r = st.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            r.collect()
+        })
+        .unwrap_or_default();
+    let mut body = String::new();
+    for (title, text) in rows {
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let heading = if title.trim().is_empty() {
+            "Untitled"
+        } else {
+            title.trim()
+        };
+        body.push_str(&format!("\n### {heading}\n{text}\n"));
+    }
+    if body.is_empty() {
+        String::new()
+    } else {
+        format!("\n## Notes{body}")
+    }
+}
+
 /// Everything one project knows, as standalone markdown.
 pub fn bundle(project_id: &str) -> Result<String, String> {
     let store = read_store();
@@ -367,6 +399,7 @@ pub fn bundle(project_id: &str) -> Result<String, String> {
     if !instructions.is_empty() {
         out.push_str(&format!("\n## Goal & instructions\n\n{instructions}\n"));
     }
+    out.push_str(&render_notes(&conn, project_id));
     out.push_str(&tech_stack(&conn, project_id));
     out.push_str(&evolution(&conn, project_id, &folders));
     out.push_str(&render_work_log(&conn, project_id, &folders));

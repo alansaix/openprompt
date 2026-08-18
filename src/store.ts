@@ -206,6 +206,23 @@ export type PagedPrompt = Prompt & { projectId: string };
 export const getPrompts = (projectId: string | null, beforeAt: number, beforeId: number) =>
   invoke<PagedPrompt[]>('get_prompts', { projectId, beforeAt, beforeId });
 
+export type NoteListItem = { id: string; title: string; updatedAt: number };
+export type Note = {
+  id: string;
+  projectId: string;
+  title: string;
+  delta: string;
+  text: string;
+  updatedAt: number;
+};
+export const listNotes = (projectId: string) => invoke<NoteListItem[]>('list_notes', { projectId });
+export const getNote = (id: string) => invoke<Note>('get_note', { id });
+export const createNote = (projectId: string) => invoke<Note>('create_note', { projectId });
+export const saveNote = (id: string, title: string, delta: string, text: string) =>
+  invoke<Note>('save_note', { id, title, delta, text });
+export const renameNote = (id: string, title: string) => invoke<Note>('rename_note', { id, title });
+export const deleteNote = (id: string) => invoke<void>('delete_note', { id });
+
 // -- per-prompt file change tracking --
 
 // before null = file created, after null = file deleted

@@ -148,7 +148,16 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
                 VALUES ('delete', old.id, old.path, old.content);
             INSERT INTO chunks_fts(rowid, path, content)
                 VALUES (new.id, new.path, new.content);
-        END;",
+        END;
+        CREATE TABLE IF NOT EXISTS notes(
+            id INTEGER PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            delta TEXT NOT NULL,
+            text TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS notes_project_updated ON notes(project_id, updated_at DESC);",
     )
     .map_err(err)?;
     // Existing context_files rows get chunked so retrieval does not go dark.
@@ -567,6 +576,7 @@ pub fn delete_project_data(conn: &Connection, project_id: &str, folders: &[Strin
         "DELETE FROM changes WHERE project_id = ?1",
         "DELETE FROM context_files WHERE project_id = ?1",
         "DELETE FROM context_chunks WHERE project_id = ?1",
+        "DELETE FROM notes WHERE project_id = ?1",
     ] {
         rows += conn.execute(sql, [project_id]).unwrap_or(0);
     }
@@ -576,6 +586,99 @@ pub fn delete_project_data(conn: &Connection, project_id: &str, folders: &[Strin
             .unwrap_or(0);
     }
     rows
+}
+
+const EMPTY_NOTE_DELTA: &str = r#"{"ops":[{"insert":"\n"}]}"#;
+
+fn note_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id": r.get::<_, i64>(0)?.to_string(),
+        "projectId": r.get::<_, String>(1)?,
+        "title": r.get::<_, String>(2)?,
+        "delta": r.get::<_, String>(3)?,
+        "text": r.get::<_, String>(4)?,
+        "updatedAt": r.get::<_, i64>(5)?,
+    }))
+}
+
+pub fn create_note(conn: &Connection, project_id: &str) -> Result<Value, String> {
+    let at = crate::store::now_ms() as i64;
+    conn.execute(
+        "INSERT INTO notes(project_id, title, delta, text, updated_at)
+         VALUES (?1, '', ?2, '', ?3)",
+        params![project_id, EMPTY_NOTE_DELTA, at],
+    )
+    .map_err(err)?;
+    get_note(conn, conn.last_insert_rowid())
+}
+
+pub fn list_notes(conn: &Connection, project_id: &str) -> Vec<Value> {
+    conn.prepare(
+        "SELECT id, title, updated_at FROM notes
+         WHERE project_id = ?1 ORDER BY id DESC",
+    )
+    .and_then(|mut st| {
+        let rows = st.query_map([project_id], |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?.to_string(),
+                "title": r.get::<_, String>(1)?,
+                "updatedAt": r.get::<_, i64>(2)?,
+            }))
+        })?;
+        rows.collect()
+    })
+    .unwrap_or_default()
+}
+
+pub fn get_note(conn: &Connection, id: i64) -> Result<Value, String> {
+    conn.query_row(
+        "SELECT id, project_id, title, delta, text, updated_at FROM notes WHERE id = ?1",
+        [id],
+        note_row,
+    )
+    .map_err(|_| "Note not found".into())
+}
+
+pub fn save_note(
+    conn: &Connection,
+    id: i64,
+    title: &str,
+    delta: &str,
+    text: &str,
+) -> Result<Value, String> {
+    let n = conn
+        .execute(
+            "UPDATE notes SET title = ?1, delta = ?2, text = ?3, updated_at = ?4 WHERE id = ?5",
+            params![title, delta, text, crate::store::now_ms() as i64, id],
+        )
+        .map_err(err)?;
+    if n == 0 {
+        return Err("Note not found".into());
+    }
+    get_note(conn, id)
+}
+
+pub fn rename_note(conn: &Connection, id: i64, title: &str) -> Result<Value, String> {
+    let n = conn
+        .execute(
+            "UPDATE notes SET title = ?1, updated_at = ?2 WHERE id = ?3",
+            params![title, crate::store::now_ms() as i64, id],
+        )
+        .map_err(err)?;
+    if n == 0 {
+        return Err("Note not found".into());
+    }
+    get_note(conn, id)
+}
+
+pub fn delete_note(conn: &Connection, id: i64) -> Result<(), String> {
+    let n = conn
+        .execute("DELETE FROM notes WHERE id = ?1", [id])
+        .map_err(err)?;
+    if n == 0 {
+        return Err("Note not found".into());
+    }
+    Ok(())
 }
 
 /// Drop baseline snapshots for folders no project owns any more.
@@ -827,5 +930,73 @@ mod tests {
         let rest = prompts_page(&conn, Some("p1"), cursor_at, cursor_id, 10);
         assert_eq!(page.len() + rest.len(), 4); // all of p1, exactly once
         assert_eq!(prompts_page(&conn, None, i64::MAX, i64::MAX, 10).len(), 5); // all projects
+    }
+
+    #[test]
+    fn notes_are_scoped_to_project() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let a = create_note(&conn, "p1").unwrap();
+        let _b = create_note(&conn, "p1").unwrap();
+        let _c = create_note(&conn, "p2").unwrap();
+        assert_eq!(a["title"], "");
+        assert_eq!(a["text"], "");
+        assert_eq!(a["projectId"], "p1");
+        let list = list_notes(&conn, "p1");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list_notes(&conn, "p2").len(), 1);
+        assert!(list_notes(&conn, "none").is_empty());
+        // created order: newest note stays at the top, clicks do not reshuffle
+        let first: i64 = list[0]["id"].as_str().unwrap().parse().unwrap();
+        let second: i64 = list[1]["id"].as_str().unwrap().parse().unwrap();
+        assert!(first > second);
+    }
+
+    #[test]
+    fn save_note_updates_fields() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let created = create_note(&conn, "p1").unwrap();
+        let id: i64 = created["id"].as_str().unwrap().parse().unwrap();
+        conn.execute("UPDATE notes SET updated_at = 1 WHERE id = ?1", [id])
+            .unwrap();
+        let saved = save_note(
+            &conn,
+            id,
+            "Todo",
+            r#"{"ops":[{"insert":"- [ ] ship\n"}]}"#,
+            "- [ ] ship",
+        )
+        .unwrap();
+        assert_eq!(saved["title"], "Todo");
+        assert_eq!(saved["text"], "- [ ] ship");
+        assert!(saved["delta"].as_str().unwrap().contains("ship"));
+        assert!(saved["updatedAt"].as_i64().unwrap() > 1);
+        let got = get_note(&conn, id).unwrap();
+        assert_eq!(got["title"], "Todo");
+        assert_eq!(got["projectId"], "p1");
+    }
+
+    #[test]
+    fn delete_note_removes_row() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let created = create_note(&conn, "p1").unwrap();
+        let id: i64 = created["id"].as_str().unwrap().parse().unwrap();
+        delete_note(&conn, id).unwrap();
+        assert!(get_note(&conn, id).is_err());
+        assert!(list_notes(&conn, "p1").is_empty());
+        assert!(delete_note(&conn, id).is_err());
+    }
+
+    #[test]
+    fn delete_project_removes_its_notes() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        create_note(&conn, "gone").unwrap();
+        create_note(&conn, "kept").unwrap();
+        delete_project_data(&conn, "gone", &[]);
+        assert!(list_notes(&conn, "gone").is_empty());
+        assert_eq!(list_notes(&conn, "kept").len(), 1);
     }
 }

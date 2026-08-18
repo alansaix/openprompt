@@ -16,7 +16,7 @@ const BUNDLE_PROMPTS: usize = 20;
 
 /// Files listed per prompt in the work log, largest change first.
 const WORK_LOG_FILES: usize = 5;
-/// Ceiling for the whole "Where we left off" section. Past this the older entries are dropped, because they are the least useful part of a resume.
+/// Ceiling for "Where we left off"; older entries drop first.
 pub(super) const WORK_LOG_BUDGET: usize = 4_000;
 
 /// Words worth matching on: short ones ("the", "a", "fix") match everything.
@@ -28,9 +28,8 @@ fn tokens(text: &str) -> std::collections::HashSet<String> {
         .collect()
 }
 
-/// How much a file looks like what the draft is about: how many of the draft's
-// ponytail: substring counting, not BM25. It only has to order a few hundred
-// files well enough to fill a char budget; swap in FTS5 if that stops holding.
+/// How much a file looks like the draft.
+// ponytail: substring counting, not BM25. Swap in FTS5 if ranking stops holding.
 fn score(path: &str, content: &str, want: &std::collections::HashSet<String>) -> usize {
     if want.is_empty() {
         return 0;
@@ -49,7 +48,7 @@ fn score(path: &str, content: &str, want: &std::collections::HashSet<String>) ->
         .sum()
 }
 
-/// Indexed files rendered as prompt text, stopping once `budget` chars are
+/// Indexed files rendered as prompt text, stopping at `budget` chars.
 pub(super) fn render_files(conn: &Connection, project_id: &str, budget: usize, draft: &str) -> String {
     let mut rows: Vec<(String, String)> = conn
         .prepare(
@@ -102,7 +101,7 @@ fn rel<'a>(folders: &[String], path: &'a str) -> &'a str {
     path
 }
 
-/// Detected stack, from the indexed paths and manifests. Heuristic on purpose - the agent can open the manifests itself; this is orientation, not truth.
+/// Detected stack from indexed paths and manifests (orientation, not truth).
 pub(super) fn tech_stack(conn: &Connection, project_id: &str) -> String {
     let paths: Vec<String> = conn
         .prepare("SELECT path FROM context_files WHERE project_id = ?1")
@@ -138,7 +137,7 @@ pub(super) fn tech_stack(conn: &Connection, project_id: &str) -> String {
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     ranked.truncate(5);
 
-    // needles are quoted/spaced to fit how each manifest writes dep names (plain "react" would also match preact); misses are fine - orientation
+    // Quote needles so "react" does not also match preact.
     const FRAMEWORKS: [(&str, &str); 16] = [
         ("\"react\"", "React"),
         ("\"next\"", "Next.js"),
@@ -193,7 +192,7 @@ pub(super) fn tech_stack(conn: &Connection, project_id: &str) -> String {
     out
 }
 
-/// The story so far, from captured history: how long, how much, and the files the work keeps returning to.
+/// Evolution narrative from captured history.
 pub(super) fn evolution(conn: &Connection, project_id: &str, folders: &[String]) -> String {
     let (n, first, last): (i64, i64, i64) = conn
         .query_row(
@@ -306,9 +305,7 @@ pub(super) fn render_work_log(conn: &Connection, project_id: &str, folders: &[St
                 then how each file changed as a result.\n\n";
     let mut out = String::from(head);
     for p in &prompts {
-        // Newest first, so the budget spends itself on what matters and simply
-        // stops. Truncating the *oldest* entries is the whole point: a resume
-        // needs where you are, not where you started.
+        // Newest first; drop the oldest when the budget runs out.
         if out.chars().count() >= WORK_LOG_BUDGET {
             out.push_str("  … earlier prompts omitted\n");
             break;
@@ -355,7 +352,7 @@ pub(super) fn render_work_log(conn: &Connection, project_id: &str, folders: &[St
     out
 }
 
-/// Everything one project knows, as standalone markdown: instructions, tracked
+/// Everything one project knows, as standalone markdown.
 pub fn bundle(project_id: &str) -> Result<String, String> {
     let store = read_store();
     let name = project_name(&store, project_id)?;
@@ -387,25 +384,4 @@ pub(super) fn project_name(store: &Value, project_id: &str) -> Result<String, St
         .and_then(|p| p["name"].as_str())
         .map(str::to_string)
         .ok_or_else(|| "Project not found".to_string())
-}
-
-// -- project context file (one file any IDE can read) --
-
-/// [`bundle`] for whichever project is active - the entry point for IDEs, which
-pub fn active_bundle(cwd: Option<&str>) -> Result<String, String> {
-    let store = read_store();
-    let conn = crate::db::open()?;
-    // An IDE that names its workspace gets that exact project; otherwise fall back to whichever active project saw the newest prompt.
-    let project = match cwd.and_then(|c| crate::store::project_for_folder(&store, c)) {
-        Some(id) => id,
-        None => crate::store::current_project(&store, &conn)
-            .ok_or("No active project - create one, or un-pause an existing one.")?,
-    };
-    if !crate::store::is_active(&store, &project) {
-        return Err("That project is paused in OpenPrompt.".into());
-    }
-    if !settings(&store, &project).1 {
-        return Err("Context sharing is turned off for this project.".into());
-    }
-    bundle(&project)
 }

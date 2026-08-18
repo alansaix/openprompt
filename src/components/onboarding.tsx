@@ -70,8 +70,7 @@ function AgentStep({
         </p>
       </div>
       <div className="min-w-0 text-left">
-        {/* Same component as Settings → Coding agent: one detect-and-
-            connect implementation, so what is proven here runs later. */}
+        {/* Same AgentSetup as Settings, so a connect here is the one used later. */}
         <AgentSetup compact onConnected={onConnected} />
       </div>
       <div className="flex flex-col items-center gap-3">
@@ -98,7 +97,7 @@ function AgentStep({
   );
 }
 
-/** Post-signup setup: pick the detected IDEs to capture from, connect agents, offer to connect GitHub, celebrate, hand back to the app. */
+/** Post-signup setup: IDEs, agents, GitHub, then hand back to the app. */
 export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
   const [step, setStep] = useState<Step>('ides');
   /** Ticked on the acceptance step. Nothing completes without it. */
@@ -125,15 +124,13 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
       .catch(() => setDetected({}));
   }, []);
 
-  // persist choices and celebrate
   const finish = async () => {
     if (finished.current) return;
     finished.current = true;
     setStep('done');
     try {
       const sources = Object.fromEntries(IDES.map(i => [i.key, chosen[i.key] === true]));
-      // The backend refuses without a version, so declining - or quitting
-      // before this point - leaves `onboarded` false and runs onboarding again.
+      // Backend requires a version; decline or quit leaves onboarded false and reruns this.
       const store = await invoke<Store>('complete_onboarding', {
         sources,
         legalVersion: LEGAL_UPDATED,
@@ -146,8 +143,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
     }
   };
 
-  // Nothing left to ask once GitHub is connected - whether it happened just
-  // now or on an earlier run. The pause lets the confirmation register.
+  // Skip the GitHub step once connected; pause so the confirmation can register.
   const connected = gh.status?.connected === true;
   useEffect(() => {
     if (step !== 'github' || !connected) return;
@@ -157,8 +153,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
   }, [step, connected]);
 
   const anyInstalled = detected !== null && Object.values(detected).some(Boolean);
-  // installed IDEs shown at full brightness; uninstalled hidden - unless
-  // nothing was detected, then show all dimmed so the step isn't empty
+  // Show installed IDEs; if none were detected, show all dimmed so the step is not empty.
   const shown = IDES.filter(i => !detected || !anyInstalled || detected[i.key]);
 
   return (
@@ -215,8 +210,6 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
                   })}
                 </div>
                 <div className="flex flex-col items-center gap-3">
-                  {/* Reading the files an IDE writes means reading what was typed
-                    into it - said here, before the choice, not after. */}
                   <p className="max-w-md text-center text-xs leading-relaxed text-muted-foreground">
                     OpenPrompt reads the local session files these tools write, to capture your
                     prompts. They stay on this machine. Capture is best effort - a prompt can be
@@ -226,8 +219,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
                     className="w-full max-w-xs sm:w-auto sm:min-w-40"
                     disabled={detected === null}
                     onClick={() => {
-                      // Picking IDEs to watch *is* the grant; recording it makes
-                      // it visible and revocable rather than implicit.
+                      // Recording the grant here makes it visible and revocable in Settings.
                       if (Object.values(chosen).some(Boolean)) {
                         void grantPermission(permissionKey('ide')).catch(() => {});
                       }
@@ -410,9 +402,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
                     variant="ghost"
                     size="sm"
                     onClick={() => {
-                      // Declining is not a dead end and not a way in: setup is
-                      // discarded, nothing is marked complete, and onboarding
-                      // starts over - the same place a quit halfway leaves you.
+                      // Decline discards setup and restarts onboarding; nothing is marked complete.
                       setAcceptedLegal(false);
                       setChosen({});
                       setStep('ides');

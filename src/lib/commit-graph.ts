@@ -1,4 +1,4 @@
-/** Lane assignment for the commit graph - the "which vertical line does this commit sit on, and where do its lines go" half of a GitHub-Desktop-style history view. */
+/** Lane assignment for a GitHub Desktop–style commit graph. */
 
 export type Commit = { hash: string; parents?: string[] };
 
@@ -42,12 +42,10 @@ export function layoutCommits(commits: Commit[]): CommitGraph {
   for (const c of commits) {
     const parents = c.parents ?? [];
 
-    // Every lane pointing at this commit ends here: those are the branches
-    // being drawn into this node.
+    // Lanes pointing at this commit end here (branches drawn into this node).
     const incoming: number[] = [];
     active.forEach((h, i) => h === c.hash && incoming.push(i));
-    // Nothing points here when the commit is a tip (a branch head, or simply
-    // the newest commit) - it opens a lane of its own.
+    // A tip (branch head / newest commit) opens a lane of its own.
     const lane = incoming.length > 0 ? incoming[0]! : free();
 
     // Anything else still in flight just passes this row by.
@@ -59,12 +57,8 @@ export function layoutCommits(commits: Commit[]): CommitGraph {
     for (const i of incoming) active[i] = null;
     active[lane] = null;
 
-    // The first parent always inherits this lane, so unbranched history stays
-    // in one column. It deliberately does *not* jump to another lane already
-    // waiting for that parent: two lanes then hold the same hash and converge
-    // at its node, which keeps the trunk in the leftmost lane instead of
-    // dragging it sideways. Extra parents (a merge) do reuse a waiting lane -
-    // that is what pulls a merged-in branch back into its own line.
+    // First parent inherits this lane so the trunk stays left; extra merge
+    // parents reuse a waiting lane to pull that branch back into its line.
     const outgoing: number[] = [];
     parents.forEach((p, i) => {
       if (i === 0) {

@@ -6,7 +6,7 @@ use crate::store::read_store;
 
 use super::{log_line, INDEXING};
 
-/// Walk the recently used workspace folders for file changes, forever, on a
+/// Walk watched folders for file changes, forever, on a background thread.
 pub fn spawn_scan_loop() {
     std::thread::spawn(|| loop {
         std::thread::sleep(std::time::Duration::from_secs(15));
@@ -22,9 +22,7 @@ pub fn spawn_scan_loop() {
         gc_orphans(&conn, &store);
         sync_locked_indexes(&conn, &store);
 
-        // …then rebuild whatever went stale, and rewrite its context file so
-        // Enhance reads something current. Coalesced to one pass per tick: a
-        // burst of prompts costs one reindex, not one each.
+        // Rebuild stale indexes once per tick; rewrite the context file.
         for project in take_dirty() {
             if !crate::store::is_active(&store, &project) {
                 continue;
@@ -43,15 +41,9 @@ pub fn spawn_scan_loop() {
     });
 }
 
-/// Projects whose index was dropped because the plan stopped covering them.
-///
-/// Remembered so the index can be rebuilt the moment they are covered again -
-/// the whole reason dropping it is safe is that it is derived, and a project
-/// that comes back must not come back empty.
-// ponytail: in-memory, so a restart while a project is locked forgets it. The
-// rebuild is then simply deferred to the next thing that marks it dirty (a
-// prompt, a file change, an index edit). Persist alongside the store if that
-// ever proves too lazy.
+/// Locked-project ids whose index was dropped, so they can be rebuilt on unlock.
+// ponytail: in-memory, so a restart while a project is locked forgets it.
+// Rebuild then waits for the next dirty mark.
 static PURGED: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
@@ -75,8 +67,7 @@ fn sync_locked_indexes(conn: &rusqlite::Connection, store: &Value) {
         }
     }
 
-    // Unlocked again - deleted, upgraded, or the cap was raised. Re-index from
-    // the sources that were never touched.
+    // Unlocked again: re-index from sources that were never touched.
     let restored: Vec<String> = purged
         .iter()
         .filter(|id| !locked.iter().any(|l| l == *id))
@@ -94,7 +85,7 @@ fn sync_locked_indexes(conn: &rusqlite::Connection, store: &Value) {
 static DIRTY: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-/// Mark a project for automatic re-index + context-file refresh. Cheap and non-blocking: the real work happens on the scan loop's next tick.
+/// Mark a project for re-index on the scan loop's next tick.
 pub fn mark_dirty(project_id: &str) {
     if project_id.is_empty() {
         return; // unassigned prompts have no project to rebuild yet
@@ -114,8 +105,7 @@ fn take_dirty() -> Vec<String> {
 /// Drop baseline snapshots for folders no project owns any more.
 fn gc_orphans(conn: &rusqlite::Connection, store: &Value) {
     let owned = crate::store::all_project_folders(store);
-    // an empty store means "nothing configured yet", not "delete everything" -
-    // refusing here keeps a transient unreadable store.json from wiping the DB
+    // Empty store means unconfigured, not "delete everything".
     if owned.is_empty() && !store["projects"].as_array().is_some_and(|a| a.is_empty()) {
         return;
     }
@@ -124,8 +114,7 @@ fn gc_orphans(conn: &rusqlite::Connection, store: &Value) {
         return;
     }
     log_line(&format!("gc: dropped {rows} orphaned baseline rows"));
-    // ponytail: VACUUM only after a big collection - it rewrites the whole file
-    // and needs room for a second copy, so it is not a per-tick operation.
+    // ponytail: VACUUM only after a big collection - it rewrites the whole file.
     if rows > 1_000 {
         match conn.execute_batch("VACUUM") {
             Ok(()) => log_line("gc: vacuumed"),

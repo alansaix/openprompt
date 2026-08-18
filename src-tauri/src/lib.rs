@@ -13,7 +13,6 @@ mod enhance;
 mod gateway;
 mod git;
 mod github;
-mod mcp;
 mod openprompt_agent;
 mod paths;
 mod permissions;
@@ -39,12 +38,6 @@ pub(crate) fn show_main_window(app: &tauri::AppHandle) {
 pub fn run() {
     // Pull OPENPROMPT_API_BASE (etc.) from the project `.env` - Vite won't.
     paths::load_dotenv();
-
-    // IDE-spawned MCP mode: talk JSON-RPC on stdio, never start the GUI.
-    if std::env::args().any(|a| a == "--mcp") {
-        mcp::serve_stdio();
-        return;
-    }
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -121,7 +114,6 @@ pub fn run() {
             commands::context_bundle,
             commands::sync_ide_context,
             commands::set_settings,
-            commands::mcp_command,
             commands::platform,
             commands::detect_ides,
             commands::complete_onboarding,
@@ -142,8 +134,7 @@ pub fn run() {
             }
             if window.label() == "main" {
                 if let tauri::WindowEvent::Focused(true) = event {
-                    // Coming back to the app: mint so a dashboard downgrade is
-                    // visible now, not at the next 60s tick. Auth coalesces 15s.
+                    // Coming back: mint now so a dashboard downgrade is visible.
                     std::thread::spawn(|| {
                         if crate::auth::id_token().is_some() {
                             let _ = crate::account::snapshot(true);
@@ -194,15 +185,13 @@ pub fn run() {
             tray_b.build(app)?;
             tray::refresh(app.handle());
 
-            // Plan/quota: mint a token on a timer so a dashboard downgrade is
-            // visible without opening Settings. Events (project, git, Agent Mode)
-            // call account::sync as well.
+            // Plan/quota: mint on a timer so a downgrade is visible without Settings.
             account::spawn_sync_loop(app.handle().clone());
 
-            // The embedding model is gone (ranking is BM25 + recency now); reclaim the ~45 MB the old download left behind.
+            // Ranking is BM25 + recency; reclaim the old embedding-model download.
             let _ = std::fs::remove_dir_all(paths::app_data_dir().join("models"));
 
-            // The enhance popup must appear over fullscreen apps, like any
+            // Enhance popup must appear over fullscreen apps.
             #[cfg(target_os = "macos")]
             #[allow(deprecated)] // the plugin re-exports the old cocoa crate
             if let Some(popup) = app.get_webview_window("enhance-popup") {
@@ -226,11 +215,10 @@ pub fn run() {
             // file-change scanning: its own thread, never the main one
             commands::spawn_scan_loop();
 
-            // a GitHub token revoked while the app was closed should read as disconnected, not as an account that works until the next push
+            // A token revoked while closed should read as disconnected.
             std::thread::spawn(github::revalidate);
 
-            // Report project count when a session already exists. If nobody is
-            // signed in yet, auth_sign_in reports after the tokens land.
+            // Report project count if already signed in.
             std::thread::spawn(|| {
                 let n = read_store()["projects"]
                     .as_array()

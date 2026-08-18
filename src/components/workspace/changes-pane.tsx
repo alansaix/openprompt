@@ -1,5 +1,4 @@
-// Working-tree changes: the file list, what's selected for the commit, and
-// the commit form itself.
+// Working-tree changes: file list, commit selection, and the commit form.
 
 import * as React from 'react';
 import {
@@ -422,6 +421,3 @@ export function ChangesPane({
     </div>
   );
 }
-
-/* Commit graph geometry. Rows are a fixed height because the rail is drawn per
- * row: a line leaving the bottom of one SVG has to meet the top of the next. */

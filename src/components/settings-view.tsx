@@ -9,7 +9,6 @@ import { GithubCard } from '@/components/github-card';
 import { LegalView } from '@/components/legal-view';
 import { PermissionsCard } from '@/components/permissions-card';
 import { PlanCard } from '@/components/plan-card';
-import { McpSetupGuide } from '@/components/mcp-setup-guide';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
@@ -48,13 +47,9 @@ export function SettingsView({
   // so the displayed value falls back to the same defaults the backend uses.
   const autostartOn = s.autostart === true;
   const backgroundOn = s.background !== false;
-  const [mcpCmd, setMcpCmd] = useState('openprompt');
   const [platform, setPlatform] = useState('');
   useEffect(() => {
     setMounted(true);
-    invoke<string>('mcp_command')
-      .then(setMcpCmd)
-      .catch(() => {});
     invoke<string>('platform')
       .then(setPlatform)
       .catch(() => {});
@@ -74,7 +69,6 @@ export function SettingsView({
 
   return (
     <div className={settingsPageClass}>
-      {/* First: what this account may do is the frame for everything below it. */}
       <PlanCard />
 
       <Card>
@@ -124,7 +118,6 @@ export function SettingsView({
 
       <GithubCard />
 
-      {/* What has been allowed, and how to take it back. */}
       <PermissionsCard projects={projects} />
 
       <Card>
@@ -187,19 +180,6 @@ export function SettingsView({
           </div>
           <div className="flex items-start gap-3">
             <Checkbox
-              id="engine-mcp"
-              checked={s.engines?.mcp === true}
-              onCheckedChange={v => save({ engines: { ...s.engines, mcp: v === true } })}
-            />
-            <div className="space-y-1">
-              <Label htmlFor="engine-mcp" className={settingsFieldLabelClass}>
-                MCP server
-              </Label>
-              <p className={settingsBodyTextClass}>Optional IDE backup. Off by default.</p>
-            </div>
-          </div>
-          <div className="flex items-start gap-3">
-            <Checkbox
               id="engine-ax"
               checked={s.engines?.ax !== false}
               onCheckedChange={v => save({ engines: { ...s.engines, ax: v === true } })}
@@ -217,20 +197,6 @@ export function SettingsView({
           </div>
         </CardContent>
       </Card>
-
-      {s.engines?.mcp === true && (
-        <Card>
-          <CardHeader className="border-b">
-            <CardTitle className={settingsCardTitleClass}>Connect an IDE (MCP)</CardTitle>
-            <CardDescription className={settingsCardDescriptionClass}>
-              Add OpenPrompt as an MCP server.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="pt-(--card-spacing)">
-            <McpSetupGuide mcpCmd={mcpCmd} />
-          </CardContent>
-        </Card>
-      )}
 
       <Card>
         <CardHeader className="border-b">
@@ -255,7 +221,6 @@ export function SettingsView({
         </CardContent>
       </Card>
 
-      {/* Last, and always present: the policy the rest of this page implements. */}
       <LegalView />
     </div>
   );

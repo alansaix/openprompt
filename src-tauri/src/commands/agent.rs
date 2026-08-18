@@ -2,18 +2,16 @@
 
 use serde_json::{json, Value};
 
-/// What the Settings page shows: what is installed, what is bound, and what would run. Cheap enough to call on every render - one `--version` per CLI.
+/// Installed, bound, and how each CLI would start.
 #[tauri::command(async)]
 pub fn acp_status() -> Value {
     crate::acp::detect_fresh()
 }
 
-/// Add (or refresh) one agent in the connected roster: run the ACP handshake
+/// Add or refresh one agent: ACP handshake, then persist.
 #[tauri::command(async)]
 pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value, String> {
-    // Connecting starts that CLI on this machine, under the user's own account
-    // with that vendor, and lets it read and edit project folders. That is a
-    // permission, not a preference.
+    // Connecting a CLI is a permission, not a preference.
     if let Some(id) = agent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         crate::permissions::require(
             &format!("cli:{id}"),
@@ -22,18 +20,14 @@ pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value,
     }
     let binding = crate::acp::check(agent.as_deref(), command.as_deref())?;
     let id = binding["agentId"].as_str().unwrap_or("").to_string();
-    // Hosted OpenPrompt follows the plan - nothing to persist, and Connect is
-    // not a real action. Returning the live roster is enough if anything still
-    // calls this.
+    // Hosted agent follows the plan; nothing to persist.
     if crate::acp::is_hosted(&id) {
         return Ok(crate::acp::detect_fresh());
     }
     crate::store::update(|store| {
     let mut list = current_agents(store);
     if let Some(i) = list.iter().position(|b| b["agentId"].as_str() == Some(id.as_str())) {
-        // Reconnecting rewrites the binding; the model the user picked is
-        // theirs, not handshake output, so it survives - unless the agent
-        // stopped offering it.
+        // Keep the user's model pick unless the agent no longer offers it.
         let mut binding = binding;
         let keep = list[i]["model"].clone();
         let offered = binding["models"]
@@ -80,8 +74,7 @@ pub fn acp_unbind(agent: Option<String>) -> Result<Value, String> {
     Ok(crate::acp::detect_fresh())
 }
 
-/// Point one connected CLI at a model it offered at connect time. An empty
-/// `model` hands the choice back to the CLI's own default.
+/// Point a connected CLI at a model; empty `model` restores the CLI default.
 #[tauri::command(async)]
 pub fn acp_set_model(agent: String, model: String) -> Result<Value, String> {
     crate::store::update(|store| {
@@ -131,7 +124,7 @@ pub fn agent_mode_status(project_id: String, refresh: Option<bool>) -> Value {
     crate::agents::status(&project_id)
 }
 
-/// Start a pipeline run for one task. Returns immediately; progress streams on the `agent-pipeline` event as the plan, hand-offs and failovers happen.
+/// Start a pipeline run; progress streams on `agent-pipeline`.
 #[tauri::command(async)]
 pub fn agent_run_task(
     app: tauri::AppHandle,
@@ -144,7 +137,7 @@ pub fn agent_run_task(
     Ok(json!({ "started": true }))
 }
 
-/// Stop the running pipeline at the next sub-task boundary. Finished sub-task results are kept and still committed to the OpenViking store.
+/// Stop the pipeline at the next sub-task boundary.
 #[tauri::command(async)]
 pub fn agent_cancel_task() -> Value {
     crate::agents::cancel();
@@ -177,7 +170,7 @@ pub fn agent_get_context_task(project_id: String, task_id: String) -> Result<Val
     crate::agents::get_context_task(&project_id, ts)
 }
 
-/// Rewrite an Agent Mode composer draft - the tray's Smart Enhance, in-app. Returns the enhanced text; the composer replaces the draft with it.
+/// Rewrite an Agent Mode composer draft (in-app Smart Enhance).
 #[tauri::command(async)]
 pub fn agent_enhance_draft(
     project_id: String,
@@ -189,7 +182,7 @@ pub fn agent_enhance_draft(
     Ok(json!({ "text": out }))
 }
 
-/// Start a fresh conversation: drop the in-memory task so the view is empty. The persisted OpenViking context is kept - new chat, same project memory.
+/// New chat: drop the in-memory task; persisted OpenViking context stays.
 #[tauri::command(async)]
 pub fn agent_new_chat() -> Result<Value, String> {
     crate::agents::new_chat()?;
@@ -198,22 +191,15 @@ pub fn agent_new_chat() -> Result<Value, String> {
 
 // ---- the hosted OpenPrompt agent (see crate::openprompt_agent) ----
 
-/// Which Bedrock model backs each agent mode on this account, plus the catalog
-/// to choose from and the account's agent-token allowance. Read from the API, so
-/// desktop and web always show the same answer.
+/// Per-mode Bedrock model, catalog, and agent-token allowance.
 #[tauri::command(async)]
 pub fn openprompt_agent_config() -> Result<Value, String> {
-    // The allowance shown here comes from the plan in the caller's token, and
-    // Cognito only writes attributes into a token when it mints one - so mint
-    // one first rather than reporting an hour-old limit. Bursts are coalesced
-    // (see auth::refresh_id_token), so this is free when the Plan card on the
-    // same page has just done it.
+    // Mint first so Cognito attributes (plan/allowance) are current.
     crate::auth::refresh_id_token();
     crate::openprompt_agent::config()
 }
 
-/// Point one or more modes at a different model: `{"code":"nova-pro"}`. The
-/// choice is stored on the account, not on this machine.
+/// Point modes at a different model; stored on the account.
 #[tauri::command(async)]
 pub fn openprompt_agent_set_model(
     mode: Option<String>,
@@ -238,7 +224,7 @@ pub fn rtk_status() -> Value {
     crate::rtk::status()
 }
 
-/// Install rtk hooks for every connected agent. `folder` is the project folder, needed for the project-scoped integrations (Antigravity).
+/// Install rtk hooks for every connected agent.
 #[tauri::command(async)]
 pub fn rtk_enable(folder: Option<String>) -> Result<Value, String> {
     crate::rtk::enable(folder.as_deref())

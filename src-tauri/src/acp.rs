@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-/// Whole conversation budget. A commit message off a large diff is ~15s; this is the "the agent is wedged" ceiling, not an expected wait.
+/// Whole conversation budget; wedged-agent ceiling, not an expected wait.
 const TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Budget for an Agent Mode sub-task.
@@ -24,15 +24,14 @@ struct Conn {
     stdin: ChildStdin,
     /// `Ok` = a stdout line (one JSON-RPC message), `Err` = a stderr line.
     rx: Receiver<Result<String, String>>,
-    /// Last thing the agent said on stderr - the only clue we get when it dies during startup (missing CLI, not signed in, adapter version mismatch).
+    /// Last stderr line; useful when the agent dies at startup.
     stderr: String,
     id: i64,
     /// Agent text accumulated from message updates since [`Conn::take_text`].
     text: String,
     /// True once the agent reports an idle state (protocol v2 completion).
     idle: bool,
-    /// Approve the agent's permission requests. Agent Mode only - an enhance
-    /// or commit-message ask has no business editing anything.
+    /// Approve permission requests (Agent Mode only).
     allow: bool,
     input_tokens: u64,
     output_tokens: u64,
@@ -66,7 +65,7 @@ pub(crate) fn login_path() -> Option<&'static str> {
     None // Windows GUI processes inherit the real PATH
 }
 
-/// A coding agent OpenPrompt can drive - over ACP on stdio, or, when the CLI
+/// A coding agent OpenPrompt can drive over ACP or print mode.
 pub struct Agent {
     pub id: &'static str,
     pub label: &'static str,
@@ -75,23 +74,19 @@ pub struct Agent {
     /// Direct command, when it (or its adapter) is on PATH.
     pub bin: &'static str,
     pub bin_args: &'static [&'static str],
-    /// npm package that provides the same thing through `npx`, when there is
+    /// npm package that provides the same thing through `npx`.
     pub npx: Option<(&'static str, &'static [&'static str])>,
-    /// One-shot print-mode args, for CLIs that don't speak ACP: the CLI is run as `<cli> <args…> <prompt>` and its stdout is the answer.
+    /// Print-mode args for CLIs that don't speak ACP.
     pub print: Option<&'static [&'static str]>,
-    /// Print-mode args for Agent Mode sub-tasks, where the agent is *expected*
+    /// Print-mode args for Agent Mode sub-tasks (edits and commands allowed).
     pub print_task: Option<&'static [&'static str]>,
-    /// Args that make the CLI list its models, one `id<tab|" - ">Label` per
-    /// line. ACP agents don't need this - their models come from the session.
+    /// Args that list models (`id<tab|" - ">Label` per line).
     pub list_models: Option<&'static [&'static str]>,
 }
 
 /// The tools OpenPrompt captures from are the tools it connects to.
 pub const AGENTS: &[Agent] = &[
-    // The one agent with nothing to install: the loop runs in-process and the
-    // model turns go to the user's own account on Bedrock (see
-    // crate::openprompt_agent). It speaks neither ACP nor print mode, so
-    // `prompt_agent_within` short-circuits before either.
+    // Hosted agent: in-process loop, Bedrock via crate::openprompt_agent.
     Agent {
         id: crate::openprompt_agent::AGENT_ID,
         label: "OpenPrompt",
@@ -132,13 +127,9 @@ pub const AGENTS: &[Agent] = &[
         bin: "cursor-agent",
         bin_args: &[],
         npx: None,
-        // --trust: without it, print mode stops at a "Workspace Trust
-        // Required" prompt no one can answer. Trust only for answers - an
-        // enhance or commit-message ask never needs to run anything.
+        // --trust: print mode otherwise stops at an unanswerable Workspace Trust prompt.
         print: Some(&["-p", "--output-format", "text", "--trust"]),
-        // Sub-tasks are the opposite: the whole point is editing and running
-        // commands, and without --force cursor-agent stalls on an approval
-        // prompt in headless mode until the budget kills it.
+        // --force: sub-tasks edit and run commands; without it headless mode stalls.
         print_task: Some(&["-p", "--output-format", "text", "--trust", "--force"]),
         list_models: Some(&["--list-models"]),
     },
@@ -149,7 +140,7 @@ pub const AGENTS: &[Agent] = &[
         bin: "agy",
         bin_args: &[],
         npx: None,
-        // --dangerously-skip-permissions: headless print mode otherwise
+        // --dangerously-skip-permissions: otherwise headless print mode prompts.
         print: Some(&["--dangerously-skip-permissions", "--print"]),
         print_task: None, // the answer flags already skip approvals
         list_models: Some(&["models"]),
@@ -160,8 +151,7 @@ pub fn agent(id: &str) -> Option<&'static Agent> {
     AGENTS.iter().find(|a| a.id == id)
 }
 
-/// The hosted backend - no CLI, no adapter, no handshake. It is the one agent
-/// whose "is it installed" question is really "is the user signed in".
+/// Hosted backend: "installed" means signed in.
 pub fn is_hosted(id: &str) -> bool {
     id == crate::openprompt_agent::AGENT_ID
 }
@@ -170,10 +160,9 @@ fn argv(cmd: &str) -> Vec<String> {
     cmd.split_whitespace().map(str::to_string).collect()
 }
 
-/// How this agent would be started here, and by which route - its own binary if present, else `npx`. `None` when neither is available.
+/// How this agent would start here (own binary, else `npx`).
 fn command_for(a: &Agent) -> Option<(&'static str, String)> {
-    // the hosted agent has no command to run - it is "available" whenever there
-    // is a session to authorize its turns with
+    // Hosted agent has no command; available when signed in.
     if is_hosted(a.id) {
         return crate::openprompt_agent::available().then(|| ("account", "OpenPrompt".to_string()));
     }
@@ -195,8 +184,7 @@ fn command_for(a: &Agent) -> Option<(&'static str, String)> {
     Some(("npx", join("npx", &[&["-y", pkg][..], args].concat())))
 }
 
-/// CLI bindings the user connected in Settings. The hosted OpenPrompt agent is
-/// not stored here - it follows the plan (see [`bindings`]).
+/// CLI bindings from Settings; hosted agent is plan-gated, not stored.
 fn stored_bindings() -> Vec<Value> {
     let store = crate::store::read_store();
     let raw = if let Some(arr) = store["settings"]["agents"].as_array() {
@@ -232,9 +220,7 @@ fn hosted_binding() -> Value {
     })
 }
 
-/// Every connected agent's record: stored CLIs, plus the hosted agent when the
-/// plan includes it. Pro (and any plan with an agent pool) is always connected;
-/// there is nothing to click.
+/// Stored CLIs plus the hosted agent when the plan includes it.
 fn bindings() -> Vec<Value> {
     let mut list = stored_bindings();
     if crate::openprompt_agent::available() {
@@ -250,11 +236,7 @@ fn binding_for(agent_id: &str) -> Option<Value> {
         .find(|b| b["agentId"].as_str() == Some(agent_id))
 }
 
-/// Whether at least one **CLI** is connected in Settings.
-///
-/// The hosted OpenPrompt agent does not count: it is plan-gated and always on,
-/// and Enhance / Commit should keep using the hosted API until the user
-/// connects a local CLI.
+/// True if at least one local CLI is connected (hosted agent does not count).
 pub fn connected() -> bool {
     !stored_bindings().is_empty()
         || std::env::var("OPENPROMPT_ACP_CMD")
@@ -262,7 +244,7 @@ pub fn connected() -> bool {
             .is_some_and(|c| !c.trim().is_empty())
 }
 
-/// Whether the connected agents should do this job, or OpenPrompt cloud
+/// True if connected agents should do this job instead of OpenPrompt cloud.
 fn agent_does(key: &str) -> bool {
     if !connected() {
         return false;
@@ -310,7 +292,7 @@ fn locate(bin: &str) -> Option<String> {
     let path = login_path()
         .map(str::to_string)
         .or_else(|| std::env::var("PATH").ok())?;
-    // Windows names the same tool `claude.cmd` / `npx.cmd`; an extensionless hit is still worth reporting, so both spellings are tried.
+    // Windows: try `.cmd` / `.exe` as well as the extensionless name.
     let names: Vec<String> = if cfg!(windows) {
         vec![format!("{bin}.cmd"), format!("{bin}.exe"), bin.to_string()]
     } else {
@@ -327,15 +309,13 @@ fn locate(bin: &str) -> Option<String> {
     None
 }
 
-/// The model choices a print-mode CLI reports, as `[{id,label}]`. Best effort:
-/// a CLI that can't answer (offline, signed out) just offers no choice.
+/// Model choices a print-mode CLI reports; empty if it cannot answer.
 fn cli_models(bin: &str, args: &[&str]) -> Vec<Value> {
     let out = print_prompt(bin, args, "", "", "models", MODELS_TIMEOUT).unwrap_or_default();
     parse_models(&out)
 }
 
-/// One model per line, `id<TAB>Label` (Antigravity) or `id - Label` (Cursor).
-/// Headers and blank lines have no separator, so they drop out on their own.
+/// Parse `id<TAB>Label` or `id - Label` lines into `{id,label}`.
 fn parse_models(out: &str) -> Vec<Value> {
     out.lines()
         .filter_map(|line| {
@@ -348,8 +328,7 @@ fn parse_models(out: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The models an ACP agent offers for a session: the v2 `models` state, or the
-/// `model` entry of the config options a v1 adapter reports.
+/// Models an ACP session offers (v2 `models` or v1 config `model`).
 fn session_models(session: &Value) -> Vec<Value> {
     if let Some(list) = session["models"]["availableModels"].as_array() {
         return list
@@ -388,7 +367,7 @@ fn version_of(path: &str) -> Option<String> {
     (!v.is_empty()).then_some(v)
 }
 
-/// What is installed on this machine, and what is connected - with no side
+/// Installed CLIs and connected bindings, with no side effects.
 pub fn detect() -> Value {
     let roster = bindings();
     let connected_ids: Vec<&str> = roster
@@ -407,9 +386,7 @@ pub fn detect() -> Value {
             json!({
                 "id": a.id,
                 "label": a.label,
-                // the CLI the user signs in to, reported separately from the
-                // way we start it: `npx` can fetch an adapter, but it cannot
-                // fetch someone's account
+                // CLI the user signs in to; npx can fetch an adapter, not an account.
                 "cli": a.cli,
                 "cliFound": cli.is_some(),
                 "cliPath": cli,
@@ -423,22 +400,20 @@ pub fn detect() -> Value {
         })
         .collect();
     json!({
-        // At least one validated binding is stored - Enhance, Commit and Agent Mode share this roster; with none, those jobs use OpenPrompt cloud.
+        // Shared roster; with none, Enhance / Commit / Agent Mode use the hosted API.
         "bound": connected(),
         // first connected binding, for older UI that still reads singular
         "binding": roster.first().cloned().unwrap_or_else(|| json!({})),
         "bindings": roster,
         "agents": agents,
-        // effective values of the two feature toggles, which follow the
-        // connection until the user overrides them - one source of truth for
-        // the checkboxes
+        // Feature toggles follow the connection until explicitly overridden.
         "enhanceAgent": enhance_on(),
         "commitAgent": commit_on(),
         "npx": locate("npx").is_some(),
     })
 }
 
-/// [`detect`] plus a `--version` per installed CLI, which costs a subprocess each and so is only paid when the Settings page actually asks.
+/// [`detect`] plus `--version` per installed CLI (Settings page only).
 pub fn detect_fresh() -> Value {
     let mut out = detect();
     for a in out["agents"].as_array_mut().into_iter().flatten() {
@@ -461,7 +436,7 @@ fn try_spawn(argv: &[String]) -> Result<Conn, String> {
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let stdin = child.stdin.take().ok_or("no stdin")?;
     let (tx, rx) = channel();
-    // Both pipes get drained by their own thread: a full stderr pipe blocks the agent mid-write, and this adapter is chatty on stderr.
+    // Drain both pipes; a full stderr pipe blocks the agent mid-write.
     for (pipe, wrap) in [
         (
             child
@@ -503,10 +478,7 @@ fn try_spawn(argv: &[String]) -> Result<Conn, String> {
     })
 }
 
-/// Answer one `session/request_permission`. Agent Mode picks the allow option
-/// the agent itself offered; everything else still cancels. Cancelling
-/// unconditionally is what left sub-tasks reporting "permission denied" and
-/// finishing with no file ever written.
+/// Answer `session/request_permission`; Agent Mode picks allow, others cancel.
 fn permission_outcome(params: &Value, allow: bool) -> Value {
     let chosen = if allow {
         params["options"]
@@ -532,7 +504,7 @@ fn permission_outcome(params: &Value, allow: bool) -> Value {
     }
 }
 
-/// Start one resolved command. Which command to run was decided before this - by [`setup_command`] for Connect, by the stored binding for later prompts.
+/// Start one resolved command.
 fn spawn(command: &str) -> Result<Conn, String> {
     let argv = argv(command);
     let first = argv.first().cloned().ok_or("No agent command")?;
@@ -547,7 +519,7 @@ impl Conn {
             .map_err(|e| format!("Agent stopped listening: {e}"))
     }
 
-    /// Next JSON-RPC message from the agent, having dealt with anything that isn't a reply to us: notifications are absorbed, requests are answered.
+    /// Next JSON-RPC reply; notifications are absorbed, requests answered.
     fn next(&mut self, deadline: Instant) -> Result<Value, String> {
         loop {
             let wait = deadline.saturating_duration_since(Instant::now());
@@ -638,7 +610,7 @@ impl Conn {
         self.call_within(method, params, TIMEOUT)
     }
 
-    /// Like [`Conn::call`], with an explicit budget - the prompt itself gets a task-sized one, everything else keeps the handshake ceiling.
+    /// Like [`Conn::call`], with an explicit timeout.
     fn call_within(
         &mut self,
         method: &str,
@@ -662,12 +634,10 @@ impl Conn {
     }
 }
 
-/// Spawn an agent and complete the ACP handshake: `initialize`, then a session
+/// Spawn an agent and complete the ACP handshake.
 fn connect(command: &str, cwd: &Path) -> Result<(Conn, i64, Value), String> {
     let mut c = spawn(command)?;
-    // Both spellings of the handshake in one object. The shipped adapter
-    // answers v1 (`clientCapabilities`), the spec that documents `capabilities`
-    // + `info` is v2, and each side ignores the fields it doesn't know.
+    // Send both v1 and v2 handshake fields; each side ignores the other.
     let info =
         json!({"name":"openprompt","title":"OpenPrompt","version":env!("CARGO_PKG_VERSION")});
     let init = c.call(
@@ -701,11 +671,9 @@ fn connect(command: &str, cwd: &Path) -> Result<(Conn, i64, Value), String> {
     Ok((c, protocol, meta))
 }
 
-/// Run the handshake for one agent, throw the session away, and report what
+/// Run the handshake for one agent and report what it offered.
 pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, String> {
-    // The hosted agent has no handshake either: being signed in *is* the
-    // connection, and the model behind it is an account setting rather than a
-    // local binary.
+    // Hosted agent: signed in is the connection; model is an account setting.
     if agent_id.is_some_and(is_hosted) {
         if !crate::openprompt_agent::available() {
             return Err(
@@ -724,9 +692,7 @@ pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, Str
             "at": crate::store::now_ms(),
         }));
     }
-    // A print-mode CLI has no handshake to run: located + answering --version
-    // is as connected as it gets. Sign-in problems surface at first use, in
-    // the CLI's own words.
+    // Print-mode CLI: located + `--version` is the handshake.
     if let Some(a) = agent_id.and_then(agent).filter(|a| a.print.is_some()) {
         let path = locate(a.cli)
             .ok_or_else(|| format!("{} isn't on your PATH - install it, then connect.", a.label))?;
@@ -750,7 +716,7 @@ pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, Str
     let home = crate::paths::home_dir();
     let (_, _, mut meta) = connect(&cmd, &home)?;
     let a = agent_id.and_then(agent);
-    // `agent` is what the agent called itself in `initialize`; `agentId` is which row of AGENTS it came from. Both are shown, and they differ.
+    // `agent` is initialize's name; `agentId` is the AGENTS row.
     meta["agentId"] = json!(a.map(|a| a.id).unwrap_or("custom"));
     meta["label"] = json!(a.map(|a| a.label));
     meta["cliVersion"] = json!(a.and_then(|a| locate(a.cli)).as_deref().and_then(version_of));
@@ -767,8 +733,7 @@ pub fn prompt(cwd: &str, text: &str) -> Result<String, String> {
     {
         return acp_prompt(&cmd, cwd, text, TIMEOUT, false, None).map(|o| o.text);
     }
-    // Enhance / Commit are one-shot answers. The hosted agent is a tool loop
-    // for Agent Mode; a connected CLI (or the hosted API) is the right path.
+    // Enhance / Commit: one-shot answers via a connected CLI, not the hosted loop.
     let ids: Vec<&str> = available_agent_ids()
         .into_iter()
         .filter(|id| !is_hosted(id))
@@ -777,9 +742,7 @@ pub fn prompt(cwd: &str, text: &str) -> Result<String, String> {
         return Err("No agent is connected - connect one in Settings.".into());
     }
     let cooling = crate::gateway::cooling();
-    // Quota-over agents are skipped outright, same as the Agent Mode pipeline:
-    // an exhausted CLI doesn't fail fast, it hangs until the budget kills it,
-    // which turned a 5-second Enhance into a 2-minute error.
+    // Skip quota-over agents; exhausted CLIs hang until the timeout.
     let dead = crate::gateway::exhausted();
     let mut order: Vec<&str> = ids
         .iter()
@@ -808,7 +771,7 @@ pub fn prompt(cwd: &str, text: &str) -> Result<String, String> {
     Err(last)
 }
 
-/// Agent ids connected in Settings, in table order - the universal roster for
+/// Connected agent ids in table order.
 pub fn available_agent_ids() -> Vec<&'static str> {
     let connected = bindings();
     AGENTS
@@ -822,7 +785,7 @@ pub fn available_agent_ids() -> Vec<&'static str> {
         .collect()
 }
 
-/// Agent ids whose CLI (or adapter) is on PATH - for usage gauges and the
+/// Agent ids whose CLI or adapter is on PATH.
 pub fn installed_agent_ids() -> Vec<&'static str> {
     AGENTS
         .iter()
@@ -831,15 +794,12 @@ pub fn installed_agent_ids() -> Vec<&'static str> {
         .collect()
 }
 
-/// One prompt to one *specific* connected agent, by id. Answer-sized budget, no
-/// permission to touch anything - for enhance and commit messages.
+/// One prompt to a specific agent; answer-sized, no file edits.
 pub fn prompt_agent(agent_id: &str, cwd: &str, text: &str) -> Result<String, String> {
     prompt_agent_within(agent_id, cwd, text, TIMEOUT, false, false, "plan").map(|o| o.text)
 }
 
-/// Text plus tokens billed for the turn. Hosted OpenPrompt uses Bedrock
-/// counts; local CLIs use ACP `usage` when the agent sends it, otherwise a
-/// character estimate so the chat still has a per-step number.
+/// Reply text plus tokens billed for the turn.
 pub struct PromptOut {
     pub text: String,
     pub input_tokens: u64,
@@ -879,16 +839,12 @@ fn usage_of(v: &Value) -> (u64, u64) {
     )
 }
 
-/// Answer-sized, but allowed to look around: the Agent Mode planner has to read
-/// the repo to know what is already done.
+/// Answer-sized prompt that may read the repo (Agent Mode planner).
 pub fn prompt_agent_plan(agent_id: &str, cwd: &str, text: &str) -> Result<PromptOut, String> {
     prompt_agent_within(agent_id, cwd, text, TIMEOUT, false, true, "plan")
 }
 
-/// Same, but sized for an Agent Mode sub-task: a long budget and, in print mode,
-/// the flag set that lets the CLI edit files and run commands headlessly. `kind`
-/// is the sub-task kind, which the hosted agent maps onto the account's
-/// per-mode model choice.
+/// Agent Mode sub-task: long budget, and print-mode flags that allow edits.
 pub fn prompt_agent_task(
     agent_id: &str,
     cwd: &str,
@@ -909,12 +865,17 @@ fn prompt_agent_within(
     kind: &str,
 ) -> Result<PromptOut, String> {
     let a = agent(agent_id).ok_or_else(|| format!("Unknown agent: {agent_id}"))?;
+    // Require the CLI grant here so Enhance / Agent Mode cannot bypass Connect.
+    if !is_hosted(a.id) {
+        crate::permissions::require(
+            &format!("cli:{}", a.id),
+            "start this coding agent on your machine and give it your project folders",
+        )?;
+    }
     let b = binding_for(a.id).ok_or_else(|| {
         format!("{} isn't connected - connect it in Settings.", a.label)
     })?;
-    // The hosted agent runs its own loop in-process against the user's account -
-    // there is no subprocess to spawn and no protocol to speak. `budget` and
-    // `allow` are the local loop's concern, not a transport's.
+    // Hosted agent: in-process loop, no subprocess or ACP.
     if is_hosted(a.id) {
         let _ = (&budget, task, allow);
         let (text, u) = crate::openprompt_agent::run(cwd, kind, text)?;
@@ -932,8 +893,7 @@ fn prompt_agent_within(
             .map(str::to_string)
             .or_else(|| locate(a.cli))
             .ok_or_else(|| format!("{} isn't connected - connect it in Settings.", a.label))?;
-        // Both print-mode CLIs spell the choice the same way; with no choice
-        // stored they keep using their own default.
+        // Print-mode CLIs take `--model`; omit it to keep the CLI default.
         let mut args = args.to_vec();
         if let Some(m) = model.as_deref() {
             args.extend_from_slice(&["--model", m]);
@@ -949,7 +909,7 @@ fn prompt_agent_within(
     acp_prompt(&command, cwd, text, budget, allow, model.as_deref())
 }
 
-/// Whether an agent error means "out of budget" rather than "broken" - the
+/// True if the error means out of quota rather than a broken CLI.
 pub fn is_limit_error(err: &str) -> bool {
     let e = err.to_ascii_lowercase();
     [
@@ -978,7 +938,7 @@ pub fn is_limit_error(err: &str) -> bool {
     .any(|needle| e.contains(needle))
 }
 
-/// The ACP half of [`prompt`] / [`prompt_agent`]: handshake, one `session/prompt`, pump updates until the reply is complete.
+/// ACP path: handshake, one `session/prompt`, then pump until complete.
 fn acp_prompt(
     command: &str,
     cwd: &str,
@@ -993,9 +953,7 @@ fn acp_prompt(
         .ok_or("The agent opened no session - sign in with `claude` first.")?
         .to_string();
 
-    // Point the session at the chosen model - `set_config_option` is how the
-    // shipped adapters take it, `session/set_model` how the v2 spec does. An
-    // agent that takes neither keeps its own default rather than failing.
+    // Set the model via adapter (`set_config_option`) or v2 (`session/set_model`).
     if let Some(m) = model {
         let set = json!({ "sessionId": &sid, "configId": "model", "value": m });
         if c.call("session/set_config_option", set).is_err() {
@@ -1011,9 +969,7 @@ fn acp_prompt(
         json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] }),
         budget,
     )?;
-    // v1 finishes with the response itself (`stopReason`). v2 answers `{}` as
-    // soon as the prompt is *accepted* and reports completion later, as an idle
-    // state update - so keep pumping until that arrives.
+    // v2 returns `{}` on accept; pump until idle. v1 finishes with `stopReason`.
     if protocol >= 2 && done["stopReason"].is_null() {
         let deadline = Instant::now() + budget;
         while !c.idle {
@@ -1044,7 +1000,7 @@ fn acp_prompt(
     })
 }
 
-/// One prompt through a CLI's print mode: `<bin> <args…> <text>` in `cwd`, stdout is the answer. The same job the ACP path does, minus the protocol.
+/// Print-mode prompt: `<bin> <args…> <text>` in `cwd`; stdout is the answer.
 fn print_prompt(
     bin: &str,
     args: &[&str],
@@ -1056,7 +1012,7 @@ fn print_prompt(
     use std::io::Read;
     let mut cmd = Command::new(bin);
     cmd.args(args)
-        // `--list-models` and friends take no prompt; a prompt is never empty.
+        // `--list-models` takes no prompt; a real prompt is never empty.
         .args((!text.is_empty()).then_some(text))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1107,7 +1063,7 @@ fn print_prompt(
 /// Opening line of the commit-message ask.
 pub const COMMIT_ASK_HEAD: &str = "Write a git commit message for the changes below.";
 
-/// Ask the agent for a commit message covering `diff`, and split its reply into the summary and description fields the commit form has.
+/// Ask the agent for a commit message covering `diff`.
 pub fn commit_message(cwd: &str, diff: &str) -> Result<(String, String), String> {
     let ask = format!(
         "{COMMIT_ASK_HEAD}\n\n\
@@ -1122,7 +1078,7 @@ pub fn commit_message(cwd: &str, diff: &str) -> Result<(String, String), String>
     Ok(split_message(&prompt(cwd, &ask)?))
 }
 
-/// First line is the summary, the rest is the description - after stripping the
+/// First line is the summary; the rest is the description.
 fn split_message(reply: &str) -> (String, String) {
     let mut lines: Vec<&str> = reply.lines().collect();
     // drop a leading sentence that introduces rather than *is* the message
@@ -1223,9 +1179,7 @@ mod tests {
         assert_eq!((o.input_tokens, o.output_tokens), (1, 2));
     }
 
-    /// An Agent Mode sub-task must answer "yes" to the agent's edit request -
-    /// cancelling is what made every Claude/Codex sub-task finish having
-    /// written nothing. Enhance and commit still refuse.
+    /// Agent Mode grants edit permission; Enhance and commit still refuse.
     #[test]
     fn permission_is_granted_only_for_agent_mode() {
         let params = json!({
@@ -1272,9 +1226,7 @@ mod tests {
             .contains("Unknown agent"));
         for a in AGENTS {
             match setup_command(Some(a.id), None) {
-                // whatever we would launch has to start with something real -
-                // a print-mode CLI resolves to its located path, which carries
-                // the binary name rather than starting with it
+                // Launch command starts with npx or contains the binary name.
                 Ok(cmd) => {
                     assert!(
                         cmd.starts_with("npx ") || cmd.contains(a.bin),
@@ -1292,12 +1244,10 @@ mod tests {
         }
     }
 
-    /// Zero connections means the local path is off - Enhance / Commit use OpenPrompt cloud, and Agent Mode has an empty roster.
+    /// Zero connections: Enhance / Commit use the hosted API.
     #[test]
     fn agent_does_is_off_when_nobody_is_connected() {
-        // bindings() reads the real store; with no agents connected (or in a
-        // clean test env without our keys), agent_does must not invent work.
-        // The shape we care about: explicit true still needs a connection.
+        // With nobody connected, agent_does stays off.
         if bindings().is_empty()
             && std::env::var("OPENPROMPT_ACP_CMD")
                 .ok()
@@ -1311,7 +1261,7 @@ mod tests {
         }
     }
 
-    /// The roster is the intersection of table order and connected ids - disconnecting one id removes it without touching the others.
+    /// Roster = table order ∩ connected ids.
     #[test]
     fn available_roster_follows_connected_ids_only() {
         // Pure filter over a hand-built list (same rule as available_agent_ids).
@@ -1341,7 +1291,7 @@ mod tests {
         assert!(!summary.contains('\n'));
     }
 
-    /// What a Settings "Connect" button does, end to end. Ignored for the same reason as above: it needs a real, signed-in CLI.
+    /// Settings Connect, end to end. Needs a signed-in CLI.
     #[test]
     #[ignore]
     #[ignore = "needs the real CLIs installed and signed in"]

@@ -9,17 +9,7 @@ import {
 import { LEGAL_UPDATED, PRIVACY_URL, TERMS_URL } from '@/lib/legal';
 import { openUrl } from '@/store';
 
-/**
- * Where the policy lives, not the policy itself.
- *
- * The full documents are on the website, which is the copy that is kept current
- * and the one anyone can link to. Reprinting several screens of them in a
- * Settings page nobody scrolls served neither - so this is two links and the
- * date they were last changed.
- *
- * The acceptance step in onboarding still states the limitations up front; that
- * is where the text has to be read, not here.
- */
+/** Settings links to Privacy & Terms on the website — the documents are not inlined here. */
 export function LegalView() {
   return (
     <Card>

@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use crate::store::read_store;
 
-/// Patch settings: every field is optional and anything omitted keeps its
+/// Patch settings; omitted fields keep their current value.
 #[tauri::command(async)]
 pub fn set_settings(
     app: tauri::AppHandle,
@@ -30,7 +30,7 @@ pub fn set_settings(
     let autostart = store["settings"]["autostart"].as_bool().unwrap_or(false);
     use tauri_plugin_autostart::ManagerExt;
     let launcher = app.autolaunch();
-    // The preference is already saved; a launcher failure must not read as "nothing happened", so it reports itself with the store still written.
+    // Preference is saved first; a launcher failure still reports itself.
     if autostart {
         launcher
             .enable()
@@ -51,8 +51,7 @@ fn patch_settings(
     commit_agent: Option<bool>,
     agent_mode: Option<Value>,
 ) -> Result<Value, String> {
-    // Read and write under one lock: a toggle saved while a background writer
-    // held its own copy of the store used to be discarded by it.
+    // One lock across read+write so a background writer cannot drop the toggle.
     crate::store::update(|store| {
         store["settings"] = merge_settings(
             &store["settings"],
@@ -91,9 +90,7 @@ fn merge_settings(
             .unwrap_or_else(|| current["background"].as_bool().unwrap_or(true)),
         // per-IDE capture toggles; a missing key means "on"
         "sources": map(sources, "sources"),
-        // capture-engine toggles:
-        // disk / ax - missing key means on
-        // mcp - missing key means off (opt-in)
+        // capture-engine toggles: disk / ax - a missing key means on
         "engines": map(engines, "engines"),
     });
     // Which jobs the connected agent does.
@@ -102,8 +99,7 @@ fn merge_settings(
             out[key] = json!(v);
         }
     }
-    // Agent Mode: preferred Build/Test agents and quota failover. Nested so a
-    // Settings checkbox does not wipe a choice made on the Agent page.
+    // Nested agentMode so a Settings checkbox does not wipe Agent-page choices.
     let mut mode = if current["agentMode"].is_object() {
         current["agentMode"].clone()
     } else {
@@ -117,9 +113,7 @@ fn merge_settings(
     if mode.as_object().is_some_and(|m| !m.is_empty()) {
         out["agentMode"] = mode;
     }
-    // This rebuilds the settings object from scratch, so anything it doesn't
-    // name is dropped - and the agent roster is written by acp_bind, not by
-    // any of these toggles. Ticking "Run on boot" must not un-bind the CLIs.
+    // Copy the agent roster through; a checkbox must not un-bind CLIs.
     if current["agents"].is_array() {
         out["agents"] = current["agents"].clone();
     }
@@ -141,10 +135,7 @@ pub fn complete_onboarding(
     sources: HashMap<String, bool>,
     legal_version: Option<String>,
 ) -> Result<Value, String> {
-    // Onboarding is only complete once the policy has been accepted. Refusing
-    // here rather than trusting the UI is what makes "declined" and "quit
-    // halfway" the same thing: `onboarded` stays false, and the next launch
-    // runs onboarding again.
+    // Require an accepted policy; declined or quit-halfway both re-run onboarding.
     let version = legal_version
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -154,8 +145,7 @@ pub fn complete_onboarding(
         for (k, v) in sources {
             store["settings"]["sources"][k] = json!(v);
         }
-        // Which version was accepted, and when. A later policy carries a later
-        // version, and `legal_accepted` stops matching until it is accepted again.
+        // Record accepted version and time; a later policy asks again.
         store["settings"]["legal"] =
             json!({ "acceptedAt": crate::store::now_ms(), "version": version });
         store["onboarded"] = json!(true);
@@ -163,11 +153,7 @@ pub fn complete_onboarding(
     })
 }
 
-/// Has this machine accepted the policy that ships with this build?
-///
-/// Read by the app on launch: onboarding is shown again when it has not, which
-/// covers a decline, a quit halfway through, and a policy that has changed
-/// since it was last accepted.
+/// True if this build's policy was accepted (else onboarding runs again).
 #[tauri::command(async)]
 pub fn legal_accepted(version: String) -> Value {
     let store = read_store();
@@ -180,7 +166,7 @@ pub fn legal_accepted(version: String) -> Value {
     })
 }
 
-/// Which supported IDEs look installed on this machine - the onboarding
+/// Which supported IDEs look installed on this machine.
 #[tauri::command(async)]
 pub fn detect_ides() -> Value {
     let home = crate::paths::home_dir();
@@ -206,21 +192,19 @@ pub fn detect_ides() -> Value {
 mod tests {
     use super::*;
 
-    /// The shape onboarding leaves behind: capture sources, and neither App-behavior key. This is what the Settings checkboxes actually meet.
+    /// Onboarding leftover: capture sources, no App-behavior keys.
     fn onboarded() -> Value {
         json!({ "sources": { "claude": true, "cursor": true } })
     }
 
-    /// The rule the acceptance step exists to enforce, over a settings object
-    /// rather than the real store (see permissions.rs for why).
+    /// Same as [`legal_accepted`], against a settings object (for tests).
     fn accepted_in(settings: &Value, version: &str) -> bool {
         let stored = settings["legal"]["version"].as_str().unwrap_or("");
         let at = settings["legal"]["acceptedAt"].as_u64().unwrap_or(0);
         at > 0 && !stored.is_empty() && stored == version
     }
 
-    /// Nothing counts as accepted until it is, and only for the version that
-    /// was actually shown - a policy change asks again rather than assuming.
+    /// Acceptance is per version and must be explicit.
     #[test]
     fn acceptance_is_per_version_and_explicit() {
         let none = json!({});
@@ -261,18 +245,18 @@ mod tests {
             None,
             None,
             None,
-            Some(HashMap::from([("mcp".to_string(), true)])),
+            Some(HashMap::from([("disk".to_string(), true)])),
             None,
             None,
             None,
         );
-        assert_eq!(s["engines"]["mcp"], true);
+        assert_eq!(s["engines"]["disk"], true);
         assert_eq!(s["autostart"], true);
         assert_eq!(s["background"], false);
         assert_eq!(s["sources"]["cursor"], true);
     }
 
-    /// An untouched feature toggle must stay absent, so it keeps following the connection; an explicit choice must survive every later settings write.
+    /// Untouched toggles stay absent; explicit choices survive later writes.
     #[test]
     fn feature_toggles_stay_absent_until_chosen() {
         let s = merge_settings(&onboarded(), None, None, None, None, None, None, None);
@@ -287,8 +271,7 @@ mod tests {
         assert_eq!(s["commitAgent"], false);
     }
 
-    /// Agent-page pipeline choices live under settings.agentMode and must
-    /// survive a checkbox write that never mentioned them.
+    /// Agent-page choices under agentMode survive a checkbox write.
     #[test]
     fn agent_mode_survives_unrelated_patches() {
         let mut current = onboarded();
@@ -311,7 +294,7 @@ mod tests {
         assert_eq!(s["agentMode"]["test"], false);
     }
 
-    /// The Claude binding is written by `acp_bind`, and every checkbox on the
+    /// Claude binding from `acp_bind` survives every checkbox.
     #[test]
     fn a_toggle_does_not_unbind_the_claude_cli() {
         let mut bound = onboarded();
@@ -335,7 +318,7 @@ mod tests {
         );
     }
 
-    /// The regression itself: the command used to take `autostart: bool` /
+    /// Command used to take required bools and drop omitted keys.
     #[test]
     fn partial_payloads_deserialize() {
         #[derive(serde::Deserialize)]
@@ -353,7 +336,7 @@ mod tests {
             json!({ "autostart": true }),
             json!({ "background": false }),
             json!({ "sources": { "cursor": false } }),
-            json!({ "engines": { "mcp": true } }),
+            json!({ "engines": { "disk": true } }),
             json!({ "enhanceAgent": true }),
             json!({ "commitAgent": false }),
             json!({}),

@@ -1,27 +1,10 @@
-/**
- * What the app tells users, and the permissions it asks for.
- *
- * The privacy policy and terms themselves are **not** here: they are served
- * from openprompt.tech (see `lib/legal.ts` in the openprompt-web repo) and the
- * app links out to them. One copy, kept current in one place.
- *
- * What does live here is the text the app has to show at the moment of asking -
- * the agent limitations on the acceptance step, and the permission prompts.
- * `LEGAL_UPDATED` is the version a user accepts; bump it when the published
- * documents change materially, and everyone is asked to accept again.
- */
+/** In-app permission copy and agent limitations. Policies live at openprompt.tech; bump LEGAL_UPDATED when they change. */
 
 export const LEGAL_UPDATED = '2026-08-15';
 export const PRIVACY_URL = 'https://openprompt.tech/privacy';
 export const TERMS_URL = 'https://openprompt.tech/terms';
 
-/**
- * What the agents can get wrong.
- *
- * Shown on the onboarding acceptance step and at every point where a user first
- * hands over access, because a limitation disclosed only in a document nobody
- * opened is not disclosed.
- */
+/** Agent caveats shown at onboarding and each first-time permission grant. */
 export const AGENT_LIMITATIONS: string[] = [
   'AI output can be wrong. Generated code, commit messages, and rewritten prompts may contain mistakes, insecure patterns, or confident-sounding claims that are simply false. Review everything before you rely on it.',
   'Agents edit real files. In Agent Mode a coding agent creates, changes, and deletes files in the folders you grant it, and runs commands on your machine. Work in version control and commit before you start, so anything unwanted can be undone.',
@@ -33,7 +16,7 @@ export const AGENT_LIMITATIONS: string[] = [
 
 // ---- permissions (see src-tauri/src/permissions.rs for the gate) ----
 
-export type PermissionKind = 'folders' | 'agent' | 'cli' | 'ide';
+export type PermissionKind = 'project' | 'cli' | 'ide';
 
 /** What one permission prompt says: what is being allowed, and what it means. */
 export type PermissionCopy = {
@@ -48,40 +31,21 @@ export type PermissionCopy = {
   action: string;
 };
 
-/**
- * The prompts, per permission. Written to satisfy the App Store rule that a
- * request explains *why* before the system asks: the user should be able to
- * decide from this text alone, without opening the policy.
- */
+/** Per-permission prompt copy: what it allows and what can go wrong, shown before the system ask. */
 export const PERMISSION_COPY: Record<PermissionKind, PermissionCopy> = {
-  folders: {
-    title: 'Allow access to this project’s folders',
+  project: {
+    title: 'Allow OpenPrompt to work on this project',
     summary:
-      'OpenPrompt needs to read and write inside the folders you picked, on this machine only.',
+      'Read and change files in this project’s folders, and let the agent you chose work on them.',
     allows: [
-      'Read file paths and file contents inside these folders, to attribute prompts and track changes',
-      'Create, change, and delete files in them when you revert a change or run an agent',
-      'Write project context files your IDE reads, when you turn that on',
+      'Read file paths and contents inside this project’s folders, to attribute prompts and track changes',
+      'Create, change, and delete files there when you revert a change or run an agent',
+      'Send those files and your task to the agent you selected, and let it run commands in the project',
     ],
     caveats: [
-      'Nothing outside these folders is read.',
-      'Monitoring is best effort - a prompt or change can be missed or attributed late.',
-    ],
-    action: 'Allow access',
-  },
-  agent: {
-    title: 'Allow AI-powered changes on this project',
-    summary:
-      'Agent Mode will read this project’s files and let a coding agent change them to carry out your task.',
-    allows: [
-      'Send file contents and your task description to the agent you selected',
-      'Let that agent create, change, and delete files in this project',
-      'Let it run commands in this project’s folders',
-    ],
-    caveats: [
+      'Nothing outside this project’s folders is read.',
       'AI output can be wrong, including code that looks right and is not.',
       'A stopped or failed task can leave partial edits behind - commit your work first.',
-      'A hosted agent sends this project’s content to Amazon Bedrock; a local CLI sends it to that vendor under your own account.',
     ],
     action: 'Allow for this project',
   },

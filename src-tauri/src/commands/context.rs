@@ -6,7 +6,7 @@ use crate::store::read_store;
 
 use super::{projects::get_store, INDEXING};
 
-/// Custom instructions and the context / index on/off switches. Each field is optional so the UI can save any one alone.
+/// Custom instructions and context / index switches. Each field is optional.
 #[tauri::command]
 pub fn set_project_context(
     id: String,
@@ -81,7 +81,7 @@ pub fn sync_context(app: tauri::AppHandle, project_id: String) -> Result<Value, 
     start_index_job(app, project_id, IndexAction::Sync)
 }
 
-/// The project's context as markdown (MCP / legacy).
+/// The project's context as markdown.
 #[tauri::command(async)]
 pub fn context_bundle(project_id: String) -> Result<String, String> {
     crate::context::bundle(&project_id)

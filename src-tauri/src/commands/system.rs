@@ -1,5 +1,4 @@
-//! Host-level odds and ends: opening things, platform facts, and the macOS
-//! Accessibility permission.
+//! Host helpers: open URLs, platform facts, macOS Accessibility permission.
 
 use serde_json::Value;
 
@@ -40,14 +39,6 @@ pub fn open_browser(url: &str) -> Result<(), String> {
 }
 
 // -- Claude CLI setup (see acp.rs) --
-
-/// Absolute path to invoke this binary as an MCP server - shown in Settings so users can paste it into each IDE's MCP config.
-#[tauri::command]
-pub fn mcp_command() -> String {
-    std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "openprompt".into())
-}
 
 /// "macos" / "windows" / "linux" - the frontend hides macOS-only UI elsewhere.
 #[tauri::command]

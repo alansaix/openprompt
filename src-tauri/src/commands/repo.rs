@@ -6,7 +6,7 @@ use crate::store::read_store;
 
 use super::log_line;
 
-/// Repository state of every folder a project watches, plus the totals the
+/// Repository state of every folder a project watches.
 #[tauri::command(async)]
 pub fn git_project(project_id: String) -> Value {
     let folders = crate::store::project_folders(&read_store(), &project_id);
@@ -54,7 +54,7 @@ pub fn git_commit_file_diff(folder: String, commit: String, path: String) -> Res
     crate::git::commit_file_diff(&folder, &commit, &path)
 }
 
-/// Write operations: branch, checkout, commit, pull, push, fetch, discard. All user-initiated from the repository panel.
+/// Write ops from the repository panel.
 #[tauri::command(async)]
 pub fn git_action(
     folder: String,
@@ -105,15 +105,13 @@ pub fn github_device_poll(client_id: Option<String>, device_code: String) -> Res
     crate::github::device_poll(client_id.as_deref(), &device_code)
 }
 
-/// Clone a GitHub repository (`owner/repo` or a URL) into `dest_dir`, for the
+/// Clone a GitHub repository (`owner/repo` or a URL) into `dest_dir`.
 #[tauri::command(async)]
 pub fn github_clone(repo: String, dest_dir: String) -> Result<Value, String> {
     crate::git::clone_github(&repo, &dest_dir)
 }
 
-/// Start a fresh repository in `parent_dir/name`: `git init`, whichever of
-/// README / .gitignore / LICENSE were asked for, and an initial commit holding
-/// them - the project-creation dialog's "New repository" route.
+/// Start a fresh repository in `parent_dir/name`.
 #[tauri::command(async)]
 pub fn git_init_repository(
     name: String,
@@ -134,8 +132,7 @@ pub fn git_init_repository(
     })
 }
 
-/// What the New Repository form offers: `.gitignore` templates, licences, and
-/// the folder its path field starts in.
+/// Templates, licences, and starting folder for the New Repository form.
 #[tauri::command(async)]
 pub fn git_repository_options() -> Value {
     crate::git::repository_options()
@@ -150,7 +147,7 @@ pub fn suggest_commit(folder: String, paths: Vec<String>) -> Result<Value, Strin
     };
     let diff = match crate::git::diff(&folder, &paths) {
         Ok(d) => d,
-        // no diff means nothing to describe from - the prompt index is all that's left, and it may still know something
+        // No diff: fall back to the prompt index.
         Err(e) => return from_prompts(&folder, &paths, &e),
     };
 
@@ -168,9 +165,7 @@ pub fn suggest_commit(folder: String, paths: Vec<String>) -> Result<Value, Strin
     };
     log_line(&format!("commit: agent path failed ({agent_err}), trying the hosted API"));
 
-    // Free-plan allowance. Only this hosted step is metered - the agent above
-    // and the prompt index below are local, so a spent quota still leaves the
-    // button working, just with the offline suggestion.
+    // Only the hosted commit-message step is metered.
     let hosted = crate::account::check(crate::account::Op::Commit)
         .and_then(|()| crate::hosted::commit_message(&diff));
 
@@ -191,7 +186,7 @@ fn from_prompts(folder: &str, paths: &[String], why: &str) -> Result<Value, Stri
     Ok(out)
 }
 
-/// The pre-agent suggestion: the newest prompt that touched these files becomes the summary, the rest become the description. Local, deterministic, offline.
+/// Offline suggestion: newest prompt that touched these files is the summary. Local, deterministic, offline.
 fn suggest_from_prompts(folder: &str, paths: &[String]) -> Result<Value, String> {
     let (folder, paths) = (folder.to_string(), paths.to_vec());
     let conn = crate::db::open()?;

@@ -1,5 +1,4 @@
-// The right-hand detail views: a prompt's diff, a commit's contents, and -
-// when the top switcher is on Agents - the collaborative pipeline.
+// Right-hand detail: prompt diff, commit contents, or the agent pipeline.
 
 import * as React from 'react';
 import { CopyIcon, GitBranchIcon, Undo2Icon } from 'lucide-react';
@@ -28,6 +27,9 @@ export function AgentModePane({
   onSelectChat,
   onContextChanged,
   liveClearKey,
+  showUsage,
+  showSettings,
+  toolbarRefreshKey,
 }: {
   projectId: string;
   projectName?: string;
@@ -36,6 +38,9 @@ export function AgentModePane({
   onSelectChat: (id: string | null) => void;
   onContextChanged?: () => void;
   liveClearKey?: number;
+  showUsage?: boolean;
+  showSettings?: boolean;
+  toolbarRefreshKey?: number;
 }) {
   return (
     <AgentModeView
@@ -46,6 +51,9 @@ export function AgentModePane({
       onSelectChat={onSelectChat}
       onContextChanged={onContextChanged}
       liveClearKey={liveClearKey}
+      showUsage={showUsage}
+      showSettings={showSettings}
+      toolbarRefreshKey={toolbarRefreshKey}
     />
   );
 }

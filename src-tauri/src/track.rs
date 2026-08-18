@@ -16,7 +16,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 const MAX_FILE_BYTES: u64 = 512 * 1024;
 const SKIP_DIRS: [&str; 3] = ["node_modules", "target", "dist"];
 
-/// Recursive walk of `root` → (relative path, content). Hidden entries, SKIP_DIRS, binary (non-UTF-8) and oversized files are skipped.
+/// Walk `root` → (relative path, content). Skips hidden, SKIP_DIRS, binary, oversized.
 fn list_files(root: &Path) -> Vec<(String, String)> {
     let mut out = vec![];
     let mut stack = vec![root.to_path_buf()];
@@ -57,7 +57,7 @@ fn list_files(root: &Path) -> Vec<(String, String)> {
     out
 }
 
-/// Diff `folder` against its baseline, attribute differences to the newest
+/// Diff `folder` against its baseline and attribute changes to the newest prompt.
 pub fn scan(conn: &Connection, folder: &str) -> Result<usize, String> {
     let root = Path::new(folder);
     if !root.is_dir() {
@@ -72,9 +72,8 @@ pub fn scan(conn: &Connection, folder: &str) -> Result<usize, String> {
         .filter_map(Result::ok)
         .collect();
     let latest = latest_prompt(conn, folder)?;
-    // ponytail: an empty baseline means "never scanned" - a tracked folder
-    // that was genuinely empty at seed time misattributes nothing, it just
-    // skips attribution once more.
+    // ponytail: an empty baseline means "never scanned" - a genuinely empty folder
+    // just skips attribution once more.
     let attribute = !baseline.is_empty() && latest.is_some();
 
     let mut n = 0;
@@ -104,9 +103,7 @@ pub fn scan(conn: &Connection, folder: &str) -> Result<usize, String> {
         }
         // whatever is left in the baseline no longer exists on disk = deleted
         for (path, before) in baseline {
-            // …unless the walk simply never returns it: transcript-reported
-            // edits (record_edit) also track dotfiles and skipped dirs, and
-            // those must not be reported as deletions here
+            // Transcript-reported edits also track dotfiles; do not treat those as deletions.
             if root.join(&path).exists() {
                 continue;
             }
@@ -132,9 +129,8 @@ pub fn scan(conn: &Connection, folder: &str) -> Result<usize, String> {
     Ok(n)
 }
 
-/// Newest prompt captured for a workspace folder - the one edits are attributed to.
-// ponytail: two agents running in the same folder at once both land on the
-// newest prompt. Key on the transcript's session id if that ever matters.
+/// Newest prompt for a workspace folder (edits attribute to it).
+// ponytail: two agents in the same folder both land on the newest prompt.
 fn latest_prompt(conn: &Connection, folder: &str) -> Result<Option<i64>, String> {
     conn.query_row(
         "SELECT id FROM prompts WHERE folder = ?1 ORDER BY at DESC, id DESC LIMIT 1",
@@ -145,9 +141,9 @@ fn latest_prompt(conn: &Connection, folder: &str) -> Result<Option<i64>, String>
     .map_err(err)
 }
 
-/// Workspace folder containing `abs_path`, chosen from the folders prompts
+/// Watched folder containing `abs_path` (longest prefix).
 pub fn folder_for_path(store: &Value, abs_path: &str) -> Option<String> {
-    // The watched folders are the projects' own, not whatever a prompt happened
+    // Use the project's watched folders, not whatever prompts happened to list.
     crate::store::all_watched_folders(store)
         .into_iter()
         .map(|(f, _)| f)
@@ -156,10 +152,9 @@ pub fn folder_for_path(store: &Value, abs_path: &str) -> Option<String> {
 }
 
 
-/// The prompt an edit belongs to: the folder's newest located prompt, unless a
-// ponytail: ten minutes, and still a guess if two windows of the *same* IDE
-// run against different repos at once. Key on the transcript file instead if
-// that shows up.
+/// Prompt an edit belongs to: newest located, else a recent unlocated of the same source.
+// ponytail: ten minutes, and still a guess if two windows of the same IDE
+// run against different repos at once.
 fn prompt_for_edit(
     conn: &Connection,
     folder: &str,
@@ -184,7 +179,7 @@ fn prompt_for_edit(
         )
         .optional()
         .map_err(err)?;
-    // an unlocated prompt only wins if it is strictly newer, so an edit that trails the prompt it belongs to never jumps to an older one
+    // Unlocated prompt only wins if it is strictly newer.
     let take_unlocated = match (&located, &unlocated) {
         (Some((lid, lat)), Some((uid, uat))) => (*uat, *uid) > (*lat, *lid),
         (None, Some(_)) => true,
@@ -192,7 +187,7 @@ fn prompt_for_edit(
     };
     if take_unlocated {
         let id = unlocated.unwrap().0;
-        // Locating the folder is also what assigns the project: the prompt was parked unassigned precisely because its workspace was unknown.
+        // Locating the folder also assigns the project.
         conn.execute(
             "UPDATE prompts SET folder = ?1, project_id = ?2 WHERE id = ?3",
             params![folder, project_id, id],
@@ -203,7 +198,7 @@ fn prompt_for_edit(
     Ok(located.map(|(id, _)| id))
 }
 
-/// Re-home recent unassigned prompts of `source` into `folder` once something
+/// Re-home recent unassigned prompts of `source` into `folder`.
 pub fn adopt_unassigned(
     conn: &Connection,
     folder: &str,
@@ -225,7 +220,7 @@ pub fn adopt_unassigned(
     .map_err(err)
 }
 
-/// Record one edit the agent reported in its own transcript (capture/parse.rs
+/// Record one transcript-reported edit.
 pub fn record_edit(
     conn: &Connection,
     folder: &str,
@@ -237,7 +232,7 @@ pub fn record_edit(
         return Ok(()); // agent touched a file outside the workspace
     };
     let rel = rel.to_string_lossy().replace('\\', "/");
-    // The baseline is the last attributed state, and it must be read *before
+    // Read the baseline before applying this edit.
     let base: Option<String> = conn
         .query_row(
             "SELECT content FROM baseline WHERE folder = ?1 AND path = ?2",
@@ -267,9 +262,7 @@ pub fn record_edit(
             base.or_else(|| std::fs::read_to_string(&edit.path).ok()),
             None,
         ),
-        // no record of the prior content: with a baseline this is an ordinary
-        // edit, without one we must not guess - a null `before` would read as
-        // "created" and revert would delete a file that already existed
+        // Touch with no baseline: do not guess; a null before would look like "created".
         Change::Touch => match (base, std::fs::read_to_string(&edit.path)) {
             (Some(b), Ok(disk)) => (Some(b), Some(disk)),
             _ => return Ok(()),
@@ -291,9 +284,7 @@ pub fn record_edit(
             }
         },
     };
-    // Nothing to show: a delete we have no content for, or a file first seen
-    // *after* the edit - a fresh folder is seeded from disk, so the very first
-    // reported edit in one has no prior content to compare against.
+    // Nothing to show: no prior content, or first edit in a freshly seeded folder.
     if before == after {
         return Ok(());
     }
@@ -319,7 +310,7 @@ pub fn record_edit(
     Ok(())
 }
 
-/// One change row per (prompt, file): a file edited again while the same
+/// One change row per (prompt, file); later edits of the same file coalesce.
 fn record(
     conn: &Connection,
     prompt_id: i64,
@@ -402,7 +393,7 @@ pub fn revert_prompt(conn: &Connection, folder: &str, prompt_id: i64) -> Result<
     revert_rows(conn, folder, rows)
 }
 
-/// Undo a single recorded file change - the per-file discard in the diff view. Same disk-must-still-match guard as [`revert_prompt`].
+/// Undo one recorded file change; same disk-must-still-match guard as [`revert_prompt`].
 pub fn revert_change(conn: &Connection, folder: &str, change_id: i64) -> Result<Value, String> {
     let rows: Vec<ChangeRow> = conn
         .prepare(
@@ -422,7 +413,7 @@ pub fn revert_change(conn: &Connection, folder: &str, change_id: i64) -> Result<
     revert_rows(conn, folder, rows)
 }
 
-/// The shared restore loop: write each row's `before` back (or delete a created file), roll the baseline with it, and mark the row reverted.
+/// Restore each row's `before`, roll the baseline, mark reverted.
 fn revert_rows(conn: &Connection, folder: &str, rows: Vec<ChangeRow>) -> Result<Value, String> {
     let root = Path::new(folder);
     let mut reverted = vec![];
@@ -479,7 +470,7 @@ mod tests {
         (conn, dir)
     }
 
-    /// A chat-only session never edits a file, so nothing used to re-home its
+    /// Chat-only sessions never re-home unassigned prompts.
     #[test]
     fn proven_workspace_adopts_chat_only_prompts() {
         let (conn, dir) = setup("adopt-chat");
@@ -508,7 +499,7 @@ mod tests {
         assert_eq!(adopt_unassigned(&conn, &folder, "p1", "antigravity").unwrap(), 0);
     }
 
-    /// Transcript-reported edits attribute per tool call, and the disk scan must not then blame the same edit on a later prompt.
+    /// Transcript edits attribute per tool call; the disk scan must not re-blame them.
     #[test]
     fn transcript_edit_attribution() {
         let (conn, dir) = setup("transcript");
@@ -621,7 +612,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Antigravity names neither the workspace nor a `cwd`, so its prompts land
+    /// Antigravity names no workspace; first edit locates the prompt.
     #[test]
     fn unlocated_prompt_adopts_folder() {
         let (conn, dir) = setup("adopt");
@@ -653,9 +644,7 @@ mod tests {
             change: Change::Touch,
         };
 
-        // First edit in a never-seen folder: seeding reads disk *after* the
-        // write, so there is no prior content - no phantom diff is recorded,
-        // but the prompt is located.
+        // First edit in a new folder: no prior content, but the prompt is located.
         std::fs::write(&abs, "two").unwrap();
         record_edit(&conn, &folder, "p1", "antigravity", &touch(&abs)).unwrap();
         let p = &crate::db::recent_prompts(&conn, "p1", 5)[0];
@@ -672,7 +661,7 @@ mod tests {
         assert_eq!(c[0]["after"], "three");
         assert_eq!(crate::db::recent_prompts(&conn, "p1", 5)[0]["changes"], 1);
 
-        // The folder now has a prompt, but the *next* Antigravity prompt is still unlocated - its edits must go to it, not pile onto the first.
+        // The next Antigravity prompt stays unlocated until its own edit.
         crate::db::insert(
             &conn,
             "p1",
@@ -733,7 +722,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Per-file discard: one file of a prompt reverts alone, the prompt's
+    /// Per-file discard reverts one file; the rest of the prompt stays.
     #[test]
     fn single_change_reverts_alone() {
         let (conn, dir) = setup("one-file");
@@ -770,7 +759,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The goal scenario: three prompts each edit one file; every prompt shows its own diff and any single one reverts without touching the others.
+    /// Three prompts, three files; each reverts without touching the others.
     #[test]
     fn scan_attribute_revert() {
         let (conn, dir) = setup("scan");
@@ -784,9 +773,7 @@ mod tests {
         // seed baseline (no prompts yet → nothing attributed)
         assert_eq!(scan(&conn, &folder).unwrap(), 0);
 
-        // Prompt 1 edits file01, Prompt 2 edits file02 + creates a new file.
-        // In the capture path, scan runs before each new prompt is inserted,
-        // so pending edits land on the prompt that caused them.
+        // Scan before each insert so pending edits land on the prompt that caused them.
         ins("change file01 to file 04", 1);
         std::fs::write(dir.join("file01.md"), "file 04").unwrap();
         assert_eq!(scan(&conn, &folder).unwrap(), 1);

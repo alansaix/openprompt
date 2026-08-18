@@ -40,7 +40,7 @@ fn git_output(folder: &str, args: &[&str]) -> Result<std::process::Output, Strin
 /// Run one git command in `folder`; non-zero exit becomes `Err(stderr)`.
 fn git(folder: &str, args: &[&str]) -> Result<String, String> {
     // ponytail: no timeout - commands run on Tauri's async pool, so a stalled
-    // network op costs a thread, not the window. Add one if that ever bites.
+    // network op costs a thread, not the window.
     Ok(String::from_utf8_lossy(&git_output(folder, args)?.stdout).into_owned())
 }
 
@@ -226,7 +226,7 @@ fn parse_branch_header(header: &str) -> (Option<String>, Option<String>, i64, i6
     )
 }
 
-/// One changed file in the working tree. `x`/`y` are the porcelain index and worktree status letters, kept raw so the UI can label them itself.
+/// One changed file. `x`/`y` are porcelain status letters, kept raw for the UI.
 fn status_entry(entry: &str, from: Option<String>) -> Value {
     let x = &entry[0..1];
     let y = &entry[1..2];
@@ -282,7 +282,7 @@ pub fn info(folder: &str) -> Value {
         "folder": folder,
         "isRepo": true,
         "root": root,
-        // where the watched folder sits inside the repo ("" when it is the root): status paths are repo-relative, a prompt's are folder-relative
+        // Prefix of the watched folder inside the repo ("" at the root).
         "prefix": line(folder, &["rev-parse", "--show-prefix"]).unwrap_or_default(),
         "branch": branch,
         "upstream": upstream,
@@ -310,7 +310,7 @@ fn is_numstat_line(line: &str) -> bool {
     (a.parse::<i64>().is_ok() || a == "-") && (d.parse::<i64>().is_ok() || d == "-")
 }
 
-/// Commit history, newest first, with the files each commit touched and the
+/// Commit history, newest first, with files each commit touched.
 pub fn log(folder: &str, limit: usize) -> Result<Vec<Value>, String> {
     if root(folder).is_none() {
         return Err(format!("Not a git repository: {folder}"));
@@ -382,7 +382,7 @@ pub fn log(folder: &str, limit: usize) -> Result<Vec<Value>, String> {
             "email": f[3],
             "at": f[4].parse::<i64>().unwrap_or(0) * 1000,
             "refs": f[5],
-            // full hashes, oldest-first as git lists them: [0] is the branch this commit continues, the rest are what a merge brought in
+            // Parent hashes, oldest-first as git lists them.
             "parents": f[6].split_whitespace().collect::<Vec<_>>(),
             "subject": f[7],
             "body": commit_body,
@@ -395,37 +395,66 @@ pub fn log(folder: &str, limit: usize) -> Result<Vec<Value>, String> {
     Ok(commits)
 }
 
-/// Local and remote branches, for the branch switcher.
+/// Local and remote branches. Uses `for-each-ref` so `git branch` aliases cannot create refs.
 pub fn branches(folder: &str) -> Result<Value, String> {
     if root(folder).is_none() {
         return Err(format!("Not a git repository: {folder}"));
     }
-    let parse = |out: String| -> Vec<Value> {
+    // lstrip=2, not :short — :short becomes `heads/origin/...` on colliding leftover refs.
+    const FMT: &str =
+        "%(refname:lstrip=2)%1f%(upstream:short)%1f%(committerdate:relative)%1f%(contents:subject)";
+    let parse = |out: String, remotes: bool| -> Vec<Value> {
         out.lines()
-            .filter(|l| !l.trim().is_empty() && !l.contains("HEAD ->"))
-            .map(|l| {
+            .filter(|l| !l.trim().is_empty())
+            .filter_map(|l| {
                 let f: Vec<&str> = l.split('\x1f').collect();
-                json!({
-                    "name": f.first().copied().unwrap_or(l),
-                    "upstream": f.get(1).copied().filter(|s| !s.is_empty()),
-                    "at": f.get(2).copied().unwrap_or(""),
-                    "subject": f.get(3).copied().unwrap_or(""),
-                })
+                let name = f.first()?.trim().trim_start_matches('*').trim();
+                if name.is_empty() || name.starts_with('/') {
+                    return None;
+                }
+                // symbolic remote HEAD is not a branch you can check out
+                if remotes && (name == "HEAD" || name.ends_with("/HEAD")) {
+                    return None;
+                }
+                Some(json!({
+                    "name": name,
+                    "upstream": f.get(1).copied().map(str::trim).filter(|s| !s.is_empty()),
+                    "at": f.get(2).copied().unwrap_or("").trim(),
+                    "subject": f.get(3).copied().unwrap_or("").trim(),
+                }))
             })
             .collect()
     };
-    const FMT: &str =
-        "--format=%(refname:short)%1f%(upstream:short)%1f%(committerdate:relative)%1f%(contents:subject)";
+    let remote = parse(
+        git(folder, &["for-each-ref", "--format", FMT, "refs/remotes"]).unwrap_or_default(),
+        true,
+    );
+    // Drop leftover local refs named like remotes (created by a `git branch` listing).
+    let remote_names: Vec<String> = remote
+        .iter()
+        .filter_map(|v| v["name"].as_str().map(str::to_string))
+        .collect();
+    let local: Vec<Value> = parse(
+        git(folder, &["for-each-ref", "--format", FMT, "refs/heads"])?,
+        false,
+    )
+    .into_iter()
+    .filter(|v| {
+        v["name"]
+            .as_str()
+            .is_some_and(|n| !remote_names.iter().any(|r| r == n))
+    })
+    .collect();
     Ok(json!({
         "current": line(folder, &["symbolic-ref", "--short", "HEAD"]),
         // GitHub Flow branches off the default branch, so the UI needs to know it
         "default": default_branch(folder),
-        "local": parse(git(folder, &["branch", FMT])?),
-        "remote": parse(git(folder, &["branch", "-r", FMT]).unwrap_or_default()),
+        "local": local,
+        "remote": remote,
     }))
 }
 
-/// The branch feature work starts from: what `origin/HEAD` points at, else the first of main/master/develop that exists, else the current branch.
+/// Default branch: `origin/HEAD`, else main/master/develop, else current.
 fn default_branch(folder: &str) -> Option<String> {
     if let Some(r) = line(
         folder,
@@ -443,7 +472,7 @@ fn default_branch(folder: &str) -> Option<String> {
     line(folder, &["symbolic-ref", "--short", "HEAD"])
 }
 
-/// Before/after content of one working-tree file, so the UI can render it with
+/// Before/after content of one working-tree file.
 pub fn file_diff(folder: &str, path: &str) -> Result<Value, String> {
     let root = root(folder).ok_or_else(|| format!("Not a git repository: {folder}"))?;
     let rel = safe_rel(path)?;
@@ -464,12 +493,12 @@ pub fn commit_file_diff(folder: &str, commit: &str, path: &str) -> Result<Value,
     Ok(blob_diff_json(&rel, before, after))
 }
 
-/// How much of a patch is worth sending to a model. Past this the summary stops improving and the round-trip just gets slower.
+/// Max patch chars sent to a model.
 const MAX_DIFF: usize = 48_000;
 /// Per untracked file, so one generated lockfile can't eat the whole budget.
 const MAX_NEW_FILE: usize = 4_000;
 
-/// Everything that would go into a commit of `paths` (all changed files when
+/// Diff of `paths` (all changed files when empty).
 pub fn diff(folder: &str, paths: &[String]) -> Result<String, String> {
     let info = info(folder);
     if info["isRepo"] != true {
@@ -538,7 +567,7 @@ fn truncate(s: &str, max: usize) -> (&str, bool) {
     }
 }
 
-/// Paths come from `git status` output, but they cross the IPC boundary and
+/// Reject absolute paths and `..` from IPC-supplied git paths.
 fn safe_rel(path: &str) -> Result<String, String> {
     let p = PathBuf::from(path);
     if p.is_absolute()
@@ -550,17 +579,13 @@ fn safe_rel(path: &str) -> Result<String, String> {
     Ok(path.replace('\\', "/"))
 }
 
-/// `git status` reports paths from the repository root, but a pathspec is
+/// Pathspec for a repo-relative path (`:/rel`).
 fn pathspec(rel: &str) -> String {
     format!(":/{rel}")
 }
 
-/// The `.gitignore` templates the New Repository form offers.
-///
-/// ponytail: a handful of short lists rather than the full github/gitignore
-/// collection. These cover what the app's own users build; a project edits the
-/// file on day one anyway, and the picker takes a key, so adding one later is a
-/// new entry here and nothing else.
+/// `.gitignore` templates the New Repository form offers.
+/// ponytail: a handful of short lists rather than the full github/gitignore collection.
 const GITIGNORE_TEMPLATES: &[(&str, &str)] = &[
     (
         "general",
@@ -584,9 +609,7 @@ const GITIGNORE_TEMPLATES: &[(&str, &str)] = &[
     ),
 ];
 
-/// The licenses the form offers, in full - a licence file with paraphrased
-/// terms is worse than none, so only texts that can be written verbatim are
-/// on the list. `{year}` and `{author}` are filled in at write time.
+/// Licenses the form offers, written verbatim. `{year}` and `{author}` fill at write time.
 const LICENSES: &[(&str, &str)] = &[(
     "mit",
     r#"MIT License
@@ -613,22 +636,19 @@ SOFTWARE.
 "#,
 )];
 
-/// What the New Repository form can offer, so the UI and the writer agree on
-/// the keys rather than each carrying its own list.
+/// Keys the New Repository form and writer share.
 pub fn repository_options() -> Value {
     json!({
         "gitignore": GITIGNORE_TEMPLATES.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
         "licenses": LICENSES.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
-        // Where the folder picker starts, the way GitHub Desktop opens on a
-        // sensible parent rather than an empty field.
+        // Folder picker starts in a sensible parent, like GitHub Desktop.
         "defaultPath": crate::paths::home_dir().join("Documents").to_string_lossy(),
     })
 }
 
 /// The year a licence is granted in, without pulling in a date crate.
 fn current_year() -> i64 {
-    // ponytail: seconds since the epoch over 365.2425 days, which is exact
-    // enough for a copyright line for the next few centuries.
+    // ponytail: seconds since the epoch over 365.2425 days; exact enough for a copyright year.
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as f64)
@@ -649,15 +669,7 @@ pub struct NewRepository<'a> {
     pub license: &'a str,
 }
 
-/// Start a repository the way GitHub Desktop does: `git init`, whichever of
-/// README / .gitignore / LICENSE were asked for, and one commit holding them.
-///
-/// `parent` is the folder to create the project *in*; the repository is
-/// `parent/name`. Refuses to touch a directory that already has anything in it -
-/// scaffolding over somebody's existing work is not recoverable from the UI.
-///
-/// Asking for none of the three files is allowed: the repository is initialised
-/// and left with no commits, which is what `git init` alone would give you.
+/// `git init` in `parent/name`, optional README/.gitignore/LICENSE, then one commit.
 pub fn init_repository(spec: &NewRepository) -> Result<Value, String> {
     let name = spec.name.trim();
     if name.is_empty() {
@@ -687,8 +699,7 @@ pub fn init_repository(spec: &NewRepository) -> Result<Value, String> {
     }
     let dir = target.to_string_lossy().into_owned();
 
-    // `-b main` rather than whatever `init.defaultBranch` happens to be, so a
-    // new project's first branch is the one the rest of the app assumes.
+    // `-b main` so a new project's first branch matches what the rest of the app assumes.
     git(&dir, &["init", "-b", "main"])?;
 
     let mut wrote = false;
@@ -707,8 +718,7 @@ pub fn init_repository(spec: &NewRepository) -> Result<Value, String> {
         wrote = true;
     }
     if let Some((_, text)) = LICENSES.iter().find(|(k, _)| *k == spec.license) {
-        // The name git will sign commits with, so the copyright line matches
-        // the history. A machine with no identity gets a placeholder to edit.
+        // Copyright line uses git's committer name, or a placeholder.
         let author = line(&dir, &["config", "user.name"]).unwrap_or_else(|| "the authors".into());
         let body = text
             .replace("{year}", &current_year().to_string())
@@ -721,8 +731,7 @@ pub fn init_repository(spec: &NewRepository) -> Result<Value, String> {
     if wrote {
         git(&dir, &["add", "-A"])?;
         git(&dir, &["commit", "-m", "Initial commit"]).map_err(|e| {
-            // The one failure that isn't our fault and can't be fixed from
-            // here: a machine with no git identity. Say so in git's own terms.
+            // No git identity: report it in git's own terms.
             if e.contains("Please tell me who you are") || e.contains("unable to auto-detect") {
                 "Git doesn't know who you are yet. Set it once:\n\
                  git config --global user.name \"Your Name\"\n\
@@ -741,7 +750,7 @@ pub fn init_repository(spec: &NewRepository) -> Result<Value, String> {
     Ok(json!({ "path": path, "name": name, "committed": wrote }))
 }
 
-/// Turn what the user typed - `owner/repo`, an HTTPS URL, or an SSH URL - into
+/// Normalize `owner/repo`, HTTPS, or SSH into a clone URL.
 fn parse_github_repo(input: &str) -> Result<(String, String), String> {
     let s = input.trim().trim_end_matches('/');
     let rest = s
@@ -781,7 +790,7 @@ pub fn clone_github(repo: &str, dest_dir: &str) -> Result<Value, String> {
     }
     // `-C dest` only sets the working directory; clone itself doesn't need a repo
     git(dest_dir, &["clone", "--", &url, &name]).map_err(|e| {
-        // friendly_error speaks fetch/push; for a clone, "not found" usually means a private repo seen without (working) credentials
+        // Clone "not found" usually means a private repo without working credentials.
         if e.contains("Connect GitHub in Settings") || e.contains("reconnect in Settings") {
             "Repository not found - if it's private, connect GitHub in Settings first.".into()
         } else {
@@ -795,7 +804,7 @@ pub fn clone_github(repo: &str, dest_dir: &str) -> Result<Value, String> {
     Ok(json!({ "path": path, "name": name }))
 }
 
-/// The write operations, one entry point. Every one of these is user-initiated from a button in the repository panel.
+/// Write ops from the repository panel: branch, checkout, commit, pull, push, fetch, discard.
 pub fn action(
     folder: &str,
     action: &str,
@@ -870,9 +879,7 @@ pub fn action(
             };
             Ok(json!({ "output": out.trim(), "branch": branch }))
         }
-        // Merge another local branch into the current one. A conflicted merge
-        // is left in place on purpose - the conflicts show up in the Changes
-        // tab where the user resolves and commits them, like GitHub Desktop.
+        // Merge into current; leave a conflicted merge in place for the Changes tab.
         "merge" => {
             let name = named()?;
             match git(folder, &["merge", "--no-edit", name]) {
@@ -905,12 +912,19 @@ pub fn action(
             let name = named()?;
             git(folder, &["check-ref-format", "--branch", name])
                 .map_err(|_| format!("\"{name}\" is not a valid branch name"))?;
-            git(folder, &["branch", "-m", name])?;
+            // `from` is the branch to rename; omit it to rename HEAD.
+            if let Some(old) = from.map(str::trim).filter(|s| !s.is_empty()) {
+                git(folder, &["check-ref-format", "--branch", old])
+                    .map_err(|_| format!("\"{old}\" is not a valid branch name"))?;
+                if old != name {
+                    git(folder, &["branch", "-m", old, name])?;
+                }
+            } else {
+                git(folder, &["branch", "-m", name])?;
+            }
             Ok(json!({ "branch": name }))
         }
-        // Deleting the checked-out branch hops to the default branch first,
-        // like GitHub Desktop. `-D` because the UI confirms beforehand and an
-        // unmerged feature branch is exactly what one usually deletes.
+        // Deleting the current branch hops to default first; `-D` after UI confirm.
         "delete-branch" => {
             let name = named()?;
             if line(folder, &["symbolic-ref", "--short", "HEAD"]).as_deref() == Some(name) {
@@ -922,7 +936,7 @@ pub fn action(
             git(folder, &["branch", "-D", name])?;
             Ok(json!({ "deleted": name }))
         }
-        // Destructive and irreversible, so it never runs on an implicit "all": the UI has to name every file it wants thrown away.
+        // Discard never runs on implicit "all"; the UI must name every file.
         "discard" => {
             if rels.is_empty() {
                 return Err("Select the files to discard".into());
@@ -958,8 +972,7 @@ mod tests {
         );
     }
 
-    /// A new project's repository: initialised, scaffolded, and committed - the
-    /// state GitHub Desktop's "Create New Repository" leaves behind.
+    /// New repo: init, scaffold, commit — same as GitHub Desktop.
     #[test]
     fn new_repository_is_initialised_and_committed() {
         let parent = std::env::temp_dir().join(format!("init-test-{}", std::process::id()));
@@ -998,8 +1011,7 @@ mod tests {
         assert_eq!(commits.len(), 1, "one initial commit");
         assert_eq!(commits[0]["subject"], "Initial commit");
 
-        // A name that already exists with content in it is refused rather than
-        // scaffolded over - there is no undo for that from the dialog.
+        // Refuse a non-empty existing name; there is no undo.
         std::fs::write(dir.join("work.txt"), "mine\n").unwrap();
         assert!(init_repository(&spec("demo-app")).is_err());
         // …and a name carrying a path would put the repo somewhere else entirely.
@@ -1007,8 +1019,7 @@ mod tests {
         assert!(init_repository(&spec("nested/app")).is_err());
         assert!(init_repository(&spec("   ")).is_err());
 
-        // Asking for none of the three files leaves a bare repository rather
-        // than an empty commit - what `git init` on its own would give you.
+        // No files asked for leaves a bare `git init`.
         let bare = init_repository(&NewRepository {
             name: "bare-app",
             parent: &p,
@@ -1044,9 +1055,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&parent);
     }
 
-    /// Deleting a file and adding another, committed together in one selection -
-    /// the mixed change set, since a deletion has no working-tree file to read
-    /// and a new file has no HEAD blob to diff against.
+    /// Mixed commit: a deletion plus a new file in one selection.
     #[test]
     fn commit_a_deletion_and_a_new_file() {
         let dir = std::env::temp_dir().join(format!("commit-mix-{}", std::process::id()));
@@ -1074,8 +1083,7 @@ mod tests {
             .collect();
         assert_eq!(paths, vec!["a.txt".to_string(), "c.txt".to_string()]);
 
-        // Opening either one in the Changes list: the deletion has no "after",
-        // the new file has no "before", and neither is an error.
+        // Deletion has no after; new file has no before.
         let gone = file_diff(&f, "a.txt").expect("deleted file opens");
         assert_eq!(gone["before"], "one\n");
         assert!(gone["after"].is_null());
@@ -1176,7 +1184,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A brand-new directory must expand to its files - not one `lib/` row - so Changes matches GitHub Desktop / the editor SCM view.
+    /// A new directory expands to its files, not one folder row.
     #[test]
     fn untracked_directory_lists_each_file() {
         let dir = std::env::temp_dir().join(format!("git-test-udir-{}", std::process::id()));
@@ -1340,6 +1348,21 @@ mod tests {
         action(&f, "rename-branch", Some("feature/y"), None, None, &[]).unwrap();
         assert_eq!(branches(&f).unwrap()["current"], "feature/y");
         assert!(action(&f, "rename-branch", Some("bad name"), None, None, &[]).is_err());
+        // rename a branch you are not on (the branch switcher right-click)
+        action(&f, "checkout", Some("main"), None, None, &[]).unwrap();
+        action(
+            &f,
+            "rename-branch",
+            Some("feature/z"),
+            Some("feature/y"),
+            None,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(branches(&f).unwrap()["current"], "main");
+        action(&f, "checkout", Some("feature/z"), None, None, &[]).unwrap();
+        action(&f, "rename-branch", Some("feature/y"), None, None, &[]).unwrap();
+        assert_eq!(branches(&f).unwrap()["current"], "feature/y");
 
         // stash parks everything (untracked too), pop brings it back
         std::fs::write(dir.join("c.txt"), "wip\n").unwrap();
@@ -1428,5 +1451,79 @@ mod tests {
                 .as_deref(),
             Some("main")
         );
+    }
+
+    /// Remote-tracking refs belong only in Remote.
+    #[test]
+    fn remote_feature_branch_is_not_listed_as_local() {
+        let dir = std::env::temp_dir().join(format!(
+            "git-branch-list-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.to_string_lossy().into_owned();
+        run(&dir, &["init", "-b", "main"]);
+        run(&dir, &["config", "user.email", "t@example.com"]);
+        run(&dir, &["config", "user.name", "Test"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        run(&dir, &["add", "-A"]);
+        run(&dir, &["commit", "-m", "first"]);
+        run(
+            &dir,
+            &["update-ref", "refs/remotes/origin/HEAD", "refs/heads/main"],
+        );
+        run(
+            &dir,
+            &[
+                "update-ref",
+                "refs/remotes/origin/feature/branch-feature",
+                "HEAD",
+            ],
+        );
+        // leftover from porcelain `git branch` treating a remote name as create
+        run(
+            &dir,
+            &[
+                "update-ref",
+                "refs/heads/origin/feature/branch-feature",
+                "HEAD",
+            ],
+        );
+
+        let b = branches(&f).unwrap();
+        let local: Vec<&str> = b["local"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x["name"].as_str())
+            .collect();
+        let remote: Vec<&str> = b["remote"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x["name"].as_str())
+            .collect();
+        assert_eq!(local, ["main"]);
+        assert!(
+            remote.contains(&"origin/feature/branch-feature"),
+            "{remote:?}"
+        );
+        assert!(
+            !remote.iter().any(|n| n.ends_with("/HEAD") || *n == "HEAD"),
+            "symbolic remote HEAD is not a branch: {remote:?}"
+        );
+        assert!(
+            !local
+                .iter()
+                .any(|n| n.contains("origin/") || n.starts_with('/') || n.starts_with("heads/")),
+            "remote-tracking names must not appear under Local: {local:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -38,7 +38,7 @@ type Line = {
   hidden?: Line[];
 };
 
-/** Line diff: trim common prefix/suffix, LCS on the changed middle (with a size cap - huge middles render as full remove + full add), then collapse long. */
+/** Line diff: trim common ends, LCS on the middle (huge middles become full remove + add), then collapse. */
 function diffLines(beforeText: string, afterText: string): Line[] {
   // empty text = no lines (''.split gives ['']) so created/deleted files
   // render as pure adds/removes without a phantom empty row
@@ -94,8 +94,7 @@ function diffLines(beforeText: string, afterText: string): Line[] {
   const shift = b.length - a.length;
   for (let k = endA; k < a.length; k++)
     lines.push({ type: 'ctx', text: a[k], oldN: k + 1, newN: k + 1 + shift });
-  // collapse unchanged runs longer than 7 to 3 lines each side + an
-  // expandable gap holding the rest (nothing is ever dropped)
+  // Collapse unchanged runs longer than 7 to 3 lines each side plus an expandable gap.
   const out: Line[] = [];
   let run: Line[] = [];
   const flush = (last: boolean) => {
@@ -189,8 +188,7 @@ function ImagePane({ label, b64, mime }: { label: string; b64?: string | null; m
   );
 }
 
-/** One file's before/after as a GitHub-style split diff. Used for a prompt's
- *  recorded changes and, in the repository panel, for uncommitted files. */
+/** One file's before/after as a GitHub-style split diff. */
 export function FileDiff({
   change,
   uncommitted,
@@ -215,9 +213,7 @@ export function FileDiff({
   const added = lines.filter(l => l.type === 'add').length;
   const removed = lines.filter(l => l.type === 'del').length;
   return (
-    // shrink-0: without it the flex-col scroll parent squeezes each file card
-    // to fit and overflow-hidden clips the rows - diffs must keep their full
-    // height and let the parent scroll instead
+    // shrink-0 so the flex parent does not squeeze cards and clip the diff rows.
     <div className="shrink-0 overflow-hidden border-b border-border bg-diff-canvas">
       <div className="flex items-center gap-2 border-b border-border bg-diff-panel px-3 py-2.5">
         <span className="min-w-0 truncate text-sm font-normal leading-relaxed text-foreground">
@@ -333,7 +329,7 @@ function uncommitted(git: GitProject | null, change: FileChange): boolean | unde
   return repo.files.some(f => f.path === full);
 }
 
-/** GitHub-Desktop-style side panel: the prompt itself, every file it changed with before/after diffs, and a selective revert for just this prompt. */
+/** Side panel: the prompt, per-file diffs, and a selective revert for this prompt. */
 export function DiffSheet({
   prompt,
   git,
@@ -460,8 +456,6 @@ export function DiffSheet({
           <SheetDescription className="max-h-40 overflow-y-auto whitespace-pre-wrap">
             {prompt?.text}
           </SheetDescription>
-          {/* where and when this prompt was typed, including the branch it was
-              typed on - captured at the moment it landed (see git.rs) */}
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             <Badge variant="outline" className="font-normal">
               {prompt?.source}
@@ -480,7 +474,7 @@ export function DiffSheet({
               </span>
             ) : null}
           </div>
-          {/* the two totals, side by side and never added together */}
+          {/* Two totals, never added together. */}
           <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
             <span>
               <span className="font-medium">{changes.length}</span> file(s) changed by this prompt

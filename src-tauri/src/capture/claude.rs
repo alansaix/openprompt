@@ -8,7 +8,7 @@ pub fn matches(path: &str) -> bool {
     path.contains("/.claude/projects/")
 }
 
-/// Openers of a Claude Code slash-command turn - the echo of the command and its printed output, neither of which the user typed.
+/// Slash-command echo/output tags — not typed by the user.
 const HARNESS_TAGS: [&str; 2] = ["<command-name>", "<local-command-stdout>"];
 
 pub fn prompt(line: &Value) -> Option<String> {
@@ -40,7 +40,7 @@ pub fn folder(line: &Value) -> Option<String> {
     Some(cwd.to_string())
 }
 
-/// `<…>/local-agent-mode-sessions/<a>/<b>/local_X/outputs` → read the sibling `<…>/<a>/<b>/local_X.json` and return the first attached folder.
+/// Cowork session cwd: read sibling `local_X.json` and return the first attached folder.
 fn cowork_selected_folder(cwd: &str) -> Option<String> {
     let slash = cwd.replace('\\', "/");
     let marker = "/local-agent-mode-sessions/";
@@ -92,7 +92,7 @@ mod tests {
     }
 }
 
-/// Claude records the outcome in `toolUseResult`: `originalFile` plus either the whole new `content` or the `oldString`/`newString` it replaced.
+/// Edits from `toolUseResult`: full `content`, or `oldString`/`newString`.
 pub fn edits(line: &Value) -> Vec<Edit> {
     let r = &line["toolUseResult"];
     // Read results nest their path under "file" - only writes have it at the top level

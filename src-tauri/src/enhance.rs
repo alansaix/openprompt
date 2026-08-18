@@ -8,7 +8,7 @@ pub const MIN_CHARS: usize = 15;
 
 static ENHANCE_PID: AtomicI32 = AtomicI32::new(0);
 static DRAFT: Mutex<String> = Mutex::new(String::new());
-/// Which IDE the armed draft is sitting in ("claude" / "cursor" / …). Used to work out which workspace - and therefore which context file - applies.
+/// Which IDE the armed draft is in (selects the workspace context file).
 static SOURCE: Mutex<String> = Mutex::new(String::new());
 static BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -87,12 +87,12 @@ fn engine_on() -> bool {
     crate::store::read_store()["settings"]["engines"]["ax"].as_bool() != Some(false)
 }
 
-/// Budget handed to [`crate::context::enhance_context`] for assembling the context; the client trims further if the wire body overshoots.
+/// Budget for [`crate::context::enhance_context`]; the client may trim further.
 const CONTEXT_BUDGET: usize = 30_000;
 
 /// Longest rewrite we will ask for, whatever the draft.
 const MAX_TARGET_WORDS: usize = 400;
-/// Shortest, so a three-word draft still gets a usable prompt back - without forcing a one-liner to balloon into an essay that invents requirements.
+/// Floor so a three-word draft still gets a usable rewrite.
 const MIN_TARGET_WORDS: usize = 40;
 
 /// How long the rewrite should be, sized from the draft.
@@ -147,7 +147,7 @@ fn call_agent(prompt: &str, source: &str, mode: Mode) -> Result<String, String> 
     Ok(out)
 }
 
-/// The Full-mode rewrite ask, shared by the tray flow and the Agent Mode
+/// Full-mode rewrite ask, shared by the tray and Agent Mode.
 fn full_ask(prompt: &str, context: &str) -> String {
     let target = target_words(prompt);
     let rules = format!(
@@ -187,7 +187,7 @@ fn full_ask(prompt: &str, context: &str) -> String {
     }
 }
 
-/// Enhance a draft typed in the Agent Mode composer - the same feature the
+/// Enhance an Agent Mode composer draft.
 pub fn enhance_chat_draft(project_id: &str, folder: &str, draft: &str) -> Result<String, String> {
     let draft = draft.trim();
     if draft.is_empty() {
@@ -198,7 +198,7 @@ pub fn enhance_chat_draft(project_id: &str, folder: &str, draft: &str) -> Result
         .chars()
         .take(CONTEXT_BUDGET)
         .collect();
-    // Only the hosted path is metered - the agent branch below is the user's
+    // Only the hosted path is metered.
     let api = || {
         crate::account::check(crate::account::Op::Enhance)?;
         crate::hosted::enhance(draft, &context, target_words(draft), "full")
@@ -223,7 +223,7 @@ pub fn enhance_chat_draft(project_id: &str, folder: &str, draft: &str) -> Result
     Ok(out)
 }
 
-/// Drop a wrapping code fence if the model added one. Anything else it says is left alone - trimming further risks eating the rewrite itself.
+/// Drop a wrapping code fence if the model added one.
 fn strip_fences(text: &str) -> String {
     let t = text.trim();
     let Some(rest) = t.strip_prefix("```") else {
@@ -240,13 +240,13 @@ fn strip_fences(text: &str) -> String {
 
 /// Enhance through the hosted API.
 fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
-    // Free-plan allowance, checked before the request rather than after: the
+    // Check free-plan allowance before the request.
     crate::account::check(match mode {
         Mode::Wording => crate::account::Op::Wording,
         Mode::Full => crate::account::Op::Enhance,
     })?;
     if mode == Mode::Wording {
-        // no context, and a target the size of the draft itself: the route's "aim for about N words" rule then leaves no room to elaborate
+        // No context; target matches the draft so wording mode does not inflate it.o room to elaborate
         let words = prompt.split_whitespace().count().max(10);
         return crate::hosted::enhance(prompt, "", words, "wording");
     }
@@ -269,7 +269,7 @@ fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    /// The rewrite length follows the draft: a one-liner gets a usable floor, a
+    /// Rewrite length follows the draft.
     #[test]
     fn target_length_follows_the_draft() {
         assert_eq!(target_words(""), MIN_TARGET_WORDS);
@@ -287,7 +287,7 @@ mod tests {
         }
     }
 
-    /// A model that wraps its answer in a fence must not have the fence pasted into the user's chat box - but its own text must survive intact.
+    /// Wrapping fences come off; inner text stays.
     #[test]
     fn fences_come_off_and_nothing_else_does() {
         assert_eq!(strip_fences("Fix the login bug"), "Fix the login bug");
@@ -301,7 +301,7 @@ mod tests {
         assert_eq!(strip_fences("   "), "");
     }
 
-    /// Enhance through the real agent. Ignored: needs a connected, signed-in CLI, and spends the user's own quota.
+    /// Live agent enhance. Ignored: needs a connected CLI.
     #[test]
     #[ignore]
     fn real_agent_enhances_a_draft() {
@@ -315,7 +315,7 @@ mod tests {
 
 fn log_err(msg: &str) {
     use std::io::Write;
-    let p = crate::paths::app_data_dir().join("mcp.log");
+    let p = crate::paths::app_data_dir().join("openprompt.log");
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -342,9 +342,7 @@ pub fn run(handle: tauri::AppHandle, mode: Mode) {
         let result = if pid == 0 || draft.len() < MIN_CHARS {
             Err("The draft is no longer available.".to_string())
         } else if crate::acp::enhance_on() {
-            // The API stays the fallback rather than the alternative: someone
-            // who ticked this box and then disconnected their agent should get
-            // an enhanced prompt, not an error from a preference.
+            // Fall back to the API if the connected agent fails.
             call_agent(&draft, &source, mode).or_else(|e| {
                 log_err(&format!("agent enhance failed, using the API: {e}"));
                 call_api(&draft, &source, mode)

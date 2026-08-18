@@ -59,7 +59,7 @@ fn save_log(log: &Value) {
     }
 }
 
-/// Record one pipeline call's outcome for `agent_id`: `"ok"`, `"limit"` or `"error"`. A limit starts the cooldown clock.
+/// Record one pipeline call: `"ok"`, `"limit"`, or `"error"`.
 pub fn record(agent_id: &str, outcome: &str) {
     let now = now_ms();
     with_log(|log| {
@@ -78,10 +78,10 @@ pub fn record(agent_id: &str, outcome: &str) {
     });
 }
 
-/// A provider window this full counts as "quota over" for routing - the point of switching *before* the call fails, not after.
+/// Provider window this full counts as quota over for routing.
 const EXHAUSTED_PCT: f64 = 95.0;
 
-/// Agents the provider already says are out of budget (≥95% of a hard
+/// Agents the provider already says are out of budget.
 pub fn exhausted() -> Vec<String> {
     crate::acp::AGENTS
         .iter()
@@ -90,7 +90,7 @@ pub fn exhausted() -> Vec<String> {
         .collect()
 }
 
-/// Agents to steer around: a recorded limit-error cooldown, or a
+/// Agents to steer around (cooldown or quota over).
 pub fn cooling() -> Vec<String> {
     let now = now_ms();
     let mut out: Vec<String> = with_log(|log| {
@@ -109,7 +109,7 @@ pub fn cooling() -> Vec<String> {
     out
 }
 
-/// When a set of provider windows says "quota over", until when - the latest
+/// When provider windows say quota over, until the latest reset.
 fn windows_exhausted_until(windows: &[Value]) -> Option<u64> {
     windows
         .iter()
@@ -119,7 +119,7 @@ fn windows_exhausted_until(windows: &[Value]) -> Option<u64> {
         .max()
 }
 
-/// The provider-reported limit windows for one agent, from its live source (all cached, so this is safe inside the routing loop).
+/// Provider-reported limit windows for one agent (cached).
 fn provider_windows(agent_id: &str) -> Vec<Value> {
     match agent_id {
         "codex" => codex_rate_limits_cached()
@@ -167,7 +167,7 @@ fn newest_rollouts(limit: usize) -> Vec<PathBuf> {
     files.into_iter().take(limit).map(|(_, p)| p).collect()
 }
 
-/// [`codex_rate_limits`] behind a 60 s cache - `cooling()` runs inside the routing loop and must not re-read megabytes of session log per pick.
+/// [`codex_rate_limits`] behind a 60s cache.
 fn codex_rate_limits_cached() -> Option<Value> {
     let now = now_ms();
     let mut guard = CODEX_RL_SNAP.lock().unwrap();
@@ -181,7 +181,7 @@ fn codex_rate_limits_cached() -> Option<Value> {
     rl
 }
 
-/// The provider's own limit snapshot: the last `rate_limits` object in the
+/// Last `rate_limits` object in the newest Codex rollout.
 fn codex_rate_limits() -> Option<Value> {
     for path in newest_rollouts(3) {
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
@@ -261,7 +261,7 @@ fn codex_plan(rl: Option<&Value>) -> Option<String> {
         .map(title_case)
 }
 
-/// Claude plan from `~/.claude.json`: `organizationType` is `claude_pro`, `claude_max`, `claude_enterprise`… - strip the prefix and show the tier.
+/// Claude plan from `~/.claude.json` `organizationType`, prefix stripped.
 fn claude_plan() -> Option<String> {
     let p = crate::paths::home_dir().join(".claude.json");
     let v: Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
@@ -349,7 +349,7 @@ fn keychain_credentials() -> Option<String> {
     None
 }
 
-/// The undocumented endpoint Claude Code's own `/usage` screen calls -
+/// Endpoint behind Claude Code's `/usage` screen.
 fn claude_live_fetch() -> Option<Value> {
     let token = claude_oauth_token()?;
     http_get(
@@ -401,7 +401,7 @@ fn cursor_state_db() -> PathBuf {
     return crate::paths::home_dir().join(".config/Cursor/User/globalStorage/state.vscdb");
 }
 
-/// The dashboard cookie, derived from the session JWT the IDE keeps in its
+/// Cursor dashboard cookie, derived from the session JWT.
 fn cursor_cookie_from_token(token: &str) -> Option<String> {
     let token = token.trim().trim_matches('"');
     let payload = token.split('.').nth(1)?;
@@ -441,7 +441,7 @@ fn cursor_plan(v: &Value) -> Option<String> {
     })
 }
 
-/// Cursor meters two monthly pools inside one billing cycle: everything
+/// Cursor meters two monthly pools in one billing cycle.
 fn cursor_windows(v: &Value) -> Vec<Value> {
     let resets = v["billingCycleEnd"].as_str().and_then(iso_ms);
     let plan = &v["individualUsage"]["plan"];
@@ -464,7 +464,7 @@ fn cursor_windows(v: &Value) -> Vec<Value> {
 
 // -- Antigravity: the IDE's own language server, on loopback --
 
-/// The Antigravity language server announces itself in the process table
+/// Antigravity language server process, for the loopback quota API.
 #[cfg(unix)]
 fn antigravity_server() -> Option<(String, Vec<u16>)> {
     let out = std::process::Command::new("ps")
@@ -506,7 +506,7 @@ fn antigravity_server() -> Option<(String, Vec<u16>)> {
     None
 }
 
-/// Loopback ports `pid` listens on - lsof (macOS, most Linux) with an `ss` fallback (Linux without lsof).
+/// Loopback ports `pid` listens on (lsof, else `ss`).
 #[cfg(unix)]
 fn listening_ports(pid: u32) -> Vec<u16> {
     let parse = |text: &str, needle: &str| -> Vec<u16> {
@@ -572,7 +572,7 @@ fn antigravity_call(port: u16, csrf: &str, method: &str) -> Option<Value> {
         .ok()
 }
 
-/// Quota summary + plan name from the running IDE, normalized to `{ "groups": [...], "plan": "Pro" }`.
+/// Antigravity quota summary + plan from the running IDE.
 fn antigravity_live_fetch() -> Option<Value> {
     let (csrf, ports) = antigravity_server()?;
     for port in ports {
@@ -610,7 +610,7 @@ fn antigravity_group(name: &str) -> String {
     }
 }
 
-/// Gauge rows out of the quota summary: each model pool's 5-hour and weekly
+/// Gauge rows from the quota summary (5-hour and weekly).
 fn antigravity_windows(v: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     for (gi, g) in v["groups"].as_array().into_iter().flatten().enumerate() {
@@ -638,7 +638,7 @@ fn antigravity_windows(v: &Value) -> Vec<Value> {
 
 // ---- measured Claude usage (actual tokens, from its own session logs) ----
 
-/// Epoch ms from an ISO-8601 UTC timestamp ("2026-08-05T19:22:33.123Z") -
+/// Epoch ms from an ISO-8601 UTC timestamp.
 fn iso_ms(ts: &str) -> Option<u64> {
     if ts.len() < 19 {
         return None;
@@ -692,7 +692,7 @@ fn claude_file_hours(path: &PathBuf) -> Vec<(u64, u64, u64)> {
     hours.into_iter().map(|(h, (t, r))| (h, t, r)).collect()
 }
 
-/// Actual Claude usage summed into the current 5-hour and 7-day windows,
+/// Claude usage summed into the current 5-hour and 7-day windows.
 fn claude_measured() -> Option<Value> {
     let now = now_ms();
     let root = crate::paths::home_dir().join(".claude").join("projects");
@@ -752,7 +752,7 @@ fn claude_measured() -> Option<Value> {
     })
 }
 
-/// Captured prompts by this source in the last 24h / 7d - real activity, from the same prompts table Git Mode fills.
+/// Captured prompts by this source in the last 24h / 7d.
 fn prompt_counts(conn: &rusqlite::Connection, source: &str) -> (u64, u64) {
     let now = now_ms();
     let count = |since: u64| -> u64 {
@@ -766,7 +766,7 @@ fn prompt_counts(conn: &rusqlite::Connection, source: &str) -> (u64, u64) {
     (count(now - DAY_MS), count(now - WEEK_MS))
 }
 
-/// What kind of limit each provider meters - shown so "why did it stop" has an answer even when the number itself isn't published locally.
+/// What kind of limit each provider meters.
 fn limit_kinds(agent_id: &str) -> &'static str {
     match agent_id {
         "claude" => "5-hour + weekly windows",
@@ -778,7 +778,7 @@ fn limit_kinds(agent_id: &str) -> &'static str {
     }
 }
 
-/// The hosted agent's pool, from the same account snapshot Plan & usage shows.
+/// Hosted agent's pool from the account snapshot.
 fn openprompt_usage(snap: &Value) -> (Option<String>, Vec<Value>) {
     let plan = snap["tier"].as_str().map(|t| match t {
         "pro" => "Pro".to_string(),
@@ -912,7 +912,7 @@ pub fn usage() -> Value {
 mod tests {
     use super::*;
 
-    /// The window gauges come straight out of a Codex `rate_limits` snapshot -
+    /// Window gauges from a Codex `rate_limits` snapshot.
     #[test]
     fn codex_rate_limit_snapshot_becomes_gauges() {
         let rl = json!({
@@ -967,7 +967,7 @@ mod tests {
         assert!(windows.is_empty());
     }
 
-    /// "Quota over" is read out of the provider's own windows, so the
+    /// Quota-over is read from the provider's own windows.
     #[test]
     fn exhausted_window_is_detected_before_a_call_fails() {
         let rl = |pct: f64| {
@@ -993,7 +993,7 @@ mod tests {
         assert_eq!(windows_exhausted_until(&soft), None);
     }
 
-    /// OAuth blob parsing skips empty tokens so callers can fall through to another credential source (keychain vs file).
+    /// OAuth blob parsing skips empty tokens.
     #[test]
     fn oauth_token_from_credentials_skips_empty() {
         let blob = json!({ "claudeAiOauth": { "accessToken": "tok_abc" } });
@@ -1006,7 +1006,7 @@ mod tests {
         assert_eq!(oauth_token_from_credentials("not json"), None);
     }
 
-    /// Claude's usage endpoint (the one behind its own /usage screen) becomes gauge rows - shape copied from a real response, nulls and all.
+    /// Claude usage endpoint becomes gauge rows.
     #[test]
     fn claude_usage_endpoint_becomes_gauges() {
         let v = json!({
@@ -1033,7 +1033,7 @@ mod tests {
         assert_eq!(windows_exhausted_until(&w), None);
     }
 
-    /// Cursor's usage-summary response (shape captured live from the dashboard endpoint) becomes plan + two monthly pools.
+    /// Cursor usage-summary becomes plan + two monthly pools.
     #[test]
     fn cursor_summary_becomes_gauges_and_plan() {
         let v = json!({
@@ -1072,7 +1072,7 @@ mod tests {
         );
     }
 
-    /// Antigravity's quota summary (shape captured live from the language
+    /// Antigravity quota summary becomes gauge rows.
     #[test]
     fn antigravity_quota_summary_becomes_gauges() {
         let v = json!({
@@ -1101,7 +1101,7 @@ mod tests {
         assert_eq!(windows_exhausted_until(&w), None);
     }
 
-    /// The measured Claude window is built from real transcript shapes: an
+    /// Measured Claude window from real transcript shapes.
     #[test]
     fn claude_usage_measured_from_transcript_lines() {
         let dir = std::env::temp_dir().join(format!("claude-usage-{}", std::process::id()));
@@ -1166,7 +1166,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Hits the real live sources with the developer's own sign-ins -
+    /// Hits live sources with the developer's own sign-ins. Ignored by default.
     #[test]
     #[ignore]
     fn real_live_usage() {
@@ -1196,7 +1196,7 @@ mod tests {
         assert_eq!(window_label(43_200), "weekly"); // anything longer reads weekly+
     }
 
-    /// A limit outcome starts the cooldown; recording is bounded to a week so
+    /// A limit outcome starts the cooldown; log is bounded to a week.
     #[test]
     fn limit_hits_put_an_agent_on_cooldown() {
         let id = format!("test-agent-{}", std::process::id());

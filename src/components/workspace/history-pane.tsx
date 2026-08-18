@@ -40,7 +40,7 @@ export function CommitRail({
       width={width}
       height={ROW_H}
       viewBox={`0 0 ${width} ${ROW_H}`}
-      className="shrink-0"
+      className="pointer-events-none shrink-0"
       aria-hidden="true"
     >
       {row.through.map(lane => (
@@ -109,7 +109,7 @@ export function HistoryPane({
     return <p className="p-6 text-sm text-muted-foreground">No commits yet.</p>;
   }
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto py-2 pr-2">
+    <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto py-2 pr-2">
       {commits.map((c, i) => {
         const row = graph.rows[i];
         const refs = parseRefs(c.refs);
@@ -119,7 +119,7 @@ export function HistoryPane({
             type="button"
             style={{ height: ROW_H }}
             className={
-              'flex w-full items-stretch text-left text-sm ' +
+              'flex w-full min-w-0 items-stretch overflow-hidden text-left text-sm ' +
               (openHash === c.hash ? 'bg-row-selected' : 'hover:bg-muted/80')
             }
             onClick={() => onSelect(c)}
@@ -133,14 +133,15 @@ export function HistoryPane({
                   <span
                     key={r.kind + r.label}
                     className={
-                      'shrink-0 rounded border px-1.5 py-px text-xs leading-4 ' + REF_STYLE[r.kind]
+                      'max-w-[7rem] min-w-0 truncate rounded border px-1.5 py-px text-xs leading-4 ' +
+                      REF_STYLE[r.kind]
                     }
                     title={r.kind === 'tag' ? `tag ${r.label}` : r.label}
                   >
                     {r.label}
                   </span>
                 ))}
-                <span className="truncate font-normal leading-relaxed">{c.subject}</span>
+                <span className="min-w-0 truncate font-normal leading-relaxed">{c.subject}</span>
               </span>
               <span className="flex items-center gap-2.5 text-xs text-muted-foreground">
                 <span>{c.short}</span>

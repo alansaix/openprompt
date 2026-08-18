@@ -30,7 +30,7 @@ mod tests {
             .unwrap()
     }
 
-    /// The work log must carry the user's own words. Tidying may only touch whitespace and the first letter - every word, and every typo, survives.
+    /// Work log keeps the user's words; only whitespace and the first letter change.
     #[test]
     fn tidying_a_prompt_changes_no_words() {
         let raw = "  fix   the login\n  thing its broken  ";
@@ -49,7 +49,7 @@ mod tests {
         assert_eq!(bundle::tidy("  "), "");
     }
 
-    /// End to end: a captured prompt and its tracked file changes become a
+    /// Captured prompt and tracked changes become a work-log entry.
     #[test]
     fn work_log_renders_prompt_and_per_file_changes() {
         let conn = Connection::open_in_memory().unwrap();
@@ -90,7 +90,7 @@ mod tests {
         assert!(!log.contains("changed:"), "{log}");
     }
 
-    /// The work log has to stay bounded however big the project gets: a
+    /// Work log stays bounded; oldest entries drop first.
     #[test]
     fn work_log_is_bounded_on_a_huge_project() {
         let conn = Connection::open_in_memory().unwrap();
@@ -191,7 +191,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A user-chosen folder walk drops junk/secrets; ranking still surfaces the right file once those contents are materialized.
+    /// Folder walk drops junk; ranking still surfaces the right file.
     #[test]
     fn collect_tree_skips_junk_and_ranks() {
         let conn = Connection::open_in_memory().unwrap();
@@ -246,7 +246,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// One project context file: write, idempotent rewrite, remove - plus the pointer files every IDE auto-reads.
+    /// Context file write, rewrite, remove, plus IDE pointer files.
     #[test]
     fn context_file_written_and_removed() {
         let root = std::env::temp_dir().join(format!("ctx-file-{}", std::process::id()));
@@ -286,7 +286,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A user's own AGENTS.md gets a fenced block appended, never rewritten - and removal restores it byte-for-byte.
+    /// User AGENTS.md gets a fenced block; removal restores it byte-for-byte.
     #[test]
     fn pointer_respects_user_content() {
         let root = std::env::temp_dir().join(format!("ctx-ptr-{}", std::process::id()));
@@ -314,7 +314,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// The digest's generated sections: detected stack, evolution narrative, and workspace-relative paths.
+    /// Digest sections: stack, evolution, workspace-relative paths.
     #[test]
     fn digest_stack_and_evolution() {
         let conn = Connection::open_in_memory().unwrap();
@@ -369,7 +369,7 @@ mod tests {
         assert_eq!(evolution(&conn, "empty", &[]), "", "no prompts, no section");
     }
 
-    /// The on/off switch and the instructions both read off the project object,
+    /// On/off switch and instructions read off the project object.
     #[test]
     fn workspace_follows_the_ide() {
         let conn = Connection::open_in_memory().unwrap();
@@ -401,7 +401,7 @@ mod tests {
             Some("/code/api")
         );
 
-        // a paused project is never "where we are working now" - it falls through to the newest folder that is still monitored
+        // A paused project is never "where we are working now".
         add("off", "antigravity", "/code/off", 3);
         assert_eq!(
             current_workspace(&store, &conn, "antigravity").as_deref(),
@@ -409,7 +409,7 @@ mod tests {
         );
     }
 
-    /// The context file lives in a dot-directory so the auto-index can't chase
+    /// Context file lives in a dot-directory so the auto-index cannot chase it.
     #[test]
     fn context_file_is_invisible_to_the_scanners() {
         let root = std::env::temp_dir().join(format!("ctx-loop-{}", std::process::id()));
@@ -433,7 +433,7 @@ mod tests {
             Some("*")
         );
 
-        // neither walker sees it - this is what breaks the write→rescan→write loop
+        // Neither walker sees it; that breaks the write→rescan→write loop.
         let indexed = collect_tree(&root);
         assert!(
             indexed.iter().all(|(p, _)| !p.contains("openprompt")),

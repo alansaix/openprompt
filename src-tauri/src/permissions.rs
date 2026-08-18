@@ -1,21 +1,4 @@
-//! What the user has agreed to let OpenPrompt do, and the gate that reads it.
-//!
-//! Four things need asking before they happen, and each is asked once and
-//! remembered rather than nagged:
-//!
-//!  - **`folders:<projectId>`** - read and write inside a project's folders.
-//!    Creating, changing and deleting files there is the app's whole job, so
-//!    the grant covers all of it and is taken when the project is created.
-//!  - **`agent:<projectId>`** - run AI-powered operations against that project.
-//!    Separate from folder access on purpose: watching a folder and letting a
-//!    model rewrite it are different asks, and Agent Mode needs the second.
-//!  - **`cli:<agentId>`** - start a coding-agent CLI on this machine and hand it
-//!    a project folder.
-//!  - **`ide`** - watch the IDE paths prompts are captured from.
-//!
-//! The grants live in the settings store, so they survive restarts and are
-//! visible and revocable in Settings - which is what makes this a permission
-//! rather than a click-through.
+//! Permission grants stored in settings. Keys: `project:<id>`, `cli:<agentId>`, `ide`.
 
 use serde_json::{json, Value};
 
@@ -24,38 +7,29 @@ use crate::store::{now_ms, read_store};
 /// Where the grants live inside `settings`.
 const KEY: &str = "permissions";
 
-/// The prefix of every per-project grant, so revoking a project takes its
-/// permissions with it rather than leaving them to authorise the next project
-/// that happens to reuse an id.
-pub fn project_keys(project_id: &str) -> [String; 2] {
-    [format!("folders:{project_id}"), format!("agent:{project_id}")]
+/// Grant key for one project; removed when the project is deleted.
+pub fn project_key(project_id: &str) -> String {
+    format!("project:{project_id}")
 }
 
-/// Has the user agreed to this, and not taken it back?
+/// True if this grant is currently recorded.
 pub fn granted(key: &str) -> bool {
     granted_in(&read_store()["settings"], key)
 }
 
-/// The decision itself, over a settings object rather than the store.
-///
-/// Split out so it can be exercised without writing to the real
-/// `~/.openprompt/store.json` - a test that grants itself permissions in the
-/// user's own settings is not a test worth having.
+/// Same as [`granted`], but against a settings object (for tests).
 pub fn granted_in(settings: &Value, key: &str) -> bool {
     settings[KEY][key]["grantedAt"]
         .as_u64()
         .is_some_and(|at| at > 0)
 }
 
-/// The message a blocked operation returns.
-///
-/// It names the permission in the user's terms rather than the key's, because
-/// this reaches a toast: "OpenPrompt needs your permission to …".
+/// Error if `key` is not granted; names `what` for the toast.
 pub fn require(key: &str, what: &str) -> Result<(), String> {
     require_in(&read_store()["settings"], key, what)
 }
 
-/// The refusal itself, over a settings object. See [`granted_in`].
+/// Same as [`require`], but against a settings object (for tests).
 pub fn require_in(settings: &Value, key: &str, what: &str) -> Result<(), String> {
     if granted_in(settings, key) {
         return Ok(());
@@ -80,9 +54,7 @@ fn write(key: &str, at: Option<u64>) -> Result<Value, String> {
     if key.is_empty() {
         return Err("Which permission?".into());
     }
-    // Read and write under one lock. A grant used to be lost whenever another
-    // writer - a background scan during an agent run, say - had read the store
-    // first and wrote its own copy back afterwards.
+    // One lock across read+write so a concurrent scan cannot drop the grant.
     crate::store::update(|store| {
         if !store["settings"][KEY].is_object() {
             store["settings"][KEY] = json!({});
@@ -103,10 +75,12 @@ fn write(key: &str, at: Option<u64>) -> Result<Value, String> {
     Ok(list())
 }
 
-/// Drop every grant belonging to a project - what deleting one has to do.
+/// Drop every grant belonging to a project.
 pub fn forget_project(project_id: &str) {
-    for key in project_keys(project_id) {
-        let _ = revoke(&key);
+    let _ = revoke(&project_key(project_id));
+    // Installs from before the two grants were merged carry these as well.
+    for legacy in [format!("folders:{project_id}"), format!("agent:{project_id}")] {
+        let _ = revoke(&legacy);
     }
 }
 
@@ -130,8 +104,6 @@ mod tests {
         json!({ KEY: Value::Object(map) })
     }
 
-    /// Nothing is granted by default, and only the exact key granted counts -
-    /// a permission system that answers "yes" to a near-miss is not one.
     #[test]
     fn only_an_explicit_grant_counts() {
         let none = json!({});
@@ -142,14 +114,12 @@ mod tests {
         assert!(granted_in(&some, "ide"));
         assert!(granted_in(&some, "folders:proj-1"));
         assert!(require_in(&some, "ide", "watch your IDE").is_ok());
-        // …and not for a different project, a different agent, or a prefix.
         assert!(!granted_in(&some, "folders:proj-2"));
         assert!(!granted_in(&some, "agent:proj-1"));
         assert!(!granted_in(&some, "folders"));
         assert!(!granted_in(&some, "cli:claude"));
     }
 
-    /// A malformed or falsified entry must not read as a grant.
     #[test]
     fn a_malformed_grant_is_not_a_grant() {
         assert!(!granted_in(&json!({ KEY: { "ide": {} } }), "ide"));
@@ -159,20 +129,17 @@ mod tests {
         assert!(!granted_in(&json!({ KEY: "all" }), "ide"));
     }
 
-    /// The two keys a project owns, so deleting one can take both away.
     #[test]
-    fn a_project_owns_exactly_its_two_keys() {
-        let keys = project_keys("proj-1");
-        assert_eq!(keys, ["folders:proj-1".to_string(), "agent:proj-1".to_string()]);
-        // Folder access does not imply agent access: watching a folder and
-        // letting a model rewrite it are different asks.
-        let folders_only = settings(&["folders:proj-1"]);
-        assert!(granted_in(&folders_only, &keys[0]));
-        assert!(!granted_in(&folders_only, &keys[1]));
+    fn a_project_owns_exactly_one_key() {
+        assert_eq!(project_key("proj-1"), "project:proj-1");
+        let one = settings(&["project:proj-1"]);
+        assert!(granted_in(&one, &project_key("proj-1")));
+        assert!(!granted_in(&one, &project_key("proj-2")));
+        // Legacy folders:/agent: keys do not grant project:.
+        let legacy = settings(&["folders:proj-1", "agent:proj-1"]);
+        assert!(!granted_in(&legacy, &project_key("proj-1")));
     }
 
-    /// The refusal has to say what is needed and where to grant it - a bare
-    /// "denied" leaves the user with nothing to do.
     #[test]
     fn a_refusal_says_what_to_do() {
         let msg = require_in(&json!({}), "folders:x", "watch this folder").unwrap_err();

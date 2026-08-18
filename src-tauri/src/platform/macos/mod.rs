@@ -1,5 +1,4 @@
-//! macOS-only Enhance UI: Accessibility draft tracking + tray rewrite action.
-//! Prompt capture is [`crate::capture`] (all platforms). Toggled by `engines.ax`.
+//! macOS Enhance UI: Accessibility draft tracking + tray rewrite (`engines.ax`).
 
 use std::process::Command;
 use std::sync::Mutex;
@@ -12,7 +11,7 @@ const WATCHED: [(&str, &str); 3] = [
     ("Cursor", "cursor"),
     ("Antigravity", "antigravity"),
 ];
-/// Cursor/Antigravity: capture only from the chat/composer box, never the
+/// Cursor/Antigravity: capture only from the chat/composer box.
 const CHAT_HINTS: [&str; 16] = [
     "chat",
     "ask",
@@ -166,11 +165,11 @@ pub mod ax {
 
     fn input_from_element(el: &CFType) -> Option<(String, String)> {
         let role = attr_string(el, "AXRole").unwrap_or_default();
-        // rich editors sometimes omit AXValue until first keystroke - treat missing as empty instead of failing the whole read
+        // Missing AXValue until first keystroke: treat as empty, not a failed read.
         let text = attr_string(el, "AXValue").unwrap_or_default();
         let label = element_label(el);
         let role_ok = matches!(role.as_str(), "AXTextArea" | "AXTextField" | "AXComboBox");
-        // Claude/Antigravity contenteditable sometimes reports a generic role but still exposes AXValue / text-entry role description
+        // Contenteditable may report a generic role but still expose AXValue.
         let soft_ok = !text.is_empty()
             && (label.contains("text entry")
                 || label.contains("textarea")
@@ -185,7 +184,7 @@ pub mod ax {
         }
     }
 
-    /// (text, lowercased label) of the app's focused text field, or None if
+    /// (text, lowercased label) of the focused text field.
     pub fn focused_input(pid: i32) -> Option<(String, String)> {
         let app = app_element(pid)?;
         let mut el = attr(&app, "AXFocusedUIElement")?;
@@ -219,7 +218,7 @@ pub mod ax {
     }
 }
 
-/// Antigravity's Chromium ignores AXManualAccessibility, but the app always
+/// Antigravity Chromium ignores AXManualAccessibility; try CDP instead.
 mod cdp {
     use std::io::{Read, Write};
     use std::net::TcpStream;
@@ -363,7 +362,7 @@ mod cdp {
         }
     }
 
-    /// Read the focused chat draft via CDP when AX is blind (Antigravity). Returns (text, label) or None if focus isn't a chat composer.
+    /// Read the focused chat draft via CDP when AX is blind.
     pub fn focused_chat_draft(app_support_dir: &str) -> Option<(String, String)> {
         let (port, paths) = page_targets(app_support_dir)?;
         // Exclude monaco/terminal; prefer contenteditable chat composers.
@@ -447,9 +446,7 @@ fn frontmost_app_name() -> Option<String> {
 }
 
 fn pid_of(app_name: &str) -> Option<i32> {
-    // -a: BSD pgrep excludes its own ancestors by default - when the app is
-    // launched from Cursor's integrated terminal, Cursor IS an ancestor and
-    // would never be found without it
+    // -a: otherwise pgrep skips ancestors (Cursor's terminal would hide Cursor).
     let out = Command::new("pgrep")
         .args(["-a", "-x", app_name])
         .output()
@@ -493,11 +490,9 @@ fn enable_helper_ax(app_name: &str, main_pid: i32) {
     }
 }
 
-/// Tracks frontmost watched app + Enhance eligibility. Prompt capture is in disk.rs - this loop only feeds the tray Enhance action.
+/// Track frontmost watched app and Enhance eligibility for the tray.
 pub fn spawn_watcher(handle: tauri::AppHandle) {
-    // Rebuild the tray only when Enhance appears/disappears - never on every
-    // 200ms poll, and never when the tray itself steals focus (that flicker
-    // made the item unclickable).
+    // Rebuild the tray only when Enhance appears or disappears.
     fn refresh_if(changed: bool, handle: &tauri::AppHandle) {
         if changed {
             crate::tray::refresh(handle);
@@ -526,7 +521,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                     t.clear();
                 }
             }
-            // tray/menu is frontmost - keep sticky Enhance so the item stays clickable; do not disarm or refresh here
+            // Tray is frontmost: keep sticky Enhance so the item stays clickable.
             if front == 0 {
                 continue;
             }
@@ -539,9 +534,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
             let Some(p) = pid else {
                 continue;
             };
-            // re-assert Electron AX periodically - a one-shot enable often
-            // races the page load and stays blind. Chat focus is in
-            // Helper (Renderer) for all three apps; warm those pids too.
+            // Re-assert Electron AX periodically; a one-shot enable often races page load.
             if !ax_ready || tick % 25 == 0 {
                 ax::enable_electron_ax(p);
                 enable_helper_ax(app_name, p);
@@ -596,9 +589,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                             *t = text.to_string();
                         }
                     }
-                    // offer enhancement once the draft is long enough (skip
-                    // "/" command-palette drafts, same as the Enter tap). Gated
-                    // on the AX engine toggle so turning it off stops all AX UI.
+                    // Arm Enhance once the draft is long enough; skip "/" palettes.
                     let ax_on = read_store()["settings"]["engines"]["ax"].as_bool() != Some(false);
                     let eligible =
                         ax_on && text.len() >= crate::enhance::MIN_CHARS && !text.starts_with('/');
@@ -610,7 +601,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                 }
                 None => {
                     miss_streak = miss_streak.saturating_add(1);
-                    // keep the last known draft through brief AX blips so the first Enter after startup/focus still has text to save
+                    // Keep the last draft through brief AX blips.
                     if miss_streak >= 3 {
                         if let Ok(mut t) = LAST_TEXT.lock() {
                             t.clear();

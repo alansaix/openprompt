@@ -16,7 +16,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
         .build()
 }
 
-/// Menu-bar title: "Enhancing…" while a call is in flight, "Enhance" while a draft is ready, otherwise nothing - just the icon.
+/// Menu-bar title: "Enhancing…", "Enhance", or just the icon.
 fn tray_title() -> String {
     if crate::enhance::busy() {
         return "Enhancing…".into();
@@ -44,7 +44,7 @@ pub fn refresh(handle: &tauri::AppHandle) {
     });
 }
 
-/// Set the tray title to a status word with no auto-restore - for in-progress states like "Enhancing…"; a later flash()/refresh() overwrites it.
+/// Set the tray title with no auto-restore (e.g. "Enhancing…").
 pub fn set_status(handle: &tauri::AppHandle, msg: &str) {
     let h = handle.clone();
     let msg = msg.to_string();
@@ -96,7 +96,7 @@ fn position_popup(win: &WebviewWindow, rect: &Rect) {
     let _ = win.set_position(PhysicalPosition::new(px, py));
 }
 
-/// Left-click on the tray: toggle the enhance popup when a draft is armed, otherwise open the main window.
+/// Left-click: toggle the enhance popup if armed, else open the main window.
 pub fn on_left_click(app: &AppHandle, rect: &Rect) {
     if crate::enhance::available() {
         toggle_popup(app, Some(rect));
@@ -116,7 +116,7 @@ fn toggle_popup(app: &AppHandle, rect: Option<&Rect>) {
     if let Some(rect) = rect {
         position_popup(&win, rect);
     }
-    // show() is enough on macOS: it makeKeyAndOrderFronts the (non-activating)
+    // show() is enough on macOS for the non-activating popup.
     let _ = win.show();
     #[cfg(not(target_os = "macos"))]
     let _ = win.set_focus();

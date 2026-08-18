@@ -18,19 +18,6 @@ import {
   type Project,
 } from '@/store';
 
-/**
- * Everything OpenPrompt can ask for, and what has been agreed to.
- *
- * The list is the full set, not just what is granted: a permission that
- * disappears once revoked leaves no way to change your mind, and no way to see
- * what the app *could* ask for. Each row is granted or not, and moves either
- * way from here.
- *
- * Granting from this page goes through the same prompt as granting in the flow
- * that needed it - the one that says what it allows and what can go wrong.
- * A one-click "Grant" with no explanation is not consent.
- */
-
 type Row = {
   key: string;
   kind: PermissionKind;
@@ -41,6 +28,7 @@ type Row = {
   grantedAt?: number;
 };
 
+/** All permissions, granted or not — Settings needs the full list to re-grant. */
 export function PermissionsCard({ projects }: { projects: Project[] }) {
   const [state, setState] = React.useState<PermissionState | null>(null);
   const [agents, setAgents] = React.useState<AgentStatus | null>(null);
@@ -72,15 +60,16 @@ export function PermissionsCard({ projects }: { projects: Project[] }) {
     }
   };
 
-  // Everything that can be asked for on this machine: IDE monitoring once, two
-  // per project, and one per coding agent OpenPrompt knows how to start.
+  // Full catalogue: IDE once, plus one row per project and per known CLI.
   const granted = state?.granted ?? {};
   const catalogue: Row[] = [
     { key: permissionKey('ide'), kind: 'ide' },
-    ...projects.flatMap((p): Row[] => [
-      { key: permissionKey('folders', p.id), kind: 'folders', id: p.id, subject: p.name },
-      { key: permissionKey('agent', p.id), kind: 'agent', id: p.id, subject: p.name },
-    ]),
+    ...projects.map((p): Row => ({
+      key: permissionKey('project', p.id),
+      kind: 'project',
+      id: p.id,
+      subject: p.name,
+    })),
     ...(agents?.agents ?? [])
       .filter(a => a.id !== 'openprompt')
       .map((a): Row => ({
@@ -102,9 +91,7 @@ export function PermissionsCard({ projects }: { projects: Project[] }) {
         </p>
       </CardHeader>
       <CardContent className="pt-(--card-spacing)">
-        {/* Two rows per project, so this grows without limit as projects are
-            added. Cap it and let the list scroll rather than the card pushing
-            everything below it off the page. */}
+        {/* Cap height so a long project list scrolls inside the card. */}
         <ul className="max-h-80 divide-y overflow-y-auto overscroll-contain">
           {rows.map(row => {
             const copy = PERMISSION_COPY[row.kind];
@@ -130,7 +117,6 @@ export function PermissionsCard({ projects }: { projects: Project[] }) {
                     Grant
                   </Button>
                 ) : confirming === row.key ? (
-                  // Revoking stops a feature working, so it asks first.
                   <div className="flex items-center gap-2">
                     <span className="text-sm text-muted-foreground">Revoke?</span>
                     <Button size="sm" variant="destructive" onClick={() => void revoke(row.key)}>

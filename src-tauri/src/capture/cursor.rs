@@ -28,14 +28,14 @@ pub fn prompt(line: &Value) -> Option<String> {
     })
 }
 
-/// Cursor encodes the workspace in its per-project transcript directory name: `~/.cursor/projects/<dash-encoded-folder>/agent-transcripts/…`
+/// Workspace from the dash-encoded folder in `~/.cursor/projects/<folder>/agent-transcripts/`.
 pub fn folder(path: &std::path::Path) -> Option<String> {
     let s = crate::paths::path_slash(path);
     let enc = s.split("/.cursor/projects/").nth(1)?.split('/').next()?;
     decode_dashed_path(enc)
 }
 
-/// Cursor logs the tool *call*, several per assistant message, and never the file's prior content.
+/// Tool calls on assistant messages; Cursor never logs prior file content.
 pub fn edits(line: &Value) -> Vec<Edit> {
     if line["role"].as_str() != Some("assistant") {
         return vec![];

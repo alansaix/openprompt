@@ -40,20 +40,13 @@ type DateSort = 'newest' | 'oldest';
 function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [onboarding, setOnboarding] = useState(false);
-  /**
-   * Whether the onboarding gate has been checked for this session.
-   *
-   * Nothing renders until it has: the check is async, and showing the main
-   * window first would flash the app at someone who has not finished setting it
-   * up - or accepted the policy.
-   */
+  /** False until the async onboarding/policy check finishes, so the main window does not flash. */
   const [gateChecked, setGateChecked] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [store, setStore] = useState<Store>({ projects: [] });
   const [view, setView] = useState<View>('prompts');
-  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('prompts');
-  // Git ⇄ Agent Mode: which detail view the workspace shows on the right.
-  // Held here so switching projects or leaving Settings doesn't lose it.
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('changes');
+  // Git / Agent / Prompts rail. Held here so leaving Settings does not lose it.
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('git');
   const [selected, setSelected] = useState('');
   const [query, setQuery] = useState('');
@@ -64,8 +57,7 @@ function App() {
   const [scanning, setScanning] = useState(false);
   const [trusted, setTrusted] = useState(true);
   const [wasUntrusted, setWasUntrusted] = useState(false);
-  // pages fetched via "Load older" (get_store only carries the newest 200
-  // per project); reset when the project selection changes
+  // Extra pages from "Load older" (get_store only has the newest 200). Reset on project change.
   const [older, setOlder] = useState<PagedPrompt[]>([]);
   const [hasOlder, setHasOlder] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -77,17 +69,7 @@ function App() {
       .finally(() => setAuthReady(true));
   }, []);
 
-  /**
-   * Decide whether onboarding runs, every time there is a session.
-   *
-   * On launch as well as on a fresh sign-in - a restored session used to skip
-   * this entirely, so quitting halfway through setup and reopening dropped you
-   * straight into the app with setup unfinished and the policy unaccepted.
-   *
-   * Two conditions, not one. `onboarded` covers a first run; the acceptance
-   * check covers a decline, a quit before the last step, and a policy that has
-   * changed since it was last accepted.
-   */
+  /** On every session: run onboarding unless `onboarded` and the current policy are both accepted. */
   useEffect(() => {
     if (!session) {
       setGateChecked(false);
@@ -100,8 +82,7 @@ function App() {
         if (!alive) return;
         setOnboarding(!s.onboarded || !legal.accepted);
       } catch {
-        // Store unreadable: onboarding writes it, so run onboarding rather
-        // than opening an app whose setup cannot be confirmed.
+        // Store unreadable: run onboarding rather than opening an unconfirmed app.
         if (alive) setOnboarding(true);
       } finally {
         if (alive) setGateChecked(true);
@@ -202,7 +183,6 @@ function App() {
   };
 
   const loadOlder = () => {
-    // cursor = oldest already-loaded prompt for the current selection
     const all = [
       ...projects.filter(p => p.id === selected).flatMap(p => p.prompts ?? []),
       ...older,
@@ -240,9 +220,7 @@ function App() {
   };
 
   const selectedProject = projects.find(p => p.id === selected);
-  // A locked project has no live data behind any of its screens - not monitored,
-  // index dropped, context not maintained - so Git mode, Agent mode and its
-  // settings are all replaced rather than shown with stale contents.
+  // Locked: not monitored, index dropped — replace Git/Agent/settings rather than show stale data.
   const projectLocked = !!selectedProject && isLocked(selectedProject);
 
   const title =
@@ -262,7 +240,6 @@ function App() {
     return <AuthPage onSignedIn={setSession} />;
   }
 
-  // The gate has not answered yet - hold, rather than flash the main window.
   if (!gateChecked) {
     return <div className="h-full w-full bg-background" />;
   }
@@ -280,7 +257,6 @@ function App() {
 
   const goPrompts = () => {
     setView('prompts');
-    setWorkspaceTab('prompts');
   };
 
   const appUser = {
@@ -291,7 +267,6 @@ function App() {
 
   const openView = (v: View) => {
     setView(v);
-    if (v === 'prompts') setWorkspaceTab('prompts');
   };
 
   const signOut = async () => {
@@ -390,7 +365,6 @@ function App() {
           onSignOut={signOut}
           onSelectProject={id => {
             setSelected(id);
-            setWorkspaceTab('prompts');
           }}
           onCreateProject={handleCreate}
           onToggleActive={async (id, active) => {

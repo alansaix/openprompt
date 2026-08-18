@@ -28,11 +28,7 @@ export type Project = {
   path?: string;
   /** Whether this project is being monitored. */
   active?: boolean;
-  /**
-   * Over the plan's project cap, so not monitored and not workable until the
-   * user deletes enough to fit or upgrades. Computed by the backend on every
-   * `get_store`, never stored - it follows the plan, not the project.
-   */
+  /** Over the plan's project cap. Computed on `get_store`, never stored. */
   locked?: boolean;
   // per-project context (see src-tauri/src/context.rs); missing = "" / on
   instructions?: string;
@@ -47,15 +43,13 @@ export type Settings = {
   background: boolean;
   // per-IDE capture toggles; a missing key means "on"
   sources?: Record<string, boolean>;
-  // capture-engine toggles (disk/ax default on; mcp default off);
-  // a missing key means "on"
+  // capture-engine toggles (disk and ax); a missing key means "on"
   engines?: Record<string, boolean>;
   /** Connected agent roster written by `connectAgent`. */
   agents?: AgentBinding[];
   /** Legacy single binding - still read until migrated into `agents`. */
   agent?: AgentBinding;
-  /** Which jobs the connected agents do. Absent means "on while anyone is
-   *  connected". With zero connections, the hosted OpenPrompt API covers both. */
+  /** Jobs connected agents do. Absent = on while anyone is connected; zero connections uses the hosted API. */
   enhanceAgent?: boolean;
   commitAgent?: boolean;
   /** Agent Mode: preferred Build/Test agents and quota failover. */
@@ -93,8 +87,7 @@ export type AgentBinding = {
   /** When the handshake last succeeded. */
   at: number;
 };
-/** One agent OpenPrompt knows how to launch. Commands come from the official
- *  ACP registry, and are proven by the handshake before anything is stored. */
+/** One agent OpenPrompt can launch. Commands come from the ACP registry and are proven by handshake. */
 export type AgentRow = {
   id: string;
   label: string;
@@ -113,8 +106,7 @@ export type AgentRow = {
 export type Store = {
   projects: Project[];
   settings?: Settings;
-  /** Post-signup onboarding has run. Root-level on purpose: set_settings
-   * rewrites the whole settings object and would drop it. */
+  /** Post-signup onboarding has run. Root-level so set_settings cannot drop it. */
   onboarded?: boolean;
 };
 
@@ -122,18 +114,13 @@ export const getStore = () => invoke<Store>('get_store');
 
 export { PRIVACY_URL, TERMS_URL } from '@/lib/legal';
 
-/**
- * Has this machine accepted the policy that ships with this build?
- *
- * Checked on launch: onboarding runs again when it has not, which covers a
- * decline, a quit before the acceptance step, and a policy that changed since.
- */
+/** Whether this build's policy was accepted; onboarding reruns if not. */
 export const legalAccepted = (version: string) =>
   invoke<{ accepted: boolean; version: string; acceptedAt: number }>('legal_accepted', { version });
 
 // -- permissions: what the user has agreed to (see src-tauri/src/permissions.rs) --
 
-/** Grants, keyed as `folders:<projectId>` / `agent:<projectId>` / `cli:<id>` / `ide`. */
+/** Grants, keyed as `project:<projectId>` / `cli:<agentId>` / `ide`. */
 export type PermissionState = { granted: Record<string, { grantedAt: number }> };
 export const permissionStatus = () => invoke<PermissionState>('permission_status');
 export const grantPermission = (key: string) =>
@@ -169,8 +156,7 @@ export const accountState = (refresh = false) => invoke<AccountState>('account_s
 export const ACCOUNT_EVENT = 'account';
 export const syncAccount = () => invoke<AccountState>('account_sync');
 
-/** Patch app settings. Only the keys passed here change - the backend keeps
- *  the rest, so a partial update can never drop the other toggles. */
+/** Patch app settings. Only the keys passed here change; the backend keeps the rest. */
 export const saveSettings = (patch: Partial<Settings>) => invoke<Store>('set_settings', patch);
 
 /** Folders a project owns, tolerating the pre-multi-folder `path` field. */
@@ -215,8 +201,7 @@ export const isLocked = (p: Project) => p.locked === true;
 export const setProjectActive = (id: string, active: boolean) =>
   invoke<Store>('set_project_active', { id, active });
 
-// "Load older" pagination: prompts strictly older than the cursor, newest
-// first, 200 per page; fewer than 200 back means there are no more.
+// "Load older": prompts older than the cursor, newest first, 200 per page.
 export type PagedPrompt = Prompt & { projectId: string };
 export const getPrompts = (projectId: string | null, beforeAt: number, beforeId: number) =>
   invoke<PagedPrompt[]>('get_prompts', { projectId, beforeAt, beforeId });
@@ -241,12 +226,8 @@ export const revertPrompt = (id: string) =>
 export const revertChange = (changeId: string) =>
   invoke<{ reverted: string[]; skipped: string[] }>('revert_change', { changeId });
 
-// -- git: repository state of the folders a project watches (see src-tauri/src/git.rs) --
-//
-// Deliberately separate from FileChange above. A FileChange is what one prompt
-// did; a GitFile is what is uncommitted in the folder right now. A prompt's
-// change can already be committed, and the working tree holds edits no prompt
-// made - the UI never adds the two together.
+// -- git: working-tree state of watched folders (see git.rs) --
+// Not FileChange: a prompt's edits may already be committed, or the tree may have edits with no prompt.
 
 export type GitFile = {
   /** Repo-root-relative, like `git status` reports it. */
@@ -360,8 +341,7 @@ export const gitCommitFileDiff = (folder: string, commit: string, path: string) 
     commit,
     path,
   });
-/** Agent setup on this machine: which agents can run here, which are
- *  connected, and what is stored. */
+/** Agent setup on this machine: who can run, who is connected, and what is stored. */
 export type AgentStatus = {
   /** At least one validated binding is stored. */
   bound: boolean;
@@ -371,8 +351,7 @@ export type AgentStatus = {
   binding: Partial<AgentBinding>;
   /** Every agent OpenPrompt can launch, and its state on this machine. */
   agents: AgentRow[];
-  /** Effective feature toggles: on while anyone is connected, unless the user
-   *  explicitly turned one off. Off entirely when the roster is empty. */
+  /** Feature toggles: on while anyone is connected, unless turned off. Off when the roster is empty. */
   enhanceAgent: boolean;
   commitAgent: boolean;
   /** npx is available, so adapters can be fetched on demand. */
@@ -424,13 +403,8 @@ export const setOpenpromptAgentModel = (mode: string, model: string) =>
 export const setOpenpromptAgentModels = (patch: Record<string, string>) =>
   invoke<OpenPromptAgentConfig>('openprompt_agent_set_model', { patch });
 
-// -- Agent Mode: the three connected CLIs collaborating on one task --
-//
-// A task is planned by the best available "reasoning" agent, its sub-tasks are
-// routed to the agent whose model fits each kind (src-tauri/src/agents.rs),
-// results are relayed agent-to-agent, quota errors fail over automatically,
-// and the finished task is committed to an OpenViking-style viking:// context
-// store so a brand-new session resumes with what was learned.
+// -- Agent Mode: connected CLIs collaborating on one task (see agents.rs) --
+// Plan, route sub-tasks, fail over on quota, persist to viking:// so a new session can resume.
 
 export type AgentTaskKind = 'plan' | 'reasoning' | 'review' | 'code' | 'test' | 'docs' | 'research';
 export type AgentAttempt = {
@@ -492,19 +466,17 @@ export type AgentUsageWindow = {
   used?: number;
   limit?: number;
 };
-/** Per-agent usage as the gateway sees it (src-tauri/src/gateway.rs): the subscription plan when a local file names it, provider windows when reported, our own. */
+/** Per-agent usage from the gateway: plan, provider windows, and our own meters. */
 export type AgentUsage = {
   id: string;
   label: string;
   installed: boolean;
-  /** Subscription tier ("Pro", "Pro+", "Plus", "Max"…) or null when the
-   *  agent isn't signed in. */
+  /** Subscription tier ("Pro", "Pro+", "Plus", "Max"…) or null if not signed in. */
   plan: string | null;
   /** What kind of limit this provider meters, e.g. "5-hour + weekly windows". */
   limitKinds: string;
   windows: AgentUsageWindow[];
-  /** Claude fallback when its live endpoint is unreachable (API-key sign-in,
-   *  offline): actual tokens measured from its own local session logs. */
+  /** Claude fallback when the live endpoint is unreachable: tokens from local session logs. */
   measured: {
     tokens5h: number;
     requests5h: number;
@@ -518,8 +490,7 @@ export type AgentUsage = {
   limitHits7d: number;
   /** Set while the agent sits out routing after a limit error. */
   cooldownUntil: number | null;
-  /** Set when the provider's own snapshot says the quota is over (≥95% of a
-   *  window used) - routing switches away before a call ever fails. */
+  /** Quota ≥95% used on a provider window — routing switches away before a call fails. */
   exhaustedUntil: number | null;
 };
 export type AgentContextItem = {
@@ -558,8 +529,7 @@ export const deleteAgentContextTask = (projectId: string, taskId: string) =>
 /** Load one saved viking task as an AgentTask for the chat detail view. */
 export const getAgentContextTask = (projectId: string, taskId: string) =>
   invoke<AgentTask>('agent_get_context_task', { projectId, taskId });
-/** Drop the in-memory task so Agent Mode shows a fresh conversation.
- *  The persisted viking context is kept. Fails while a task is running. */
+/** Clear the in-memory task for a fresh chat. Viking context is kept; fails while a task is running. */
 export const newAgentChat = () => invoke<{ cleared: boolean }>('agent_new_chat');
 /** Smart Enhance for the Agent Mode composer - returns the rewritten draft. */
 export const enhanceAgentDraft = (projectId: string, folder: string, text: string) =>
@@ -577,8 +547,7 @@ export const rtkStatus = () => invoke<RtkStatus>('rtk_status');
 export const rtkEnable = (folder: string | null) =>
   invoke<{ agents: Record<string, string>; status: RtkStatus }>('rtk_enable', { folder });
 export const rtkDisable = () => invoke<{ status: RtkStatus }>('rtk_disable');
-/** Run the ACP handshake for one agent and store it only if the agent answers.
- *  Rejects with the reason when it doesn't. */
+/** Run the ACP handshake and store the agent only if it answers. */
 export const connectAgent = (agent: string) =>
   invoke<AgentStatus>('acp_bind', { agent, command: null });
 /** Drop one agent from the shared roster (or every agent when omitted). */
@@ -588,7 +557,7 @@ export const disconnectAgent = (agent?: string) =>
 export const setAgentModel = (agent: string, model: string) =>
   invoke<AgentStatus>('acp_set_model', { agent, model });
 
-/** Commit message for the selected files, written by a connected agent's CLI from their diff (staged + unstaged + new files). */
+/** Commit message for the selected files, written by a connected agent's CLI from their diff. */
 export const suggestCommit = (folder: string, paths: string[]) =>
   invoke<{
     summary: string;
@@ -636,7 +605,7 @@ export const githubDevicePoll = (deviceCode: string) =>
   );
 export const openUrl = (url: string) => invoke('open_url', { url });
 
-/** Clone a GitHub repo (`owner/repo` or a URL) into `destDir`, using the connected token when present so private repos work. */
+/** Clone a GitHub repo (`owner/repo` or a URL) into `destDir`, using the connected token when present. */
 export const githubClone = (repo: string, destDir: string) =>
   invoke<{ path: string; name: string }>('github_clone', { repo, destDir });
 

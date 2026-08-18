@@ -147,10 +147,7 @@ export function AgentSetup({
     onConnected?.(next);
   };
 
-  /**
-   * Connecting starts a program on this machine and hands it project folders,
-   * so the first time asks - with what that means - before anything runs.
-   */
+  /** First connect asks permission before starting a CLI on this machine. */
   const requestConnect = (id: string, label: string) => {
     if (granted[permissionKey('cli', id)]) {
       void connect(id);
@@ -198,9 +195,8 @@ export function AgentSetup({
     }
   };
 
-  // Show the known roster right away; merge live detect when it arrives.
-  // Compact (onboarding): always list the four CLIs. Settings: local CLIs only —
-  // the hosted OpenPrompt agent lives on Plan & usage.
+  // Show the known roster immediately; merge live detect when it arrives.
+  // Onboarding lists all four CLIs; Settings omits hosted OpenPrompt (Plan & usage).
   const rows: AgentRow[] = (
     compact
       ? KNOWN_CLIS.map(k => status?.agents.find(a => a.id === k.id) ?? placeholderRow(k))
@@ -276,16 +272,13 @@ export function AgentSetup({
   );
 }
 
-/**
- * Hosted OpenPrompt agent: recommended on every plan. No Connect step — sign-in
- * is the switch. Models are picked in Build / Test.
- */
+/** Hosted OpenPrompt agent: sign-in is the switch; models are picked in Build / Test. */
 export function OpenPromptAgentPanel({ allowed }: { allowed: boolean }) {
   return (
     <div
       className={cn(
         'flex min-w-0 flex-wrap items-center gap-2 py-3 sm:gap-3',
-        !allowed && 'bg-primary/5'
+        !allowed && 'my-1 rounded-lg bg-primary/5 px-3'
       )}
     >
       {allowed ? (
@@ -401,8 +394,7 @@ function AgentLine({
 }) {
   const working = busy === agent.id;
   const binding = agent.connected ? agent.binding : undefined;
-  // The hosted agent has no CLI, so its "not ready" state is "sign in", not
-  // "install something".
+  // Hosted agent: "not ready" means sign in, not install a CLI.
   const hosted = agent.id === 'openprompt';
   const detail = binding
     ? hosted
@@ -418,8 +410,7 @@ function AgentLine({
           ? 'Recommended · no CLI to install'
           : 'Install this CLI, then connect';
 
-  // Models the agent listed when it connected. Onboarding stays a one-click
-  // Connect - the choice lives in Settings.
+  // Models from connect-time; onboarding hides the picker (choice lives in Settings).
   const models = compact ? [] : (binding?.models ?? []);
 
   return (

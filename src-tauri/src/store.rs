@@ -25,23 +25,11 @@ pub fn read_store() -> Value {
 }
 
 /// Serializes every store mutation in this process.
-///
-/// The store is one JSON document that every writer reads whole, changes, and
-/// writes back whole. Without a lock spanning read *and* write, two writers
-/// interleave and the later one silently discards the earlier one's change:
-/// grant a permission while a background scan is mid-update and the grant is
-/// gone. That is not a rare race - an agent run writes the store repeatedly.
 static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Read the store, change it, write it back - atomically against other writers.
-///
-/// Every mutation should go through this rather than `read_store` +
-/// `write_store`, which cannot be made safe from the outside: by the time the
-/// caller has its copy, another thread may already be writing a different one.
+/// Read, mutate, and write the store under [`WRITE_LOCK`].
 pub fn update<T>(f: impl FnOnce(&mut Value) -> Result<T, String>) -> Result<T, String> {
-    // A poisoned lock means another writer panicked mid-update. The store on
-    // disk is still whole (writes are atomic renames), so carry on rather than
-    // failing every later write for the life of the process.
+    // Poisoned lock: disk is still whole (atomic rename); recover rather than stall forever.
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut store = read_store();
     let out = f(&mut store)?;
@@ -61,14 +49,7 @@ fn write_locked(v: &Value) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let body = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
-    // atomic: write to a temp file then rename over the real one, so a process
-    // killed mid-write can never truncate the store into an empty/corrupt file
-    // (which read_store's fallback would then persist as data loss).
-    //
-    // The temp name is unique per write. A fixed one was a bug: two writes
-    // running at once - a settings save while a project indexes, say - wrote
-    // the same path, and whichever renamed second failed with ENOENT because
-    // the first had already moved the file out from under it.
+    // Unique temp + rename so a crash never truncates the store and parallel writes never share a tmp.
     let tmp = p.with_extension(format!("json.tmp.{}.{}", std::process::id(), tmp_seq()));
     std::fs::write(&tmp, &body).map_err(|e| e.to_string())?;
     let out = std::fs::rename(&tmp, &p).map_err(|e| e.to_string());
@@ -109,7 +90,7 @@ pub fn project_path(store: &Value, project_id: &str) -> Option<String> {
     project_folders(store, project_id).into_iter().next()
 }
 
-/// Which project owns `folder`: the one whose watched folder *is* `folder` or
+/// Project whose watched folder is `folder` or a parent of it (longest match).
 pub fn project_for_folder(store: &Value, folder: &str) -> Option<String> {
     let target = std::path::Path::new(folder);
     let mut best: Option<(usize, String)> = None;
@@ -124,15 +105,7 @@ pub fn project_for_folder(store: &Value, folder: &str) -> Option<String> {
     best.map(|(_, id)| id)
 }
 
-/// Projects the current plan no longer covers - the newest first, since the
-/// oldest are the ones the user has lived with longest.
-///
-/// This is what stops "upgrade, create ten projects, cancel, keep all ten".
-/// Going over the cap does not delete anything: the extra projects stay on disk
-/// and in the list, but they stop being monitored and cannot be worked in until
-/// the user deletes enough to fit, or upgrades again. Ordering by `createdAt`
-/// makes the choice stable and predictable - the same projects lock every time,
-/// and it is never the one someone has been using for months.
+/// Projects over the plan cap, newest first. Oldest stay monitored; nothing is deleted.
 pub fn locked_project_ids(store: &Value, limit: Option<u64>) -> Vec<String> {
     let Some(limit) = limit else { return vec![] };
     let Some(all) = store["projects"].as_array() else {
@@ -142,8 +115,7 @@ pub fn locked_project_ids(store: &Value, limit: Option<u64>) -> Vec<String> {
         .iter()
         .filter_map(|p| Some((p["createdAt"].as_u64().unwrap_or(0), p["id"].as_str()?)))
         .collect();
-    // Oldest first, id as the tie-break so two projects created in the same
-    // millisecond don't swap places between reads.
+    // Oldest first; id breaks ties so the same projects lock every read.
     ordered.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(b.1)));
     ordered
         .into_iter()
@@ -159,18 +131,12 @@ pub fn is_locked(store: &Value, project_id: &str) -> bool {
         .any(|id| id == project_id)
 }
 
-/// Is this project being monitored?
-///
-/// A locked project counts as inactive everywhere - capture, indexing, the
-/// context file, Agent Mode. Enforcing it here rather than at each call site is
-/// the point: there is one definition of "this project is live", so a new
-/// feature cannot forget to check the cap.
+/// True if this project is monitored (not paused, not over the plan cap).
 pub fn is_active(store: &Value, project_id: &str) -> bool {
     paused_flag(store, project_id) && !is_locked(store, project_id)
 }
 
-/// The user's own pause switch, without the plan check - what the toggle in the
-/// UI writes, and what a locked project keeps so it comes back the way it was.
+/// Pause toggle only, without the plan lock.
 pub fn paused_flag(store: &Value, project_id: &str) -> bool {
     store["projects"]
         .as_array()
@@ -192,10 +158,9 @@ pub fn all_project_folders(store: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Every (folder, project) pair currently being monitored - what the scan loop
+/// Every (folder, project) pair currently being monitored.
 pub fn all_watched_folders(store: &Value) -> Vec<(String, String)> {
-    // Resolved once: this runs on the scan loop's tick, and `is_active` would
-    // otherwise re-read the plan snapshot per project.
+    // Resolve the lock set once; `is_active` would re-read the plan per project.
     let locked = locked_project_ids(store, crate::account::lock_limit());
     store["projects"]
         .as_array()
@@ -213,27 +178,6 @@ pub fn all_watched_folders(store: &Value) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// The project whose context Enhance and MCP should use when nobody says which.
-pub fn current_project(store: &Value, conn: &rusqlite::Connection) -> Option<String> {
-    let newest: Option<String> = conn
-        .query_row(
-            "SELECT project_id FROM prompts WHERE project_id != ?1
-             ORDER BY at DESC, id DESC LIMIT 1",
-            [UNASSIGNED],
-            |r| r.get(0),
-        )
-        .ok();
-    if let Some(id) = newest.filter(|id| is_active(store, id)) {
-        return Some(id);
-    }
-    store["projects"]
-        .as_array()?
-        .iter()
-        .filter_map(|p| p["id"].as_str())
-        .find(|id| is_active(store, id))
-        .map(str::to_string)
-}
-
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -242,7 +186,7 @@ pub fn now_ms() -> u64 {
 }
 
 
-/// Capture one prompt. `dedupe_id` (e.g. transcript path + line hash) uniquely
+/// Capture one prompt. `dedupe_id` uniquely identifies a transcript line.
 pub fn capture_prompt_deduped(
     text: &str,
     source: &str,
@@ -266,17 +210,17 @@ pub fn capture_prompt_deduped(
             Some(id) => id,
             None => return Ok("dropped (folder not watched)"),
         },
-        // No folder in the transcript (Antigravity never reports one, nor does
+        // No folder in the transcript (Antigravity never reports one).
         None => UNASSIGNED.to_string(),
     };
 
     let conn = crate::db::open()?;
-    // edits sitting on disk were caused by the *previous* prompt of this folder - attribute them before this one becomes the newest (track.rs)
+    // Attribute pending edits to the previous prompt before this one becomes newest.
     if let Some(f) = folder {
         let _ = crate::track::scan(&conn, f);
     }
     if crate::db::insert(&conn, &project, text, source, now_ms(), dedupe_id, folder)? {
-        // a new prompt changes the work log the context file carries
+        // Work log in the context file needs a refresh.
         crate::commands::mark_dirty(&project);
         Ok(if project == UNASSIGNED { "saved unassigned" } else { "saved" })
     } else {
@@ -291,17 +235,7 @@ pub const UNASSIGNED: &str = "";
 mod tests {
     use super::*;
 
-    /// A change made through `update` survives writers racing it.
-    ///
-    /// The regression: every mutation read the whole store, changed it, and
-    /// wrote it back, with no lock across the two. Grant a permission while a
-    /// background writer held its own copy and the grant vanished when that
-    /// writer saved - which is why permissions appeared to reset during an
-    /// agent run, the busiest period for store writes.
-    ///
-    /// The counters here stand in for two features writing at once: if the lock
-    /// did not span read and write, increments would be lost and the totals
-    /// would come out under 200.
+    /// Concurrent `update`s must not drop each other's writes.
     #[test]
     fn concurrent_updates_do_not_lose_each_other() {
         // Point the store at a scratch file rather than the user's own.
@@ -311,8 +245,7 @@ mod tests {
         let path = dir.join("store.json");
         std::fs::write(&path, r#"{"projects":[],"settings":{"a":0,"b":0}}"#).unwrap();
 
-        // The lock is what is under test, so exercise it directly over the same
-        // read-change-write shape `update` uses.
+        // Same read-change-write shape `update` uses.
         let bump = |key: &'static str| {
             let path = path.clone();
             std::thread::spawn(move || {
@@ -336,12 +269,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Concurrent writes must not fight over one temp file.
-    ///
-    /// The regression: a fixed `store.json.tmp` meant two writes landing
-    /// together raced, and the loser failed with ENOENT after the winner
-    /// renamed the shared temp away. Threads here stand in for a settings save
-    /// happening while a project indexes.
+    /// Parallel writes each get a unique temp name.
     #[test]
     fn parallel_writes_do_not_collide() {
         let names: std::collections::HashSet<String> = (0..64)
@@ -358,7 +286,7 @@ mod tests {
         assert_eq!(names.len(), 64, "every write takes a temp name of its own");
     }
 
-    /// The routing rule the whole app hangs on: a folder picks its project,
+    /// Longest watched-folder prefix wins; unwatched paths match nobody.
     #[test]
     fn folders_route_to_projects() {
         let store = json!({
@@ -372,17 +300,12 @@ mod tests {
         let owner = |f: &str| project_for_folder(&store, f);
         assert_eq!(owner("/code/site").as_deref(), Some("web"));
         assert_eq!(owner("/code/shared").as_deref(), Some("web"));
-        // a subfolder belongs to its project…
         assert_eq!(owner("/code/site/src/ui").as_deref(), Some("web"));
-        // …unless a nested project claims it: longest match wins
         assert_eq!(owner("/code/site/backend").as_deref(), Some("api"));
         assert_eq!(owner("/code/site/backend/routes").as_deref(), Some("api"));
-        // the pre-multi-folder `path` field still routes
         assert_eq!(owner("/code/legacy/x").as_deref(), Some("old"));
-        // and an unwatched folder belongs to nobody - "web" being active is exactly the case that must NOT capture it
         assert_eq!(owner("/somewhere/else"), None);
-        assert_eq!(owner("/code"), None); // a parent of watched folders is not watched
-        // a sibling whose name merely starts the same must not match
+        assert_eq!(owner("/code"), None); // parent of a watched folder is not watched
         assert_eq!(owner("/code/site-other"), None);
 
         assert_eq!(project_folders(&store, "web").len(), 2);
@@ -390,18 +313,12 @@ mod tests {
         assert_eq!(all_watched_folders(&store).len(), 4);
     }
 
-    /// Projects run in parallel: several are monitored at once, and pausing one only removes that one from the watch set.
-    #[test]
-    /// Downgrading must take the newest projects out of service, not the ones
-    /// the user has lived with - and it must never delete anything.
-    ///
-    /// The loop this closes: upgrade to Pro, create far past the free cap,
-    /// cancel, and keep working in all of them.
+    /// Newest projects lock first; locked ones stay owned, not deleted.
     #[test]
     fn over_limit_projects_lock_newest_first() {
         let store = json!({
             "projects": [
-                // deliberately out of order, to prove the rule is `createdAt`
+                // Out of order so the rule is `createdAt`, not list order.
                 { "id": "c", "createdAt": 300, "folders": ["/c"] },
                 { "id": "a", "createdAt": 100, "folders": ["/a"] },
                 { "id": "d", "createdAt": 400, "folders": ["/d"] },
@@ -409,33 +326,22 @@ mod tests {
             ]
         });
 
-        // Pro, or an unreachable server: nothing is locked.
         assert!(locked_project_ids(&store, None).is_empty());
-        // A cap the account is already inside locks nothing either.
         assert!(locked_project_ids(&store, Some(4)).is_empty());
         assert!(locked_project_ids(&store, Some(9)).is_empty());
 
-        // Cap of two: the two oldest survive, the two newest lock.
         let mut locked = locked_project_ids(&store, Some(2));
         locked.sort();
         assert_eq!(locked, ["c", "d"], "the newest go, not the oldest");
 
-        // A locked project is not monitored, so nothing about it is captured,
-        // indexed or fed to an agent…
         let watched: Vec<String> = all_watched_folders(&store)
             .into_iter()
             .map(|(f, _)| f)
             .collect();
-        // (no plan is loaded in tests, so nothing is locked here - the point is
-        // that the folder set is derived from the same rule)
+        // No plan in tests, so nothing locks; watch set still comes from the same rule.
         assert_eq!(watched.len(), 4);
-
-        // …and it still owns its folder, so nobody else can claim it and its
-        // history stays filed against it. Locking is not deleting.
         assert_eq!(project_for_folder(&store, "/d").as_deref(), Some("d"));
 
-        // Ties are broken by id, so the same projects lock on every read rather
-        // than swapping places between two calls.
         let same_ms = json!({
             "projects": [
                 { "id": "y", "createdAt": 1 },
@@ -446,9 +352,7 @@ mod tests {
         assert_eq!(locked_project_ids(&same_ms, Some(1)), ["y", "z"]);
         assert_eq!(locked_project_ids(&same_ms, Some(1)), ["y", "z"]);
 
-        // A project with no `createdAt` sorts oldest rather than vanishing -
-        // pre-dating the field must not make a project unlockable *or* lock it
-        // ahead of everything else arbitrarily.
+        // Missing `createdAt` sorts oldest.
         let legacy = json!({
             "projects": [
                 { "id": "new", "createdAt": 500 },
@@ -467,7 +371,7 @@ mod tests {
                 { "id": "off", "folders": ["/code/off"], "active": false }
             ]
         });
-        // no `active` field at all means monitored - existing projects keep working
+        // Missing `active` means monitored.
         assert!(is_active(&store, "web"));
         assert!(is_active(&store, "api"));
         assert!(!is_active(&store, "off"));
@@ -478,10 +382,8 @@ mod tests {
             .collect();
         assert_eq!(watched, ["/code/site", "/code/api"], "both live ones, in parallel");
 
-        // ownership is independent of monitoring: a paused project still owns its folder, so nobody else may claim it and its prompts stay filed
         assert_eq!(project_for_folder(&store, "/code/off").as_deref(), Some("off"));
 
-        // pausing one leaves the other running
         store["projects"][1]["active"] = json!(false);
         assert_eq!(all_watched_folders(&store).len(), 1);
         assert!(is_active(&store, "web"));

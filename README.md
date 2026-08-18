@@ -39,7 +39,7 @@ A project is a name plus **the folders it owns** - at least one when you create 
 
 **All projects are monitored at once.** A new project is active from creation; the sidebar shows a green dot for monitoring and a hollow one for paused, and ⋯ → **Pause monitoring** stops just that project without touching the others. Resuming re-seeds the change baseline so the paused gap isn't reported as one giant diff.
 
-Enhance and the MCP context tool have no workspace to go on, so they use the active project you most recently sent a prompt from. MCP clients can pass `cwd` to `get_project_context` to name the project exactly.
+Enhance uses the project whose folder matches the IDE workspace. If it can't tell, it uses the project you most recently sent a prompt from.
 
 Sources that don't report a workspace park the prompt until the first file edit reveals the folder. Anything still unplaced after 30 minutes is discarded.
 
@@ -58,7 +58,6 @@ Context outlives individual chats. Delete a chat, start a new one, switch IDE - 
 
 - Kept automatically at `.openprompt/OpenPrompt.context.mdc` in every folder the project owns. Creating a project, capturing a prompt, or detecting a file change marks the project stale; the background loop re-indexes it and rewrites the file within ~15s. **Write to project** forces it now, **Remove from project** deletes it.
 - It sits in a dot-directory on purpose: both tree walks skip hidden entries, so rewriting the context can never look like a file change - otherwise it would re-index, rewrite, and loop forever. `.openprompt/.gitignore` ignores the folder from the inside, so a file that changes on every prompt never reaches your commits.
-- **Over MCP** - an IDE connected via Settings → Capture engines → MCP server calls `get_project_context` for the live version, file contents included.
 
 ### How indexing picks files
 
@@ -71,12 +70,12 @@ What gets carried is a _resume point_: instructions, then recent prompts with th
 ## Capture & Enhance
 
 - **Claude Desktop (macOS)** - Accessibility API + listen-only Enter tap (Shift+Enter, chat switches, clears, and `/command` picks are ignored).
-- **Cursor / other IDEs** - connect via MCP (`openprompt --mcp`) under app Settings.
+- **Cursor / Claude Code / Codex / Antigravity** - on-disk transcript files in each tool's project folder. Add that folder to an OpenPrompt project and prompts are filed automatically.
 - **Enhance** - tray action that rewrites the current draft. It works out which workspace the IDE has open (newest prompt from that IDE, restricted to monitored projects), reads `.openprompt/OpenPrompt.context.mdc` from that folder, and sends it alongside the draft. That file is maintained automatically, so Enhance always sees current context. If it doesn't exist yet the draft is still enhanced, just without project background.
 
 ## Stack
 
-- **Tauri 2** (Rust) - desktop shell, tray, capture, MCP, indexing.
+- **Tauri 2** (Rust) - desktop shell, tray, capture, indexing.
 - **React 19 + Vite + Tailwind v4 + shadcn/ui** - dashboard.
 - **SQLite (FTS5)** - prompt history; JSON store for projects/settings.
 
@@ -187,5 +186,5 @@ Per user, at runtime: the token lives in `~/.openprompt/github.json`, `0600`, ne
 ## Known limits
 
 - Claude Desktop AX capture is macOS-only (`lsappinfo` + Accessibility + listen-only CGEventTap).
-- MCP capture works across platforms once the IDE is configured.
+- Transcript capture (Cursor, Claude Code, Codex, Antigravity) works on every platform from the IDE's on-disk project folder.
 - Claude's closed Electron UI can't host an in-app button; the menu-bar item is the deliberate equivalent.

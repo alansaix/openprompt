@@ -8,11 +8,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::paths::app_data_dir;
 
-/// Fixed loopback port. Registered once as a callback URL on the Cognito app client and in Google Cloud Console, so it can't be ephemeral.
+/// Fixed loopback port; registered as a Cognito and Google callback URL.
 const REDIRECT_PORT: u16 = 17890;
 const REDIRECT_URI: &str = "http://localhost:17890";
 
-/// How long to wait for the user to finish in the browser before giving the
+/// How long to wait for the browser sign-in before giving up.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Refresh this far before expiry rather than at it, so a token can't die mid-request.
@@ -37,7 +37,7 @@ fn write(v: &Value) -> Result<(), String> {
     let body = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
     let tmp = p.with_extension("json.tmp");
     std::fs::write(&tmp, &body).map_err(|e| e.to_string())?;
-    // Owner-only, set before the rename so the refresh token is never briefly readable by other accounts on a shared machine.
+    // Owner-only before rename so the refresh token is never briefly world-readable.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -73,7 +73,7 @@ fn s256_challenge(verifier: &str) -> String {
 }
 
 fn urlencode(s: &str) -> String {
-    // Only the characters that actually appear in these values: tokens are base64url, scopes are alphanumeric, the redirect is a known literal.
+    // Encode only the characters that actually appear in these values.
     let mut out = String::with_capacity(s.len() + 8);
     for b in s.bytes() {
         match b {
@@ -147,7 +147,7 @@ fn fetch_config() -> Result<AuthConfig, String> {
     })
 }
 
-/// The domain/client the stored session was minted with, so a refresh works without another config round trip (and keeps working if the site is down).
+/// Domain/client the stored session was minted with, for refresh without a config fetch.
 fn saved_config() -> Option<(String, String)> {
     let v = read();
     let domain = v["domain"].as_str().filter(|s| !s.is_empty())?.to_string();
@@ -318,7 +318,7 @@ fn await_code(listener: TcpListener, state: &str) -> Result<String, String> {
                     });
                 }
                 if let Some(code) = query_param(line, "code") {
-                    // Without this the redirect could be forged by any page the user has open, handing us a code from another session.
+                    // CSRF: state must match, or any open page could forge the redirect.
                     if query_param(line, "state").as_deref() != Some(state) {
                         respond(&mut stream, DONE_PAGE);
                         return Err("Sign-in state didn't match. Please try again.".into());
@@ -340,7 +340,7 @@ fn await_code(listener: TcpListener, state: &str) -> Result<String, String> {
 /// Marker the UI checks so a deliberate cancel isn't shown as a failure.
 pub const CANCELLED: &str = "Sign-in cancelled.";
 
-/// Unblock a pending [`sign_in`] by walking its own listener through the error path. Cheaper than plumbing a shared cancel flag into the loop.
+/// Unblock a pending [`sign_in`] via its own listener's error path.
 pub fn cancel() {
     let _ = ureq::get(&format!("{REDIRECT_URI}/?error=access_denied"))
         .config()
@@ -385,17 +385,7 @@ fn post_form(domain: &str, path: &str, form: &[(&str, &str)]) -> Result<Value, S
     Ok(v)
 }
 
-/// Name, email and picture as Cognito mapped them from the Google account.
-/// The `sub`/`email`/`name`/`picture` claims out of an ID token.
-///
-/// These used to come from a `/oauth2/userInfo` call, which meant a network
-/// round-trip inside every `store_tokens` - including the one on the refresh
-/// path, which `id_token()` reaches on any expired token. The ID token beside it
-/// already carries the same claims, so the call bought nothing.
-///
-/// The signature isn't checked here: this token arrived from Cognito's token
-/// endpoint over TLS, and every field read is display-only. Anything that grants
-/// access re-verifies it server-side.
+/// `sub`/`email`/`name`/`picture` from the ID token payload (display only).
 fn id_claims(id_token: &str) -> Value {
     use base64::Engine;
     id_token
@@ -471,15 +461,12 @@ pub fn sign_in() -> Result<Value, String> {
     let verifier = random_token()?;
     let state = random_token()?;
 
-    // Bind before opening the browser. The other order loses the race whenever the browser is already running and redirects immediately.
+    // Bind before opening the browser, or a fast redirect is lost.
     let listener = TcpListener::bind(("127.0.0.1", REDIRECT_PORT)).map_err(|e| {
         format!("Couldn't listen on port {REDIRECT_PORT} for the sign-in redirect: {e}")
     })?;
 
-    // `prompt=select_account` is forwarded to Google so the account chooser always
-    // shows - without it Google silently reuses whichever account the browser
-    // profile is already signed into. Cognito only honours `prompt` on managed
-    // login branding (v2); the classic hosted UI drops it.
+    // `prompt=select_account` so Google shows the chooser (Cognito v2 managed login only).
     let url = format!(
         "https://{}/oauth2/authorize?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256&identity_provider={}&prompt=select_account",
         cfg.domain,
@@ -508,7 +495,7 @@ pub fn sign_in() -> Result<Value, String> {
     store_tokens(&cfg.domain, &cfg.client_id, &tokens, None)
 }
 
-/// Forget the session. Best-effort revoke first so the refresh token is dead server-side too, then clear locally whatever the network did.
+/// Forget the session: best-effort revoke, then clear locally.
 pub fn sign_out() -> Value {
     let v = read();
     if let (Some((domain, client_id)), Some(refresh)) = (
@@ -520,10 +507,7 @@ pub fn sign_out() -> Value {
             "/oauth2/revoke",
             &[("token", refresh), ("client_id", &client_id)],
         );
-        // Revoking kills the token, not the hosted-UI session cookie in the
-        // browser - leave it and the next sign-in silently reuses the same
-        // account instead of reaching Google's chooser. Only the browser can
-        // clear it, so send it there.
+        // Clear the hosted-UI cookie too, or the next sign-in reuses the same account.
         let _ = crate::commands::open_browser(&format!(
             "https://{domain}/logout?client_id={}&logout_uri={}",
             urlencode(&client_id),
@@ -534,7 +518,7 @@ pub fn sign_out() -> Value {
     status()
 }
 
-/// A usable **ID token** for the hosted API, refreshed if it is close to
+/// Usable ID token for the hosted API, refreshed if close to expiry.
 pub fn id_token() -> Option<String> {
     let v = read();
     let id = v["idToken"].as_str().unwrap_or_default().to_string();
@@ -546,21 +530,9 @@ pub fn id_token() -> Option<String> {
     refresh_id_token()
 }
 
-/// Mint a new ID token now, even though the cached one has not expired.
-///
-/// The account's plan lives in Cognito user attributes, and those are only read
-/// into a token when one is *issued* (the pool's pre-token-generation trigger
-/// puts them there). A cached token is therefore a snapshot of the plan as it
-/// was up to an hour ago - which is why a limit changed in the Cognito console
-/// used to need a sign-out and sign-in before either app noticed.
-///
-/// A refresh-token grant re-runs that trigger, so this is what "sign out and
-/// back in" was really doing, minus the sign-in.
+/// Mint a new ID token now so Cognito attributes (plan) are current.
 pub fn refresh_id_token() -> Option<String> {
-    // Settings opens two cards that both want a current plan, and the user can
-    // lean on Refresh. Coalescing bursts keeps that from becoming a Cognito call
-    // per card per click, while still being far shorter than any window in which
-    // an attribute could plausibly change.
+    // Coalesce bursts (two Plan cards, repeated Refresh) into one Cognito call per 15s.
     const COALESCE_SECS: u64 = 15;
     static LAST: Mutex<u64> = Mutex::new(0);
 
@@ -593,9 +565,7 @@ pub fn refresh_id_token() -> Option<String> {
             (!next.is_empty()).then_some(next)
         }
         Err(_) => {
-            // The refresh token is revoked or expired (60 days). Clear the
-            // session so the UI asks for a fresh sign-in instead of retrying a
-            // dead token on every Enhance.
+            // Refresh token dead; clear the session so Enhance does not retry it.
             let _ = std::fs::remove_file(path());
             None
         }
@@ -624,10 +594,7 @@ mod tests {
         assert_eq!(claims["sub"], "s1");
         assert_eq!(claims["email"], "a@b.c");
         assert_eq!(claims["name"], "A");
-        // A missing claim reads as null, which store_tokens falls back through.
         assert!(claims["picture"].is_null());
-
-        // Nothing here may panic: an empty or malformed token just has no claims.
         for bad in ["", "notatoken", "a.!!!.c", "a.eyJ9.c"] {
             assert!(id_claims(bad).get("sub").is_none());
         }
@@ -638,7 +605,6 @@ mod tests {
         let a = random_token().unwrap();
         let b = random_token().unwrap();
         assert_ne!(a, b);
-        // must survive a query string untouched, and clear PKCE's 43-char floor
         assert!(a.len() >= 43);
         assert!(a
             .chars()
@@ -659,14 +625,12 @@ mod tests {
             Some("access_denied")
         );
 
-        // Cognito percent-encodes error descriptions
         let encoded = "GET /?error=invalid%5Frequest HTTP/1.1";
         assert_eq!(
             query_param(encoded, "error").as_deref(),
             Some("invalid_request")
         );
 
-        // no query at all must not panic
         assert_eq!(query_param("GET / HTTP/1.1", "code"), None);
     }
 

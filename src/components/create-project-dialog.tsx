@@ -50,18 +50,7 @@ export function CreateProjectDialog({
   const [cloning, setCloning] = React.useState(false);
   const [cloneError, setCloneError] = React.useState('');
   const [gh, setGh] = React.useState<GitHubStatus | null>(null);
-  // Starting a repository from scratch: the same details GitHub Desktop asks
-  // for, so the folder this project watches arrives already set up.
-  /**
-   * Which panel is open, and which route the folders actually came from.
-   *
-   * They are separate on purpose. The three buttons are tabs - always
-   * clickable, so anyone can look at what each route offers. `source` is the
-   * one that has been *used*, and only it constrains anything: starting a
-   * repository, adding folders you already have and cloning are three answers
-   * to the same question, so a project takes one. Switching tabs is free;
-   * mixing is what the panels refuse, and they say why.
-   */
+  /** Open panel (`tab`) vs the route that actually supplied folders (`source`). Mixing routes is refused. */
   const [tab, setTab] = React.useState<'' | 'new' | 'existing' | 'clone'>('');
   const [source, setSource] = React.useState<'' | 'new' | 'existing' | 'clone'>('');
   /** The folder being added on the "Add Existing" route, before it is added. */
@@ -86,7 +75,6 @@ export function CreateProjectDialog({
     gitRepositoryOptions()
       .then(o => {
         setOptions(o);
-        // The path field starts somewhere sensible rather than empty.
         setParentDir(p => p || o.defaultPath);
       })
       .catch(() => setOptions(null));
@@ -138,21 +126,15 @@ export function CreateProjectDialog({
   const removeFolder = (folder: string) => {
     const next = folders.filter(x => x !== folder);
     setFolders(next);
-    // The last folder going releases the route, so all three are usable again.
     if (next.length === 0) setSource('');
   };
 
-  /**
-   * Show one route's panel. The three are alternatives, so choosing one is a
-   * switch rather than a toggle - what is below the buttons always belongs to
-   * the open route.
-   */
+  /** Open one route's panel, or close it if already selected. */
   const selectRoute = (next: 'new' | 'existing' | 'clone') => {
     setTab(current => (current === next ? '' : next));
     setInitError('');
     setCloneError('');
     setExistingError('');
-    // The repository is named after the project by default.
     if (next === 'new') setRepoName(r => r || name.trim());
   };
 
@@ -185,11 +167,7 @@ export function CreateProjectDialog({
     setParentDir(picked);
   };
 
-  /**
-   * Start a repository the project can grow into: a folder, `git init`, the
-   * files the form asked for, and one commit holding them - then add it as this
-   * project's folder.
-   */
+  /** git init with the form's files, then add the new folder to this project. */
   const initRepo = async () => {
     const n = (repoName.trim() || name.trim()).trim();
     if (!n || !parentDir.trim() || initing || takenBy('new')) return;
@@ -206,7 +184,6 @@ export function CreateProjectDialog({
         license,
       });
       setFolders(f => (f.includes(made.path) ? f : [...f, made.path]));
-      // The project takes the repository's name unless one was typed already.
       setName(current => current.trim() || made.name.slice(0, MAX_PROJECT_NAME_LEN));
       setSource('new');
     } catch (e) {

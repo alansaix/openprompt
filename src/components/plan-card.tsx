@@ -82,11 +82,9 @@ export function PlanCard() {
   };
 
   useEffect(() => {
-    // Forced on mount: a tier just flipped on the website should be visible by
-    // the time this card finishes rendering, not up to 30s later.
+    // Bypass the ~30s cache so a just-changed plan shows immediately.
     load(true);
-    // A quota spent in another window, or a reset that has since come round,
-    // both show up here without the user reopening the page.
+    // Quota spent elsewhere, or a reset, shows without reopening Settings.
     const t = setInterval(() => load(false), 30_000);
     const un = listen<AccountState>(ACCOUNT_EVENT, e => setAccount(e.payload));
     return () => {
@@ -97,8 +95,7 @@ export function PlanCard() {
 
   const pro = account?.tier === 'pro';
   const team = account?.tier === 'team';
-  // A seat holder's numbers are their team owner's to set; the owner manages
-  // the roster on the website, so both roles get pointed there.
+  // Seat holders and owners both manage the roster on the website.
   const teamOwner = team && account?.team?.owner === true;
   const projects = account?.projects;
   const projectsFull =
@@ -210,11 +207,7 @@ function SectionHead({ title, detail }: { title: string; detail: string }) {
   );
 }
 
-/**
- * Agent Mode's meter, separate from the call meters because it counts Bedrock
- * tokens rather than button presses - and unlike the others it is capped on Pro
- * as well as Free.
- */
+/** Agent Mode Bedrock-token meter — capped on Free and Pro, unlike the call meters. */
 export function AgentMeter({ agent }: { agent: AccountState['agent'] }) {
   if (!agent) return null;
   const spent = agent.remaining === 0;

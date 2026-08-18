@@ -75,7 +75,7 @@ pub fn connect(token: &str, method: &str) -> Result<Value, String> {
     Ok(status())
 }
 
-/// OAuth client ID: the one the UI passes (`VITE_GITHUB_CLIENT_ID`), else the build/run environment. No secret is involved - device flow doesn't use one.
+/// OAuth client ID from the UI, else `GITHUB_CLIENT_ID` (device flow; no secret).
 fn client_id(from_ui: Option<&str>) -> Result<String, String> {
     from_ui
         .map(str::trim)
@@ -94,7 +94,7 @@ fn client_id(from_ui: Option<&str>) -> Result<String, String> {
         })
 }
 
-/// Step 1 of the device flow: ask GitHub for a code the user types in the browser. The caller opens `verificationUri` and polls [`device_poll`].
+/// Device-flow step 1: GitHub returns a user code; caller opens `verificationUri` and polls [`device_poll`].
 pub fn device_authorize(ui_client_id: Option<&str>) -> Result<Value, String> {
     let id = client_id(ui_client_id)?;
     let v = post_json(

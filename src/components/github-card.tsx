@@ -13,8 +13,7 @@ import {
 import { useGithubConnect } from '@/lib/use-github';
 import { openUrl } from '@/store';
 
-/** GitHub sign-in: browser device flow, or a personal access token. Git stopped
- *  accepting passwords, so without this a push fails with a permission error. */
+/** GitHub sign-in via device flow or a PAT — Git no longer accepts passwords. */
 export function GithubCard() {
   const [ghToken, setGhToken] = useState('');
   const [showToken, setShowToken] = useState(false);

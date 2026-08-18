@@ -100,7 +100,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                     if miss == 20 && !warned {
                         warned = true;
                         // once: help diagnose missing python/atspi
-                        let p = crate::paths::app_data_dir().join("mcp.log");
+                        let p = crate::paths::app_data_dir().join("openprompt.log");
                         if let Ok(mut f) = std::fs::OpenOptions::new()
                             .create(true)
                             .append(true)

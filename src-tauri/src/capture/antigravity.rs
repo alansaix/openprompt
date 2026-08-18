@@ -32,9 +32,7 @@ pub fn edits(line: &Value) -> Vec<Edit> {
     let Some(c) = line["content"].as_str() else {
         return vec![];
     };
-    // the diff block is only there once the write completed, and it is
-    // truncated to the changed hunks - enough to know *which* file
-    // changed, not enough to rebuild it
+    // Diff block appears after the write and is truncated to hunks.
     if !c.contains("[diff_block_start]") {
         return vec![];
     }
@@ -61,10 +59,8 @@ pub fn edits(line: &Value) -> Vec<Edit> {
     }]
 }
 
-/// Rebuild both sides of Antigravity's `[diff_block_start] … [diff_block_end]`
-// ponytail: one hunk only. Reversing several independently would rebuild a
-// state the file never had, and a wrong `before` is a wrong revert - so a
-// multi-hunk step falls back to Touch (no diff on that one step, exact after).
+/// Rebuild both sides of Antigravity's `[diff_block_start] … [diff_block_end]`.
+// ponytail: one hunk only. Multi-hunk steps fall back to Touch.
 fn hunk_to_change(content: &str) -> Option<Change> {
     let block = strip_tag(content, "[diff_block_start]", "[diff_block_end]")?;
     let (mut old, mut new) = (Vec::new(), Vec::new());

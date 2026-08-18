@@ -1,5 +1,4 @@
-//! The project index: which files and prompts are in it, and the rows behind
-//! them. Everything here is store + SQLite; nothing walks the filesystem.
+//! Project index rows in store + SQLite; nothing walks the filesystem.
 
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -10,7 +9,7 @@ use crate::store::{now_ms, read_store};
 use super::walk::reindex;
 use super::{err, MAX_FILE_BYTES};
 
-/// `(instructions, enabled)` for a project - both stored on the project object in store.json. Missing means no instructions and context on.
+/// `(instructions, enabled)` from the project object. Missing means context on.
 pub fn settings(store: &Value, project_id: &str) -> (String, bool) {
     let Some(p) = store["projects"]
         .as_array()
@@ -24,7 +23,7 @@ pub fn settings(store: &Value, project_id: &str) -> (String, bool) {
     )
 }
 
-/// Whether indexed files are fed into Enhance. Off leaves instructions and prompts alone - same idea as Cursor's codebase-index toggle. Default on.
+/// Whether indexed files feed Enhance. Default on.
 pub fn index_on(store: &Value, project_id: &str) -> bool {
     store["projects"]
         .as_array()
@@ -33,7 +32,7 @@ pub fn index_on(store: &Value, project_id: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// A file that can go in a prompt: readable, UTF-8, and small enough. The Err string is shown to the user, so it says why rather than how it failed.
+/// Readable UTF-8 file small enough for a prompt; Err is user-facing.
 pub(super) fn read_text(p: &Path) -> Result<String, String> {
     let meta = std::fs::metadata(p).map_err(|_| "not found".to_string())?;
     if meta.is_dir() {
@@ -57,7 +56,7 @@ pub(super) fn upsert(conn: &Connection, project_id: &str, path: &str, text: &str
     crate::db::replace_chunks(conn, project_id, path, text)
 }
 
-/// User-added roots (files or folders) for this project's index. Stored on the project object so the UI can show / delete them without scanning the DB.
+/// User-added index roots, stored on the project object.
 pub fn user_paths(store: &Value, project_id: &str) -> Vec<String> {
     store["projects"]
         .as_array()
@@ -180,13 +179,7 @@ pub fn remove_paths(
     reindex(conn, project_id, on_progress)
 }
 
-/// Drop the materialized index for a project, keeping everything needed to
-/// rebuild it: the user's chosen roots, its prompts, its folders.
-///
-/// This is what a project locked by the plan gets. Deleting the index is safe
-/// precisely because it is derived - re-indexing a reactivated project restores
-/// it from the same sources it was built from - and it means a project the plan
-/// no longer covers stops occupying space and stops being retrievable.
+/// Drop the materialized index; roots, prompts, and folders stay for rebuild.
 pub fn purge_index(conn: &Connection, project_id: &str) -> Result<usize, String> {
     let _ = conn.execute("DELETE FROM context_chunks WHERE project_id = ?1", [project_id]);
     conn.execute("DELETE FROM context_files WHERE project_id = ?1", [project_id])

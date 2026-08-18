@@ -22,7 +22,7 @@ pub(super) const LEGACY_CONTEXT_FILE: &str = "OpenPrompt.context.mdc";
 const MDC_HEADER: &str =
     "---\ndescription: OpenPrompt saved project context\nalwaysApply: true\n---\n\n";
 
-/// The workspace the user is currently typing in, as best we can tell from a
+/// Workspace the user is currently typing in.
 pub fn current_workspace(store: &Value, conn: &Connection, source: &str) -> Option<String> {
     let newest = |src: Option<&str>| -> Option<String> {
         let sql = "SELECT folder FROM prompts
@@ -34,7 +34,7 @@ pub fn current_workspace(store: &Value, conn: &Connection, source: &str) -> Opti
             .ok()?
             .filter_map(Result::ok)
             .collect();
-        // the newest folder that still belongs to a monitored project - a deleted or paused project's folder is not where we are working now
+        // Newest folder that still belongs to a monitored project.
         folders.into_iter().find(|f| {
             crate::store::project_for_folder(store, f)
                 .is_some_and(|p| crate::store::is_active(store, &p))
@@ -43,7 +43,7 @@ pub fn current_workspace(store: &Value, conn: &Connection, source: &str) -> Opti
     newest(Some(source).filter(|s| !s.is_empty())).or_else(|| newest(None))
 }
 
-/// The project context file for the workspace an IDE currently has open, read
+/// Context file for the workspace the IDE currently has open.
 pub fn context_file_for(source: &str) -> Option<(String, String)> {
     let store = read_store();
     let conn = crate::db::open().ok()?;
@@ -64,7 +64,7 @@ pub fn context_file_for(source: &str) -> Option<(String, String)> {
     Some((folder, body.to_string()))
 }
 
-/// What Enhance sends: the workspace's context file, plus the contents of the
+/// Enhance payload: workspace context file plus matching indexed files.
 pub fn enhance_context(source: &str, draft: &str, budget: usize) -> Option<(String, String)> {
     let (folder, digest) = context_file_for(source)?;
     let store = read_store();
@@ -106,7 +106,7 @@ pub fn enhance_context(source: &str, draft: &str, budget: usize) -> Option<(Stri
 /// The digest's share of the enhance payload.
 const DIGEST_BUDGET: usize = 12_000;
 
-/// Cut `digest` to `budget` chars on line boundaries, keeping the top - goal,
+/// Cut `digest` to `budget` chars on line boundaries, keeping the top.
 fn trim_digest(digest: &str, budget: usize) -> String {
     if digest.chars().count() <= budget {
         return digest.to_string();
@@ -123,13 +123,13 @@ fn trim_digest(digest: &str, budget: usize) -> String {
     out
 }
 
-/// Below this there is no point including a file - a 200-char stub of source tells the model less than the path already did.
+/// Skip a file stub smaller than this; the path already said more.
 const MIN_FILE_EXCERPT: usize = 400;
 
 /// Even with room to spare, a rewrite doesn't improve past a handful of files.
 const MAX_RELEVANT_FILES: usize = 8;
 
-/// The digest written into the repo: the user's goal, the detected stack,
+/// Digest written into the repo: goal, stack, evolution, work log.
 pub fn ide_digest(project_id: &str) -> Result<String, String> {
     let store = read_store();
     let name = project_name(&store, project_id)?;
@@ -151,7 +151,7 @@ pub fn ide_digest(project_id: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// Write (`true`) or remove (`false`) `OpenPrompt.context.mdc` in the project's
+/// Write or remove `OpenPrompt.context.mdc` in the project's folders.
 pub fn sync_ide_files(project_id: &str, write: bool) -> Result<Value, String> {
     let store = read_store();
     if write && !settings(&store, project_id).1 {
@@ -193,7 +193,7 @@ pub fn sync_ide_files(project_id: &str, write: bool) -> Result<Value, String> {
     Ok(json!({ "folders": folders, "written": written, "failed": failed }))
 }
 
-/// Refresh the context file in every folder that already has one - called
+/// Refresh the context file in every folder of the project.
 pub fn refresh_context_file_if_present(project_id: &str) -> Option<Value> {
     let store = read_store();
     if !settings(&store, project_id).1 {
@@ -201,9 +201,7 @@ pub fn refresh_context_file_if_present(project_id: &str) -> Option<Value> {
     }
     let digest = ide_digest(project_id).ok()?;
     let mut written = vec![];
-    // written into every folder unconditionally: the context file is now kept
-    // up to date for the user rather than opted into, because Enhance reads it
-    // and stale-or-absent is the failure they would never see coming
+    // Keep the context file current in every folder; Enhance reads it.
     for folder in crate::store::project_folders(&store, project_id) {
         if let Ok(files) = write_context_file(std::path::Path::new(&folder), Some(&digest)) {
             written.extend(files.into_iter().map(|f| format!("{folder}/{f}")));
@@ -294,9 +292,7 @@ pub(super) fn write_context_file(root: &std::path::Path, digest: Option<&str>) -
             if std::fs::read_to_string(&path).unwrap_or_default() != body {
                 let dir = path.parent().ok_or("bad context path")?;
                 std::fs::create_dir_all(dir).map_err(err)?;
-                // A file rewritten on every prompt has no business in someone's
-                // commits, and the folder ignoring itself beats editing their
-                // .gitignore. Written once; a user who deletes it means it.
+                // Ignore our own generated file so it never lands in commits.
                 let ignore = dir.join(".gitignore");
                 if !ignore.exists() {
                     let _ = std::fs::write(&ignore, "# OpenPrompt-generated; regenerated on every sync\n*\n");
@@ -356,7 +352,7 @@ pub(super) fn write_context_file(root: &std::path::Path, digest: Option<&str>) -
 mod trim_tests {
     use super::trim_digest;
 
-    /// An aging project's digest must stop growing the enhance payload: the
+    /// Aging digest is trimmed; newest entries survive.
     #[test]
     fn digest_is_bounded_and_keeps_the_newest() {
         let head = "# Saved context: OP\n\n## Goal\n\nship it\n\n## Where we left off\n\n";

@@ -11,20 +11,16 @@ use crate::store::now_ms;
 /// How long a cached snapshot is trusted.
 const FRESH_MS: u64 = 30_000;
 
-/// How often events and the background loop may mint a token to learn the plan.
-/// Cognito only writes tier into a token at mint, so a cached ID token can be
-/// an hour behind a dashboard upgrade or downgrade.
+/// How often background sync may mint a token. Cached ID tokens can lag a dashboard plan change.
 const SYNC_MS: u64 = 60_000;
 
 /// Event the UI listens on when the plan actually changed (or was re-fetched).
 const ACCOUNT_EVENT: &str = "account";
 
-/// What free accounts get when the server has never been reached. Deliberately the *free* limits: an unreachable server must not hand out Pro.
+/// Free-plan project cap; an unreachable server must not hand out Pro.
 const FREE_PROJECT_LIMIT: u64 = 5;
 
-/// The free plan's OpenPrompt-agent allowance: none. That agent is Pro-only -
-/// Agent Mode itself runs on any connected CLI on every plan. Mirrors
-/// AGENT_TOKEN_LIMITS in the web app's lib/entitlements.ts; the server enforces.
+/// Free-plan OpenPrompt-agent allowance (Pro-only). Server enforces.
 const FREE_AGENT_TOKENS: u64 = 0;
 
 static CACHE: Mutex<Option<(u64, Value)>> = Mutex::new(None);
@@ -35,7 +31,7 @@ fn cache_path() -> std::path::PathBuf {
     crate::paths::app_data_dir().join("account.json")
 }
 
-/// The free-plan shape, used before the first successful fetch and whenever the
+/// Free-plan shape for first fetch and whenever the server is unreachable.
 fn offline_default() -> Value {
     json!({
         "tier": "free",
@@ -49,12 +45,10 @@ fn offline_default() -> Value {
             "turns": 0,
             "limit": FREE_AGENT_TOKENS,
             "remaining": FREE_AGENT_TOKENS,
-            // Six hours, on its own clock - not the 24h window above.
+            // Own 6h window, not the 24h one above.
             "resetSeconds": 6 * 60 * 60,
             "available": false,
-            // No window has started offline, so there is nothing truthful to
-            // count down to - the card reads this as "unknown" rather than
-            // inventing a deadline.
+            // No window has started offline; empty means unknown, not a fake deadline.
             "resetsAt": "",
         },
         "resetsAt": Value::Null,
@@ -68,9 +62,7 @@ fn load_disk() -> Option<Value> {
     let mut v: Value = serde_json::from_str(&raw).ok()?;
     // whatever was on disk describes a window that has probably closed
     v["stale"] = json!(true);
-    // A cache written before Agent Mode existed has no `agent` block, and the
-    // UI reads it unconditionally - fill it from the free defaults rather than
-    // handing the frontend a hole to guard against.
+    // Fill a missing `agent` block from free defaults (pre-Agent-Mode caches).
     if !v["agent"].is_object() {
         v["agent"] = offline_default()["agent"].clone();
     }
@@ -85,7 +77,7 @@ fn save_disk(v: &Value) {
     let _ = std::fs::write(p, v.to_string());
 }
 
-/// Fetch the account state from the website. `None` when not signed in or the request failed - callers fall back to the last known snapshot.
+/// Fetch account state. `None` when unsigned-in or the request failed.
 fn fetch() -> Option<Value> {
     let token = crate::auth::id_token()?;
     let url = format!("{}/api/desktop/account", crate::hosted::base());
@@ -123,11 +115,7 @@ pub fn snapshot(force: bool) -> Value {
             }
         }
     } else {
-        // A forced refresh means the user pressed Refresh, or opened the Plan
-        // card, and wants the truth. The plan itself lives in Cognito user
-        // attributes, which only reach us when a token is *minted* - so
-        // re-fetching with the cached token would faithfully report an
-        // hour-old plan. Mint a new one first; see auth::refresh_id_token.
+        // Forced refresh: mint a token first so Cognito attributes are current.
         crate::auth::refresh_id_token();
         if let Ok(mut at) = LAST_SYNC.lock() {
             *at = now;
@@ -145,9 +133,7 @@ pub fn snapshot(force: bool) -> Value {
         return fresh;
     }
 
-    // Offline: serve the last snapshot but don't re-stamp it as fresh, so the
-    // next call tries the network again rather than sitting on a stale answer
-    // for the rest of the session.
+    // Offline: serve last snapshot without re-stamping it fresh.
     if let Ok(guard) = CACHE.lock() {
         if let Some((_, v)) = guard.as_ref() {
             let mut stale = v.clone();
@@ -164,11 +150,7 @@ fn publish(snap: &Value) {
     }
 }
 
-/// Mint a fresh token and refetch the plan, at most once a minute.
-///
-/// Settings → Refresh still calls [`snapshot`]`(true)` and always mints. This
-/// is the path for background checks and app events (new project, git, Agent
-/// Mode, a prompt) so a dashboard downgrade is visible without opening Settings.
+/// Mint a token and refetch the plan, at most once a minute.
 pub fn sync() -> Value {
     if crate::auth::id_token().is_none() {
         return snapshot(false);
@@ -207,8 +189,7 @@ fn resets_in(snap: &Value) -> String {
         return "shortly".into();
     };
     // ponytail: chrono isn't a dependency and one ISO-8601 UTC shape is all the
-    // API emits (`Date#toISOString`). Parse the digits; anything unexpected
-    // falls through to the vague-but-true wording rather than a wrong number.
+    // API emits (`Date#toISOString`). Unexpected input uses vague wording.
     let ms = match iso_to_ms(iso) {
         Some(ms) => ms,
         None => return "shortly".into(),
@@ -269,7 +250,7 @@ impl Op {
     }
 }
 
-/// `Ok(())` when `op` may run, `Err(message)` when the free plan's allowance for
+/// `Ok(())` if `op` may run; `Err` when the free allowance is spent.
 pub fn check(op: Op) -> Result<(), String> {
     verdict(&snapshot(false), op)
 }
@@ -291,14 +272,11 @@ fn verdict(snap: &Value, op: Op) -> Result<(), String> {
     if is_pro(snap) {
         return Ok(());
     }
-    // An unreachable server leaves `stale` set. Enforcing a guessed allowance
-    // offline would block work the account may well be entitled to, and the
-    // server refuses anything it shouldn't have allowed anyway.
+    // Stale (unreachable server): do not guess a local allowance.
     if snap["stale"].as_bool() == Some(true) {
         return Ok(());
     }
-    // A team seat has real numbers rather than Free's, and no upgrade of its
-    // own to take - its ceilings are the team owner's to raise.
+    // Team seats have real numbers and no Pro upgrade of their own.
     let team = snap["tier"].as_str() == Some("team");
     match spent_message(snap, op) {
         None => Ok(()),
@@ -317,15 +295,7 @@ fn verdict(snap: &Value, op: Op) -> Result<(), String> {
     }
 }
 
-/// The cap to enforce against projects that **already exist**, or `None` when
-/// nothing should be locked.
-///
-/// Deliberately more forgiving than [`project_limit`]. That one gates creation
-/// and errs toward refusing - an unknown plan must not hand out a sixth project.
-/// This one takes work away, so it errs the other way: a stale snapshot means
-/// the server was unreachable, and dropping someone's wifi must not lock them
-/// out of projects they may well be entitled to. The lock reappears on the next
-/// successful fetch.
+/// Cap for existing projects (`None` = lock nothing). Stale snapshots must not lock work.
 pub fn lock_limit() -> Option<u64> {
     let snap = snapshot(false);
     if snap["stale"].as_bool() == Some(true) || is_pro(&snap) {
@@ -334,18 +304,7 @@ pub fn lock_limit() -> Option<u64> {
     snap["projects"]["limit"].as_u64()
 }
 
-/// Is the hosted **OpenPrompt agent** on this plan?
-///
-/// This gates one backend, not Agent Mode. The pipeline, the planner, the
-/// hand-offs and the saved context are on every plan - they run on whichever
-/// coding-agent CLI the user connected, which costs nothing to host. Pro buys
-/// the agent that needs no CLI and spends the account's Bedrock allowance.
-///
-/// Pro is enough on its own: Cognito `agentTokens` can lag a dashboard upgrade
-/// by one token mint, and a zero pool must not hide an agent the badge already
-/// says they have. A stale snapshot also leaves it enabled, because the server
-/// re-checks every turn anyway and an unreachable dashboard must not silently
-/// drop an agent mid-task.
+/// Whether the hosted OpenPrompt agent is on this plan. Stale snapshots allow it.
 pub fn openprompt_agent_allowed() -> bool {
     let snap = snapshot(false);
     if snap["stale"].as_bool() == Some(true) {
@@ -364,9 +323,7 @@ pub fn project_limit() -> Option<u64> {
     if is_pro(&snap) {
         return None;
     }
-    // A number is the cap; anything else (server said `null` for unlimited, or
-    // never answered) falls back to the free cap - the safe reading either way,
-    // since a free account that got no answer must not get unlimited projects.
+    // Number is the cap; missing/null falls back to the free cap.
     Some(
         snap["projects"]["limit"]
             .as_u64()
@@ -374,7 +331,7 @@ pub fn project_limit() -> Option<u64> {
     )
 }
 
-/// Tell the website how many projects exist, so it can show "3 of 5" with the app closed. Best-effort: this is display, and a failed report costs nothing.
+/// Tell the website how many projects exist (best-effort display).
 pub fn report_projects(count: usize) {
     let Some(token) = crate::auth::id_token() else {
         return;
@@ -424,22 +381,17 @@ pub fn forget() {
 mod tests {
     use super::*;
 
-    /// The reset clock is read off the wire, so a wrong parse shows the user a wrong deadline. Check it against dates with known epoch values.
     #[test]
     fn iso_parses_to_epoch_ms() {
         assert_eq!(iso_to_ms("1970-01-01T00:00:00.000Z"), Some(0));
         assert_eq!(iso_to_ms("2000-01-01T00:00:00.000Z"), Some(946_684_800_000));
-        // leap day, and a time component that exercises all three fields
         assert_eq!(iso_to_ms("2024-02-29T13:45:07.000Z"), Some(1_709_214_307_000));
-        // no fractional part - `resetsAt` always has one, but the parser must not depend on it
         assert_eq!(iso_to_ms("2026-08-10T00:00:00Z"), Some(1_786_320_000_000));
-        // garbage must be rejected, not turned into a confident wrong answer
         assert_eq!(iso_to_ms("tomorrow"), None);
         assert_eq!(iso_to_ms(""), None);
         assert_eq!(iso_to_ms("2026-08-10"), None);
     }
 
-    /// Free defaults must never read as Pro, or an offline app hands out paid features it can't confirm the account has.
     #[test]
     fn offline_default_is_free_and_stale() {
         let d = offline_default();
@@ -447,19 +399,14 @@ mod tests {
         assert_eq!(d["stale"], json!(true));
         assert_eq!(d["features"]["codebaseIndexing"], json!(true));
         assert_eq!(d["projects"]["limit"], json!(FREE_PROJECT_LIMIT));
-        // Agent Mode's meter is read unconditionally by the Plan card, so the
-        // offline shape has to carry it - and at the free allowance, never Pro's.
         assert_eq!(d["agent"]["limit"], json!(FREE_AGENT_TOKENS));
         assert_eq!(d["agent"]["remaining"], json!(FREE_AGENT_TOKENS));
         assert_eq!(d["agent"]["tokens"], json!(0));
-        // The hosted agent is Pro-only, so an offline free account must not
-        // advertise it - and its window is its own, not the 24h one.
         assert_eq!(d["agent"]["available"], json!(false));
         assert_eq!(d["agent"]["resetSeconds"], json!(6 * 60 * 60));
         assert_ne!(d["agent"]["resetSeconds"], d["resetSeconds"]);
     }
 
-    /// A spent allowance must name the limit that ran out - the umbrella cap before the per-feature one, since it's the one that blocks everything.
     #[test]
     fn spent_quota_names_the_right_limit() {
         let base = |model: u64, commit: u64| {
@@ -470,17 +417,13 @@ mod tests {
                 "stale": false,
             })
         };
-        // both fine
         assert!(spent_message(&base(9, 9), Op::Commit).is_none());
-        // per-feature only
         let msg = spent_message(&base(9, 0), Op::Commit).unwrap();
         assert!(msg.contains("commit messages"), "{msg}");
-        // umbrella wins even when the feature has units left
         let msg = spent_message(&base(0, 9), Op::Commit).unwrap();
         assert!(msg.contains("hosted model calls"), "{msg}");
     }
 
-    /// The check must stay open when the server was unreachable: a guessed allowance would block work the account may be entitled to.
     #[test]
     fn stale_snapshot_does_not_block() {
         let stale = json!({
@@ -490,13 +433,10 @@ mod tests {
             "stale": true,
         });
         assert!(verdict(&stale, Op::Commit).is_ok());
-        // …and Pro is never blocked either
         let pro = json!({ "tier": "pro", "remaining": {}, "stale": false });
         assert!(verdict(&pro, Op::Enhance).is_ok());
     }
 
-    /// A team seat is metered like Free but is not Free: its ceilings are the
-    /// team owner's to raise, so the message must not send it to the Pro page.
     #[test]
     fn team_seat_is_metered_with_its_own_wording() {
         let seat = json!({
@@ -509,7 +449,6 @@ mod tests {
         assert!(err.contains("team seat"), "{err}");
         assert!(err.contains("team owner"), "{err}");
         assert!(!err.contains("Pro"), "a seat holder has no Pro upgrade to take: {err}");
-        // …and a seat with allowance left is not blocked at all.
         let ok = json!({
             "tier": "team",
             "remaining": { "commit": 3, "enhance": 5, "wording": 5, "model": 5 },

@@ -21,7 +21,7 @@ pub use system::*;
 pub(super) fn log_line(msg: &str) {
     use std::io::Write;
     use crate::store::now_ms;
-    let p = crate::paths::app_data_dir().join("mcp.log");
+    let p = crate::paths::app_data_dir().join("openprompt.log");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
         let _ = writeln!(f, "{} {msg}", now_ms());
     }

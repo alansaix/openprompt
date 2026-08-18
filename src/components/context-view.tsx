@@ -127,9 +127,7 @@ export function ContextView({
   const [progress, setProgress] = useState<ProgressState | null>(null);
   const [dropping, setDropping] = useState(false);
 
-  // Folders are the routing key for the whole project, so editing them goes
-  // straight to the backend (which re-seeds the change baseline) rather than
-  // sitting in local state.
+  // Folders are the routing key: save to the backend (re-seeds the change baseline), not local state.
   const folders = projectFolders(project);
   const saveFolders = async (next: string[]) => {
     try {
@@ -611,8 +609,8 @@ export function ContextView({
               </Button>
             </div>
             <p className={settingsBodyTextClass}>
-              Uses the folder from your latest IDE prompt. IDEs can also call{' '}
-              <code className="rounded bg-muted px-1 py-0.5 text-sm">get_project_context</code>.
+              Uses the folder from your latest IDE prompt. IDEs pick the file up from the project
+              folder — no extra connection.
             </p>
           </div>
         </CardContent>

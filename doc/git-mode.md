@@ -10,11 +10,11 @@ themselves (branch, commit, push, pull…) are documented separately in
 [`git-operations.md`](./git-operations.md).
 
 ```
-IDE / agent window / CLI transcripts        MCP save_prompt        AX chat draft
- (Cursor · Claude · Antigravity · Codex)          │                (macOS/Win/Linux)
-        │  notify watcher + 750ms reconcile       │                       │ arm
-        ▼                                         ▼                       ▼
-  capture/watch.rs ──parse.rs──► store::capture_prompt_deduped     tray Enhance
+IDE / agent window / CLI transcripts                           AX chat draft
+ (Cursor · Claude · Antigravity · Codex)                       (macOS/Win/Linux)
+        │  notify watcher + 750ms reconcile                           │ arm
+        ▼                                                             ▼
+  capture/watch.rs ──parse.rs──► store::capture_prompt_deduped  tray Enhance
         │                                         │                       │
         │                              ~/.openprompt/prompts.db           │
         │                                (SQLite, WAL)                    ▼
@@ -38,12 +38,11 @@ IDE / agent window / CLI transcripts        MCP save_prompt        AX chat draft
 | HTTP           | `ureq`                                                                         | Hosted enhance API (`openprompt.tech`)           |
 | Accessibility  | `core-foundation` (macOS AX), `uiautomation` (Windows), AT-SPI (Linux)         | Reading the live chat draft for tray Enhance     |
 | Agent protocol | ACP (see [`agent-mode.md`](./agent-mode.md))                                   | Enhance via the connected CLI instead of the API |
-| MCP            | JSON-RPC 2.0 on stdio (`--mcp` flag, server `openprompt`)                      | IDE-initiated capture + context handout          |
 | Frontend       | React 19 + TypeScript, Vite 7, Tailwind 4, shadcn/ui (base-ui)                 | Prompts pane, context view, diff sheet           |
 
 ## 1. Scanning the IDEs, agent windows and CLIs (capture)
 
-Three engines, toggled in Settings (`settings.engines.{disk,ax,mcp}`):
+Three engines, toggled in Settings (`settings.engines.{disk,ax}`):
 
 ### Disk engine (primary, all OSes) - `src-tauri/src/capture/`
 
@@ -111,13 +110,6 @@ draft is ≥ 15 chars. After enhancing, `platform::apply_enhanced` writes the
 rewritten text back into the chat box (AX set-value, paste fallback via
 `arboard`/`enigo`). Requires the macOS Accessibility permission - `App.tsx`
 polls `ax_trusted` and shows the red banner until granted.
-
-### MCP engine (default off) - `src-tauri/src/mcp.rs`
-
-IDEs can spawn the app binary with `--mcp` and get a stdio MCP server named
-`openprompt` with two tools: `save_prompt` (`{text, source?, cwd}` →
-`capture_prompt_deduped`) and `get_project_context` (the active context
-bundle). Logs to `~/.openprompt/mcp.log`.
 
 ## 2. Storage
 

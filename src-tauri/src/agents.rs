@@ -15,16 +15,10 @@ const EVENT: &str = "agent-pipeline";
 /// Opening words of the planning ask.
 pub const PLAN_ASK_HEAD: &str = "You are the planning agent in a multi-agent pipeline";
 
-/// Stable marker inside every sub-task ask - the head itself starts with the executing agent's name, so this following phrase is what capture matches.
+/// Marker inside every sub-task ask (capture matches this phrase).
 pub const SUBTASK_ASK_MARK: &str = "one agent in a collaborative multi-agent pipeline";
 
-/// Sub-task kind → agents in preference order.
-//
-// `openprompt` is the hosted agent (crate::openprompt_agent): no CLI to install,
-// and its model is an account setting. It sits last on every route so failover
-// after a local CLI still reaches it. Automatic + Prioritize OpenPrompt puts it
-// first via `preferred_agent` instead. On a machine with no CLI at all it is
-// the only entry that resolves.
+/// Sub-task kind → agents in preference order. Hosted `openprompt` is last (failover).
 const ROUTES: &[(&str, &[&str])] = &[
     ("plan", &["claude", "antigravity", "codex", "cursor", "openprompt"]),
     ("reasoning", &["claude", "antigravity", "codex", "cursor", "openprompt"]),
@@ -63,9 +57,7 @@ fn stored_agent_id(raw: &str) -> Option<&str> {
     if id.is_empty() { None } else { Some(id) }
 }
 
-/// User's preferred agent for this kind. An explicit Build/Test pick wins;
-/// otherwise Prioritize OpenPrompt (default on) uses the hosted agent when it
-/// is on the plan.
+/// Preferred agent for this kind; explicit Build/Test pick wins over hosted.
 fn preferred_from(mode: &Value, kind: &str, hosted: bool) -> Option<&'static str> {
     let key = if kind == "test" { "testAgent" } else { "build" };
     if let Some(raw) = mode[key].as_str().and_then(stored_agent_id) {
@@ -85,7 +77,7 @@ fn preferred_agent(kind: &str) -> Option<&'static str> {
     )
 }
 
-/// Cap on what one agent's output contributes to the next agent's prompt - relaying everything verbatim is how pipelines blow their own windows.
+/// Cap on one agent's output in the next agent's prompt.
 const HANDOFF_CHARS: usize = 4000;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -473,7 +465,7 @@ pub fn viking_task_files(project_id: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Drop the in-memory conversation so the view starts fresh. The persisted OpenViking context survives - new chat, same project memory.
+/// Drop the in-memory conversation; persisted OpenViking context stays.
 pub fn new_chat() -> Result<(), String> {
     if RUNNING.load(Ordering::SeqCst) {
         return Err("A task is running - stop it before starting a new chat.".into());
@@ -501,7 +493,7 @@ fn publish(app: &tauri::AppHandle, task: &Value) {
     let _ = app.emit(EVENT, task.clone());
 }
 
-/// What the Agent Mode view renders when it opens: the running/last task, the
+/// Agent Mode view payload: running/last task, roster, and gateway state.
 pub fn status(project_id: &str) -> Value {
     let available = crate::acp::available_agent_ids();
     let routes: Vec<Value> = ROUTES
@@ -534,26 +526,20 @@ pub fn cancel() {
     CANCEL.store(true, Ordering::SeqCst);
 }
 
-/// Kick off a pipeline for `goal` in `folder`. One at a time - a second task while one runs is a user mistake worth surfacing, not queueing silently.
+/// Start a pipeline for `goal` in `folder`. One at a time; a second task is refused.
 pub fn start(
     app: tauri::AppHandle,
     project_id: String,
     folder: String,
     goal: String,
 ) -> Result<(), String> {
-    // Which project, and may we? Agent Mode reads and rewrites real files, so
-    // it runs against one named project the user has explicitly authorised -
-    // never against "whatever folder is open".
+    // Agent Mode needs an authorised named project, not "whatever folder is open".
     if project_id.trim().is_empty() || folder.trim().is_empty() {
         return Err("Choose a project first - Agent Mode works inside one project's folders.".into());
     }
     crate::permissions::require(
-        &format!("folders:{}", project_id.trim()),
-        "read and change files in this project's folders",
-    )?;
-    crate::permissions::require(
-        &format!("agent:{}", project_id.trim()),
-        "run AI-powered changes on this project",
+        &crate::permissions::project_key(project_id.trim()),
+        "read and change files in this project, and let an agent work on it",
     )?;
     let goal = goal.trim().to_string();
     if goal.is_empty() {
@@ -562,9 +548,7 @@ pub fn start(
     if crate::acp::available_agent_ids().is_empty() {
         return Err("No agent is connected - connect one in Settings first.".into());
     }
-    // A project the plan no longer covers is not a place to spend the account's
-    // Bedrock allowance - it is the most expensive thing a locked project could
-    // still do, so it is refused here rather than left to the UI.
+    // Locked projects cannot spend Bedrock allowance.
     if crate::store::is_locked(&crate::store::read_store(), &project_id) {
         return Err(
             "This project is locked - it's over your plan's project limit. Delete a project \
@@ -583,9 +567,9 @@ pub fn start(
     Ok(())
 }
 
-/// The whole pipeline, on its own thread. Every transition is published, so the UI is a pure render of the emitted task.
+/// Run the pipeline on its own thread; every transition is published.
 fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
-    // The goal is this project's prompt like any IDE prompt - stored under its
+    // Store the goal like any IDE prompt.
     if let Ok(conn) = crate::db::open() {
         // edits already on disk belong to the previous prompt of this folder
         let _ = crate::track::scan(&conn, folder);
@@ -596,9 +580,7 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
         }
     }
     let available = crate::acp::available_agent_ids();
-    // One universal context: the agents' own memory (viking L0/L1) plus the
-    // project index digest Git Mode maintains - codebase, tech stack, and the
-    // CLI/IDE prompts captured so far all reach the pipeline too.
+    // Viking L0/L1 plus the project index digest.
     let mut context = viking_load(project_id);
     if let Ok(digest) = crate::context::ide_digest(project_id) {
         if !digest.trim().is_empty() {
@@ -632,9 +614,7 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
     task["planner"] = json!(planner);
     task["plannerInputTokens"] = json!(plan_in);
     task["plannerOutputTokens"] = json!(plan_out);
-    // Assign agents up front, spreading across the healthy roster so one CLI
-    // (usually Cursor) doesn't monopolise every sub-task while Antigravity
-    // sits idle until a late failover.
+    // Spread assignments across the healthy roster.
     let cool = crate::gateway::cooling();
     let dead = crate::gateway::exhausted();
     let mut used: Vec<String> = Vec::new();
@@ -714,10 +694,7 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
         publish(app, &task);
     }
 
-    // -- attribute what the sub-tasks just edited to this prompt --
-    // The background scan loop would get there within a tick, but only for
-    // folders a project actually watches, and the diff should be on screen the
-    // moment the run ends rather than up to 15s later.
+    // Attribute sub-task edits now so the diff is on screen when the run ends.
     if let Ok(conn) = crate::db::open() {
         if crate::track::scan(&conn, folder).unwrap_or(0) > 0 {
             crate::commands::scan::mark_dirty(project_id);
@@ -925,7 +902,7 @@ fn plan(
     Err("Planning failed: every available agent is out of quota.".into())
 }
 
-/// Pull the JSON array out of a model reply that may be wrapped in prose or code fences - take everything from the first `[` to the last `]`.
+/// Pull the JSON array from a reply that may be wrapped in prose or fences.
 fn parse_plan(reply: &str) -> Option<Vec<Value>> {
     let start = reply.find('[')?;
     let end = reply.rfind(']')?;
@@ -951,9 +928,7 @@ fn execute(
     let kind = task["subtasks"][i]["kind"].as_str().unwrap_or("code").to_string();
     let mut tried: Vec<String> = Vec::new();
     let mut last_err = String::new();
-    // Agents that already finished (or are finishing) a sub-task this run -
-    // used to spread work; failover ignores this so a working agent can still
-    // take over.
+    // Agents already used this run (spread work; failover ignores this).
     let used = agents_used(task, i);
     let cool = crate::gateway::cooling();
     let dead = crate::gateway::exhausted();
@@ -964,7 +939,7 @@ fn execute(
         let ask = subtask_prompt(task, i, id, goal, context);
         task["subtasks"][i]["agent"] = json!(id);
         publish(app, task);
-        // Task-sized budget + task flags: a sub-task edits files and runs commands, which the answer-sized prompt_agent would kill at 120s.
+        // Task-sized budget; answer-sized prompt_agent would kill at 120s.
         match crate::acp::prompt_agent_task(id, folder, &ask, &kind) {
             Ok(out) => {
                 crate::gateway::record(id, "ok");
@@ -1025,7 +1000,7 @@ fn agents_used(task: &Value, skip: usize) -> Vec<String> {
         .collect()
 }
 
-/// The prompt one executor sees: persistent context, the goal, everything the previous agents handed off, then its own instruction.
+/// Executor prompt: context, goal, prior handoffs, then this instruction.
 fn subtask_prompt(task: &Value, i: usize, agent_id: &str, goal: &str, context: &str) -> String {
     let label = crate::acp::agent(agent_id).map(|a| a.label).unwrap_or(agent_id);
     let st = &task["subtasks"][i];
@@ -1079,7 +1054,7 @@ mod tests {
         pick_from_route(kind, available, tried, cooling, exhausted, used, None, true, true)
     }
 
-    /// Every kind routes to a full failover chain, and picking skips what was already tried - the mechanism uninterrupted switching rests on.
+    /// Every kind has a failover chain; pick skips already-tried agents.
     #[test]
     fn routing_and_failover_order() {
         assert_eq!(route("code")[0], "cursor");
@@ -1090,9 +1065,7 @@ mod tests {
         assert_eq!(route("unknown-kind")[0], "claude");
         for (kind, r) in ROUTES {
             assert_eq!(r.len(), crate::acp::AGENTS.len(), "{kind} routes every agent");
-            // The hosted agent is the fallback of last resort on every kind: a
-            // connected local CLI is free, the hosted one spends the account's
-            // Bedrock allowance.
+            // Hosted agent is last resort; a local CLI is free.
             assert_eq!(r[r.len() - 1], "openprompt", "{kind} must prefer local CLIs");
         }
         // …and with no CLI connected at all, it is still a complete roster.
@@ -1166,8 +1139,7 @@ mod tests {
         );
     }
 
-    /// Automatic + Prioritize OpenPrompt prefers the hosted agent; an explicit
-    /// Build pick wins; `openprompt:modelKey` still routes to the hosted agent.
+    /// Prioritize OpenPrompt prefers hosted; an explicit Build pick wins.
     #[test]
     fn prefer_openprompt_when_automatic() {
         assert_eq!(
@@ -1193,7 +1165,7 @@ mod tests {
         );
     }
 
-    /// Cooldown steers around an agent; exhausted (provider quota over) is a hard skip - Claude at 100% must never be the "last resort".
+    /// Cooldown steers around; exhausted quota is a hard skip.
     #[test]
     fn cooldown_steers_exhausted_is_hard_skip() {
         let avail = ["claude", "codex", "cursor", "antigravity"];
@@ -1252,7 +1224,7 @@ mod tests {
         assert_eq!(parse_plan(&format!("[{}]", many.join(","))).unwrap().len(), 5);
     }
 
-    /// The relay prompt actually carries the goal, the context, and the previous agents' handoffs - the agent-to-agent channel end to end.
+    /// Relay prompt carries goal, context, and prior handoffs.
     #[test]
     fn subtask_prompt_carries_the_relay() {
         let mut task = json!({

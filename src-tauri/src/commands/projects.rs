@@ -6,12 +6,11 @@ use crate::store::{now_ms, project_path, read_store};
 
 use super::{log_line, scan::mark_dirty};
 
-/// `(async)` matters here: a plain `#[tauri::command]` runs on the **main
+/// Load the store. `async` so this does not block the main thread.
 #[tauri::command(async)]
 pub fn get_store() -> Value {
     let mut store = read_store();
-    // Which projects the plan no longer covers, resolved once for the whole
-    // list so the UI never has to ask separately - or forget to.
+    // Resolve locked projects once for the whole list.
     let locked = crate::store::locked_project_ids(&store, crate::account::lock_limit());
     // Attach each project's newest prompts from SQLite.
     if let Ok(conn) = crate::db::open() {
@@ -28,7 +27,7 @@ pub fn get_store() -> Value {
     store
 }
 
-/// Reject folders that don't exist, and normalize away trailing slashes so prefix matching in [`crate::store::project_for_folder`] is exact.
+/// Reject missing folders and strip trailing slashes for prefix matching.
 fn clean_folders(folders: &[String]) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = vec![];
     for f in folders {
@@ -52,7 +51,7 @@ fn clean_folders(folders: &[String]) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Every folder any project watches - the scan set. A project is its folders, so there is no separate notion of "recently used" any more.
+/// Every folder any project watches.
 fn watched_folders(store: &Value) -> Vec<String> {
     crate::store::all_watched_folders(store)
         .into_iter()
@@ -60,7 +59,7 @@ fn watched_folders(store: &Value) -> Vec<String> {
         .collect()
 }
 
-/// "Load older" pagination: one keyset page of prompts older than the cursor. `project_id` None = all projects. Page size fixed at 200.
+/// One keyset page of prompts older than the cursor. `project_id` None = all.
 #[tauri::command(async)]
 pub fn get_prompts(project_id: Option<String>, before_at: i64, before_id: i64) -> Vec<Value> {
     crate::db::open()
@@ -73,7 +72,7 @@ const MAX_PROJECT_NAME_LEN: usize = 40;
 
 const MAX_PROJECT_FOLDERS: usize = 5;
 
-/// A project is a name plus the folders it watches - at least one, because the folders are what route prompts and file changes to it.
+/// Create a project: a name plus at least one watched folder.
 #[tauri::command(async)]
 pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, String> {
     let name = name.trim().to_string();
@@ -100,9 +99,7 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
         return Err(clash);
     }
     let projects = store["projects"].as_array_mut().ok_or("corrupt store")?;
-    // Free plans cap the number of projects. Checked here rather than in the
-    // UI because this command is also reachable from the MCP server, and a
-    // limit only the dashboard knows about is not a limit.
+    // Enforce the plan's project cap here, not only in the UI.
     if let Some(limit) = crate::account::project_limit() {
         if projects.len() as u64 >= limit {
             return Err(format!(
@@ -124,7 +121,7 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
         "name": name,
         "createdAt": now_ms(),
         "folders": folders,
-        // every project is monitored from the moment it exists; pausing is an explicit choice, not something a new project has to be promoted out of
+        // New projects start monitored.
         "active": true,
         "prompts": []
     }));
@@ -135,16 +132,14 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
             let _ = crate::track::scan(&conn, &f); // seed the change baseline
         }
     }
-    // Choosing these folders *is* the grant to watch and change them - the
-    // dialog says so before this runs. Recording it here is what makes the
-    // permission visible and revocable in Settings rather than implicit.
-    let _ = crate::permissions::grant(&format!("folders:{id}"));
+    // Folder choice is the grant; record it so Settings can revoke it.
+    let _ = crate::permissions::grant(&crate::permissions::project_key(&id));
     mark_dirty(&id); // index it and write its context file without being asked
     report_project_count();
     Ok(get_store())
 }
 
-/// Tell the website how many projects exist, so the dashboard can show "3 of 5"
+/// Tell the website how many projects exist.
 fn report_project_count() {
     let n = read_store()["projects"]
         .as_array()
@@ -153,7 +148,7 @@ fn report_project_count() {
     std::thread::spawn(move || crate::account::report_projects(n));
 }
 
-/// Two projects watching the same folder would make routing ambiguous, so the second one is refused. `skip_id` is the project being edited.
+/// Refuse a folder already watched by another project. `skip_id` is the editor.
 fn folder_owner(store: &Value, folders: &[String], skip_id: &str) -> Option<String> {
     for f in folders {
         let owner = crate::store::project_for_folder(store, f)?;
@@ -187,8 +182,7 @@ pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, St
         if let Some(clash) = folder_owner(&store, &folders, &id) {
             return Err(clash);
         }
-        // folders being dropped: take our generated files back out of them before
-        // we forget they were ever ours. Their baselines go on the next GC pass.
+        // Remove generated files from dropped folders before forgetting them.
         for gone in crate::store::project_folders(&store, &id)
             .iter()
             .filter(|f| !folders.contains(f))
@@ -251,11 +245,10 @@ pub fn set_favorite(id: String, favorite: bool) -> Result<Value, String> {
     Ok(get_store())
 }
 
-/// Delete a project and everything it owns: its prompts, file-change history,
+/// Delete a project and everything it owns.
 #[tauri::command(async)]
 pub fn delete_project(id: String) -> Result<Value, String> {
-    // A project's permissions die with it, so a later project cannot inherit
-    // them by reusing an id.
+    // Drop the project's grants so a reused id cannot inherit them.
     crate::permissions::forget_project(&id);
     crate::store::update(|store| {
         let folders = crate::store::project_folders(&store, &id);
@@ -297,9 +290,7 @@ fn over_limit_message(store: &Value) -> String {
 pub fn set_project_active(id: String, active: bool) -> Result<Value, String> {
     crate::account::sync();
     crate::store::update(|store| {
-        // Resuming a locked project would be a way round the cap, so it is refused
-        // rather than silently ignored. Pausing one is still allowed - that is the
-        // user tidying up, and it is what they may be about to delete.
+        // Refuse resuming a locked project; pausing one is still allowed.
         if active && crate::store::is_locked(&store, &id) {
             return Err(over_limit_message(&store));
         }
@@ -323,7 +314,7 @@ pub fn set_project_active(id: String, active: bool) -> Result<Value, String> {
     Ok(get_store())
 }
 
-/// Manual "check for file changes now" - the capture path and the background
+/// Manual "check for file changes now".
 #[tauri::command(async)]
 pub fn scan_project(id: String) -> Result<Value, String> {
     let store = read_store();
@@ -357,7 +348,7 @@ pub fn get_changes(prompt_id: String) -> Result<Vec<Value>, String> {
     Ok(crate::track::changes_for_prompt(&conn, id))
 }
 
-/// Revert one prompt's file changes; returns {reverted: [...], skipped: [...]} where skipped files were modified again since (left untouched).
+/// Revert one prompt's changes. Skipped files were modified again since.
 #[tauri::command(async)]
 pub fn revert_prompt(id: String) -> Result<Value, String> {
     let prompt_id: i64 = id.parse().map_err(|_| "Bad prompt id".to_string())?;
@@ -371,7 +362,7 @@ pub fn revert_prompt(id: String) -> Result<Value, String> {
         )
         .map_err(|_| "Prompt not found".to_string())?;
     crate::permissions::require(
-        &format!("folders:{project_id}"),
+        &crate::permissions::project_key(&project_id),
         "restore files in this project's folders",
     )?;
     let folder = folder
@@ -380,7 +371,7 @@ pub fn revert_prompt(id: String) -> Result<Value, String> {
     crate::track::revert_prompt(&conn, &folder, prompt_id)
 }
 
-/// Revert a single file of one prompt - the per-file discard in the diff view. Returns the same {reverted, skipped} shape as `revert_prompt`.
+/// Revert one file of a prompt; same `{reverted, skipped}` as `revert_prompt`.
 #[tauri::command(async)]
 pub fn revert_change(change_id: String) -> Result<Value, String> {
     let cid: i64 = change_id.parse().map_err(|_| "Bad change id".to_string())?;
@@ -398,7 +389,7 @@ pub fn revert_change(change_id: String) -> Result<Value, String> {
         |r| r.get(0),
     ) {
         crate::permissions::require(
-            &format!("folders:{owner}"),
+            &crate::permissions::project_key(&owner),
             "restore files in this project's folders",
         )?;
     }

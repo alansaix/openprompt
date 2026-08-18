@@ -57,7 +57,7 @@ fn save_offsets(states: &HashMap<PathBuf, FileState>) {
 
 fn log_line(msg: &str) {
     use std::io::Write;
-    let p = app_data_dir().join("mcp.log");
+    let p = app_data_dir().join("openprompt.log");
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -67,12 +67,7 @@ fn log_line(msg: &str) {
     }
 }
 
-/// Is disk capture running?
-///
-/// Two conditions, not one: the engine has to be switched on *and* the user has
-/// to have granted IDE monitoring. Reading the files an IDE writes - which hold
-/// what was typed into it - is not something a default should decide, so with
-/// no grant nothing is read at all, whatever the toggle says.
+/// True if disk capture is on and IDE monitoring is granted.
 fn engine_on() -> bool {
     read_store()["settings"]["engines"]["disk"].as_bool() != Some(false)
         && crate::permissions::granted("ide")
@@ -204,9 +199,7 @@ fn handle_path(path: &Path, states: &States) {
         };
         if let Some(text) = extract_prompt(source, &v) {
             let id = line_dedupe_id(path, &line);
-            // no folder on the line → the workspace this transcript proved
-            // earlier: an edit or mention we saw live, else one sitting in the
-            // lines consumed before OpenPrompt (re)started
+            // No folder on the line → workspace this transcript already proved.
             let folder = extract_folder(source, path, &v)
                 .or_else(|| remembered_folder(path))
                 .or_else(|| folder_from_history(path));
@@ -226,7 +219,7 @@ fn handle_path(path: &Path, states: &States) {
 
 /// The first watched folder a transcript line quotes, with its project.
 fn folder_mentioned(raw: &str, watched: &[(String, String)]) -> Option<(String, String)> {
-    // a Windows path in a JSON line carries escaped separators ("C:\\x\\y") - flatten both spellings to '/' before comparing
+    // Flatten Windows escaped separators in JSON lines before comparing.
     let raw = raw.replace("\\\\", "/").replace('\\', "/");
     watched
         .iter()
@@ -236,7 +229,7 @@ fn folder_mentioned(raw: &str, watched: &[(String, String)]) -> Option<(String, 
 
 /// The workspace a transcript proved in lines we no longer replay.
 // ponytail: a whole-file read per folderless prompt. Transcripts are a few KB
-// and this runs only until the memo is warm - not worth an offset cache.
+// and this runs only until the memo is warm.
 fn folder_from_history(transcript: &Path) -> Option<String> {
     let text = std::fs::read_to_string(transcript).ok()?;
     let watched = crate::store::all_watched_folders(&read_store());
@@ -245,7 +238,7 @@ fn folder_from_history(transcript: &Path) -> Option<String> {
     Some(folder)
 }
 
-/// A line that reports no prompt and no edit can still prove the workspace:
+/// A line with no prompt or edit can still prove the workspace.
 fn note_folder_mention(source: &str, transcript: &Path, raw: &str) {
     if remembered_folder(transcript).is_some() {
         return;
@@ -440,7 +433,7 @@ fn walkdir_jsonl(root: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
-    /// Antigravity's transcript names no workspace, so its prompts used to be
+    /// Antigravity transcripts name no workspace; a quoted path can prove one.
     #[test]
     #[ignore]
     fn replay_real_antigravity_transcript() {
@@ -473,7 +466,7 @@ mod tests {
         }
     }
 
-    /// A quoted path proves a workspace only when it is *inside* a watched
+    /// A quoted path proves a workspace only when it is inside a watched folder.
     #[test]
     fn folder_mention_needs_a_real_path_inside() {
         let watched = vec![
@@ -500,7 +493,7 @@ mod tests {
         let anti = PathBuf::from("/h/.gemini/antigravity/brain/abc/.system_generated/logs/transcript.jsonl");
         let other = PathBuf::from("/h/.gemini/antigravity/brain/xyz/.system_generated/logs/transcript.jsonl");
 
-        // nothing proved yet: a prompt still has no folder, and falls back to the existing unassigned-then-adopted path
+        // Nothing proved yet: prompt stays unassigned until adopted.
         assert_eq!(remembered_folder(&anti), None);
 
         remember_folder(&anti, "/w/project-a");

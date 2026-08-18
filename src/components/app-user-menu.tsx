@@ -52,10 +52,14 @@ export function AppUserMenu({
   user,
   onView,
   onSignOut,
+  side = 'bottom',
+  align = 'end',
 }: {
   user?: AppUser;
   onView: (v: View) => void;
   onSignOut: () => void | Promise<void>;
+  side?: React.ComponentProps<typeof DropdownMenuContent>['side'];
+  align?: React.ComponentProps<typeof DropdownMenuContent>['align'];
 }) {
   const { theme, setTheme } = useTheme();
   const [mounted, setMounted] = React.useState(false);
@@ -93,7 +97,7 @@ export function AppUserMenu({
             )}
           </Avatar>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-56">
+        <DropdownMenuContent side={side} align={align} className="min-w-56">
           <DropdownMenuGroup>
             <DropdownMenuLabel className="p-0 font-normal">
               <div className="flex items-center gap-2 px-2 py-1.5">

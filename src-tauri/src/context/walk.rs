@@ -122,7 +122,7 @@ pub(super) fn collect_tree(root: &Path) -> Vec<(String, String)> {
     out
 }
 
-/// Emit index progress, throttled so the webview isn't flooded (every-file IPC freezes the UI). Always emits the first, last, and every 25th tick.
+/// Emit index progress, throttled (first, last, every 25th tick).
 fn emit_progress(
     on_progress: &mut Option<&mut dyn FnMut(Value)>,
     phase: &str,
@@ -146,7 +146,7 @@ fn emit_progress(
     }
 }
 
-/// Rebuild the universal project index: (1) files changed by saved prompts,
+/// Rebuild the project index from prompts, folders, and user roots.
 pub fn reindex(
     conn: &Connection,
     project_id: &str,
@@ -154,9 +154,7 @@ pub fn reindex(
 ) -> Result<Value, String> {
     let store = read_store();
     let changes = prompt_change_paths(conn, project_id);
-    // A project's own folders are part of its index now - the codebase is the
-    // context, not just the files prompts happened to touch. User-added roots
-    // stay on top for anything outside those folders.
+    // Index the project's own folders; user-added roots stay on top.
     let mut roots = crate::store::project_folders(&store, project_id);
     for p in user_paths(&store, project_id) {
         if !roots.contains(&p) {
@@ -218,9 +216,7 @@ pub fn reindex(
         }
     }
 
-    // (3) Agent Mode outcomes - the OpenViking task transcripts are project
-    // memory too, so the one index carries what the agents did alongside the
-    // codebase and the CLI/IDE prompts. Stored under their viking:// URIs.
+    // Agent Mode transcripts, stored under viking:// URIs.
     let agent_tasks = crate::agents::viking_task_files(project_id);
     let agent_count = agent_tasks.len();
     for (i, (path, text)) in agent_tasks.into_iter().enumerate() {
@@ -230,7 +226,7 @@ pub fn reindex(
         emit_progress(&mut on_progress, "indexing", i + 1, agent_count, &path, "agent");
     }
 
-    // One transaction, held as briefly as possible: everything else in the app
+    // One short transaction for the write.
     let total = files.len();
     emit_progress(&mut on_progress, "indexing", 0, total, "", "write");
     conn.execute_batch("BEGIN").map_err(err)?;

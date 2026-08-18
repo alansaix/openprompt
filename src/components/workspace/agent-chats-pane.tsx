@@ -52,13 +52,7 @@ export function AgentChatsPane({
   onLiveCleared,
 }: Props) {
   const [items, setItems] = React.useState<AgentContextItem[]>([]);
-  /**
-   * The task running right now, which has no saved transcript yet.
-   *
-   * Runs are written to the context store when they finish, so a task in
-   * flight was invisible here - the list said "No saved chats yet" while the
-   * agent was plainly working, and there was no row to click back to.
-   */
+  /** In-flight task, shown as a live row until a transcript is saved. */
   const [live, setLive] = React.useState<AgentTask | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [clearAllOpen, setClearAllOpen] = React.useState(false);
@@ -80,8 +74,7 @@ export function AgentChatsPane({
     void load();
   }, [load, refreshKey]);
 
-  // The same stream the conversation follows, so the live row appears as the
-  // run starts rather than at the next reload.
+  // Same pipeline stream as the conversation, so the live row appears as the run starts.
   React.useEffect(() => {
     let alive = true;
     const un = listen<AgentTask>('agent-pipeline', e => {

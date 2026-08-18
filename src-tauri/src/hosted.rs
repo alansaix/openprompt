@@ -7,10 +7,10 @@ pub fn base() -> String {
     std::env::var("OPENPROMPT_API_BASE").unwrap_or_else(|_| "https://openprompt.tech".into())
 }
 
-/// The WAF's size carve-out covers the *enhance* route only (verified to at
+/// Enhance-route WAF body cap.
 pub const MAX_BODY_BYTES: usize = 56_000;
 
-/// The commit route has no carve-out, so the WAF's default 8,192-byte body
+/// Commit-route WAF body cap (no carve-out).
 pub const MAX_COMMIT_BODY_BYTES: usize = 8_000;
 
 /// Base64 (standard alphabet, padded).
@@ -28,7 +28,7 @@ pub fn fit(text: &str, max: usize, build: impl Fn(&str) -> Value) -> (Value, usi
         if len <= max || t.is_empty() {
             return (body, t.chars().count());
         }
-        // Trim by the overshoot plus a little. JSON escaping means bytes != chars, so this converges rather than computing a single exact cut.
+        // Trim by overshoot plus a little; JSON escaping means bytes != chars.
         let over = len - max;
         let keep = t.chars().count().saturating_sub(over / 2 + 64);
         t = match t.char_indices().nth(keep) {
@@ -52,7 +52,7 @@ fn post(path: &str, body: &Value) -> Result<Value, String> {
         .build()
         .header("Content-Type", "application/json")
         .header("Authorization", &format!("Bearer {token}"))
-        // ureq sends no User-Agent of its own, and an unidentified client is the kind of thing edge protections take an interest in.
+        // Identify the client; ureq sends no User-Agent of its own.
         .header(
             "User-Agent",
             concat!("OpenPrompt/", env!("CARGO_PKG_VERSION"), " (desktop)"),
@@ -88,7 +88,7 @@ pub fn enhance(
     mode: &str,
 ) -> Result<String, String> {
     let p64 = b64(prompt.as_bytes());
-    // the context is what gets trimmed - losing the user's own words to make room for background would be the wrong trade
+    // Trim context, not the user's words.de
     let (body, _) = fit(context, MAX_BODY_BYTES, |ctx| {
         json!({
             "prompt64": p64,
@@ -140,7 +140,7 @@ mod tests {
         assert_eq!(b64(b"<script>"), "PHNjcmlwdD4=");
     }
 
-    /// Every body must land under the WAF limit whatever the payload size, and the field the caller chose to protect must survive intact.
+    /// Every body lands under the WAF limit; the protected field survives.st survive intact.
     #[test]
     fn bodies_fit_under_the_waf_limit() {
         let prompt = "fix the login bug";
@@ -160,11 +160,11 @@ mod tests {
                 assert_eq!(sent, n, "small payloads go through whole");
             }
         }
-        // multi-byte content must not panic on a char boundary, and base64's 4/3 inflation must not defeat the trimming loop
+        // Multi-byte content cuts on a char boundary; base64 inflation is accounted for. loop
         let (body, _) = fit(&"é\"\n".repeat(MAX_BODY_BYTES), MAX_BODY_BYTES, build);
         assert!(body.to_string().len() <= MAX_BODY_BYTES);
 
-        // a diff body trims the diff itself - there is no other field to give, and it must land under the commit route's un-carved-out WAF cap
+        // A diff body trims the diff itself under the commit WAF cap.s un-carved-out WAF cap
         let huge = "+line\n".repeat(MAX_BODY_BYTES);
         let (body, sent) = fit(
             &huge,

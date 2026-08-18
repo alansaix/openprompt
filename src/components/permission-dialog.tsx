@@ -12,17 +12,7 @@ import { Button } from '@/components/ui/button';
 import { PERMISSION_COPY, permissionKey, type PermissionKind } from '@/lib/legal';
 import { grantPermission, openUrl, PRIVACY_URL } from '@/store';
 
-/**
- * The one place OpenPrompt asks for permission.
- *
- * It states what is being allowed *before* anything happens, itemises what the
- * grant covers, and says plainly what can go wrong - which is what App Store
- * review looks for, and what a user needs to decide with. Declining is a
- * first-class outcome: the feature does not run, and nothing is recorded.
- *
- * A granted permission is remembered, so this asks once per thing rather than
- * per use, and every grant is revocable in Settings › Permissions.
- */
+/** Permission prompt: what is allowed, what can go wrong, and a first-class Decline. */
 export function PermissionDialog({
   open,
   kind,

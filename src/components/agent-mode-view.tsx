@@ -3,7 +3,6 @@ import { listen } from '@tauri-apps/api/event';
 import {
   BrainIcon,
   ChevronDownIcon,
-  ChevronUpIcon,
   ChevronsDownUpIcon,
   ChevronsUpDownIcon,
   CodeIcon,
@@ -12,7 +11,6 @@ import {
   EyeIcon,
   FileTextIcon,
   FlaskConicalIcon,
-  GaugeIcon,
   ListTodoIcon,
   RefreshCwIcon,
   SearchIcon,
@@ -32,6 +30,7 @@ import {
   ChainOfThoughtSearchResults,
   ChainOfThoughtStep,
 } from '@/components/ai-elements/chain-of-thought';
+import { CheckIcon } from 'lucide-react';
 import {
   Conversation,
   ConversationContent,
@@ -54,8 +53,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { AgentSetup } from '@/components/agent-setup';
 import { AgentSettingsView } from '@/components/agent-settings-view';
-import { PermissionDialog } from '@/components/permission-dialog';
-import { permissionKey } from '@/lib/legal';
+import { PERMISSION_COPY, permissionKey } from '@/lib/legal';
 import {
   agentModeStatus,
   grantPermission,
@@ -90,6 +88,136 @@ const AGENT_LABELS: Record<string, string> = {
 const AGENT_IDS = ['openprompt', 'claude', 'codex', 'cursor', 'antigravity'] as const;
 const label = (id: string | null | undefined) => (id ? (AGENT_LABELS[id] ?? id) : '-');
 
+function activeAgentFromTask(task: AgentTask | null): string | null {
+  if (!task) return null;
+  if (task.phase === 'planning') return task.planner ?? null;
+  if (task.phase === 'running') {
+    return task.subtasks.find(s => s.status === 'running')?.agent ?? null;
+  }
+  return null;
+}
+
+/** Top-bar roster: connected agents, usage, settings, refresh. */
+export function AgentModeToolbar({
+  projectId,
+  showUsage,
+  showSettings,
+  onToggleUsage,
+  onToggleSettings,
+  onRefresh,
+}: {
+  projectId: string;
+  showUsage: boolean;
+  showSettings: boolean;
+  onToggleUsage: () => void;
+  onToggleSettings: () => void;
+  onRefresh: () => void;
+}) {
+  const [available, setAvailable] = React.useState<string[]>([]);
+  const [activeAgent, setActiveAgent] = React.useState<string | null>(null);
+  const [refreshing, setRefreshing] = React.useState(false);
+
+  const load = React.useCallback(
+    (force = false) => {
+      setRefreshing(true);
+      return agentModeStatus(projectId, force)
+        .then(s => {
+          setAvailable(s.available);
+          const t = s.task?.projectId === projectId ? s.task : null;
+          setActiveAgent(activeAgentFromTask(t));
+        })
+        .catch(() => {})
+        .finally(() => setRefreshing(false));
+    },
+    [projectId]
+  );
+
+  React.useEffect(() => {
+    void load(false);
+  }, [load]);
+
+  React.useEffect(() => {
+    let alive = true;
+    const un = listen<AgentTask>('agent-pipeline', e => {
+      if (!alive || e.payload.projectId !== projectId) return;
+      setActiveAgent(activeAgentFromTask(e.payload));
+    });
+    return () => {
+      alive = false;
+      void un.then(f => f());
+    };
+  }, [projectId]);
+
+  const refresh = () => {
+    void load(true);
+    onRefresh();
+  };
+
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overscroll-x-contain px-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {AGENT_IDS.map(id => {
+          const on = available.includes(id);
+          const active = activeAgent === id;
+          return (
+            <Badge
+              key={id}
+              variant={active ? 'secondary' : 'outline'}
+              className={cn(
+                'h-6 shrink-0 rounded-sm px-2 text-sm font-normal',
+                active && 'gap-1.5 border-primary/30 bg-primary/10 text-foreground',
+                !on && 'opacity-40'
+              )}
+              title={
+                active
+                  ? `${label(id)} is working on this task`
+                  : on
+                    ? `${label(id)} is connected and can take sub-tasks`
+                    : `${label(id)} isn't connected - sub-tasks fail over past it`
+              }
+            >
+              {active && (
+                <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden />
+              )}
+              {label(id)}
+            </Badge>
+          );
+        })}
+      </div>
+      <Button
+        variant="outline"
+        className="h-9 shrink-0 gap-1.5 px-2.5 text-sm font-normal"
+        title={showUsage ? 'Hide usage panel' : 'Show usage: plan, limits and rtk'}
+        aria-expanded={showUsage}
+        onClick={onToggleUsage}
+      >
+        Usage
+        <ChevronDownIcon className="size-3.5 shrink-0 opacity-50" />
+      </Button>
+      <Button
+        variant="outline"
+        size="icon"
+        className="size-8 shrink-0 sm:size-9"
+        title={showSettings ? 'Hide agent settings' : 'Agent settings'}
+        aria-expanded={showSettings}
+        onClick={onToggleSettings}
+      >
+        <Settings2Icon />
+      </Button>
+      <Button
+        variant="outline"
+        size="icon"
+        className="size-8 shrink-0 sm:size-9"
+        title="Refresh agents, usage quotas and rtk"
+        disabled={refreshing}
+        onClick={refresh}
+      >
+        <RefreshCwIcon className={cn(refreshing && 'animate-spin')} />
+      </Button>
+    </div>
+  );
+}
+
 /** Icon per sub-task kind, for the chain-of-thought steps. */
 const KIND_ICONS = {
   reasoning: BrainIcon,
@@ -112,9 +240,13 @@ type AgentModeViewProps = {
   onContextChanged?: () => void;
   /** Bumped when the sidebar New chat button clears the live task. */
   liveClearKey?: number;
+  showUsage?: boolean;
+  showSettings?: boolean;
+  /** Bumped when the top-bar refresh button runs. */
+  toolbarRefreshKey?: number;
 };
 
-/** Agent Mode: run one task through the collaborative pipeline, rendered as a chat (Vercel AI Elements). */
+/** Agent Mode: one task through the collaborative pipeline, rendered as a chat. */
 export function AgentModeView({
   projectId,
   projectName,
@@ -123,17 +255,15 @@ export function AgentModeView({
   onSelectChat,
   onContextChanged,
   liveClearKey = 0,
+  showUsage: showUsageProp,
+  showSettings: showSettingsProp,
+  toolbarRefreshKey = 0,
 }: AgentModeViewProps) {
   /** May the agent touch this project? Asked once, then remembered. */
   const [permitted, setPermitted] = React.useState(false);
   /** The task waiting on that permission, replayed once it is granted. */
   const [pendingGoal, setPendingGoal] = React.useState<string | null>(null);
-  /**
-   * The task just sent, shown until the backend reports it.
-   *
-   * Without it the conversation stays empty through planning, so a prompt
-   * appears to have been swallowed and only shows up once the work is done.
-   */
+  /** Goal shown until the backend reports the task, so the prompt does not vanish during planning. */
   const [optimisticGoal, setOptimisticGoal] = React.useState<string | null>(null);
 
   React.useEffect(() => {
@@ -145,11 +275,7 @@ export function AgentModeView({
     permissionStatus()
       .then(p => {
         if (!alive) return;
-        // Both: watching the folders, and letting a model rewrite them.
-        setPermitted(
-          Boolean(p.granted[permissionKey('folders', projectId)]) &&
-            Boolean(p.granted[permissionKey('agent', projectId)])
-        );
+        setPermitted(Boolean(p.granted[permissionKey('project', projectId)]));
       })
       .catch(() => alive && setPermitted(false));
     return () => {
@@ -162,18 +288,16 @@ export function AgentModeView({
   const [savedTask, setSavedTask] = React.useState<AgentTask | null>(null);
   const [loadingSaved, setLoadingSaved] = React.useState(false);
   const [starting, setStarting] = React.useState(false);
-  const [showUsage, setShowUsage] = React.useState(false);
-  const [showSettings, setShowSettings] = React.useState(false);
+  const showUsage = showUsageProp ?? false;
+  const showSettings = showSettingsProp ?? false;
   const [rtk, setRtk] = React.useState<RtkStatus | null>(null);
   const [rtkBusy, setRtkBusy] = React.useState(false);
   // controlled composer draft, so Smart Enhance can rewrite it in place
   const [draft, setDraft] = React.useState('');
   const [enhancing, setEnhancing] = React.useState(false);
-  const [refreshing, setRefreshing] = React.useState(false);
   const viewingSaved = selectedChatId !== null;
   const task = viewingSaved ? savedTask : liveTask;
-  // The just-sent task, while the backend has not reported one yet. Dropped the
-  // moment a live task exists, so there is never a duplicate bubble.
+  // Optimistic send, dropped once a live task exists so the bubble is not duplicated.
   const pendingSend = !viewingSaved && !liveTask ? optimisticGoal : null;
 
   React.useEffect(() => {
@@ -221,7 +345,6 @@ export function AgentModeView({
 
   const loadStatus = React.useCallback(
     (force = false) => {
-      setRefreshing(true);
       return Promise.all([agentModeStatus(projectId, force), rtkStatus()])
         .then(([s, rtkNext]) => {
           setStatus(s);
@@ -230,14 +353,12 @@ export function AgentModeView({
           setLiveTask(t => {
             const next = s.task && s.task.projectId === projectId ? s.task : null;
             if (next) return next;
-            // Keep the local task only while a run is in flight (first publish
-            // can lag). Otherwise honor a cleared backend (New chat).
+            // Keep the local task while a run is in flight (first publish can lag); else honor New chat.
             if (s.running && t && t.projectId === projectId) return t;
             return null;
           });
         })
-        .catch(e => toast.error(String(e)))
-        .finally(() => setRefreshing(false));
+        .catch(e => toast.error(String(e)));
     },
     [projectId]
   );
@@ -251,12 +372,16 @@ export function AgentModeView({
   }, [loadStatus]);
 
   React.useEffect(() => {
+    if (!toolbarRefreshKey) return;
+    void loadStatus(true);
+  }, [toolbarRefreshKey, loadStatus]);
+
+  React.useEffect(() => {
     if (!liveClearKey) return;
     setLiveTask(null);
     setDraft('');
   }, [liveClearKey]);
 
-  // Load a saved transcript when the sidebar picks one.
   React.useEffect(() => {
     if (!selectedChatId) {
       setSavedTask(null);
@@ -315,40 +440,21 @@ export function AgentModeView({
   const running = !viewingSaved && liveRunning;
   const available = status?.available ?? [];
   const canRun = available.length > 0 && !!folder && !liveRunning && !starting;
-  // Who's working right now - planner while planning, the running sub-task's
-  // agent once the pipeline is underway. Idle = nothing highlighted.
-  const activeAgent =
-    !viewingSaved && liveTask?.phase === 'planning'
-      ? liveTask.planner
-      : !viewingSaved && liveTask?.phase === 'running'
-        ? (liveTask.subtasks.find(s => s.status === 'running')?.agent ?? null)
-        : null;
 
-  /**
-   * Run a task, once the user has said this project may be worked on.
-   *
-   * Agent Mode reads and rewrites real files, so it runs against one named
-   * project the user picked and explicitly authorised - never against whatever
-   * folder happens to be open. The backend refuses without both grants; this
-   * asks for the missing one rather than surfacing a refusal.
-   */
+  /** Start a task after the project grant; ask if missing rather than let the backend refuse. */
   const start = async (goal: string, justGranted = false) => {
     if (!projectId || !folder) {
       toast.error('Choose a project first - Agent Mode works inside one project’s folders.');
       setDraft(goal);
       return;
     }
-    // `justGranted` matters: this closure captured `permitted` from the render
-    // it was created in, so replaying a task straight after the prompt would
-    // still read the old `false` and ask a second time.
+    // `justGranted`: this closure captured `permitted`, so a replay right after grant would ask again.
     if (!permitted && !justGranted) {
       setPendingGoal(goal);
       return;
     }
     setStarting(true);
-    // Show the task in the conversation now, rather than when the backend
-    // first reports it - a prompt that vanishes for the length of a planning
-    // round looks like it was dropped.
+    // Show the prompt immediately so planning delay does not look like a drop.
     setOptimisticGoal(goal);
     try {
       await runAgentTask(projectId, folder, goal);
@@ -360,6 +466,25 @@ export function AgentModeView({
     } finally {
       setStarting(false);
     }
+  };
+
+  /** Grant this project, then run the task that was waiting on it. */
+  const allowProject = async () => {
+    const goal = pendingGoal;
+    try {
+      await grantPermission(permissionKey('project', projectId));
+      setPermitted(true);
+      setPendingGoal(null);
+      if (goal) await start(goal, true);
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  /** Decline: the task is dropped and the text goes back to the composer. */
+  const declineProject = () => {
+    if (pendingGoal) setDraft(pendingGoal);
+    setPendingGoal(null);
   };
 
   // Leave a saved transcript and clear the live pane (viking stays).
@@ -382,8 +507,7 @@ export function AgentModeView({
   const submit = (message: PromptInputMessage) => {
     const goal = message.text.trim();
     if (!goal || !canRun) return;
-    // Cleared here so the composer empties as you send; `start` puts it back if
-    // the run never begins - a refused or cancelled task must not eat the text.
+    // Empty the composer now; `start` restores the text if the run never begins.
     setDraft('');
     void (async () => {
       if (viewingSaved) {
@@ -432,117 +556,7 @@ export function AgentModeView({
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {/* Asked before the first task on this project, not after: Agent Mode
-          reads and rewrites files, so the project it may work on is named and
-          authorised explicitly. */}
-      {pendingGoal !== null && (
-        <PermissionDialog
-          open
-          kind="agent"
-          id={projectId}
-          subject={projectName ? `Project: ${projectName}` : undefined}
-          onOpenChange={open => !open && setPendingGoal(null)}
-          onGranted={() => {
-            const goal = pendingGoal;
-            setPendingGoal(null);
-            setPermitted(true);
-            // Agent Mode needs folder access as well, and the prompt above
-            // says so ("read this project's files … change them"). Granting
-            // only half would have the backend refuse the run the user just
-            // authorised.
-            void grantPermission(permissionKey('folders', projectId))
-              .catch(() => {})
-              .finally(() => {
-                if (goal) void start(goal, true);
-              });
-          }}
-        />
-      )}
-      {/* Roster + persistent OpenViking context — keep in sync with AgentChatsPane toolbar (h-11) */}
-      <div className="flex h-11 min-w-0 shrink-0 items-center gap-2 border-b bg-card px-3">
-        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {AGENT_IDS.map(id => {
-            const on = available.includes(id);
-            const active = activeAgent === id;
-            return (
-              <Badge
-                key={id}
-                variant={active ? 'secondary' : 'outline'}
-                className={cn(
-                  'h-6 shrink-0 rounded-sm px-2 text-sm font-normal',
-                  active && 'gap-1.5 border-primary/30 bg-primary/10 text-foreground',
-                  !on && 'opacity-40'
-                )}
-                title={
-                  active
-                    ? `${label(id)} is working on this task`
-                    : on
-                      ? `${label(id)} is connected and can take sub-tasks`
-                      : `${label(id)} isn't connected - sub-tasks fail over past it`
-                }
-              >
-                {active && (
-                  <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden />
-                )}
-                {label(id)}
-              </Badge>
-            );
-          })}
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Button
-            variant="outline"
-            size="sm"
-            className={cn(
-              'h-6 gap-1.5 rounded-sm px-2 text-sm font-normal text-muted-foreground',
-              showUsage && 'bg-secondary text-secondary-foreground'
-            )}
-            title={showUsage ? 'Hide usage panel' : 'Show usage: plan, limits and rtk'}
-            aria-expanded={showUsage}
-            onClick={() => {
-              setShowUsage(v => !v);
-              setShowSettings(false);
-            }}
-          >
-            <GaugeIcon className="size-3.5" />
-            <span className="hidden sm:inline">Usage</span>
-            {showUsage ? (
-              <ChevronUpIcon className="size-3.5 opacity-70" />
-            ) : (
-              <ChevronDownIcon className="size-3.5 opacity-70" />
-            )}
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className={cn(
-              'size-7 text-muted-foreground',
-              showSettings && 'bg-secondary text-secondary-foreground'
-            )}
-            title={showSettings ? 'Hide agent settings' : 'Agent settings'}
-            aria-expanded={showSettings}
-            onClick={() => {
-              setShowSettings(v => !v);
-              setShowUsage(false);
-            }}
-          >
-            <Settings2Icon />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-7 text-muted-foreground"
-            title="Refresh agents, usage quotas and rtk"
-            disabled={refreshing}
-            onClick={refresh}
-          >
-            <RefreshCwIcon className={cn(refreshing && 'animate-spin')} />
-          </Button>
-        </div>
-      </div>
-
-      {/* Chat fills the rest; Usage floats over it so opening the panel
-          never shifts the conversation down. */}
+      {/* Usage overlays the chat so opening the panel does not shift it. */}
       <div className="relative flex min-h-0 flex-1 flex-col">
         {showUsage && (
           <div className="absolute inset-x-0 top-0 z-20 max-h-full overflow-y-auto border-b bg-card/95 p-4 shadow-md backdrop-blur-sm">
@@ -585,9 +599,7 @@ export function AgentModeView({
           </div>
         )}
 
-        {/* A run keeps going while you read an old chat, and "New chat" refuses
-            to interrupt it - so without this there is no way back to the task
-            that is still working. */}
+        {/* A run continues while you read history; this is the way back to it. */}
         {viewingSaved && liveRunning && (
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-primary/5 px-3 py-2">
             <Shimmer className="text-sm">A task is still running</Shimmer>
@@ -664,6 +676,44 @@ export function AgentModeView({
         </Conversation>
       </div>
 
+      {pendingGoal !== null && (
+        <div className="shrink-0 border-t bg-primary/5 px-3 py-3">
+          <div className="mx-auto w-full max-w-3xl space-y-2.5">
+            <div>
+              <p className="text-sm font-medium">
+                {PERMISSION_COPY.project.title}
+                {projectName ? (
+                  <span className="text-muted-foreground"> · {projectName}</span>
+                ) : null}
+              </p>
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                {PERMISSION_COPY.project.summary}
+              </p>
+            </div>
+            <ul className="space-y-1">
+              {PERMISSION_COPY.project.allows.map(item => (
+                <li key={item} className="flex gap-2 text-xs text-muted-foreground">
+                  <CheckIcon className="mt-0.5 size-3 shrink-0" />
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-muted-foreground">
+              {PERMISSION_COPY.project.caveats.join(' ')} You can revoke this in Settings ›
+              Permissions.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" onClick={() => void allowProject()}>
+                {PERMISSION_COPY.project.action}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={declineProject}>
+                Not now
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Composer stays on saved chats too - typing opens a new chat */}
       <div className="shrink-0 border-t bg-card p-3">
         <div className="mx-auto w-full max-w-3xl">
@@ -714,8 +764,7 @@ export function AgentModeView({
   );
 }
 
-/** The assistant's side of the run: chain-of-thought of routed sub-tasks,
- *  then each result as markdown, then the raw agent-to-agent channel. */
+/** Assistant turn: routed sub-tasks, markdown results, then the agent-to-agent channel. */
 function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolean }) {
   const running = task.phase === 'planning' || task.phase === 'running';
   const seconds =
@@ -828,7 +877,6 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
         </p>
       )}
 
-      {/* Results, as they land */}
       {task.subtasks
         .filter(st => st.output)
         .map(st => (
@@ -850,7 +898,6 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
           </Task>
         ))}
 
-      {/* The raw agent-to-agent channel, for the curious */}
       {hasMessages && (
         <Task open={messagesOpen} onOpenChange={setMessagesOpen}>
           <TaskTrigger title={`Agent-to-agent messages (${task.messages.length})`} />
@@ -881,7 +928,6 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
         </Task>
       )}
 
-      {/* Outcome line */}
       {!running && (
         <p
           className={cn(
@@ -902,8 +948,7 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
   );
 }
 
-/** One routed sub-task as a chain-of-thought step: kind icon, live status,
- *  the agent it's on, and a chip per failover attempt. */
+/** One routed sub-task as a chain-of-thought step. */
 function SubTaskStep({ subtask: st }: { subtask: AgentSubTask }) {
   const failed = st.status === 'failed';
   const Icon = failed ? XCircleIcon : (KIND_ICONS[st.kind] ?? ListTodoIcon);
@@ -1077,7 +1122,7 @@ function tokenDetailFor(st: AgentSubTask) {
   return tokenDetail(u.input, u.output);
 }
 
-/** Full usage per agent - every window the provider reports (5h, weekly, per-model) - kept short: name, plan, bars, one status chip. */
+/** Compact per-agent usage: name, plan, window bars, one status chip. */
 function UsageCard({ usage: u }: { usage: AgentUsage }) {
   const now = Date.now();
   const exhausted = u.exhaustedUntil != null && u.exhaustedUntil > now;

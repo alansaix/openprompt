@@ -113,8 +113,7 @@ export function AgentSettingsView({
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 pt-(--card-spacing)">
-          {/* A pool of zero is not a meter - on Free the hosted agent is not
-              part of the plan, so a 0/0 bar would be reporting on nothing. */}
+          {/* Hide the 0/0 bar on Free — the hosted agent is not on that plan. */}
           {account?.agent && account.agent.limit > 0 ? <AgentMeter agent={account.agent} /> : null}
           <div className="min-w-0 divide-y">
             <OpenPromptAgentPanel allowed={allowed} />

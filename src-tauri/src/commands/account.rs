@@ -16,8 +16,7 @@ pub async fn auth_sign_in() -> Result<Value, String> {
     let status = tauri::async_runtime::spawn_blocking(crate::auth::sign_in)
         .await
         .map_err(|e| e.to_string())??;
-    // Startup may have tried to report while signed out (no token). Push the
-    // real local count now so the dashboard's "N of 5" matches this machine.
+    // Startup may have reported while signed out; push the real count now.
     let n = read_store()["projects"]
         .as_array()
         .map(|p| p.len())
@@ -37,7 +36,7 @@ pub fn auth_cancel_sign_in() {
 
 #[tauri::command(async)]
 pub fn auth_sign_out() -> Value {
-    // Drop the cached plan with the session - the next person to sign in on this machine must not inherit the last one's tier.
+    // Drop the cached plan so the next sign-in cannot inherit the last tier.
     crate::account::forget();
     crate::auth::sign_out()
 }
@@ -47,8 +46,7 @@ pub fn auth_sign_out() -> Value {
 pub async fn account_state(refresh: Option<bool>) -> Value {
     let refresh = refresh == Some(true);
     if refresh {
-        // Push local project count before reading the snapshot, so Settings /
-        // the dashboard don't briefly show "0 of 5" after a fresh sign-in.
+        // Push local project count before the snapshot so Settings is not "0 of 5".
         let n = read_store()["projects"]
             .as_array()
             .map(|p| p.len())
@@ -67,7 +65,7 @@ pub fn account_sync() -> Value {
     crate::account::sync()
 }
 
-/// The string [`auth_sign_in`] rejects with when the user cancelled, so the UI can drop it silently instead of showing an error.
+/// Error string [`auth_sign_in`] uses when the user cancelled.
 #[tauri::command]
 pub fn auth_cancelled_message() -> &'static str {
     crate::auth::CANCELLED

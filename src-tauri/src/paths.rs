@@ -2,11 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// Load KEY=VALUE pairs from a project `.env` into the process env.
-///
-/// Vite only injects `VITE_*` into the webview; Rust reads `std::env` directly.
-/// Without this, `OPENPROMPT_API_BASE` in `.env` is ignored and the app keeps
-/// calling https://openprompt.tech. Existing process env always wins.
+/// Load KEY=VALUE pairs from a project `.env`. Existing process env always wins.
 pub fn load_dotenv() {
     let mut candidates = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
@@ -90,9 +86,7 @@ pub fn transcript_roots() -> Vec<PathBuf> {
         // Codex CLI, IDE extension and Desktop all write rollout files here
         h.join(".codex").join("sessions"),
     ];
-    // Antigravity keeps a separate data dir per surface: the agent manager
-    // writes ~/.gemini/antigravity, the CLI antigravity-cli, the IDE
-    // antigravity-ide - each with its own brain/ transcripts.
+    // Antigravity: one data dir per surface (agent manager, CLI, IDE).
     for v in ["antigravity", "antigravity-cli", "antigravity-ide"] {
         roots.push(h.join(".gemini").join(v).join("brain"));
     }
@@ -100,7 +94,7 @@ pub fn transcript_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// Claude Desktop / Cowork local agent sessions. Each session carries its own sandboxed `.claude/projects/*.jsonl` transcript in here.
+/// Claude Desktop / Cowork local agent session transcripts.
 fn cowork_sessions_dir() -> PathBuf {
     let h = home_dir();
     let base = if cfg!(target_os = "macos") {

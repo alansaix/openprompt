@@ -12,7 +12,7 @@ pub fn matches(path: &str) -> bool {
             .is_some_and(|f| f.starts_with("rollout-"))
 }
 
-/// Texts Codex injects into the stream as user messages nobody typed: the environment snapshot, AGENTS.md instructions, IDE context.
+/// Codex-injected "user" messages (environment, AGENTS.md, IDE context) — not typed.
 fn is_injected(t: &str) -> bool {
     let t = t.trim_start();
     ["<environment_context>", "<user_instructions>", "<ide_context>"]
@@ -20,7 +20,7 @@ fn is_injected(t: &str) -> bool {
         .any(|tag| t.starts_with(tag))
 }
 
-/// The same turn also appears as a `response_item` message with role "user" - only the `event_msg` copy is read, so each prompt is captured once.
+/// Read `event_msg` only; the same turn also appears as a `response_item`.
 pub fn prompt(line: &Value) -> Option<String> {
     if line["type"].as_str() != Some("event_msg") {
         return None;

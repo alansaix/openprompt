@@ -1,30 +1,17 @@
-//! The OpenPrompt agent: a Bedrock-backed agent that needs no local CLI.
-//!
-//! The loop runs here, on the user's machine, because only this side can read
-//! and write their files. Each model turn goes to `/api/desktop/agent/turn` on
-//! openprompt.tech, which authenticates with the same Cognito session the
-//! website uses, picks the account's model for this mode, calls Bedrock
-//! Converse, and meters the tokens. Tool calls come back down and are executed
-//! locally against the workspace.
-//!
-//! That split is the whole point: the account owns the model choice and the
-//! quota, the machine owns the filesystem.
+//! Hosted OpenPrompt agent: local tool loop, Bedrock turns via `/api/desktop/agent/turn`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
-/// A single turn's budget. Bedrock's own ceiling is lower, but a cross-region
-/// profile under load can sit for a while before the first token.
+/// Single-turn timeout; a loaded cross-region profile can sit before the first token.
 const TURN_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// Cap on tool-call rounds in one sub-task. A model that has not finished by
-/// here is looping, and the pipeline's failover is a better answer than waiting.
+/// Cap on tool-call rounds in one sub-task; past this, failover.
 const MAX_STEPS: usize = 24;
 
-/// Bytes of one tool result fed back to the model. A 2 MB file in the transcript
-/// costs more than it teaches, and the token meter is the user's money.
+/// Bytes of one tool result fed back to the model.
 const MAX_TOOL_OUTPUT: usize = 24_000;
 
 /// Ceiling on the whole conversation, matched to the route's own limit.
@@ -38,12 +25,9 @@ pub const AGENT_ID: &str = "openprompt";
 
 // ---- tools ----
 
-/// The tool surface handed to the model. Deliberately small: four verbs cover
-/// every coding task, and each extra tool is schema the model pays for on every
-/// turn.
+/// Tools handed to the model (four verbs).
 // ponytail: no dedicated edit/patch tool - read + write round-trips the whole
-// file, which is correct and costs tokens. Add a `str_replace` tool if large
-// files start dominating the bill.
+// file. Add `str_replace` if large files dominate the bill.
 fn tool_specs() -> Value {
     json!([
         { "toolSpec": {
@@ -87,12 +71,7 @@ fn tool_specs() -> Value {
     ])
 }
 
-/// Resolve a model-supplied path inside the workspace.
-///
-/// The path comes from a language model, so it is untrusted input: `..`, an
-/// absolute path, or a symlink out of the tree all have to be refused rather
-/// than normalised away. The parent directory is canonicalized (the file itself
-/// may not exist yet, for a write).
+/// Resolve a model path inside the workspace; refuse `..`, absolute, and symlink escapes.
 fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let rel = rel.trim().trim_start_matches("./");
     if rel.is_empty() {
@@ -104,8 +83,7 @@ fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     }
     let root = std::fs::canonicalize(root).map_err(|e| format!("Workspace not found: {e}"))?;
     let joined = root.join(candidate);
-    // Canonicalize whichever ancestor exists, so an escape via `..` or a symlink
-    // is caught whether or not the leaf is there yet.
+    // Canonicalize an existing ancestor so `..`/symlink escapes are caught before the leaf exists.
     let mut probe = joined.as_path();
     let anchor = loop {
         if let Ok(real) = std::fs::canonicalize(probe) {
@@ -134,9 +112,7 @@ fn truncate(mut s: String) -> String {
     s
 }
 
-/// Run one tool call. Errors are returned as text with `is_error` set, never as
-/// a failed turn - a model that asked for a missing file should get "not found"
-/// and try again, not kill the sub-task.
+/// Run one tool. Errors come back as text so the model can retry.
 fn run_tool(root: &Path, name: &str, input: &Value) -> (String, bool) {
     let path_arg = || input["path"].as_str().unwrap_or("").to_string();
     match name {
@@ -250,8 +226,7 @@ fn run_command(root: &Path, cmd: &str) -> Result<String, String> {
     let stdout = String::from_utf8_lossy(&out_h.join().unwrap_or_default()).into_owned();
     let stderr = String::from_utf8_lossy(&err_h.join().unwrap_or_default()).into_owned();
     let code = status.code().unwrap_or(-1);
-    // The model needs the exit code as much as the text - a silent non-zero
-    // exit is how "the tests pass" gets reported for a failing suite.
+    // Include the exit code; a silent non-zero looks like a passing suite.
     Ok(format!("exit {code}\n{stdout}{stderr}").trim().to_string())
 }
 
@@ -273,8 +248,7 @@ fn post_turn(mode: &str, system: &str, messages: &Value, max_tokens: usize) -> R
     if body.len() > MAX_PAYLOAD_BYTES {
         return Err("This conversation outgrew one turn - start a new chat.".into());
     }
-    // Base64 for the same reason hosted.rs does it: a tool result is raw source,
-    // and raw source trips the WAF's managed rules.
+    // Base64 so raw source in a tool result does not trip the WAF.
     let wrapped = json!({ "payload64": crate::hosted::b64(body.as_bytes()) });
 
     let url = format!("{}/api/desktop/agent/turn", crate::hosted::base());
@@ -333,9 +307,7 @@ fn usage_of(turn: &Value) -> Usage {
     }
 }
 
-/// Run one sub-task to completion: model turn → local tools → model turn, until
-/// the model stops asking for tools. Returns everything it said, plus the tokens
-/// every turn billed (the same numbers the account quota spent).
+/// Run one sub-task: model turns and local tools until the model stops.
 pub fn run(cwd: &str, kind: &str, prompt: &str) -> Result<(String, Usage), String> {
     let root = Path::new(cwd);
     if !root.is_dir() {
@@ -383,8 +355,7 @@ pub fn run(cwd: &str, kind: &str, prompt: &str) -> Result<(String, Usage), Strin
             };
         }
 
-        // Echo the assistant turn back verbatim - Converse rejects a tool result
-        // that does not answer a tool use it can see.
+        // Echo the assistant turn; Converse rejects a tool result without a matching tool use.
         if let Some(arr) = messages.as_array_mut() {
             arr.push(json!({ "role": "assistant", "content": content }));
         }
@@ -412,12 +383,7 @@ pub fn run(cwd: &str, kind: &str, prompt: &str) -> Result<(String, Usage), Strin
     ))
 }
 
-/// Whether this backend can run: an OpenPrompt session, and a plan that
-/// includes it. Nothing local either way. When true, the agent is on the
-/// roster automatically - there is no Connect step.
-///
-/// Agent Mode itself is unaffected - it runs on any connected CLI on every plan.
-/// This is only about whether *this* agent joins the roster.
+/// True if signed in and the plan includes this agent. No Connect step.
 pub fn available() -> bool {
     crate::auth::id_token().is_some() && crate::account::openprompt_agent_allowed()
 }
@@ -437,8 +403,7 @@ fn request_config(method: &str, body: Option<&Value>) -> Result<Value, String> {
     let url = format!("{}/api/desktop/agent", crate::hosted::base());
     let auth = format!("Bearer {token}");
     let ua = concat!("OpenPrompt/", env!("CARGO_PKG_VERSION"), " (desktop)");
-    // ureq types a request with a body differently from one without, so the two
-    // verbs are built separately rather than through a shared builder.
+    // ureq types GET vs PUT-with-body differently, so the verbs are built separately.
     let sent = match (method, body) {
         ("PUT", Some(b)) => ureq::put(&url)
             .config()
@@ -475,9 +440,6 @@ fn request_config(method: &str, body: Option<&Value>) -> Result<Value, String> {
 mod tests {
     use super::*;
 
-    /// Paths come from a model, so escaping the workspace has to be refused
-    /// rather than normalised - this is the one place a bad turn could write
-    /// outside the repository.
     #[test]
     fn paths_stay_inside_the_workspace() {
         let dir = std::env::temp_dir().join(format!("op-agent-{}", std::process::id()));
@@ -492,20 +454,15 @@ mod tests {
         for bad in ["../escape.txt", "sub/../../escape.txt", "/etc/passwd", "  "] {
             assert!(resolve(&dir, bad).is_err(), "{bad} must be refused");
         }
-        // …and the refusal reaches the model as a tool error, not a dead turn
         let (msg, is_err) = run_tool(&dir, "read_file", &json!({ "path": "../escape.txt" }));
         assert!(is_err, "{msg}");
         let (msg, is_err) = run_tool(&dir, "read_file", &json!({ "path": "sub/a.txt" }));
         assert!(!is_err && msg == "hi");
-
-        // an unknown tool is an error the model can recover from
         assert!(run_tool(&dir, "rm_rf", &json!({})).1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Oversized tool output must be cut on a char boundary, or a multi-byte
-    /// file truncates into a panic.
     #[test]
     fn tool_output_truncates_safely() {
         let short = truncate("hello".into());
@@ -515,8 +472,6 @@ mod tests {
         assert!(long.ends_with("… (truncated)"));
     }
 
-    /// Every tool the loop can dispatch must be declared to the model, and every
-    /// declared tool must be dispatchable - a mismatch is a silently broken verb.
     #[test]
     fn declared_tools_match_dispatch() {
         let specs = tool_specs();
@@ -534,8 +489,6 @@ mod tests {
         }
     }
 
-    /// Bedrock's usage object (camelCase from the desktop route) becomes the
-    /// numbers the chat shows per step.
     #[test]
     fn usage_reads_turn_json() {
         assert_eq!(

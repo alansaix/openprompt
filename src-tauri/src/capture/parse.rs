@@ -29,7 +29,7 @@ pub fn source_for(path: &std::path::Path) -> Option<&'static str> {
     None
 }
 
-/// What an agent did to one file. `Replace` is resolved against the tracked baseline in track.rs - Cursor reports only the substitution, not the file.
+/// One file change. `Replace` is resolved against the baseline in track.rs.
 pub enum Change {
     Write(String),
     Replace {
@@ -38,7 +38,7 @@ pub enum Change {
         all: bool,
     },
     Delete,
-    /// "this file just changed" - content is re-read from disk. Antigravity logs only a truncated diff, which names the file but can't rebuild it.
+    /// File changed; re-read from disk. Antigravity diffs are truncated.
     Touch,
 }
 
@@ -84,9 +84,8 @@ pub fn extract_folder(source: &str, path: &std::path::Path, line: &Value) -> Opt
     }
 }
 
-/// File operations the agent itself reported in this line - authoritative,
-// ponytail: shell-driven changes (`rm`, `sed`, a build step) and Cursor's
-// ApplyPatch leave no usable record - the disk scan still catches those.
+/// File operations the agent reported in this line.
+// ponytail: shell-driven changes and Cursor ApplyPatch leave no usable record.
 pub fn extract_edits(source: &str, line: &Value) -> Vec<Edit> {
     match source {
         "claude" => super::claude::edits(line),
@@ -106,9 +105,7 @@ fn is_generated(t: &str) -> bool {
     }
     t.contains(crate::acp::COMMIT_ASK_HEAD)
         || t.contains(crate::enhance::ENHANCE_ASK_HEAD)
-        // Agent Mode pipeline asks: the plan ask and every sub-task ask land
-        // in the executing CLI's transcript as user turns. The user's actual
-        // goal is stored directly (source "agent") when the pipeline starts.
+        // Agent Mode pipeline asks land in the CLI transcript as user turns.
         || t.contains(crate::agents::PLAN_ASK_HEAD)
         || t.contains(crate::agents::SUBTASK_ASK_MARK)
 }
@@ -135,7 +132,7 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    /// Every surface of every tool must be recognized: Antigravity keeps a
+    /// Every tool surface is recognized.
     #[test]
     fn source_recognized_for_every_surface() {
         let s = |p: &str| source_for(Path::new(p));
@@ -177,7 +174,7 @@ mod tests {
         assert_eq!(s("/h/.claude/projects/x/notes.txt"), None);
     }
 
-    /// Codex logs the user turn twice - as an `event_msg` and again as a
+    /// Codex logs the user turn twice; only the `event_msg` copy is kept.
     #[test]
     fn codex_prompts_extracted_once() {
         let event = |msg: &str| {
@@ -202,7 +199,7 @@ mod tests {
         assert!(extract_prompt("codex", &dup).is_none());
     }
 
-    /// Codex's `patch_apply_end` carries a typed change per file: `add` has
+    /// Codex `patch_apply_end` carries a typed change per file.
     #[test]
     fn codex_patch_edits_extracted() {
         let line = serde_json::json!({
@@ -234,7 +231,7 @@ mod tests {
         assert!(extract_edits("codex", &failed).is_empty());
     }
 
-    /// The workspace lives on the rollout's first line - `session_meta.cwd` - and prompt lines carry nothing, so folder() reads it back from disk.
+    /// Codex workspace lives on the rollout's first `session_meta.cwd` line.
     #[test]
     fn codex_folder_read_from_session_meta() {
         let dir = std::env::temp_dir().join(format!("codex-test-{}", std::process::id()));
@@ -259,7 +256,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Cowork's `cwd` is its own sandbox, not a workspace: it must not become the prompt's folder, so the edit-proves-the-workspace path applies.
+    /// Cowork `cwd` is a sandbox, not a workspace.
     #[test]
     fn cowork_sandbox_cwd_is_not_a_folder() {
         let line = |cwd: &str| serde_json::json!({ "type": "user", "cwd": cwd });
@@ -278,7 +275,7 @@ mod tests {
         );
     }
 
-    /// Shape taken from a real Cursor "select element" transcript line: the
+    /// Cursor "select element" attachments are stripped from the prompt.
     #[test]
     fn cursor_element_context_stripped() {
         let line: Value = serde_json::from_str(
@@ -306,7 +303,7 @@ mod tests {
         }
     }
 
-    /// Both shapes are copied from real ~/.claude/projects transcript lines: Edit reports the replacement, Write reports the whole file.
+    /// Claude Edit reports the replacement; Write reports the whole file.
     #[test]
     fn claude_tool_edits_extracted() {
         let edit: Value = serde_json::from_str(
@@ -341,7 +338,7 @@ mod tests {
         assert!(extract_edits("cursor", &edit).is_empty());
     }
 
-    /// Cursor logs the tool *call*, several per assistant message, and never the file's prior content - shape taken from a real transcript.
+    /// Cursor logs the tool call, never the file's prior content.
     #[test]
     fn cursor_tool_edits_extracted() {
         let line: Value = serde_json::from_str(
@@ -364,7 +361,7 @@ mod tests {
         assert_eq!(e[2].path, "/w/c.md");
     }
 
-    /// Antigravity logs a prose CODE_ACTION step; the path sits between
+    /// Antigravity CODE_ACTION step names the file in prose.
     #[test]
     fn antigravity_code_action_extracted() {
         let prose = "Created At: 2026-07-27T23:54:26+05:30\nThe following changes were made \
@@ -393,7 +390,7 @@ mod tests {
         assert!(extract_edits("antigravity", &other).is_empty());
     }
 
-    /// Claude Code writes its own scaffolding into the transcript as `user`
+    /// Claude Code scaffolding in the transcript is not a user prompt.
     #[test]
     fn claude_harness_turns_ignored() {
         let user_turn = |body: &str, meta: bool| {
@@ -430,7 +427,7 @@ mod tests {
         );
     }
 
-    /// OpenPrompt's own asks go to the Claude CLI over ACP, which logs them as
+    /// OpenPrompt's own ACP asks must not be captured as user prompts.
     #[test]
     fn openprompt_generated_turns_ignored() {
         let user_turn = |body: &str| {

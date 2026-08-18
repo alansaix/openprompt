@@ -1,5 +1,4 @@
-// The prompts side of the workspace: the captured list, its filters, and the
-// per-prompt selection the diff pane follows.
+// Captured prompts, filters, and the selection the diff pane follows.
 
 import { toast } from 'sonner';
 import * as React from 'react';
@@ -31,12 +30,7 @@ import {
 } from '@/components/ui/empty';
 import { Input } from '@/components/ui/input';
 import { type Prompt } from '@/store';
-import {
-  paneToolbarClass,
-  sourceMeta,
-  type DateSort,
-  type SourceFilter,
-} from '@/components/workspace/shared';
+import { sourceMeta, type DateSort, type SourceFilter } from '@/components/workspace/shared';
 
 const SOURCE_LABELS: Record<SourceFilter, string> = {
   all: 'All sources',
@@ -148,9 +142,7 @@ function PromptCard({
   onToggleFavorite: (id: string, favorite: boolean) => void;
 }) {
   const src = sourceMeta(pr.source);
-  // Agent Mode prompts get a soft theme-matched tint: the same project also
-  // collects prompts typed outside (IDEs), and the tint is what separates the
-  // two at a glance.
+  // Agent Mode prompts get a tint so they stand out from IDE-captured ones.
   const isAgent = pr.source.trim().toLowerCase() === 'agent';
   return (
     <button
@@ -222,42 +214,99 @@ function PromptCard({
   );
 }
 
-export function PromptsPane({
-  prompts,
-  selectedId,
-  onSelect,
-  query,
-  onQuery,
+export function PromptsToolbar({
   sourceFilter,
   onSourceFilter,
   dateSort,
   onDateSort,
   favOnly,
   onFavOnly,
-  onToggleFavorite,
-  hasOlder,
-  loadingOlder,
-  onLoadOlder,
   scanning,
   onRescan,
 }: {
-  prompts: (Prompt & { project: string })[];
-  selectedId: string;
-  onSelect: (p: Prompt) => void;
-  query: string;
-  onQuery: (q: string) => void;
   sourceFilter: SourceFilter;
   onSourceFilter: (s: SourceFilter) => void;
   dateSort: DateSort;
   onDateSort: (d: DateSort) => void;
   favOnly: boolean;
   onFavOnly: (v: boolean) => void;
+  scanning: boolean;
+  onRescan: () => void;
+}) {
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overscroll-x-contain px-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <FilterDropdown
+        value={sourceFilter}
+        options={SOURCE_OPTIONS}
+        labels={SOURCE_LABELS}
+        ariaLabel="Filter by source"
+        onChange={onSourceFilter}
+        renderOptionIcon={option => {
+          if (option === 'all') return null;
+          if (option === 'agent') return <WaypointsIcon className="size-4 shrink-0" />;
+          const meta = sourceMeta(option);
+          return meta.logo ? (
+            <img
+              src={meta.logo}
+              alt=""
+              className={meta.invertDark ? 'size-4 shrink-0 dark:invert' : 'size-4 shrink-0'}
+            />
+          ) : null;
+        }}
+      />
+      <FilterDropdown
+        value={dateSort}
+        options={SORT_OPTIONS}
+        labels={SORT_LABELS}
+        ariaLabel="Sort by date"
+        onChange={onDateSort}
+      />
+      <Button
+        variant="outline"
+        size="icon"
+        className="size-8 shrink-0 sm:size-9"
+        title={favOnly ? 'Show all prompts' : 'Show favorites only'}
+        aria-pressed={favOnly}
+        onClick={() => onFavOnly(!favOnly)}
+      >
+        <StarIcon className={favOnly ? 'fill-yellow-400 text-yellow-400' : undefined} />
+      </Button>
+      <Button
+        variant="outline"
+        size="icon"
+        className="size-8 shrink-0 sm:size-9"
+        disabled={scanning}
+        title="Scan for file changes"
+        onClick={onRescan}
+      >
+        <RefreshCwIcon className={scanning ? 'animate-spin' : undefined} />
+      </Button>
+    </div>
+  );
+}
+
+export function PromptsPane({
+  prompts,
+  selectedId,
+  onSelect,
+  query,
+  onQuery,
+  dateSort,
+  onToggleFavorite,
+  hasOlder,
+  loadingOlder,
+  onLoadOlder,
+}: {
+  prompts: (Prompt & { project: string })[];
+  selectedId: string;
+  onSelect: (p: Prompt) => void;
+  query: string;
+  onQuery: (q: string) => void;
+  dateSort: DateSort;
   onToggleFavorite: (id: string, favorite: boolean) => void;
   hasOlder: boolean;
   loadingOlder: boolean;
   onLoadOlder: () => void;
-  scanning: boolean;
-  onRescan: () => void;
 }) {
   const groups = React.useMemo(() => {
     const byKey = new Map<string, (Prompt & { project: string })[]>();
@@ -284,54 +333,6 @@ export function PromptsPane({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className={paneToolbarClass}>
-        <FilterDropdown
-          value={sourceFilter}
-          options={SOURCE_OPTIONS}
-          labels={SOURCE_LABELS}
-          ariaLabel="Filter by source"
-          onChange={onSourceFilter}
-          renderOptionIcon={option => {
-            if (option === 'all') return null;
-            if (option === 'agent') return <WaypointsIcon className="size-4 shrink-0" />;
-            const meta = sourceMeta(option);
-            return meta.logo ? (
-              <img
-                src={meta.logo}
-                alt=""
-                className={meta.invertDark ? 'size-4 shrink-0 dark:invert' : 'size-4 shrink-0'}
-              />
-            ) : null;
-          }}
-        />
-        <FilterDropdown
-          value={dateSort}
-          options={SORT_OPTIONS}
-          labels={SORT_LABELS}
-          ariaLabel="Sort by date"
-          onChange={onDateSort}
-        />
-        <Button
-          variant="outline"
-          size="icon"
-          className="size-9 shrink-0"
-          title={favOnly ? 'Show all prompts' : 'Show favorites only'}
-          aria-pressed={favOnly}
-          onClick={() => onFavOnly(!favOnly)}
-        >
-          <StarIcon className={favOnly ? 'fill-yellow-400 text-yellow-400' : undefined} />
-        </Button>
-        <Button
-          variant="outline"
-          size="icon"
-          className="size-9 shrink-0"
-          disabled={scanning}
-          title="Scan for file changes"
-          onClick={onRescan}
-        >
-          <RefreshCwIcon className={scanning ? 'animate-spin' : undefined} />
-        </Button>
-      </div>
       <div className="shrink-0 border-b px-3 py-2">
         <Input
           className="h-9 w-full"

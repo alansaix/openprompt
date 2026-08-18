@@ -6,10 +6,7 @@ import { openUrl, type Project } from '@/store';
 
 const DASHBOARD_URL = 'https://openprompt.tech/dashboard';
 
-/**
- * Detail pane for a project over the plan's cap (Git / Agent / settings content).
- * The project sidebar stays usable so the user can switch to an unlocked project.
- */
+/** Detail pane when a project is over the plan's cap; the sidebar stays usable. */
 export function LockedProject({
   project,
   onDelete,

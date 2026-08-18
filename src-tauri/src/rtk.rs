@@ -113,7 +113,7 @@ pub fn disable() -> Result<Value, String> {
 mod tests {
     use super::*;
 
-    /// Every pipeline agent has an init recipe; unknown ids are skipped, not guessed at. Antigravity is the only one that needs the project folder.
+    /// Known agents have an init recipe; only Antigravity needs a project folder.
     #[test]
     fn init_recipes_cover_the_roster() {
         for id in ["claude", "codex", "cursor"] {

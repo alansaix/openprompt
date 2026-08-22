@@ -278,7 +278,7 @@ export function OpenPromptAgentPanel({ allowed }: { allowed: boolean }) {
     <div
       className={cn(
         'flex min-w-0 flex-wrap items-center gap-2 py-3 sm:gap-3',
-        !allowed && 'my-1 rounded-lg bg-primary/5 px-3'
+        !allowed && 'my-1 rounded-lg border border-primary/25 bg-primary/5 px-3'
       )}
     >
       {allowed ? (

@@ -4,12 +4,17 @@ import { CheckIcon, MonitorIcon, MoonIcon, SunIcon } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 
+import { check } from '@tauri-apps/plugin-updater';
+import { relaunch } from '@tauri-apps/plugin-process';
+import { getVersion } from '@tauri-apps/api/app';
+
 import { AgentSetup } from '@/components/agent-setup';
 import { GithubCard } from '@/components/github-card';
 import { LegalView } from '@/components/legal-view';
 import { PermissionsCard } from '@/components/permissions-card';
 import { PlanCard } from '@/components/plan-card';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
@@ -115,6 +120,8 @@ export function SettingsView({
           <AgentSetup showRoster={false} onFeature={patch => void save(patch)} />
         </CardContent>
       </Card>
+
+      <UpdatesCard />
 
       <GithubCard />
 
@@ -223,6 +230,52 @@ export function SettingsView({
 
       <LegalView />
     </div>
+  );
+}
+
+/**
+ * Manual update check. Deliberately a button rather than a check on launch:
+ * an update that fails silently at startup is painful to diagnose.
+ */
+function UpdatesCard() {
+  const [version, setVersion] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    getVersion()
+      .then(setVersion)
+      .catch(() => {});
+  }, []);
+  const run = async () => {
+    setBusy(true);
+    try {
+      const update = await check();
+      if (!update) {
+        toast('You are on the latest version');
+        return;
+      }
+      toast(`Installing ${update.version}...`);
+      await update.downloadAndInstall();
+      await relaunch();
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card>
+      <CardHeader className="border-b">
+        <CardTitle className={settingsCardTitleClass}>Updates</CardTitle>
+        <CardDescription className={settingsCardDescriptionClass}>
+          {version ? `Version ${version}.` : 'Check for a newer version.'}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="pt-(--card-spacing)">
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => void run()}>
+          {busy ? 'Checking...' : 'Check for updates'}
+        </Button>
+      </CardContent>
+    </Card>
   );
 }
 

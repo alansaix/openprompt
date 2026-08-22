@@ -9,8 +9,8 @@ import {
   GitBranchIcon,
   GitMergeIcon,
   GitPullRequestIcon,
+  FileText,
   LockIcon,
-  NotebookIcon,
   PlusIcon,
   RefreshCwIcon,
   TextQuoteIcon,
@@ -1453,7 +1453,7 @@ function ActivityRail({
       {item('git', 'Git', <GitBranchIcon />)}
       {item('agents', 'Agent', <WaypointsIcon />)}
       {item('prompts', 'Prompts', <TextQuoteIcon />)}
-      {item('notes', 'Notes', <NotebookIcon />)}
+      {item('notes', 'Notes', <FileText />)}
       <div className="mt-auto flex justify-center">
         <AppUserMenu user={user} onView={onView} onSignOut={onSignOut} side="right" align="end" />
       </div>

@@ -7,17 +7,89 @@ Everything below is verified against the toolchain in this repo (Tauri CLI
 2.11.4): `createUpdaterArtifacts`, `TAURI_SIGNING_PRIVATE_KEY`,
 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` and `tauri signer generate` all exist here.
 
-## Where this repo starts
+## Status: steps 1-3 and 5 are done
 
-Nothing is wired up yet:
+Wired up in the repo already:
 
-- no `tauri-plugin-updater` in `src-tauri/Cargo.toml`
-- no `@tauri-apps/plugin-updater` in `package.json`
-- `src-tauri/capabilities/default.json` grants only `core:default` and
-  `dialog:default`
-- no `plugins.updater` block in `tauri.conf.json`
+- both plugins in `src-tauri/Cargo.toml` and `package.json`, registered in
+  `src-tauri/src/lib.rs`
+- `plugins.updater` (pubkey + GitHub `latest.json` endpoint) and
+  `bundle.createUpdaterArtifacts` in `tauri.conf.json`
+- `updater:default` and `process:allow-restart` in
+  `src-tauri/capabilities/default.json`
+- a **Check for updates** button in Settings (`src/components/settings-view.tsx`)
+- `scripts/release.sh` - builds locally and merges the result into
+  `latest.json` for you to upload by hand (no CI; `.github/workflows/release.yml`
+  is left as it was and will now fail on a tag push unless you add the
+  `TAURI_SIGNING_*` secrets or delete it)
 
-So this is a from-scratch add, in five steps.
+The keypair lives at `~/.tauri/openprompt.key` (**no password** - it was
+generated non-interactively; regenerate with `-p` if you want one). Back it up
+before shipping anything: lose it and installed copies can never be updated.
+
+Not done: code signing. No Apple Developer account, so macOS builds are
+unsigned and un-notarized (Gatekeeper warning), and Windows builds are unsigned
+too (SmartScreen warning). The updater works without either - it verifies its
+own signature - the warnings are only about how the OS greets a new binary. Do
+`docs/distribution.md` when the accounts exist. Linux needs no such thing.
+
+## Releasing by hand, on all three platforms
+
+Tauri cannot cross-compile: a macOS build needs a Mac, a Windows build needs
+Windows, a Linux build needs Linux. So run the same script once per OS.
+
+```bash
+./scripts/release.sh
+```
+
+| Host               | Updates via                                             | First download |
+| ------------------ | ------------------------------------------------------- | -------------- |
+| macOS              | `.app.tar.gz`                                           | `.dmg`         |
+| Windows (Git Bash) | `*-setup.exe` (NSIS - the installer is also the update) | same `.exe`    |
+| Linux              | `.AppImage` (the only format the updater handles)       | `.deb`         |
+
+Each run signs its artifact and **merges** its platform into `latest.json`,
+leaving the others intact - so carry `latest.json` from machine to machine
+(copy it in before running, take the updated one away after). Skipping a
+platform is fine; its users just see no update.
+
+Same `~/.tauri/openprompt.key` on every machine. One public key is baked into
+every build, so a Windows update signed by a different key is rejected by the
+Windows app just as hard as by the Mac one.
+
+Then create a release at
+`github.com/alansaix/openprompt-releases/releases/new`, tag it `v<version>`
+matching `tauri.conf.json`, upload every artifact plus the merged
+`latest.json`, and publish it - the endpoint resolves to the latest
+**published** release, so a draft updates nobody.
+
+## Releases live in a separate public repo
+
+`alansaix/openprompt` is private, and the updater downloads release assets
+**anonymously** - GitHub answers 404 for a private repo's assets, which the app
+reports as _"Could not fetch a valid release JSON from the remote"_. So
+artifacts go to the public `alansaix/openprompt-releases` instead; the source
+stays closed.
+
+That repo needs nothing in it but releases. The name is in two places and they
+have to agree: `plugins.updater.endpoints` in `tauri.conf.json`, and `REPO` in
+`scripts/release.sh` (override per-run with `RELEASES_REPO=...`).
+
+Sanity check any time the button errors - this must print JSON, not `Not
+Found`:
+
+```bash
+curl -sL https://github.com/alansaix/openprompt-releases/releases/latest/download/latest.json
+```
+
+Bump `version` in both `tauri.conf.json` and `package.json` first; the updater
+compares against the former.
+
+`npm run tauri build` on its own now fails with "private key not set" -
+`createUpdaterArtifacts` needs the key. Use the script, or export
+`TAURI_SIGNING_PRIVATE_KEY` yourself.
+
+The original five steps, for reference:
 
 ## 1. Generate the signing keypair
 
@@ -138,15 +210,15 @@ Put this behind a button in Settings before you consider checking on launch. An
 update that fails silently at startup is painful to diagnose; one behind a
 button that a user pressed tells you exactly when it ran.
 
-## Three traps, all macOS-specific
+## Traps
 
-**Notarize before packaging.** The `.app.tar.gz` has to contain the _already
+**macOS: notarize before packaging.** The `.app.tar.gz` has to contain the _already
 notarized_ app. The Tauri build does this in the right order when the `APPLE_*`
 variables are set. Notarize separately afterwards and the archive holds an
 un-notarized app - the DMG is fine, and everyone who updates gets a Gatekeeper
 warning instead.
 
-**The platform key must match the target.** `--target universal-apple-darwin`
+**The platform key must match the target.** (`release.sh` derives it for you.) `--target universal-apple-darwin`
 produces `darwin-universal`, not `darwin-aarch64`. Get it wrong and `check()`
 returns nothing at all, with no error - the update simply never appears.
 

@@ -241,6 +241,8 @@ html.enhance-popup-root #root {
 }
 .note-editor .ql-editor {
   color: var(--foreground);
+  font-size: 16px;
+  line-height: 1.6;
 }
 .note-editor .ql-editor.ql-blank::before {
   color: var(--muted-foreground);

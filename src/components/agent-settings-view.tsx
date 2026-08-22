@@ -115,21 +115,23 @@ export function AgentSettingsView({
         <CardContent className="space-y-4 pt-(--card-spacing)">
           {/* Hide the 0/0 bar on Free — the hosted agent is not on that plan. */}
           {account?.agent && account.agent.limit > 0 ? <AgentMeter agent={account.agent} /> : null}
-          <div className="min-w-0 divide-y">
+          <div className="min-w-0 space-y-1">
             <OpenPromptAgentPanel allowed={allowed} />
-            <AgentSetup framed={false} onLoaded={setStatus} onConnected={setStatus} />
-            <FeatureToggle
-              id="prefer-openprompt"
-              label="Prioritize OpenPrompt"
-              description={
-                allowed
-                  ? 'Try the hosted agent first. A connected CLI runs if it is unavailable or out of tokens.'
-                  : 'Available on Pro. On Free, Agent Mode always runs on a connected CLI.'
-              }
-              on={allowed && mode.preferOpenPrompt !== false}
-              disabled={!allowed}
-              onChange={v => void save({ preferOpenPrompt: v })}
-            />
+            <div className="min-w-0 divide-y">
+              <AgentSetup framed={false} onLoaded={setStatus} onConnected={setStatus} />
+              <FeatureToggle
+                id="prefer-openprompt"
+                label="Prioritize OpenPrompt"
+                description={
+                  allowed
+                    ? 'Try the hosted agent first. A connected CLI runs if it is unavailable or out of tokens.'
+                    : 'Available on Pro. On Free, Agent Mode always runs on a connected CLI.'
+                }
+                on={allowed && mode.preferOpenPrompt !== false}
+                disabled={!allowed}
+                onChange={v => void save({ preferOpenPrompt: v })}
+              />
+            </div>
           </div>
         </CardContent>
       </Card>

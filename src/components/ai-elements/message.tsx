@@ -277,10 +277,18 @@ export const MessageResponse = memo(
     <Streamdown
       className={cn(
         // w-full (not size-full): height:100% stretches code blocks in chat panes
-        'w-full min-w-0 max-w-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0',
+        'w-full min-w-0 max-w-full text-sm font-normal leading-relaxed [&>*:first-child]:mt-0 [&>*:last-child]:mb-0',
+        // Streamdown headings default to text-3xl/2xl — too large in agent output.
+        '[&_[data-streamdown^=heading-]]:mt-3! [&_[data-streamdown^=heading-]]:mb-1! [&_[data-streamdown^=heading-]]:text-sm! [&_[data-streamdown^=heading-]]:font-medium!',
+        // One chrome around code: drop the inner bordered box Streamdown nests.
+        '[&_[data-streamdown=code-block]]:gap-0! [&_[data-streamdown=code-block]]:p-0!',
+        '[&_[data-streamdown=code-block-header]]:px-3 [&_[data-streamdown=code-block-header]]:pt-2',
+        '[&_[data-streamdown=code-block-body]]:rounded-none! [&_[data-streamdown=code-block-body]]:border-0! [&_[data-streamdown=code-block-body]]:bg-transparent! [&_[data-streamdown=code-block-body]]:p-3!',
+        '[&_[data-streamdown=code-block-body]_pre]:bg-transparent!',
         className
       )}
       plugins={streamdownPlugins}
+      controls={{ code: { copy: false, download: false } }}
       {...props}
     />
   ),

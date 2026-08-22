@@ -324,7 +324,6 @@ function App() {
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
             <SettingsView
               settings={store.settings}
-              projects={store.projects}
               onSaved={next => setStore(prev => ({ ...prev, settings: next.settings }))}
             />
           </div>

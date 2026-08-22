@@ -19,7 +19,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Label } from '@/components/ui/label';
 import { type GitFile } from '@/store';
-import { STATUS_MARK, paneToolbarClass } from '@/components/workspace/shared';
+import { PaneEmpty, STATUS_MARK, paneToolbarClass } from '@/components/workspace/shared';
 
 function ScrollableTextarea({
   value,
@@ -314,12 +314,10 @@ export function ChangesPane({
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {files.length === 0 ? (
-          <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
-            <p className="text-base font-medium">No local changes</p>
-            <p className="max-w-xs text-sm text-muted-foreground">
-              There are no uncommitted changes in this repository.
-            </p>
-          </div>
+          <PaneEmpty
+            title="No local changes"
+            description="There are no uncommitted changes in this repository."
+          />
         ) : (
           <>
             {staged.length > 0 && (

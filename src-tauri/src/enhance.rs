@@ -105,6 +105,10 @@ pub fn target_words(draft: &str) -> usize {
 pub const ENHANCE_ASK_HEAD: &str =
     "Rewrite the prompt below so a coding agent can act on it:";
 
+/// Team-agent role rewrite. Capture drops any transcript turn that contains this.
+pub const ROLE_ASK_HEAD: &str =
+    "Rewrite the role description below into the system prompt that agent is given";
+
 /// How a draft gets rewritten.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode {
@@ -187,12 +191,93 @@ fn full_ask(prompt: &str, context: &str) -> String {
     }
 }
 
+/// Rewrite ask for a team agent's role brief. A role is not a task, so this
+/// must not reach for the task rules - that is what made the agent stop and ask
+/// the developer what to build.
+fn role_ask(name: &str, brief: &str, context: &str) -> String {
+    let target = target_words(brief).min(120);
+    let rules = format!(
+        "{ROLE_ASK_HEAD} before it works. It describes a standing ROLE on a team of coding \
+         agents - a \
+         persona, NOT a task to do and NOT a request to build anything. Nothing here is \
+         being asked of you except the rewrite.\n\n\
+         - Write it in the SECOND PERSON, addressed to the agent that will be this role: \
+         start with \"You are\" and keep saying \"you\" throughout. Never \"the {name}\", \
+         never \"they\", never \"the role\".\n\
+         - Open by naming the role and its seniority and expertise, then say what you own, \
+         what you care about, and what you leave to the rest of the team.\n\
+         - Example of the voice: \"You are the Frontend Developer, a senior engineer with \
+         deep React and Tailwind experience. You own the components under src/components \
+         and the styling that goes with them. You leave API and database work to the rest \
+         of the team.\"\n\
+         - Aim for about {target} words. Two or three sentences is usually right.\n\
+         - Preserve the author's intent and every concrete detail (paths, frameworks, \
+         conventions). Do NOT invent responsibilities they did not imply.\n\
+         - Never write a task, a plan, steps, acceptance criteria, or code.\n\
+         - Output ONLY the rewritten description: no preamble, no explanation, no code \
+         fences, no headings or bullets.\n\
+         - NEVER address the developer reading this and NEVER ask a question. If the brief \
+         is vague or does not match the project, still return your best rewrite of it - a \
+         rewrite is always possible."
+    );
+    if context.trim().is_empty() {
+        format!("{rules}\n\nRole description:\n---\n{brief}\n---")
+    } else {
+        format!(
+            "{rules}\n- The project context below is BACKGROUND ONLY: use it to name real \
+             frameworks, directories and conventions this role would touch. It may describe \
+             work unrelated to the role - that is expected and is never a reason to stop or \
+             to change what the role is.\n\n\
+             Project context:\n---\n{context}\n---\n\n\
+             Role description:\n---\n{brief}\n---"
+        )
+    }
+}
+
+/// Rewrite one team agent's role brief with project context.
+pub fn enhance_role_brief(
+    project_id: &str,
+    folder: &str,
+    name: &str,
+    draft: &str,
+) -> Result<String, String> {
+    let draft = draft.trim();
+    if draft.is_empty() {
+        return Err("Describe the role first.".into());
+    }
+    let name = if name.trim().is_empty() { "this agent" } else { name.trim() };
+    // The hosted endpoint only knows the task-rewrite mode, so the purpose has to
+    // ride along inside the prompt for that path.
+    let hosted = format!(
+        "Rewrite this standing role description for \"{name}\", an agent on a team of \
+         coding agents, into the system prompt that agent is given. It is a persona, not a \
+         task. Write in the second person, starting with \"You are\" and saying \"you\" \
+         throughout: name the role, its seniority and expertise, what you own, and what you \
+         leave to the rest of the team. Two or three sentences. Do not turn it into work to \
+         do, and do not ask any questions.\n\n{draft}"
+    );
+    enhance_draft_with(project_id, folder, draft, &|ctx| role_ask(name, draft, ctx), &hosted)
+}
+
 /// Enhance an Agent Mode composer draft.
 pub fn enhance_chat_draft(project_id: &str, folder: &str, draft: &str) -> Result<String, String> {
     let draft = draft.trim();
     if draft.is_empty() {
         return Err("Type a task first.".into());
     }
+    enhance_draft_with(project_id, folder, draft, &|ctx| full_ask(draft, ctx), draft)
+}
+
+/// In-app rewrite: connected CLI first with `ask`, hosted API (metered) as the
+/// fallback. `hosted_prompt` carries the purpose for the API, which only knows
+/// the task-rewrite mode.
+fn enhance_draft_with(
+    project_id: &str,
+    folder: &str,
+    draft: &str,
+    ask: &dyn Fn(&str) -> String,
+    hosted_prompt: &str,
+) -> Result<String, String> {
     let context: String = crate::context::ide_digest(project_id)
         .unwrap_or_default()
         .chars()
@@ -201,7 +286,7 @@ pub fn enhance_chat_draft(project_id: &str, folder: &str, draft: &str) -> Result
     // Only the hosted path is metered.
     let api = || {
         crate::account::check(crate::account::Op::Enhance)?;
-        crate::hosted::enhance(draft, &context, target_words(draft), "full")
+        crate::hosted::enhance(hosted_prompt, &context, target_words(draft), "full")
     };
     let out = if crate::acp::enhance_on() {
         let cwd = if std::path::Path::new(folder).is_dir() {
@@ -209,7 +294,7 @@ pub fn enhance_chat_draft(project_id: &str, folder: &str, draft: &str) -> Result
         } else {
             crate::paths::home_dir().to_string_lossy().into_owned()
         };
-        crate::acp::prompt(&cwd, &full_ask(draft, &context)).or_else(|e| {
+        crate::acp::prompt(&cwd, &ask(&context)).or_else(|e| {
             log_err(&format!("agent enhance failed, using the API: {e}"));
             api()
         })

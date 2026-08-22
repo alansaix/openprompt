@@ -25,7 +25,7 @@ import {
   settingsFieldLabelClass,
   settingsPageClass,
 } from '@/components/workspace/shared';
-import { getStore, saveSettings, type Project, type Settings, type Store } from '@/store';
+import { getStore, saveSettings, type Settings, type Store } from '@/store';
 
 /** The Settings page: appearance, Enhance/Commit, GitHub, capture, app behaviour. */
 const CAPTURE_SOURCES = [
@@ -37,12 +37,9 @@ const CAPTURE_SOURCES = [
 
 export function SettingsView({
   settings,
-  projects = [],
   onSaved,
 }: {
   settings?: Settings;
-  /** Named so the Permissions card can show project names, not ids. */
-  projects?: Project[];
   onSaved: (s: Store) => void;
 }) {
   const s: Settings = settings ?? { autostart: false, background: true };
@@ -125,7 +122,10 @@ export function SettingsView({
 
       <GithubCard />
 
-      <PermissionsCard projects={projects} />
+      <PermissionsCard
+        kinds={['ide', 'cli']}
+        description="Connected CLIs and IDE file monitoring. Revoking takes effect immediately — OpenPrompt will ask again when it needs this."
+      />
 
       <Card>
         <CardHeader className="border-b">

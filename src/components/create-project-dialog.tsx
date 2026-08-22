@@ -12,6 +12,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { FolderPlusIcon, GitBranchIcon, Loader2Icon, PlusIcon, XIcon } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import {
   githubClone,
   githubStatus,
@@ -286,36 +287,43 @@ export function CreateProjectDialog({
             )}
             <div className="flex flex-col gap-2">
               <div className="grid min-w-0 grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => selectRoute('new')}
-                  title="git init, with a README, .gitignore and licence"
-                  aria-pressed={tab === 'new'}
-                  className="flex h-9 min-w-0 items-center justify-center gap-1.5 rounded-lg bg-muted px-1.5 text-sm font-medium text-foreground transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-40"
-                >
-                  <FolderPlusIcon className="size-4 shrink-0" />
-                  <span className="truncate">New Repository</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => selectRoute('existing')}
-                  title="Add a folder you already have, repository or not"
-                  aria-pressed={tab === 'existing'}
-                  className="flex h-9 min-w-0 items-center justify-center gap-1.5 rounded-lg bg-muted px-1.5 text-sm font-medium text-foreground transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-40"
-                >
-                  <PlusIcon className="size-4 shrink-0" />
-                  <span className="truncate">Add Existing</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => selectRoute('clone')}
-                  title="Clone a GitHub repository and add it"
-                  aria-pressed={tab === 'clone'}
-                  className="flex h-9 min-w-0 items-center justify-center gap-1.5 rounded-lg bg-muted px-1.5 text-sm font-medium text-foreground transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-40"
-                >
-                  <GitBranchIcon className="size-4 shrink-0" />
-                  <span className="truncate">Clone</span>
-                </button>
+                {(
+                  [
+                    [
+                      'new',
+                      'New Repository',
+                      'git init, with a README, .gitignore and licence',
+                      FolderPlusIcon,
+                    ],
+                    [
+                      'existing',
+                      'Add Existing',
+                      'Add a folder you already have, repository or not',
+                      PlusIcon,
+                    ],
+                    ['clone', 'Clone', 'Clone a GitHub repository and add it', GitBranchIcon],
+                  ] as const
+                ).map(([id, label, title, Icon]) => {
+                  const on = tab === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => selectRoute(id)}
+                      title={title}
+                      aria-pressed={on}
+                      className={cn(
+                        'flex min-h-9 min-w-0 flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-center text-xs font-medium leading-tight sm:flex-row sm:gap-1.5 sm:text-sm',
+                        on
+                          ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+                          : 'bg-muted text-foreground hover:bg-muted/80'
+                      )}
+                    >
+                      <Icon className="size-4 shrink-0" />
+                      <span className="max-w-full text-balance">{label}</span>
+                    </button>
+                  );
+                })}
               </div>
               {tab === 'new' && (
                 <div className="space-y-3 rounded-lg border bg-muted/40 p-3">
@@ -356,7 +364,7 @@ export function CreateProjectDialog({
                         type="button"
                         onClick={() => void chooseParent()}
                         disabled={initing}
-                        className="h-9 shrink-0 rounded-lg bg-muted px-3 text-sm font-medium transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-50"
+                        className="h-9 shrink-0 rounded-lg border border-border bg-background px-3 text-sm font-medium hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
                       >
                         Choose…
                       </button>
@@ -480,7 +488,7 @@ export function CreateProjectDialog({
                       <button
                         type="button"
                         onClick={() => void chooseExisting()}
-                        className="h-9 shrink-0 rounded-lg bg-muted px-3 text-sm font-medium transition-colors hover:bg-muted/80"
+                        className="h-9 shrink-0 rounded-lg border border-border bg-background px-3 text-sm font-medium hover:bg-muted"
                       >
                         Choose…
                       </button>

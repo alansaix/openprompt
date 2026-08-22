@@ -9,6 +9,7 @@ import {
   type GraphRow,
 } from '@/lib/commit-graph';
 import { type GitCommit } from '@/store';
+import { PaneEmpty } from '@/components/workspace/shared';
 
 const ROW_H = 68;
 const LANE_W = 16;
@@ -106,7 +107,12 @@ export function HistoryPane({
   const graph = React.useMemo(() => layoutCommits(commits), [commits]);
 
   if (commits.length === 0) {
-    return <p className="p-6 text-sm text-muted-foreground">No commits yet.</p>;
+    return (
+      <PaneEmpty
+        title="No commits yet"
+        description="Commit history for this repository will show up here."
+      />
+    );
   }
   return (
     <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto py-2 pr-2">

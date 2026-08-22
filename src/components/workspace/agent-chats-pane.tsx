@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { PlusIcon, Trash2Icon, WaypointsIcon } from 'lucide-react';
+import { PlusIcon, Trash2Icon } from 'lucide-react';
 import { toast } from 'sonner';
 
 import {
@@ -16,13 +16,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/components/ui/empty';
+import { PaneEmpty } from '@/components/workspace/shared';
 import { cn } from '@/lib/utils';
 import {
   agentModeStatus,
@@ -176,17 +170,10 @@ export function AgentChatsPane({
         {loading && items.length === 0 && !live ? (
           <p className="px-3 py-4 text-sm text-muted-foreground">Loading saved chats…</p>
         ) : items.length === 0 && !live ? (
-          <Empty className="border-0 py-10">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <WaypointsIcon />
-              </EmptyMedia>
-              <EmptyTitle>No saved chats yet</EmptyTitle>
-              <EmptyDescription>
-                Finished Agent Mode runs show up here so you can reopen what happened.
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
+          <PaneEmpty
+            title="No saved chats yet"
+            description="Finished Agent Mode runs show up here so you can reopen what happened."
+          />
         ) : (
           <ul className="divide-y">
             {items.map(item => {

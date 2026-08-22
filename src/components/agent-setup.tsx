@@ -330,7 +330,7 @@ export function FeatureToggle({
         className
       )}
     >
-      <div className="min-w-0 space-y-0.5">
+      <div className="min-w-0 flex-1 space-y-0.5">
         <Label htmlFor={id} className="font-normal">
           {label}
         </Label>

@@ -37,6 +37,44 @@ fn route(kind: &str) -> &'static [&'static str] {
         .unwrap_or(&["claude", "codex", "cursor", "antigravity", "openprompt"])
 }
 
+/// Automatic Build/Test: pick the route that matches what the user actually asked.
+/// An explicit agent pick still wins via [`preferred_from`]; this only chooses the kind.
+fn kind_of(text: &str) -> &'static str {
+    let t = text.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
+    if has(&["unit test", "write tests", "e2e", "test coverage", "qa ", "you test", "verify the"]) {
+        "test"
+    } else if has(&["readme", "documentation", "changelog", "you write docs"]) {
+        "docs"
+    } else if has(&["code review", "review the", "you review", "audit"]) {
+        "review"
+    } else if has(&["research", "investigate", "compare options"]) {
+        "research"
+    } else if has(&["architect", "design the system", "plan how"]) {
+        "reasoning"
+    } else {
+        "code"
+    }
+}
+
+/// Kind for one named team member: the role name first, then the brief + goal.
+fn member_kind(name: &str, role: &str, goal: &str) -> &'static str {
+    let n = name.to_ascii_lowercase();
+    if n.contains("qa") || n.contains("test") {
+        return "test";
+    }
+    if n.contains("review") {
+        return "review";
+    }
+    if n.contains("doc") {
+        return "docs";
+    }
+    if n.contains("research") {
+        return "research";
+    }
+    kind_of(&format!("{role}\n{goal}"))
+}
+
 fn agent_mode() -> Value {
     crate::store::read_store()["settings"]["agentMode"].clone()
 }
@@ -493,9 +531,21 @@ fn publish(app: &tauri::AppHandle, task: &Value) {
     let _ = app.emit(EVENT, task.clone());
 }
 
+/// Installed agents this machine may actually start. A CLI that is on disk but
+/// was never connected has no `cli:` grant, so every prompt to it fails on the
+/// permission check - routing to it only burns a failover step.
+fn runnable_agents() -> Vec<&'static str> {
+    crate::acp::available_agent_ids()
+        .into_iter()
+        .filter(|id| {
+            crate::acp::is_hosted(id) || crate::permissions::granted(&format!("cli:{id}"))
+        })
+        .collect()
+}
+
 /// Agent Mode view payload: running/last task, roster, and gateway state.
 pub fn status(project_id: &str) -> Value {
-    let available = crate::acp::available_agent_ids();
+    let available = runnable_agents();
     let routes: Vec<Value> = ROUTES
         .iter()
         .map(|(k, r)| json!({ "kind": k, "agents": r.to_vec() }))
@@ -524,6 +574,9 @@ pub fn status(project_id: &str) -> Value {
 
 pub fn cancel() {
     CANCEL.store(true, Ordering::SeqCst);
+    // Kill what is in flight; without this Stop only lands at the next sub-task
+    // boundary, which can be a 15-minute wait.
+    crate::acp::abort_now();
 }
 
 /// Start a pipeline for `goal` in `folder`. One at a time; a second task is refused.
@@ -545,7 +598,7 @@ pub fn start(
     if goal.is_empty() {
         return Err("Describe the task first.".into());
     }
-    if crate::acp::available_agent_ids().is_empty() {
+    if runnable_agents().is_empty() {
         return Err("No agent is connected - connect one in Settings first.".into());
     }
     // Locked projects cannot spend Bedrock allowance.
@@ -560,9 +613,19 @@ pub fn start(
         return Err("An agent task is already running - cancel it first.".into());
     }
     CANCEL.store(false, Ordering::SeqCst);
+    crate::acp::clear_abort();
     std::thread::spawn(move || {
-        run(&app, &project_id, &folder, &goal);
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run(&app, &project_id, &folder, &goal);
+        }));
         RUNNING.store(false, Ordering::SeqCst);
+        if out.is_err() {
+            // The view would otherwise sit on "running" with no way back.
+            let mut task = TASK.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(t) = task.as_mut() {
+                finish(&app, t.clone(), "error", Some("The run stopped unexpectedly.".into()));
+            }
+        }
     });
     Ok(())
 }
@@ -579,7 +642,7 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
             crate::commands::mark_dirty(project_id);
         }
     }
-    let available = crate::acp::available_agent_ids();
+    let available = runnable_agents();
     // Viking L0/L1 plus the project index digest.
     let mut context = viking_load(project_id);
     if let Ok(digest) = crate::context::ide_digest(project_id) {
@@ -605,6 +668,12 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
         "error": Value::Null,
     });
     publish(app, &task);
+
+    // -- @mentions win over planning: the named agents *are* the plan, in parallel --
+    let team = mentioned(goal, &team_roster(project_id));
+    if !team.is_empty() {
+        return run_team(app, task, &team, folder, goal, &context, &available);
+    }
 
     // -- plan --
     let (planner, subtasks, plan_in, plan_out) = match plan(folder, goal, &context, &available) {
@@ -694,6 +763,11 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
         publish(app, &task);
     }
 
+    commit_and_finish(app, task, folder, project_id);
+}
+
+/// Shared tail of every run: attribute the edits, persist to viking, finish.
+fn commit_and_finish(app: &tauri::AppHandle, mut task: Value, folder: &str, project_id: &str) {
     // Attribute sub-task edits now so the diff is on screen when the run ends.
     if let Ok(conn) = crate::db::open() {
         if crate::track::scan(&conn, folder).unwrap_or(0) > 0 {
@@ -733,6 +807,382 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
         if failed { "error" } else { "done" },
         failed.then(|| "Some sub-tasks failed - see the pipeline log.".to_string()),
     );
+}
+
+// ---- @mentions: named team agents running in parallel ----
+
+/// Lock the shared task. A panicking member thread must not wedge the whole run,
+/// so a poisoned lock is taken anyway - the JSON is still structurally sound.
+fn lock(m: &Mutex<Value>) -> std::sync::MutexGuard<'_, Value> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Team agents defined for this project, newest schema first (see db::team_agents).
+fn team_roster(project_id: &str) -> Vec<Value> {
+    crate::db::open()
+        .map(|c| crate::db::list_team_agents(&c, project_id))
+        .unwrap_or_default()
+}
+
+/// True when `name` occurs as `@name` in `goal` on token boundaries (case-insensitive).
+fn mentions(goal: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let hay = goal.to_lowercase();
+    let needle = format!("@{}", name.to_lowercase());
+    let bytes = hay.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = hay[from..].find(&needle) {
+        let at = from + rel;
+        // `a@Bob` is an address, not a mention; `@Bobby` is not `@Bob`.
+        let before_ok = at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
+        let end = at + needle.len();
+        let after_ok = end >= bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        from = at + 1;
+    }
+    false
+}
+
+/// Team agents `goal` calls out, longest name first so "@Frontend Developer"
+/// wins over a separately defined "@Frontend".
+fn mentioned(goal: &str, roster: &[Value]) -> Vec<Value> {
+    let mut hit: Vec<Value> = roster
+        .iter()
+        .filter(|a| mentions(goal, a["name"].as_str().unwrap_or("")))
+        .cloned()
+        .collect();
+    hit.sort_by_key(|a| std::cmp::Reverse(a["name"].as_str().unwrap_or("").len()));
+    let mut seen: Vec<String> = Vec::new();
+    hit.retain(|a| {
+        let n = a["name"].as_str().unwrap_or("").to_lowercase();
+        // A shorter name fully inside a longer one was the same `@` token.
+        let dup = seen.iter().any(|s| s.contains(&n));
+        seen.push(n);
+        !dup
+    });
+    hit
+}
+
+/// Run every mentioned team agent on `goal` at once, on its own CLI, sharing
+/// one context board. Sequential planning is skipped - the mentions *are* the plan.
+fn run_team(
+    app: &tauri::AppHandle,
+    mut task: Value,
+    team: &[Value],
+    folder: &str,
+    goal: &str,
+    context: &str,
+    available: &[&'static str],
+) {
+    let cool = crate::gateway::cooling();
+    let dead = crate::gateway::exhausted();
+    let mut used: Vec<String> = Vec::new();
+    let subtasks: Vec<Value> = team
+        .iter()
+        .enumerate()
+        .map(|(i, member)| {
+            let name = member["name"].as_str().unwrap_or("Agent");
+            let role = member["description"].as_str().unwrap_or("");
+            let remote = member["url"].as_str().unwrap_or("");
+            let kind = member_kind(name, role, goal);
+            // A remote A2A agent brings its own machine; only local ones need a CLI.
+            let agent = if remote.is_empty() {
+                let a = pick_agent(kind, available, &[], &cool, &dead, &used);
+                if let Some(id) = a {
+                    used.push(id.to_string());
+                }
+                a
+            } else {
+                None
+            };
+            json!({
+                "id": i + 1,
+                "title": name,
+                "role": role,
+                "kind": kind,
+                "instruction": goal,
+                "agent": agent,
+                "remote": (!remote.is_empty()).then(|| remote.to_string()),
+                "status": "pending",
+                "output": "",
+                "attempts": [],
+                "inputTokens": 0,
+                "outputTokens": 0,
+            })
+        })
+        .collect();
+    let names: Vec<&str> = team.iter().filter_map(|m| m["name"].as_str()).collect();
+    // Who each member starts on, so a thread does not re-pick the same first
+    // choice every other thread just took.
+    let assigned: Vec<Option<String>> = subtasks
+        .iter()
+        .map(|st| st["agent"].as_str().map(str::to_string))
+        .collect();
+    let kinds: Vec<String> = subtasks
+        .iter()
+        .map(|st| st["kind"].as_str().unwrap_or("code").to_string())
+        .collect();
+
+    // -- stand the team up as A2A agents ------------------------------------
+    let members: Vec<crate::a2a::Member> = team
+        .iter()
+        .map(|m| crate::a2a::Member {
+            name: m["name"].as_str().unwrap_or("Agent").to_string(),
+            persona: m["description"].as_str().unwrap_or("").to_string(),
+            remote_url: m["url"]
+                .as_str()
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+                .map(str::to_string),
+        })
+        .collect();
+    let base = match crate::a2a::serve(&members) {
+        Ok(b) => b,
+        Err(e) => return finish(app, task, "error", Some(e)),
+    };
+    for (i, m) in members.iter().enumerate() {
+        if let Some(id) = assigned[i].as_deref() {
+            crate::a2a::assign(&m.name, id, folder);
+        }
+    }
+    // One A2A contextId for the whole run: every agent's task is filed under it,
+    // which is what lets a member read its peers' work back out.
+    let context_id = format!("openprompt-task-{}", task["id"].as_i64().unwrap_or(0));
+
+    task["subtasks"] = Value::Array(subtasks);
+    task["planner"] = json!("pipeline");
+    task["team"] = json!(names);
+    task["a2aContextId"] = json!(context_id);
+    task["a2aBase"] = json!(base);
+    let mut note = format!(
+        "{} agent(s) called by name run in parallel over A2A: {}",
+        names.len(),
+        names.join(", ")
+    );
+    // Sharing one backend is legal but worth saying - the runs interleave in the
+    // same folder and one agent's quota now covers everybody.
+    let distinct: std::collections::BTreeSet<&String> = assigned.iter().flatten().collect();
+    if distinct.len() < members.iter().filter(|m| m.remote_url.is_none()).count() {
+        note.push_str(&format!(
+            ". Only {} agent(s) are connected, so some of them share one - connect more in \
+             Settings for real fan-out.",
+            distinct.len()
+        ));
+    }
+    push_message(&mut task, "pipeline", "pipeline", "plan", &note);
+    task["phase"] = json!("running");
+
+    // The board every member reads before it starts: goal, shared project
+    // context, and who else is on this task doing what.
+    let mut board = String::new();
+    for m in team {
+        board.push_str(&format!(
+            "- {} - {}\n",
+            m["name"].as_str().unwrap_or("Agent"),
+            m["description"].as_str().unwrap_or("no description"),
+        ));
+    }
+
+    let total = team.len();
+    let shared = std::sync::Arc::new(Mutex::new(task));
+    {
+        let t = lock(&shared);
+        publish(app, &t);
+    }
+    let handles: Vec<_> = (0..total)
+        .map(|i| {
+            let app = app.clone();
+            let shared = shared.clone();
+            let folder = folder.to_string();
+            let ask = team_prompt(&team[i], &board, goal, context, total);
+            let available: Vec<&'static str> = available.to_vec();
+            let cool = cool.clone();
+            let dead = dead.clone();
+            let mine = assigned[i].clone();
+            let kind = kinds[i].clone();
+            let name = members[i].name.clone();
+            let url = crate::a2a::card_url(&members[i], &base);
+            let remote = members[i].remote_url.is_some();
+            let context_id = context_id.clone();
+            // The other members' agents: failover steps around them first.
+            let theirs: Vec<String> = assigned
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .filter_map(|(_, a)| a.clone())
+                .collect();
+            std::thread::spawn(move || {
+                {
+                    let mut t = lock(&shared);
+                    t["subtasks"][i]["status"] = json!("running");
+                    publish(&app, &t);
+                }
+                // A remote agent runs on its own machine: one call, no failover.
+                if remote {
+                    let r = crate::a2a::send(&url, &context_id, &ask);
+                    let mut t = lock(&shared);
+                    match r {
+                        Ok(text) => finish_member(&app, &mut t, i, "remote", &ask, text),
+                        Err(e) => fail_member(&app, &mut t, i, &e),
+                    }
+                    return;
+                }
+                let mut tried: Vec<String> = Vec::new();
+                let mut last_err = String::new();
+                // Start on the agent this member was assigned, then fail over along
+                // the kind inferred from the role + goal. The A2A identity never
+                // changes; only the CLI behind it does.
+                let next = |tried: &[String]| {
+                    if tried.is_empty() {
+                        if let Some(id) = mine.as_deref().and_then(crate::acp::agent) {
+                            return Some(id.id);
+                        }
+                    }
+                    pick_agent(&kind, &available, tried, &cool, &dead, &theirs)
+                        .or_else(|| pick_agent(&kind, &available, tried, &cool, &dead, &[]))
+                };
+                while let Some(id) = next(&tried) {
+                    if CANCEL.load(Ordering::SeqCst) {
+                        last_err = crate::acp::CANCELLED.into();
+                        break;
+                    }
+                    crate::a2a::assign(&name, id, &folder);
+                    {
+                        let mut t = lock(&shared);
+                        t["subtasks"][i]["agent"] = json!(id);
+                        publish(&app, &t);
+                    }
+                    match crate::a2a::send(&url, &context_id, &ask) {
+                        Ok(text) => {
+                            crate::gateway::record(id, "ok");
+                            let mut t = lock(&shared);
+                            finish_member(&app, &mut t, i, id, &ask, text);
+                            return;
+                        }
+                        Err(e) if crate::acp::is_cancel(&e) => {
+                            last_err = e;
+                            break;
+                        }
+                        Err(e) => {
+                            let limit = crate::acp::is_limit_error(&e);
+                            crate::gateway::record(id, if limit { "limit" } else { "error" });
+                            tried.push(id.to_string());
+                            let mut t = lock(&shared);
+                            log_attempt(
+                                id,
+                                t["subtasks"][i]["title"].as_str().unwrap_or(""),
+                                &e,
+                            );
+                            if let Some(att) = t["subtasks"][i]["attempts"].as_array_mut() {
+                                att.push(
+                                    json!({ "agent": id, "error": e, "limit": limit, "at": now_ms() }),
+                                );
+                            }
+                            publish(&app, &t);
+                            last_err = e;
+                        }
+                    }
+                }
+                let mut t = lock(&shared);
+                fail_member(&app, &mut t, i, &last_err);
+            })
+        })
+        .collect();
+    for h in handles {
+        let _ = h.join();
+    }
+    let task = lock(&shared).clone();
+
+    if CANCEL.load(Ordering::SeqCst) {
+        return finish(app, task, "cancelled", None);
+    }
+    let project_id = task["projectId"].as_str().unwrap_or("").to_string();
+    commit_and_finish(app, task, folder, &project_id);
+}
+
+/// Write one failed attempt down verbatim. The badge truncates and the task is
+/// gone on the next run, so the log is the only place the full text survives.
+fn log_attempt(agent: &str, title: &str, err: &str) {
+    use std::io::Write;
+    let p = crate::paths::app_data_dir().join("openprompt.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let _ = writeln!(f, "{} attempt failed [{title}] on {agent}: {err}", now_ms());
+    }
+}
+
+/// ~4 characters per token, matching the estimate acp falls back to.
+fn est_tokens(s: &str) -> u64 {
+    s.chars().count().div_ceil(4) as u64
+}
+
+/// Record one member's answer and put it on the shared board.
+fn finish_member(
+    app: &tauri::AppHandle,
+    t: &mut Value,
+    i: usize,
+    agent: &str,
+    ask: &str,
+    text: String,
+) {
+    let title = t["subtasks"][i]["title"].as_str().unwrap_or("").to_string();
+    t["subtasks"][i]["agent"] = json!(agent);
+    t["subtasks"][i]["status"] = json!("done");
+    t["subtasks"][i]["output"] = json!(text);
+    // A2A hands back the reply, not the CLI's meters, so both sides are estimated
+    // from the text we sent and got - otherwise every member reported "0 in".
+    t["subtasks"][i]["inputTokens"] = json!(est_tokens(ask));
+    t["subtasks"][i]["outputTokens"] = json!(est_tokens(&text));
+    push_message(
+        t,
+        agent,
+        "pipeline",
+        "handoff",
+        &format!("[{title}] {}", truncate_chars(&text, HANDOFF_CHARS)),
+    );
+    publish(app, t);
+}
+
+fn fail_member(app: &tauri::AppHandle, t: &mut Value, i: usize, err: &str) {
+    let title = t["subtasks"][i]["title"].as_str().unwrap_or("").to_string();
+    t["subtasks"][i]["status"] = json!("failed");
+    if !crate::acp::is_cancel(err) {
+        push_message(
+            t,
+            "pipeline",
+            "pipeline",
+            "error",
+            &format!("[{title}] every routed agent failed - {err}"),
+        );
+    }
+    publish(app, t);
+}
+
+/// One member's ask: role, the shared board, project context, then the goal.
+fn team_prompt(member: &Value, board: &str, goal: &str, context: &str, total: usize) -> String {
+    let name = member["name"].as_str().unwrap_or("Agent");
+    let role = member["description"].as_str().unwrap_or("");
+    // The brief is written in the second person ("You are the Frontend Developer,
+    // a senior engineer…"), so it stands on its own line rather than being
+    // wrapped in a "Your role:" label.
+    format!(
+        "You are {name}, {SUBTASK_ASK_MARK}.\n\n{role}\n\n\
+         {total} agent(s) are working on this same goal AT THE SAME TIME as you. Do only the \
+         part your role covers, and stay out of the others' files and areas so your work does \
+         not collide with theirs. If the goal needs nothing from your role, say so in one line \
+         instead of inventing work. Reply with a concrete, self-contained account of what you \
+         changed - the other agents read it verbatim afterwards.\n\n\
+         ## The team on this task\n{board}\n\
+         {}## Goal\n{goal}\n",
+        if context.is_empty() {
+            String::new()
+        } else {
+            format!("## Persistent project context (OpenViking)\n{context}\n\n")
+        },
+    )
 }
 
 fn finish(app: &tauri::AppHandle, mut task: Value, phase: &str, error: Option<String>) {
@@ -839,7 +1289,7 @@ fn plan(
 ) -> Result<(&'static str, Vec<Value>, u64, u64), String> {
     let ask = format!(
         "{PLAN_ASK_HEAD} where Claude, Codex, Cursor and \
-         Antigravity collaborate on one task over the Agent Client Protocol.\n\
+         Antigravity collaborate on one task.\n\
          First read the repo you are in to establish what is *already implemented* - the \
          context below records what was asked before, not what landed, and a previous task \
          may have been planned, blocked or reverted. If the task says \"next\", \"continue\" \
@@ -882,7 +1332,7 @@ fn plan(
                     id,
                     vec![json!({
                     "title": first_line(goal),
-                    "kind": "code",
+                    "kind": kind_of(goal),
                     "instruction": goal,
                 })],
                     reply.input_tokens,
@@ -945,14 +1395,16 @@ fn execute(
                 crate::gateway::record(id, "ok");
                 return Ok((id, out.text, out.input_tokens, out.output_tokens));
             }
+            Err(e) if crate::acp::is_cancel(&e) => return Err(e),
             Err(e) => {
                 let limit = crate::acp::is_limit_error(&e);
                 crate::gateway::record(id, if limit { "limit" } else { "error" });
                 tried.push(id.to_string());
+                let title = task["subtasks"][i]["title"].as_str().unwrap_or("").to_string();
+                log_attempt(id, &title, &e);
                 if let Some(att) = task["subtasks"][i]["attempts"].as_array_mut() {
                     att.push(json!({ "agent": id, "error": e, "limit": limit, "at": now_ms() }));
                 }
-                let title = task["subtasks"][i]["title"].as_str().unwrap_or("").to_string();
                 // failover: ignore `used` so the next healthy agent is free to take over
                 if let Some(next) = pick_agent(&kind, available, &tried, &cool, &dead, &[]) {
                     push_message(
@@ -1016,8 +1468,7 @@ fn subtask_prompt(task: &Value, i: usize, agent_id: &str, goal: &str, context: &
         }
     }
     format!(
-        "You are {label}, {SUBTASK_ASK_MARK} (Claude, Codex, \
-         Cursor, Antigravity over the Agent Client Protocol). Earlier sub-tasks were done by other \
+        "You are {label}, {SUBTASK_ASK_MARK}. Earlier sub-tasks were done by other \
          agents; their handoff messages are below. Do ONLY your sub-task, then reply with your \
          result. Be concrete and self-contained - the next agent sees your reply verbatim.\n\n\
          {}## Overall goal\n{goal}\n\n\
@@ -1052,6 +1503,33 @@ mod tests {
         used: &[String],
     ) -> Option<&'static str> {
         pick_from_route(kind, available, tried, cooling, exhausted, used, None, true, true)
+    }
+
+    /// @mentions: token boundaries, case-insensitive, longest name wins.
+    #[test]
+    fn mention_matching() {
+        let roster = vec![
+            json!({ "name": "Frontend Developer", "description": "UI" }),
+            json!({ "name": "Frontend", "description": "also UI" }),
+            json!({ "name": "QA", "description": "tests" }),
+        ];
+        let names = |g: &str| -> Vec<String> {
+            mentioned(g, &roster)
+                .iter()
+                .map(|a| a["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        // longest name wins; the shorter one inside it is the same @ token
+        assert_eq!(names("@Frontend Developer add a button"), ["Frontend Developer"]);
+        assert_eq!(names("@frontend only"), ["Frontend"]);
+        // both, when genuinely two tokens
+        let mut both = names("@QA and @Frontend Developer ship it");
+        both.sort();
+        assert_eq!(both, ["Frontend Developer", "QA"]);
+        // not a mention
+        assert!(names("email bob@qa about it").is_empty());
+        assert!(names("@QAX is not QA").is_empty());
+        assert!(names("just build the thing").is_empty());
     }
 
     /// Every kind has a failover chain; pick skips already-tried agents.
@@ -1136,6 +1614,26 @@ mod tests {
         assert_eq!(
             pick_from_route("test", &avail, none, none, none, none, None, true, false),
             None
+        );
+    }
+
+    /// Automatic mode reads the prompt (and team role) instead of always using `code`.
+    #[test]
+    fn automatic_kind_follows_the_prompt() {
+        assert_eq!(kind_of("add a login form with Tailwind"), "code");
+        assert_eq!(kind_of("write tests for the login form"), "test");
+        assert_eq!(kind_of("update the README with setup steps"), "docs");
+        assert_eq!(kind_of("review the auth change"), "review");
+        assert_eq!(kind_of("research compare options for queues"), "research");
+        assert_eq!(kind_of("architect the billing service"), "reasoning");
+        assert_eq!(member_kind("QA", "You test the API.", "build a calculator"), "test");
+        assert_eq!(
+            member_kind("Frontend", "You own the UI.", "build a calculator"),
+            "code"
+        );
+        assert_eq!(
+            member_kind("Reviewer", "You review PRs.", "build a calculator"),
+            "review"
         );
     }
 

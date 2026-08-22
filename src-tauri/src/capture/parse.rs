@@ -105,6 +105,7 @@ fn is_generated(t: &str) -> bool {
     }
     t.contains(crate::acp::COMMIT_ASK_HEAD)
         || t.contains(crate::enhance::ENHANCE_ASK_HEAD)
+        || t.contains(crate::enhance::ROLE_ASK_HEAD)
         // Agent Mode pipeline asks land in the CLI transcript as user turns.
         || t.contains(crate::agents::PLAN_ASK_HEAD)
         || t.contains(crate::agents::SUBTASK_ASK_MARK)
@@ -457,6 +458,11 @@ mod tests {
         assert!(dropped(&format!(
             "{} fix ONLY grammar, spelling and awkward phrasing.\n\nPrompt:\n---\nhi\n---",
             crate::enhance::ENHANCE_ASK_HEAD
+        )));
+        // team-agent role enhance - a different head, same "not the user's prompt"
+        assert!(dropped(&format!(
+            "{} before it works. It describes a standing ROLE.\n\nRole description:\n---\nUI\n---",
+            crate::enhance::ROLE_ASK_HEAD
         )));
         // …and still dropped when the CLI prefixes a reminder part, which text_from_content joins ahead of our text
         assert!(dropped(&format!(

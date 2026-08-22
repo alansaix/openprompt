@@ -9,7 +9,6 @@ import {
   FileDiffIcon,
   GitBranchIcon,
   RefreshCwIcon,
-  FolderPlusIcon,
   StarIcon,
   WaypointsIcon,
 } from 'lucide-react';
@@ -21,16 +20,14 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/components/ui/empty';
 import { Input } from '@/components/ui/input';
 import { type Prompt } from '@/store';
-import { sourceMeta, type DateSort, type SourceFilter } from '@/components/workspace/shared';
+import {
+  PaneEmpty,
+  sourceMeta,
+  type DateSort,
+  type SourceFilter,
+} from '@/components/workspace/shared';
 
 const SOURCE_LABELS: Record<SourceFilter, string> = {
   all: 'All sources',
@@ -344,17 +341,10 @@ export function PromptsPane({
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {prompts.length === 0 ? (
-          <Empty className="border-0 py-16">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <FolderPlusIcon />
-              </EmptyMedia>
-              <EmptyTitle className="text-base">No prompts yet</EmptyTitle>
-              <EmptyDescription>
-                Link a folder, then send prompts from your IDE - they land here.
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
+          <PaneEmpty
+            title="No prompts yet"
+            description="Link a folder, then send prompts from your IDE - they land here."
+          />
         ) : (
           <div className="flex flex-col gap-2 p-2">
             {groups.map(group => (

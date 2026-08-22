@@ -1,7 +1,7 @@
 // Project notes list: create, select, delete.
 
 import * as React from 'react';
-import { PlusIcon, StickyNoteIcon, Trash2Icon } from 'lucide-react';
+import { PlusIcon, Trash2Icon } from 'lucide-react';
 import { toast } from 'sonner';
 
 import {
@@ -15,13 +15,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/components/ui/empty';
+import { PaneEmpty } from '@/components/workspace/shared';
 import { cn } from '@/lib/utils';
 import { Input } from '@/components/ui/input';
 import { deleteNote, listNotes, renameNote, type NoteListItem } from '@/store';
@@ -121,19 +115,15 @@ export function NotesPane({
         {loading && items.length === 0 ? (
           <p className="px-3 py-4 text-sm text-muted-foreground">Loading notes…</p>
         ) : items.length === 0 ? (
-          <Empty className="border-0 py-10">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <StickyNoteIcon />
-              </EmptyMedia>
-              <EmptyTitle>No notes yet</EmptyTitle>
-              <EmptyDescription>Todos and project notes live here, per project.</EmptyDescription>
-            </EmptyHeader>
-            <Button variant="outline" size="sm" className="mt-2" onClick={onCreate}>
+          <PaneEmpty
+            title="No notes yet"
+            description="Todos and project notes live here, per project."
+          >
+            <Button variant="outline" size="sm" onClick={onCreate}>
               <PlusIcon className="size-3.5" />
               New note
             </Button>
-          </Empty>
+          </PaneEmpty>
         ) : (
           <ul className="divide-y">
             {items.map(item => {

@@ -58,6 +58,28 @@ export function AgentModePane({
   );
 }
 
+function lineDelta(change: FileChange) {
+  const before = change.before == null ? [] : change.before.replace(/\r\n/g, '\n').split('\n');
+  const after = change.after == null ? [] : change.after.replace(/\r\n/g, '\n').split('\n');
+  if (change.before == null) return { added: after.length, removed: 0 };
+  if (change.after == null) return { added: 0, removed: before.length };
+  const count = (lines: string[]) => {
+    const m = new Map<string, number>();
+    for (const line of lines) m.set(line, (m.get(line) ?? 0) + 1);
+    return m;
+  };
+  const from = count(before);
+  const to = count(after);
+  let added = 0;
+  let removed = 0;
+  for (const key of new Set([...from.keys(), ...to.keys()])) {
+    const d = (to.get(key) ?? 0) - (from.get(key) ?? 0);
+    if (d > 0) added += d;
+    else removed += -d;
+  }
+  return { added, removed };
+}
+
 export function PromptDiffPane({
   prompt,
   changes,
@@ -75,6 +97,12 @@ export function PromptDiffPane({
 }) {
   const [revertOpen, setRevertOpen] = React.useState(false);
   const [discardTarget, setDiscardTarget] = React.useState<FileChange | null>(null);
+  const [openId, setOpenId] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    setOpenId(null);
+  }, [prompt?.id]);
+  const open = changes.find(c => c.id === openId) ?? null;
+
   if (!prompt) {
     return (
       <div className="flex flex-1 items-center justify-center p-12">
@@ -146,61 +174,105 @@ export function PromptDiffPane({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      <div className="shrink-0 space-y-2 border-b bg-diff-panel px-4 py-3">
-        <p className="max-h-32 overflow-y-auto whitespace-pre-wrap text-sm font-normal leading-relaxed text-foreground">
-          {prompt.text}
-        </p>
-        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-          <Badge variant="outline" className="font-normal">
-            {prompt.source}
-          </Badge>
-          <span>{new Date(prompt.at).toLocaleString()}</span>
-          {prompt.branch ? (
-            <Badge variant="outline" className="gap-1.5 font-normal">
-              <GitBranchIcon className="size-3.5" />
-              {prompt.branch}
-              {prompt.commit ? ` · ${prompt.commit}` : ''}
-            </Badge>
-          ) : null}
-        </div>
-        <div className="flex items-center gap-2 pt-0.5">
-          <span className="text-sm text-muted-foreground">
-            <span className="text-foreground">{changes.length}</span> file
-            {changes.length === 1 ? '' : 's'} changed by this prompt
-          </span>
-          <Button variant="outline" size="sm" className="ml-auto shrink-0" onClick={onCopy}>
-            <CopyIcon />
-            Copy
-          </Button>
-          {changes.length > 0 && (
+      {open ? (
+        <div className="flex min-h-0 flex-1 flex-col bg-diff-canvas">
+          <div className="flex shrink-0 items-center gap-2 border-b bg-diff-panel px-3 py-2.5">
             <Button
-              variant="destructive"
+              variant="ghost"
               size="sm"
-              disabled={!revertable || busy}
-              onClick={() => setRevertOpen(true)}
+              className="h-8 shrink-0 px-2 text-sm font-normal"
+              onClick={() => setOpenId(null)}
             >
-              <Undo2Icon />
-              {busy ? 'Reverting…' : revertable ? 'Revert all' : 'Reverted'}
+              ← Prompt
             </Button>
-          )}
+            <span className="min-w-0 truncate text-sm font-normal leading-relaxed text-muted-foreground">
+              {open.path}
+            </span>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <FileDiff change={open} onDiscard={() => setDiscardTarget(open)} discardBusy={busy} />
+          </div>
         </div>
-      </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-0 overflow-y-auto bg-diff-canvas">
-        {changes.length === 0 ? (
-          <p className="px-4 pt-4 text-sm text-muted-foreground">
-            No file changes recorded for this prompt.
-          </p>
-        ) : (
-          changes.map(c => (
-            <FileDiff
-              key={c.id}
-              change={c}
-              onDiscard={() => setDiscardTarget(c)}
-              discardBusy={busy}
-            />
-          ))
-        )}
-      </div>
+      ) : (
+        <>
+          <div className="shrink-0 space-y-2 border-b bg-diff-panel px-4 py-3">
+            <p className="max-h-32 overflow-y-auto whitespace-pre-wrap text-sm font-normal leading-relaxed text-foreground">
+              {prompt.text}
+            </p>
+            <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+              <Badge variant="outline" className="font-normal">
+                {prompt.source}
+              </Badge>
+              <span>{new Date(prompt.at).toLocaleString()}</span>
+              {prompt.branch ? (
+                <Badge variant="outline" className="gap-1.5 font-normal">
+                  <GitBranchIcon className="size-3.5" />
+                  {prompt.branch}
+                  {prompt.commit ? ` · ${prompt.commit}` : ''}
+                </Badge>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-2 pt-0.5">
+              <span className="text-sm text-muted-foreground">
+                <span className="text-foreground">{changes.length}</span> file
+                {changes.length === 1 ? '' : 's'} changed by this prompt
+              </span>
+              <Button variant="outline" size="sm" className="ml-auto shrink-0" onClick={onCopy}>
+                <CopyIcon />
+                Copy
+              </Button>
+              {changes.length > 0 && (
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={!revertable || busy}
+                  onClick={() => setRevertOpen(true)}
+                >
+                  <Undo2Icon />
+                  {busy ? 'Reverting…' : revertable ? 'Revert all' : 'Reverted'}
+                </Button>
+              )}
+            </div>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-6">
+            {changes.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                No file changes recorded for this prompt.
+              </p>
+            ) : (
+              <div className="space-y-5">
+                <div className="overflow-hidden border bg-card">
+                  {changes.map(c => {
+                    const { added, removed } = lineDelta(c);
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className={
+                          'flex w-full items-center gap-2 border-b py-2 pr-3 pl-3 text-left text-sm last:border-b-0 hover:bg-muted/80'
+                        }
+                        onClick={() => setOpenId(c.id)}
+                      >
+                        <span className="min-w-0 flex-1 truncate font-normal leading-relaxed">
+                          {c.path}
+                          {c.reverted ? (
+                            <span className="ml-2 text-xs text-muted-foreground">reverted</span>
+                          ) : null}
+                        </span>
+                        <span className="ml-auto shrink-0 text-xs text-diff-add-fg">+{added}</span>
+                        <span className="shrink-0 text-xs text-diff-del-fg">-{removed}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-sm text-muted-foreground">
+                  Select a file to see line changes from this prompt.
+                </p>
+              </div>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }

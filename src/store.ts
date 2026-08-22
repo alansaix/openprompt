@@ -438,6 +438,10 @@ export type AgentSubTask = {
   instruction: string;
   /** Agent currently assigned (may change on failover), null before routing. */
   agent: string | null;
+  /** Team-agent role description, set only on @mention runs. */
+  role?: string;
+  /** Set when this member is a remote A2A agent, to its base URL. */
+  remote?: string | null;
   status: 'pending' | 'running' | 'done' | 'failed';
   output: string;
   attempts: AgentAttempt[];
@@ -466,6 +470,12 @@ export type AgentTask = {
   startedAt: number;
   finishedAt: number | null;
   subtasks: AgentSubTask[];
+  /** Names of the @mentioned team agents, when this run was one. */
+  team?: string[];
+  /** A2A contextId every member of this run files its task under. */
+  a2aContextId?: string;
+  /** Base URL of the local A2A server that served this run. */
+  a2aBase?: string;
   messages: AgentPipelineMessage[];
   contextUri: string;
   error: string | null;
@@ -548,6 +558,47 @@ export const getAgentContextTask = (projectId: string, taskId: string) =>
   invoke<AgentTask>('agent_get_context_task', { projectId, taskId });
 /** Clear the in-memory task for a fresh chat. Viking context is kept; fails while a task is running. */
 export const newAgentChat = () => invoke<{ cleared: boolean }>('agent_new_chat');
+/** A named agent ("Frontend Developer") the composer can @mention. Stored per project. */
+export type TeamAgent = {
+  id: string;
+  projectId: string;
+  name: string;
+  description: string;
+  /** Set when this is a remote A2A agent we call rather than run locally. */
+  url: string;
+  createdAt: number;
+};
+export const listTeamAgents = (projectId: string) =>
+  invoke<TeamAgent[]>('list_team_agents', { projectId });
+/** Create (no id) or update one named agent. Names are unique per project. */
+export const saveTeamAgent = (
+  projectId: string,
+  name: string,
+  description: string,
+  url: string,
+  id?: string
+) => invoke<TeamAgent>('save_team_agent', { projectId, name, description, url, id: id ?? null });
+
+/** One team agent as an addressable A2A agent. */
+export type A2AEndpoint = {
+  name: string;
+  /** True when the agent lives elsewhere and we only call it. */
+  remote: boolean;
+  url: string;
+  card: string;
+};
+/** Start the local A2A server and report where each agent is reachable. */
+export const a2aEndpoints = (projectId: string) =>
+  invoke<{ base: string; agents: A2AEndpoint[] }>('a2a_endpoints', { projectId });
+export const deleteTeamAgent = (id: string) => invoke<void>('delete_team_agent', { id });
+/** Smart Enhance for a role brief - rewritten as a role, not as a task to do. */
+export const enhanceTeamAgent = (
+  projectId: string,
+  folder: string,
+  name: string,
+  description: string
+) => invoke<{ text: string }>('enhance_team_agent', { projectId, folder, name, description });
+
 /** Smart Enhance for the Agent Mode composer - returns the rewritten draft. */
 export const enhanceAgentDraft = (projectId: string, folder: string, text: string) =>
   invoke<{ text: string }>('agent_enhance_draft', { projectId, folder, text });

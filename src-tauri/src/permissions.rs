@@ -35,7 +35,7 @@ pub fn require_in(settings: &Value, key: &str, what: &str) -> Result<(), String>
         return Ok(());
     }
     Err(format!(
-        "OpenPrompt needs your permission to {what}. Grant it when prompted, or in Settings › Permissions."
+        "permission-required:{key}: OpenPrompt needs your permission to {what}."
     ))
 }
 
@@ -73,6 +73,42 @@ fn write(key: &str, at: Option<u64>) -> Result<Value, String> {
         Ok(())
     })?;
     Ok(list())
+}
+
+/// Backfill `cli:<id>` for CLIs that were connected before that grant existed.
+///
+/// A stored binding is written only by Connect, so it is itself the record of
+/// consent - but installs from before the per-CLI grant have the binding and no
+/// grant, which reads as "not connected" and fails every prompt. Runs once:
+/// after that a revoke stays revoked.
+pub fn backfill_cli_grants() {
+    const DONE: &str = "cliGrantsBackfilled";
+    let store = read_store();
+    if store["settings"][DONE].as_bool() == Some(true) {
+        return;
+    }
+    let bound: Vec<String> = store["settings"]["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain([&store["settings"]["agent"], &store["settings"]["claude"]])
+        .filter_map(|b| b["agentId"].as_str())
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect();
+    let _ = crate::store::update(|store| {
+        if !store["settings"][KEY].is_object() {
+            store["settings"][KEY] = json!({});
+        }
+        if let Some(map) = store["settings"][KEY].as_object_mut() {
+            for id in &bound {
+                map.entry(format!("cli:{id}"))
+                    .or_insert_with(|| json!({ "grantedAt": now_ms() }));
+            }
+        }
+        store["settings"][DONE] = json!(true);
+        Ok(())
+    });
 }
 
 /// Drop every grant belonging to a project.
@@ -140,10 +176,35 @@ mod tests {
         assert!(!granted_in(&legacy, &project_key("proj-1")));
     }
 
+    /// The bug this fixes: three CLIs connected, no `cli:` grants, so Agent Mode
+    /// showed them all as disconnected and refused to route to any of them.
+    #[test]
+    fn a_legacy_binding_is_evidence_of_consent() {
+        let legacy = json!({
+            "settings": {
+                "agents": [
+                    { "agentId": "claude", "command": "claude" },
+                    { "agentId": "cursor", "command": "cursor-agent" },
+                ]
+            }
+        });
+        for id in ["cli:claude", "cli:cursor"] {
+            assert!(!granted_in(&legacy["settings"], id), "{id} starts ungranted");
+        }
+        // …and what the backfill writes is a normal grant.
+        let filled = settings(&["cli:claude", "cli:cursor"]);
+        assert!(granted_in(&filled, "cli:claude"));
+        assert!(granted_in(&filled, "cli:cursor"));
+        assert!(!granted_in(&filled, "cli:codex"), "only bound CLIs are backfilled");
+    }
+
     #[test]
     fn a_refusal_says_what_to_do() {
-        let msg = require_in(&json!({}), "folders:x", "watch this folder").unwrap_err();
-        assert!(msg.contains("watch this folder"), "{msg}");
-        assert!(msg.contains("Settings"), "{msg}");
+        let msg = require_in(&json!({}), "project:x", "work on this project").unwrap_err();
+        assert!(msg.contains("work on this project"), "{msg}");
+        assert!(
+            msg.starts_with("permission-required:project:x:"),
+            "{msg}"
+        );
     }
 }

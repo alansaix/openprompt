@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
 
@@ -8,8 +8,13 @@ import {
   OpenPromptAgentPanel,
   ModelSelect,
 } from '@/components/agent-setup';
+import { PermissionsCard } from '@/components/permissions-card';
 import { AgentMeter } from '@/components/plan-card';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { PlusIcon, SparklesIcon, Trash2Icon } from 'lucide-react';
 import {
   settingsCardDescriptionClass,
   settingsCardTitleClass,
@@ -24,22 +29,35 @@ import {
   saveSettings,
   setAgentModel,
   setOpenpromptAgentModels,
+  a2aEndpoints,
+  enhanceTeamAgent,
+  listTeamAgents,
+  saveTeamAgent,
+  deleteTeamAgent,
   type AccountState,
   type AgentRow,
   type AgentStatus,
   type BedrockModelRow,
   type Settings,
+  type A2AEndpoint,
   type Store,
+  type TeamAgent,
 } from '@/store';
 import { cn } from '@/lib/utils';
 
 /** Agent Mode only: connections, usage, Build / Test models, quota failover. */
 export function AgentSettingsView({
   settings: settingsProp,
+  projectId,
+  folder,
   onSaved,
   className,
 }: {
   settings?: Settings;
+  /** Set inside Agent Mode: unlocks the project's named @mention agents. */
+  projectId?: string;
+  /** The project's folder - Smart Enhance runs the local agent there. */
+  folder?: string;
   onSaved?: (s: Store) => void;
   className?: string;
 }) {
@@ -103,6 +121,7 @@ export function AgentSettingsView({
 
   return (
     <div className={cn(settingsPageClass, className)}>
+      {projectId ? <TeamAgentsCard projectId={projectId} folder={folder ?? ''} /> : null}
       <Card>
         <CardHeader className="border-b">
           <CardTitle className={settingsCardTitleClass}>Agents</CardTitle>
@@ -140,7 +159,8 @@ export function AgentSettingsView({
         <CardHeader className="border-b">
           <CardTitle className={settingsCardTitleClass}>Pipeline</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            Who plans, codes, and tests.
+            Automatic picks the best model for the prompt. Quota failover still switches when a
+            limit hits.
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-(--card-spacing)">
@@ -154,27 +174,24 @@ export function AgentSettingsView({
               value={mode.build ?? ''}
               onChange={v => void pickRole(v, 'build', save)}
             />
-            <div>
-              <FeatureToggle
-                id="agent-test"
-                label="Test"
-                description="Run after Build."
-                on={mode.test !== false}
-                onChange={v => void save({ test: v })}
+            <FeatureToggle
+              id="agent-test"
+              label="Test"
+              description="Run after Build."
+              on={mode.test !== false}
+              onChange={v => void save({ test: v })}
+            />
+            {mode.test !== false && (
+              <RoleRow
+                title="Test model"
+                detail="Who verifies."
+                agents={connected}
+                includeOpenPrompt={allowed}
+                hostedModels={hostedModels}
+                value={mode.testAgent ?? ''}
+                onChange={v => void pickRole(v, 'testAgent', save)}
               />
-              {mode.test !== false && (
-                <RoleRow
-                  title="Test model"
-                  detail="Who verifies."
-                  agents={connected}
-                  includeOpenPrompt={allowed}
-                  hostedModels={hostedModels}
-                  value={mode.testAgent ?? ''}
-                  onChange={v => void pickRole(v, 'testAgent', save)}
-                  nested
-                />
-              )}
-            </div>
+            )}
             <FeatureToggle
               id="agent-failover"
               label="Continue when quota runs out"
@@ -185,6 +202,247 @@ export function AgentSettingsView({
           </div>
         </CardContent>
       </Card>
+
+      <PermissionsCard
+        kinds={['project']}
+        title="Project folders"
+        description="Access to folders added to each project. Needed for Agent Mode to read and change files there."
+      />
+    </div>
+  );
+}
+
+type TeamDraft = { id?: string; name: string; description: string; url: string };
+
+/** Named agents for this project - the roster the composer's `@` offers. */
+function TeamAgentsCard({ projectId, folder }: { projectId: string; folder: string }) {
+  const [team, setTeam] = useState<TeamAgent[]>([]);
+  const [draft, setDraft] = useState<TeamDraft | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [endpoints, setEndpoints] = useState<A2AEndpoint[]>([]);
+
+  const reload = useCallback(async () => {
+    const rows = await listTeamAgents(projectId).catch(() => [] as TeamAgent[]);
+    setTeam(rows);
+    // Starting the A2A server is the point - these URLs are live once shown.
+    setEndpoints(
+      rows.length === 0
+        ? []
+        : await a2aEndpoints(projectId)
+            .then(r => r.agents)
+            .catch(() => [])
+    );
+  }, [projectId]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  const save = async () => {
+    if (!draft?.name.trim() || busy) return;
+    setBusy(true);
+    try {
+      await saveTeamAgent(projectId, draft.name, draft.description, draft.url, draft.id);
+      await reload();
+      setDraft(null);
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (id: string) => {
+    try {
+      await deleteTeamAgent(id);
+      await reload();
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  const endpointOf = (name: string) => endpoints.find(e => e.name === name);
+
+  return (
+    <Card>
+      <CardHeader className="border-b">
+        <CardTitle className={settingsCardTitleClass}>Team</CardTitle>
+        <CardDescription className={settingsCardDescriptionClass}>
+          Name roles like Frontend or Reviewer, then <code className="text-xs">@</code> mention them
+          in the composer. Mentioned agents run together and can read each other&apos;s work.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3 pt-(--card-spacing)">
+        <div className="min-w-0 divide-y">
+          {team.length === 0 && !draft && (
+            <p className="py-3 text-sm text-muted-foreground">
+              No named agents yet. Without them Agent Mode plans and routes as it always has.
+            </p>
+          )}
+          {team.map(a =>
+            draft?.id === a.id ? (
+              <TeamAgentForm
+                key={a.id}
+                draft={draft}
+                projectId={projectId}
+                folder={folder}
+                busy={busy}
+                onChange={setDraft}
+                onSave={save}
+                onCancel={() => setDraft(null)}
+              />
+            ) : (
+              <div key={a.id} className="flex items-center gap-3 py-3">
+                <button
+                  type="button"
+                  className="min-w-0 flex-1 text-left"
+                  onClick={() =>
+                    setDraft({
+                      id: a.id,
+                      name: a.name,
+                      description: a.description,
+                      url: a.url,
+                    })
+                  }
+                >
+                  <p className="truncate text-sm leading-relaxed">
+                    @{a.name}
+                    {a.url && <span className="ml-2 text-xs text-muted-foreground">remote</span>}
+                  </p>
+                  <p className="truncate text-sm text-muted-foreground">
+                    {a.description || 'No description'}
+                  </p>
+                  {/* the A2A address - any A2A client can call this agent here */}
+                  <p className="truncate font-mono text-xs text-muted-foreground/70">
+                    {endpointOf(a.name)?.card ?? a.url}
+                  </p>
+                </button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-8 shrink-0 text-muted-foreground"
+                  title={`Delete ${a.name}`}
+                  onClick={() => void remove(a.id)}
+                >
+                  <Trash2Icon />
+                </Button>
+              </div>
+            )
+          )}
+          {draft && !draft.id && (
+            <TeamAgentForm
+              draft={draft}
+              projectId={projectId}
+              folder={folder}
+              busy={busy}
+              onChange={setDraft}
+              onSave={save}
+              onCancel={() => setDraft(null)}
+            />
+          )}
+        </div>
+        {!draft && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            onClick={() => setDraft({ name: '', description: '', url: '' })}
+          >
+            <PlusIcon className="size-3.5" />
+            Add agent
+          </Button>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function TeamAgentForm({
+  draft,
+  projectId,
+  folder,
+  busy,
+  onChange,
+  onSave,
+  onCancel,
+}: {
+  draft: TeamDraft;
+  projectId: string;
+  folder: string;
+  busy: boolean;
+  onChange: (d: TeamDraft) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}) {
+  const [enhancing, setEnhancing] = useState(false);
+
+  // Same Smart Enhance the composer uses, pointed at the role brief.
+  const enhance = async () => {
+    const text = draft.description.trim();
+    if (!text || enhancing) return;
+    setEnhancing(true);
+    try {
+      const r = await enhanceTeamAgent(projectId, folder, draft.name, text);
+      onChange({ ...draft, description: r.text });
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setEnhancing(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2 py-3">
+      <Input
+        autoFocus
+        value={draft.name}
+        placeholder="Frontend Developer"
+        onChange={e => onChange({ ...draft, name: e.target.value })}
+      />
+      <Textarea
+        value={draft.description}
+        rows={3}
+        disabled={enhancing}
+        placeholder={
+          'What this agent owns, e.g. React components and styling under src/components. ' +
+          'Enhance rewrites it as the agent\u2019s own brief: \u201cYou are the Frontend ' +
+          'Developer, a senior engineer who\u2026\u201d'
+        }
+        onChange={e => onChange({ ...draft, description: e.target.value })}
+      />
+      <Input
+        value={draft.url}
+        placeholder="Remote A2A agent URL (optional) - https://host/agents/reviewer"
+        onChange={e => onChange({ ...draft, url: e.target.value })}
+      />
+      <p className="text-xs text-muted-foreground">
+        Leave the URL empty and this agent runs here, on one of your connected CLIs, served as an
+        A2A agent of its own. Fill it in to hand the role to an A2A agent running somewhere else.
+      </p>
+      <div className="flex items-center gap-2">
+        <Button
+          size="sm"
+          disabled={!draft.name.trim() || busy || enhancing}
+          onClick={() => void onSave()}
+        >
+          {busy ? 'Saving…' : 'Save'}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="ml-auto h-7 gap-1.5 px-2 text-sm font-normal text-muted-foreground"
+          title="Rewrite this as the agent's own brief, using project context"
+          disabled={!draft.description.trim() || enhancing}
+          onClick={() => void enhance()}
+        >
+          <SparklesIcon className={cn('size-3.5', enhancing && 'animate-pulse')} />
+          {enhancing ? 'Enhancing…' : 'Enhance'}
+        </Button>
+      </div>
     </div>
   );
 }
@@ -219,7 +477,6 @@ function RoleRow({
   hostedModels,
   value,
   onChange,
-  nested = false,
 }: {
   title: string;
   detail: string;
@@ -228,20 +485,14 @@ function RoleRow({
   hostedModels: BedrockModelRow[];
   value: string;
   onChange: (v: string) => void;
-  nested?: boolean;
 }) {
   const options = agentOptions(agents, includeOpenPrompt, hostedModels);
   const selected = selectedValue(value, agents, options);
   return (
-    <div
-      className={cn(
-        'grid grid-cols-1 items-center gap-x-3 gap-y-2 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(16rem,22rem)]',
-        nested && 'pl-8'
-      )}
-    >
-      <div className="min-w-0">
-        <p className="truncate text-sm font-normal leading-relaxed">{title}</p>
-        <p className="truncate text-sm text-muted-foreground">{detail}</p>
+    <div className="flex items-center justify-between gap-4 py-3">
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <p className="text-sm leading-none font-normal">{title}</p>
+        <p className="text-sm leading-relaxed text-muted-foreground">{detail}</p>
       </div>
       <ModelSelect
         label={title}
@@ -249,7 +500,6 @@ function RoleRow({
         onChange={onChange}
         placeholder="Automatic"
         options={options}
-        className="w-full max-w-none"
       />
     </div>
   );

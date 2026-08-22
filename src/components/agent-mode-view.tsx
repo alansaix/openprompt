@@ -54,6 +54,7 @@ import { cn } from '@/lib/utils';
 import { AgentSetup } from '@/components/agent-setup';
 import { AgentSettingsView } from '@/components/agent-settings-view';
 import { PERMISSION_COPY, permissionKey } from '@/lib/legal';
+import { PermissionDialog } from '@/components/permission-dialog';
 import {
   agentModeStatus,
   grantPermission,
@@ -66,13 +67,35 @@ import {
   rtkDisable,
   rtkEnable,
   rtkStatus,
+  listTeamAgents,
   runAgentTask,
   type AgentModeStatus,
   type AgentSubTask,
   type AgentTask,
   type AgentUsage,
   type RtkStatus,
+  type TeamAgent,
 } from '@/store';
+
+/** True when this project has a real grant — a leftover key with grantedAt 0 is not one. */
+function projectIsGranted(
+  granted: Record<string, { grantedAt?: number } | undefined> | undefined,
+  projectId: string
+) {
+  const at = granted?.[permissionKey('project', projectId)]?.grantedAt;
+  return typeof at === 'number' && at > 0;
+}
+
+/** Backend `require` encodes the key so the Agent page can ask in-place, not toast Settings. */
+function permissionDeniedKey(err: unknown): string | null {
+  const s = String(err);
+  const prefix = 'permission-required:';
+  const i = s.indexOf(prefix);
+  if (i < 0) return null;
+  const rest = s.slice(i + prefix.length);
+  const cut = rest.indexOf(': OpenPrompt');
+  return (cut >= 0 ? rest.slice(0, cut) : (rest.split(': ').at(0) ?? '')).trim() || null;
+}
 
 /** Display names for the pipeline agents (mirrors AGENTS in acp.rs). */
 const AGENT_LABELS: Record<string, string> = {
@@ -185,21 +208,28 @@ export function AgentModeToolbar({
         })}
       </div>
       <Button
-        variant="outline"
+        variant={showUsage ? 'default' : 'outline'}
         className="h-9 shrink-0 gap-1.5 px-2.5 text-sm font-normal"
         title={showUsage ? 'Hide usage panel' : 'Show usage: plan, limits and rtk'}
         aria-expanded={showUsage}
+        aria-pressed={showUsage}
         onClick={onToggleUsage}
       >
         Usage
-        <ChevronDownIcon className="size-3.5 shrink-0 opacity-50" />
+        <ChevronDownIcon
+          className={cn(
+            'size-3.5 shrink-0 transition-transform',
+            showUsage ? 'rotate-180 opacity-90' : 'opacity-50'
+          )}
+        />
       </Button>
       <Button
-        variant="outline"
+        variant={showSettings ? 'default' : 'outline'}
         size="icon"
         className="size-8 shrink-0 sm:size-9"
         title={showSettings ? 'Hide agent settings' : 'Agent settings'}
         aria-expanded={showSettings}
+        aria-pressed={showSettings}
         onClick={onToggleSettings}
       >
         <Settings2Icon />
@@ -259,28 +289,16 @@ export function AgentModeView({
   showSettings: showSettingsProp,
   toolbarRefreshKey = 0,
 }: AgentModeViewProps) {
-  /** May the agent touch this project? Asked once, then remembered. */
-  const [permitted, setPermitted] = React.useState(false);
   /** The task waiting on that permission, replayed once it is granted. */
   const [pendingGoal, setPendingGoal] = React.useState<string | null>(null);
+  /** A CLI the run needs that is not granted yet — asked in this window, not Settings. */
+  const [pendingCli, setPendingCli] = React.useState<{ id: string; goal: string } | null>(null);
   /** Goal shown until the backend reports the task, so the prompt does not vanish during planning. */
   const [optimisticGoal, setOptimisticGoal] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    if (!projectId) {
-      setPermitted(false);
-      return;
-    }
-    let alive = true;
-    permissionStatus()
-      .then(p => {
-        if (!alive) return;
-        setPermitted(Boolean(p.granted[permissionKey('project', projectId)]));
-      })
-      .catch(() => alive && setPermitted(false));
-    return () => {
-      alive = false;
-    };
+    setPendingGoal(null);
+    setPendingCli(null);
   }, [projectId]);
 
   const [status, setStatus] = React.useState<AgentModeStatus | null>(null);
@@ -295,6 +313,11 @@ export function AgentModeView({
   // controlled composer draft, so Smart Enhance can rewrite it in place
   const [draft, setDraft] = React.useState('');
   const [enhancing, setEnhancing] = React.useState(false);
+  // named team agents for this project, and the open @ autocomplete
+  const [team, setTeam] = React.useState<TeamAgent[]>([]);
+  const [mention, setMention] = React.useState<{ start: number; query: string } | null>(null);
+  const [mentionIndex, setMentionIndex] = React.useState(0);
+  const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const viewingSaved = selectedChatId !== null;
   const task = viewingSaved ? savedTask : liveTask;
   // Optimistic send, dropped once a live task exists so the bubble is not duplicated.
@@ -303,6 +326,17 @@ export function AgentModeView({
   React.useEffect(() => {
     if (liveTask) setOptimisticGoal(null);
   }, [liveTask]);
+
+  const loadTeam = React.useCallback(() => {
+    return listTeamAgents(projectId)
+      .then(setTeam)
+      .catch(() => setTeam([]));
+  }, [projectId]);
+
+  // Reload on open and whenever the settings panel (where the team is edited) closes.
+  React.useEffect(() => {
+    if (!showSettings) void loadTeam();
+  }, [showSettings, loadTeam]);
 
   const loadRtk = React.useCallback(() => {
     return rtkStatus()
@@ -409,6 +443,28 @@ export function AgentModeView({
   }, [projectId, selectedChatId, onSelectChat]);
 
   React.useEffect(() => {
+    if (!liveTask || pendingGoal || pendingCli) return;
+    const texts = [
+      liveTask.error,
+      ...liveTask.subtasks.flatMap(st => st.attempts.map(a => a.error)),
+      ...liveTask.messages.filter(m => m.kind === 'error').map(m => m.text),
+    ];
+    for (const text of texts) {
+      if (!text) continue;
+      const key = permissionDeniedKey(text);
+      if (!key) continue;
+      if (key === permissionKey('project', projectId)) {
+        setPendingGoal(liveTask.goal);
+        return;
+      }
+      if (key.startsWith('cli:')) {
+        setPendingCli({ id: key.slice(4), goal: liveTask.goal });
+        return;
+      }
+    }
+  }, [liveTask, pendingGoal, pendingCli, projectId]);
+
+  React.useEffect(() => {
     let alive = true;
     const un = listen<AgentTask>('agent-pipeline', e => {
       if (!alive || e.payload.projectId !== projectId) return;
@@ -448,10 +504,16 @@ export function AgentModeView({
       setDraft(goal);
       return;
     }
-    // `justGranted`: this closure captured `permitted`, so a replay right after grant would ask again.
-    if (!permitted && !justGranted) {
-      setPendingGoal(goal);
-      return;
+    // Re-read the store so a leftover grant from the last project cannot skip the ask.
+    // `justGranted` is the replay after Allow — the write already landed.
+    if (!justGranted) {
+      const ok = await permissionStatus()
+        .then(p => projectIsGranted(p.granted, projectId))
+        .catch(() => false);
+      if (!ok) {
+        setPendingGoal(goal);
+        return;
+      }
     }
     setStarting(true);
     // Show the prompt immediately so planning delay does not look like a drop.
@@ -459,9 +521,18 @@ export function AgentModeView({
     try {
       await runAgentTask(projectId, folder, goal);
     } catch (e) {
+      setOptimisticGoal(null);
+      const key = permissionDeniedKey(e);
+      if (key === permissionKey('project', projectId)) {
+        setPendingGoal(goal);
+        return;
+      }
+      if (key?.startsWith('cli:')) {
+        setPendingCli({ id: key.slice(4), goal });
+        return;
+      }
       toast.error(String(e));
       // The run never started, so give the text back rather than losing it.
-      setOptimisticGoal(null);
       setDraft(goal);
     } finally {
       setStarting(false);
@@ -473,7 +544,6 @@ export function AgentModeView({
     const goal = pendingGoal;
     try {
       await grantPermission(permissionKey('project', projectId));
-      setPermitted(true);
       setPendingGoal(null);
       if (goal) await start(goal, true);
     } catch (e) {
@@ -485,6 +555,14 @@ export function AgentModeView({
   const declineProject = () => {
     if (pendingGoal) setDraft(pendingGoal);
     setPendingGoal(null);
+  };
+
+  const allowPendingCli = async () => {
+    const pending = pendingCli;
+    if (!pending) return;
+    setPendingCli(null);
+    if (liveRunning) return;
+    await start(pending.goal);
   };
 
   // Leave a saved transcript and clear the live pane (viking stays).
@@ -526,20 +604,77 @@ export function AgentModeView({
       const ok = await openNewChat();
       if (!ok) return;
     }
+    const granted = await permissionStatus()
+      .then(p => projectIsGranted(p.granted, projectId))
+      .catch(() => false);
+    if (!granted) {
+      setPendingGoal(text);
+      return;
+    }
     setEnhancing(true);
     try {
       const r = await enhanceAgentDraft(projectId, folder, text);
       setDraft(r.text);
     } catch (e) {
+      const key = permissionDeniedKey(e);
+      if (key === permissionKey('project', projectId)) {
+        setPendingGoal(text);
+        return;
+      }
+      if (key?.startsWith('cli:')) {
+        setPendingCli({ id: key.slice(4), goal: text });
+        return;
+      }
       toast.error(String(e));
     } finally {
       setEnhancing(false);
     }
   };
 
+  // Which team agents still match the half-typed @name.
+  const mentionMatches = React.useMemo(() => {
+    if (!mention) return [];
+    const q = mention.query.toLowerCase();
+    return team.filter(a => a.name.toLowerCase().startsWith(q)).slice(0, 8);
+  }, [mention, team]);
+
+  React.useEffect(() => setMentionIndex(0), [mention?.query, mention?.start]);
+
+  const insertMention = (a: TeamAgent) => {
+    const el = textareaRef.current;
+    if (!mention || !el) return;
+    const caret = el.selectionStart ?? draft.length;
+    const next = `${draft.slice(0, mention.start)}@${a.name} ${draft.slice(caret)}`;
+    const pos = mention.start + a.name.length + 2;
+    setDraft(next);
+    setMention(null);
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(pos, pos);
+    });
+  };
+
+  const onComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionMatches.length === 0) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const d = e.key === 'ArrowDown' ? 1 : -1;
+      setMentionIndex(i => (i + d + mentionMatches.length) % mentionMatches.length);
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      insertMention(mentionMatches[mentionIndex] ?? mentionMatches[0]);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      setMention(null);
+    }
+  };
+
   // Typing in the composer while viewing history jumps to a new chat.
-  const onDraftChange = (value: string) => {
+  // ponytail: the @ token is read at the caret on input only - clicking the caret
+  // elsewhere just closes the menu, which is what you want anyway.
+  const onDraftChange = (value: string, caret: number) => {
     setDraft(value);
+    setMention(mentionAt(value, caret));
     if (!viewingSaved || value.length === 0) return;
     // Leave the saved transcript immediately so more keystrokes don't re-trigger.
     onSelectChat(null);
@@ -592,6 +727,8 @@ export function AgentModeView({
           <div className="absolute inset-0 z-20 overflow-y-auto border-b bg-card/95 shadow-md backdrop-blur-sm">
             <AgentSettingsView
               className="py-4"
+              projectId={projectId}
+              folder={folder}
               onSaved={() => {
                 void refresh();
               }}
@@ -676,6 +813,21 @@ export function AgentModeView({
         </Conversation>
       </div>
 
+      {pendingCli && (
+        <PermissionDialog
+          open
+          kind="cli"
+          id={pendingCli.id}
+          subject={`${AGENT_LABELS[pendingCli.id] ?? pendingCli.id} · runs on this machine`}
+          onOpenChange={open => {
+            if (open) return;
+            if (pendingCli) setDraft(pendingCli.goal);
+            setPendingCli(null);
+          }}
+          onGranted={() => void allowPendingCli()}
+        />
+      )}
+
       {pendingGoal !== null && (
         <div className="shrink-0 border-t bg-primary/5 px-3 py-3">
           <div className="mx-auto w-full max-w-3xl space-y-2.5">
@@ -716,12 +868,21 @@ export function AgentModeView({
 
       {/* Composer stays on saved chats too - typing opens a new chat */}
       <div className="shrink-0 border-t bg-card p-3">
-        <div className="mx-auto w-full max-w-3xl">
+        <div className="relative mx-auto w-full max-w-3xl">
+          <MentionMenu
+            matches={mentionMatches}
+            index={mentionIndex}
+            onPick={insertMention}
+            onHover={setMentionIndex}
+          />
           <PromptInput onSubmit={submit}>
             <PromptInputBody>
               <PromptInputTextarea
+                ref={textareaRef}
                 value={draft}
-                onChange={e => onDraftChange(e.target.value)}
+                onChange={e => onDraftChange(e.target.value, e.target.selectionStart ?? 0)}
+                onKeyDown={onComposerKeyDown}
+                onBlur={() => setMention(null)}
                 placeholder={
                   available.length === 0
                     ? 'No agent connected - connect one above to use Agent Mode.'
@@ -729,7 +890,9 @@ export function AgentModeView({
                       ? 'Link a folder to this project - the agents run inside it.'
                       : viewingSaved
                         ? 'Type to start a new chat…'
-                        : 'Describe a task - it will be planned, split and routed automatically.'
+                        : team.length > 0
+                          ? 'Describe a task, or @mention agents to run them in parallel.'
+                          : 'Describe a task - it will be planned, split and routed automatically.'
                 }
                 disabled={available.length === 0 || !folder || liveRunning || enhancing}
               />
@@ -760,6 +923,67 @@ export function AgentModeView({
           </PromptInput>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The `@name` token the caret sits in, or null. Names may contain spaces, so the
+ * query runs from the `@` to the caret; the caller drops it once nothing matches.
+ */
+function mentionAt(value: string, caret: number): { start: number; query: string } | null {
+  const head = value.slice(0, caret);
+  const at = head.lastIndexOf('@');
+  if (at < 0) return null;
+  const before = at === 0 ? '' : head[at - 1];
+  if (before && /[A-Za-z0-9]/.test(before)) return null; // an email, not a mention
+  const query = head.slice(at + 1);
+  if (query.includes('\n') || query.includes('@')) return null;
+  return { start: at, query };
+}
+
+/** @ autocomplete over the composer: the project's named agents. */
+function MentionMenu({
+  matches,
+  index,
+  onPick,
+  onHover,
+}: {
+  matches: TeamAgent[];
+  index: number;
+  onPick: (a: TeamAgent) => void;
+  onHover: (i: number) => void;
+}) {
+  if (matches.length === 0) return null;
+  return (
+    <div className="absolute bottom-full left-0 z-30 mb-2 w-full max-w-md overflow-hidden rounded-md border bg-popover shadow-md">
+      <ul className="max-h-64 overflow-y-auto py-1">
+        {matches.map((a, i) => (
+          <li key={a.id}>
+            <button
+              type="button"
+              className={cn(
+                'flex w-full flex-col items-start gap-0.5 px-3 py-1.5 text-left',
+                i === index && 'bg-accent'
+              )}
+              onMouseEnter={() => onHover(i)}
+              // mousedown, not click - the textarea's onBlur closes the menu first
+              onMouseDown={e => {
+                e.preventDefault();
+                onPick(a);
+              }}
+            >
+              <span className="text-sm">{a.name}</span>
+              {a.description && (
+                <span className="line-clamp-1 text-xs text-muted-foreground">{a.description}</span>
+              )}
+            </button>
+          </li>
+        ))}
+      </ul>
+      <p className="border-t px-3 py-1.5 text-xs text-muted-foreground">
+        Mentioned agents run in parallel on the same goal.
+      </p>
     </div>
   );
 }
@@ -830,7 +1054,9 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
         <ChainOfThoughtHeader>
           {task.phase === 'planning'
             ? 'Planning the pipeline…'
-            : `Pipeline - ${task.subtasks.length} sub-task${task.subtasks.length === 1 ? '' : 's'}, planned by ${label(task.planner)}${totalTok ? ` · ${fmtTokens(totalTok)} tokens` : ''}`}
+            : task.team?.length
+              ? `Team - ${task.team.join(', ')} working in parallel${totalTok ? ` · ${fmtTokens(totalTok)} tokens` : ''}`
+              : `Pipeline - ${task.subtasks.length} sub-task${task.subtasks.length === 1 ? '' : 's'}, planned by ${label(task.planner)}${totalTok ? ` · ${fmtTokens(totalTok)} tokens` : ''}`}
         </ChainOfThoughtHeader>
         <ChainOfThoughtContent>
           {task.phase === 'planning' && (
@@ -840,7 +1066,7 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
               status="active"
             />
           )}
-          {task.phase !== 'planning' && plannerTok && (
+          {task.phase !== 'planning' && !task.team?.length && plannerTok && (
             <ChainOfThoughtStep
               icon={BrainIcon}
               label="Planning"
@@ -891,7 +1117,7 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
               }`}
             />
             <TaskContent>
-              <MessageResponse className="min-w-0 overflow-x-auto text-sm font-normal leading-relaxed break-words [&_[data-streamdown=code-block]]:my-3">
+              <MessageResponse className="min-w-0 overflow-x-auto break-words [&_[data-streamdown=code-block]]:my-3">
                 {st.output}
               </MessageResponse>
             </TaskContent>
@@ -956,6 +1182,9 @@ function SubTaskStep({ subtask: st }: { subtask: AgentSubTask }) {
     st.status === 'done' || failed ? 'complete' : st.status === 'running' ? 'active' : 'pending';
   const limitSwitches = st.attempts.filter(a => a.limit).length;
   const tokens = tokenDetailFor(st);
+  // Attempts under a step that finished are history, not failures - the work
+  // landed on another agent. Only a failed step's attempts are errors.
+  const recovered = st.status === 'done' && st.attempts.length > 0;
 
   return (
     <ChainOfThoughtStep
@@ -973,7 +1202,13 @@ function SubTaskStep({ subtask: st }: { subtask: AgentSubTask }) {
           ? `Every routed agent failed - last error: ${
               st.attempts.at(-1)?.error.slice(0, 200) ?? 'unknown'
             }`
-          : `${st.kind} · ${label(st.agent)}${tokens ? ` · ${tokens}` : ''}${limitSwitches ? ` · continued after ${limitSwitches} usage-limit switch${limitSwitches === 1 ? '' : 'es'}` : ''}`
+          : `${st.kind} · ${label(st.agent)}${tokens ? ` · ${tokens}` : ''}${
+              recovered
+                ? ` · finished here after ${st.attempts.length} ${
+                    limitSwitches === st.attempts.length ? 'usage-limit switch' : 'failover'
+                  }${st.attempts.length === 1 ? '' : 'es'}`
+                : ''
+            }`
       }
       status={status}
     >
@@ -982,10 +1217,18 @@ function SubTaskStep({ subtask: st }: { subtask: AgentSubTask }) {
           {st.attempts.map((a, i) => (
             <ChainOfThoughtSearchResult
               key={i}
-              className={a.limit ? 'text-amber-600' : 'text-destructive'}
+              className={cn(
+                recovered
+                  ? 'text-muted-foreground'
+                  : a.limit
+                    ? 'text-amber-600'
+                    : 'text-destructive'
+              )}
               title={a.error}
             >
-              {label(a.agent)}: {a.limit ? 'usage limit' : 'error'}
+              {/* the reason, not just "error" - a hover tooltip is no use when every agent fails */}
+              {recovered ? 'skipped ' : ''}
+              {label(a.agent)}: {a.limit ? 'usage limit' : firstSentence(a.error)}
             </ChainOfThoughtSearchResult>
           ))}
         </ChainOfThoughtSearchResults>
@@ -1104,10 +1347,18 @@ function stepTokens(st: AgentSubTask) {
 }
 
 function taskTokens(task: AgentTask) {
-  const planner =
-    (task.plannerInputTokens ?? 0) + (task.plannerOutputTokens ?? 0) ||
-    estimateTokens(task.goal ?? '');
+  // A team run has no planner, so there is nothing to estimate for one.
+  const planner = task.team?.length
+    ? 0
+    : (task.plannerInputTokens ?? 0) + (task.plannerOutputTokens ?? 0) ||
+      estimateTokens(task.goal ?? '');
   return planner + task.subtasks.reduce((n, st) => n + stepTokens(st), 0);
+}
+
+/** Enough of an error to act on, without wrapping the whole badge row. */
+function firstSentence(err: string) {
+  const one = err.trim().split(/(?<=[.!?])\s/)[0] ?? err;
+  return one.length > 120 ? `${one.slice(0, 117)}…` : one;
 }
 
 function tokenDetail(input?: number, output?: number) {

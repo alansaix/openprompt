@@ -1,5 +1,6 @@
 //! OpenPrompt: capture IDE prompts into per-project collections.
 
+mod a2a;
 mod account;
 mod acp;
 mod agents;
@@ -108,6 +109,11 @@ pub fn run() {
             commands::agent_get_context_task,
             commands::agent_new_chat,
             commands::agent_enhance_draft,
+            commands::list_team_agents,
+            commands::save_team_agent,
+            commands::enhance_team_agent,
+            commands::a2a_endpoints,
+            commands::delete_team_agent,
             commands::openprompt_agent_config,
             commands::openprompt_agent_set_model,
             commands::rtk_status,
@@ -163,6 +169,10 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            // Installs from before the per-CLI grant have bindings but no grants,
+            // which would read as "not connected" - fix the data before anything
+            // reads the roster.
+            permissions::backfill_cli_grants();
             let menu = tray::build_menu(app.handle())?;
             // monochrome mark; template = macOS tints it for light/dark menu bars
             let tray_icon =

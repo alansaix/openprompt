@@ -230,6 +230,24 @@ fn run_command(root: &Path, cmd: &str) -> Result<String, String> {
     Ok(format!("exit {code}\n{stdout}{stderr}").trim().to_string())
 }
 
+/// True when the request never got an answer, as opposed to getting a bad one.
+/// Only these are worth retrying - the server never saw a complete request.
+fn is_transport_error(e: &ureq::Error) -> bool {
+    matches!(
+        e,
+        ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed
+    )
+}
+
+/// Append one line to the shared desktop log.
+fn log_err(msg: &str) {
+    use std::io::Write;
+    let p = crate::paths::app_data_dir().join("openprompt.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let _ = writeln!(f, "{} openprompt-agent: {msg}", crate::store::now_ms());
+    }
+}
+
 // ---- hosted turns ----
 
 /// POST one turn to the hosted route and return the parsed answer.
@@ -252,19 +270,48 @@ fn post_turn(mode: &str, system: &str, messages: &Value, max_tokens: usize) -> R
     let wrapped = json!({ "payload64": crate::hosted::b64(body.as_bytes()) });
 
     let url = format!("{}/api/desktop/agent/turn", crate::hosted::base());
-    let resp = ureq::post(&url)
-        .config()
-        .http_status_as_error(false)
-        .timeout_global(Some(TURN_TIMEOUT))
-        .build()
-        .header("Content-Type", "application/json")
-        .header("Authorization", &format!("Bearer {token}"))
-        .header(
-            "User-Agent",
-            concat!("OpenPrompt/", env!("CARGO_PKG_VERSION"), " (desktop)"),
-        )
-        .send_json(&wrapped)
-        .map_err(|e| format!("Couldn't reach the OpenPrompt agent service: {e}"))?;
+    let send = || {
+        ureq::post(&url)
+            .config()
+            .http_status_as_error(false)
+            .timeout_global(Some(TURN_TIMEOUT))
+            .build()
+            .header("Content-Type", "application/json")
+            .header("Authorization", &format!("Bearer {token}"))
+            .header(
+                "User-Agent",
+                concat!("OpenPrompt/", env!("CARGO_PKG_VERSION"), " (desktop)"),
+            )
+            .send_json(&wrapped)
+    };
+    // A pooled connection the server has since closed fails on write, with no
+    // HTTP status to show for it - which reads as "the first agent always fails"
+    // after any idle gap. One retry gets a fresh connection; a real outage still
+    // fails, just twice.
+    let resp = match send() {
+        Err(first) if is_transport_error(&first) => {
+            log_err(&format!("agent turn retry after transport failure: {first}"));
+            send()
+        }
+        other => other,
+    };
+    let resp = match resp {
+        Ok(r) => r,
+        Err(e) => {
+            // A transport failure carries no HTTP status, so the badge alone can
+            // never explain it - write the whole thing down with the size and
+            // host that produced it.
+            log_err(&format!(
+                "agent turn transport failure: url={url} body={} bytes err={e:?}",
+                wrapped.to_string().len()
+            ));
+            // Name the host: a dev override in .env can point this somewhere that
+            // is not serving the route, and the bare message hides that.
+            return Err(format!(
+                "Couldn't reach the OpenPrompt agent service at {url}: {e}"
+            ));
+        }
+    };
 
     let status = resp.status().as_u16();
     let raw = resp
@@ -330,6 +377,10 @@ pub fn run(cwd: &str, kind: &str, prompt: &str) -> Result<(String, Usage), Strin
     let mut usage = Usage::default();
 
     for _ in 0..MAX_STEPS {
+        // Stop between turns - a tool loop can otherwise run for minutes.
+        if crate::acp::aborted() {
+            return Err(crate::acp::CANCELLED.into());
+        }
         let answer = post_turn(kind, &system, &messages, 4_096)?;
         let billed = usage_of(&answer);
         usage.input += billed.input;

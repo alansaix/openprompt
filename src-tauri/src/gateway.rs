@@ -14,6 +14,13 @@ const WEEK_MS: u64 = 7 * DAY_MS;
 /// How long a limit error keeps an agent out of preferred routing.
 const COOLDOWN_MS: u64 = 30 * 60 * 1000;
 
+/// Consecutive failures before an agent is treated as down rather than unlucky.
+const ERROR_STREAK: usize = 2;
+
+/// How long a broken agent sits out. Shorter than a quota cooldown - it is a
+/// guess that something is wrong, not a provider telling us so.
+const ERROR_COOLDOWN_MS: u64 = 5 * 60 * 1000;
+
 // ---- pipeline call log (our own traffic through the agents) ----
 
 fn log_path() -> PathBuf {
@@ -73,9 +80,24 @@ pub fn record(agent_id: &str, outcome: &str) {
         }
         if outcome == "limit" {
             entry["cooldownUntil"] = json!(now + COOLDOWN_MS);
+        } else if outcome == "error" && trailing_errors(entry) >= ERROR_STREAK {
+            // An agent that fails every time was still being picked first on every
+            // run, so each run opened by burning an attempt on it.
+            entry["cooldownUntil"] = json!(now + ERROR_COOLDOWN_MS);
         }
         save_log(log);
     });
+}
+
+/// How many calls in a row this agent has failed. Any success resets it.
+fn trailing_errors(entry: &Value) -> usize {
+    entry["calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .take_while(|c| c[1].as_str() == Some("error"))
+        .count()
 }
 
 /// Provider window this full counts as quota over for routing.
@@ -911,6 +933,29 @@ pub fn usage() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One bad call is bad luck; a run of them means the agent is down. Without
+    /// this an unreachable agent stayed first in the route and every run opened
+    /// by failing on it.
+    #[test]
+    fn a_streak_of_errors_cools_an_agent_down() {
+        let calls = |outcomes: &[&str]| {
+            json!({ "calls": outcomes.iter().map(|o| json!([1, o])).collect::<Vec<_>>() })
+        };
+        assert_eq!(trailing_errors(&calls(&[])), 0);
+        assert_eq!(trailing_errors(&calls(&["ok"])), 0);
+        assert_eq!(trailing_errors(&calls(&["error"])), 1);
+        assert_eq!(trailing_errors(&calls(&["error", "error"])), 2);
+        // a success in between resets the streak, so a flaky agent stays in play
+        assert_eq!(trailing_errors(&calls(&["error", "ok", "error"])), 1);
+        assert_eq!(trailing_errors(&calls(&["error", "error", "ok"])), 0);
+        // a limit is its own, longer cooldown - not part of the error streak
+        assert_eq!(trailing_errors(&calls(&["error", "limit"])), 0);
+
+        assert!(trailing_errors(&calls(&["error"])) < ERROR_STREAK, "one error must not cool");
+        assert!(trailing_errors(&calls(&["error", "error"])) >= ERROR_STREAK);
+        assert!(ERROR_COOLDOWN_MS < COOLDOWN_MS, "a guess must expire sooner than a quota");
+    }
 
     /// Window gauges from a Codex `rate_limits` snapshot.
     #[test]

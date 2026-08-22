@@ -1,6 +1,26 @@
 // Small pieces every workspace pane needs: the source badges, the git status
 // marks, and the one select style that has to match across panes.
+import type { ReactNode } from 'react';
 import type { GitFile } from '@/store';
+
+/** Sidebar empty state - same centered title + copy as the Git changes pane. */
+export function PaneEmpty({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
+      <p className="text-base font-medium">{title}</p>
+      {description ? <p className="max-w-xs text-sm text-muted-foreground">{description}</p> : null}
+      {children}
+    </div>
+  );
+}
 
 export type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity' | 'codex' | 'agent';
 export type DateSort = 'newest' | 'oldest';

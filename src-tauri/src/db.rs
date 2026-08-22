@@ -157,7 +157,19 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
             text TEXT NOT NULL,
             updated_at INTEGER NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS notes_project_updated ON notes(project_id, updated_at DESC);",
+        CREATE INDEX IF NOT EXISTS notes_project_updated ON notes(project_id, updated_at DESC);
+        CREATE TABLE IF NOT EXISTS team_agents(
+            id INTEGER PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL,
+            -- set when the agent is a remote A2A agent we call rather than run
+            url TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        );
+        -- names are the @mention key, so they must be unique inside a project
+        CREATE UNIQUE INDEX IF NOT EXISTS team_agents_project_name
+            ON team_agents(project_id, name COLLATE NOCASE);",
     )
     .map_err(err)?;
     // Existing context_files rows get chunked so retrieval does not go dark.
@@ -201,9 +213,33 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         }
         conn.pragma_update(None, "user_version", 3).map_err(err)?;
     }
+    if version < 4 {
+        // Role-brief enhance (and any other local-op ask) that landed as a user turn.
+        let like = |head: &str| format!("%{head}%");
+        for pat in [
+            like(crate::acp::COMMIT_ASK_HEAD),
+            like(crate::enhance::ENHANCE_ASK_HEAD),
+            like(crate::enhance::ROLE_ASK_HEAD),
+            like(crate::agents::PLAN_ASK_HEAD),
+            like(crate::agents::SUBTASK_ASK_MARK),
+            "[Request interrupted by user%".to_string(),
+        ] {
+            let _ = conn.execute(
+                "DELETE FROM changes WHERE prompt_id IN
+                     (SELECT id FROM prompts WHERE text LIKE ?1)",
+                [&pat],
+            );
+            let _ = conn.execute("DELETE FROM prompts WHERE text LIKE ?1", [&pat]);
+        }
+        conn.pragma_update(None, "user_version", 4).map_err(err)?;
+    }
     // older DBs: add columns; errors mean they already exist
     let _ = conn.execute(
         "ALTER TABLE prompts ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE team_agents ADD COLUMN url TEXT NOT NULL DEFAULT ''",
         [],
     );
     let _ = conn.execute("ALTER TABLE prompts ADD COLUMN folder TEXT", []);
@@ -677,6 +713,100 @@ pub fn delete_note(conn: &Connection, id: i64) -> Result<(), String> {
         .map_err(err)?;
     if n == 0 {
         return Err("Note not found".into());
+    }
+    Ok(())
+}
+
+// -- Team agents: named roles ("Frontend Developer") a project's user can @mention --
+
+fn team_agent_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id": r.get::<_, i64>(0)?.to_string(),
+        "projectId": r.get::<_, String>(1)?,
+        "name": r.get::<_, String>(2)?,
+        "description": r.get::<_, String>(3)?,
+        "url": r.get::<_, String>(4)?,
+        "createdAt": r.get::<_, i64>(5)?,
+    }))
+}
+
+pub fn list_team_agents(conn: &Connection, project_id: &str) -> Vec<Value> {
+    conn.prepare(
+        "SELECT id, project_id, name, description, url, created_at FROM team_agents
+         WHERE project_id = ?1 ORDER BY name COLLATE NOCASE",
+    )
+    .and_then(|mut st| st.query_map([project_id], team_agent_row)?.collect())
+    .unwrap_or_default()
+}
+
+/// Create (`id` None) or rename/redescribe one team agent. Names are unique per project.
+pub fn save_team_agent(
+    conn: &Connection,
+    id: Option<i64>,
+    project_id: &str,
+    name: &str,
+    description: &str,
+    url: &str,
+) -> Result<Value, String> {
+    let name = name.trim();
+    let description = description.trim();
+    let url = url.trim();
+    // A remote agent is reached over the network; anything else is a typo, not a host.
+    if !url.is_empty() && !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("A remote agent URL must start with http:// or https://.".into());
+    }
+    if name.is_empty() {
+        return Err("Give the agent a name.".into());
+    }
+    // The name is typed after `@`, so a space-only or `@`-bearing name can't be matched back.
+    if name.contains('@') || name.contains('\n') {
+        return Err("Agent names can't contain @ or line breaks.".into());
+    }
+    let taken = |e: rusqlite::Error| match e {
+        rusqlite::Error::SqliteFailure(f, _)
+            if f.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            format!("\"{name}\" is already an agent in this project.")
+        }
+        e => err(e),
+    };
+    let id = match id {
+        Some(id) => {
+            let n = conn
+                .execute(
+                    "UPDATE team_agents SET name = ?1, description = ?2, url = ?3 WHERE id = ?4",
+                    params![name, description, url, id],
+                )
+                .map_err(taken)?;
+            if n == 0 {
+                return Err("Agent not found".into());
+            }
+            id
+        }
+        None => {
+            conn.execute(
+                "INSERT INTO team_agents(project_id, name, description, url, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![project_id, name, description, url, crate::store::now_ms() as i64],
+            )
+            .map_err(taken)?;
+            conn.last_insert_rowid()
+        }
+    };
+    conn.query_row(
+        "SELECT id, project_id, name, description, url, created_at FROM team_agents WHERE id = ?1",
+        [id],
+        team_agent_row,
+    )
+    .map_err(|_| "Agent not found".into())
+}
+
+pub fn delete_team_agent(conn: &Connection, id: i64) -> Result<(), String> {
+    let n = conn
+        .execute("DELETE FROM team_agents WHERE id = ?1", [id])
+        .map_err(err)?;
+    if n == 0 {
+        return Err("Agent not found".into());
     }
     Ok(())
 }

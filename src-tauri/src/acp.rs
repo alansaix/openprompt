@@ -18,6 +18,34 @@ const TASK_TIMEOUT: Duration = Duration::from_secs(900);
 /// Budget for "list your models" - a catalog fetch, paid once per Connect.
 const MODELS_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a blocking wait may sleep before it re-checks [`aborted`].
+const ABORT_POLL: Duration = Duration::from_millis(250);
+
+/// Raised by Agent Mode's Stop. Every loop that can block on an agent polls it,
+/// so cancelling kills the work instead of waiting out a 15-minute budget.
+static ABORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Stop every in-flight agent call as soon as it next looks up.
+pub fn abort_now() {
+    ABORT.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Clear the signal before starting fresh work.
+pub fn clear_abort() {
+    ABORT.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn aborted() -> bool {
+    ABORT.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The error every aborted call returns; `is_cancel` recognises it downstream.
+pub const CANCELLED: &str = "Cancelled";
+
+pub fn is_cancel(err: &str) -> bool {
+    err == CANCELLED
+}
+
 /// A running agent process and the framing around its stdio.
 struct Conn {
     child: Child,
@@ -522,13 +550,18 @@ impl Conn {
     /// Next JSON-RPC reply; notifications are absorbed, requests answered.
     fn next(&mut self, deadline: Instant) -> Result<Value, String> {
         loop {
-            let wait = deadline.saturating_duration_since(Instant::now());
-            let line = match self.rx.recv_timeout(wait) {
+            if aborted() {
+                return Err(CANCELLED.into());
+            }
+            // Sleep in short slices, not to the full budget, so Stop is felt now.
+            let left = deadline.saturating_duration_since(Instant::now());
+            let line = match self.rx.recv_timeout(left.min(ABORT_POLL)) {
                 Ok(Ok(line)) => line,
                 Ok(Err(err)) => {
                     self.stderr = err;
                     continue;
                 }
+                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
                 Err(RecvTimeoutError::Timeout) => return Err("The agent timed out.".into()),
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(match self.stderr.trim() {
@@ -1038,6 +1071,11 @@ fn print_prompt(
     let status = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(s) => break s,
+            None if aborted() => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(CANCELLED.into());
+            }
             None if Instant::now() >= deadline => {
                 let _ = child.kill();
                 return Err(format!("{label} didn't answer within {}s.", budget.as_secs()));

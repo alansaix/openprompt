@@ -189,6 +189,96 @@ pub fn agent_new_chat() -> Result<Value, String> {
     Ok(json!({ "cleared": true }))
 }
 
+// ---- Team agents: named roles the composer @mentions (see crate::db) ----
+
+/// Every named agent defined for this project - the @ autocomplete list.
+#[tauri::command(async)]
+pub fn list_team_agents(project_id: String) -> Vec<Value> {
+    crate::db::open()
+        .map(|c| crate::db::list_team_agents(&c, &project_id))
+        .unwrap_or_default()
+}
+
+/// Create (no `id`) or update one named agent.
+#[tauri::command(async)]
+pub fn save_team_agent(
+    project_id: String,
+    name: String,
+    description: String,
+    url: Option<String>,
+    id: Option<String>,
+) -> Result<Value, String> {
+    let id = match id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => Some(s.parse::<i64>().map_err(|_| "Agent not found".to_string())?),
+        None => None,
+    };
+    crate::db::save_team_agent(
+        &crate::db::open()?,
+        id,
+        &project_id,
+        &name,
+        &description,
+        url.as_deref().unwrap_or(""),
+    )
+}
+
+/// Where this project's team agents are reachable as A2A agents. Starting the
+/// server is the point: the URLs are real and any A2A client can call them.
+#[tauri::command(async)]
+pub fn a2a_endpoints(project_id: String) -> Result<Value, String> {
+    let roster = crate::db::open()
+        .map(|c| crate::db::list_team_agents(&c, &project_id))
+        .unwrap_or_default();
+    let members: Vec<crate::a2a::Member> = roster
+        .iter()
+        .map(|m| crate::a2a::Member {
+            name: m["name"].as_str().unwrap_or("Agent").to_string(),
+            persona: m["description"].as_str().unwrap_or("").to_string(),
+            remote_url: m["url"]
+                .as_str()
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+                .map(str::to_string),
+        })
+        .collect();
+    if members.is_empty() {
+        return Ok(json!({ "base": "", "agents": [] }));
+    }
+    let base = crate::a2a::serve(&members)?;
+    let agents: Vec<Value> = members
+        .iter()
+        .map(|m| {
+            let url = crate::a2a::card_url(m, &base);
+            json!({
+                "name": m.name,
+                "remote": m.remote_url.is_some(),
+                "url": url,
+                "card": format!("{url}/.well-known/agent-card.json"),
+            })
+        })
+        .collect();
+    Ok(json!({ "base": base, "agents": agents }))
+}
+
+/// Smart Enhance for a team agent's role brief - role rules, not task rules.
+#[tauri::command(async)]
+pub fn enhance_team_agent(
+    project_id: String,
+    folder: String,
+    name: String,
+    description: String,
+) -> Result<Value, String> {
+    crate::account::sync();
+    let out = crate::enhance::enhance_role_brief(&project_id, &folder, &name, &description)?;
+    Ok(json!({ "text": out }))
+}
+
+#[tauri::command(async)]
+pub fn delete_team_agent(id: String) -> Result<(), String> {
+    let id: i64 = id.parse().map_err(|_| "Agent not found".to_string())?;
+    crate::db::delete_team_agent(&crate::db::open()?, id)
+}
+
 // ---- the hosted OpenPrompt agent (see crate::openprompt_agent) ----
 
 /// Per-mode Bedrock model, catalog, and agent-token allowance.

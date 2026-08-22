@@ -41,7 +41,7 @@ import {
   Trash2Icon,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { paneToolbarClass } from '@/components/workspace/shared';
+import { PaneEmpty, paneToolbarClass } from '@/components/workspace/shared';
 import { isActive, isLocked, type Project } from '@/store';
 
 /** Resizable sidebar bounds (px). Current width = min; default & max step up from there. */
@@ -579,9 +579,14 @@ export function ProjectListPanel({
 
         <div className="min-h-0 flex-1 overflow-y-auto py-1">
           {s.shown.length === 0 ? (
-            <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-              {s.projects.length === 0 ? 'No projects yet' : 'No matching projects'}
-            </p>
+            <PaneEmpty
+              title={s.projects.length === 0 ? 'No projects yet' : 'No matching projects'}
+              description={
+                s.projects.length === 0
+                  ? 'Create a project to start capturing prompts and running agents.'
+                  : 'Try a different name or clear the filter.'
+              }
+            />
           ) : (
             <>
               <p className="px-3 py-2 text-xs font-medium text-muted-foreground sm:text-sm">

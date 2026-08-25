@@ -1,5 +1,4 @@
-// Small pieces every workspace pane needs: the source badges, the git status
-// marks, and the one select style that has to match across panes.
+// Source badges, git status marks, and the shared select style.
 import type { ReactNode } from 'react';
 import type { GitFile } from '@/store';
 
@@ -52,8 +51,6 @@ export const SOURCE_META: Record<string, { label: string; logo: string; invertDa
   cursor: { label: 'Cursor', logo: '/sources/cursor.svg', invertDark: true },
   antigravity: { label: 'Antigravity', logo: '/sources/antigravity.svg' },
   codex: { label: 'Codex', logo: '/sources/codex.svg', invertDark: true },
-  // typed in OpenPrompt's own Agent Mode composer, not captured from an IDE -
-  // no logo file; the prompt card renders the pipeline icon instead
   agent: { label: 'Agent Mode', logo: '' },
 };
 

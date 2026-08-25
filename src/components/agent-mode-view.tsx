@@ -504,8 +504,7 @@ export function AgentModeView({
       setDraft(goal);
       return;
     }
-    // Re-read the store so a leftover grant from the last project cannot skip the ask.
-    // `justGranted` is the replay after Allow — the write already landed.
+    // Re-read so a leftover grant from the last project cannot skip the ask.
     if (!justGranted) {
       const ok = await permissionStatus()
         .then(p => projectIsGranted(p.granted, projectId))
@@ -669,9 +668,8 @@ export function AgentModeView({
     }
   };
 
-  // Typing in the composer while viewing history jumps to a new chat.
-  // ponytail: the @ token is read at the caret on input only - clicking the caret
-  // elsewhere just closes the menu, which is what you want anyway.
+  // Jump to a new chat when typing over a saved transcript.
+  // ponytail: @ token is read at the caret on input only.
   const onDraftChange = (value: string, caret: number) => {
     setDraft(value);
     setMention(mentionAt(value, caret));
@@ -927,10 +925,7 @@ export function AgentModeView({
   );
 }
 
-/**
- * The `@name` token the caret sits in, or null. Names may contain spaces, so the
- * query runs from the `@` to the caret; the caller drops it once nothing matches.
- */
+/** `@name` at the caret, or null. Names may contain spaces. */
 function mentionAt(value: string, caret: number): { start: number; query: string } | null {
   const head = value.slice(0, caret);
   const at = head.lastIndexOf('@');
@@ -1182,8 +1177,6 @@ function SubTaskStep({ subtask: st }: { subtask: AgentSubTask }) {
     st.status === 'done' || failed ? 'complete' : st.status === 'running' ? 'active' : 'pending';
   const limitSwitches = st.attempts.filter(a => a.limit).length;
   const tokens = tokenDetailFor(st);
-  // Attempts under a step that finished are history, not failures - the work
-  // landed on another agent. Only a failed step's attempts are errors.
   const recovered = st.status === 'done' && st.attempts.length > 0;
 
   return (

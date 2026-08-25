@@ -37,8 +37,7 @@ fn route(kind: &str) -> &'static [&'static str] {
         .unwrap_or(&["claude", "codex", "cursor", "antigravity", "openprompt"])
 }
 
-/// Automatic Build/Test: pick the route that matches what the user actually asked.
-/// An explicit agent pick still wins via [`preferred_from`]; this only chooses the kind.
+/// Pick Build/Test kind from the ask. An explicit agent pick still wins via [`preferred_from`].
 fn kind_of(text: &str) -> &'static str {
     let t = text.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
@@ -531,9 +530,7 @@ fn publish(app: &tauri::AppHandle, task: &Value) {
     let _ = app.emit(EVENT, task.clone());
 }
 
-/// Installed agents this machine may actually start. A CLI that is on disk but
-/// was never connected has no `cli:` grant, so every prompt to it fails on the
-/// permission check - routing to it only burns a failover step.
+/// Installed agents this machine may start. Disk-only CLIs with no `cli:` grant fail every prompt.
 fn runnable_agents() -> Vec<&'static str> {
     crate::acp::available_agent_ids()
         .into_iter()
@@ -867,8 +864,7 @@ fn mentioned(goal: &str, roster: &[Value]) -> Vec<Value> {
     hit
 }
 
-/// Run every mentioned team agent on `goal` at once, on its own CLI, sharing
-/// one context board. Sequential planning is skipped - the mentions *are* the plan.
+/// Run every mentioned team agent on `goal` at once. Mentions *are* the plan.
 fn run_team(
     app: &tauri::AppHandle,
     mut task: Value,
@@ -1033,9 +1029,7 @@ fn run_team(
                 }
                 let mut tried: Vec<String> = Vec::new();
                 let mut last_err = String::new();
-                // Start on the agent this member was assigned, then fail over along
-                // the kind inferred from the role + goal. The A2A identity never
-                // changes; only the CLI behind it does.
+                // Assigned agent first, then fail over by kind. A2A identity stays; only the CLI changes.
                 let next = |tried: &[String]| {
                     if tried.is_empty() {
                         if let Some(id) = mine.as_deref().and_then(crate::acp::agent) {
@@ -1132,8 +1126,7 @@ fn finish_member(
     t["subtasks"][i]["agent"] = json!(agent);
     t["subtasks"][i]["status"] = json!("done");
     t["subtasks"][i]["output"] = json!(text);
-    // A2A hands back the reply, not the CLI's meters, so both sides are estimated
-    // from the text we sent and got - otherwise every member reported "0 in".
+    // A2A returns the reply, not CLI meters — estimate both sides from the text.
     t["subtasks"][i]["inputTokens"] = json!(est_tokens(ask));
     t["subtasks"][i]["outputTokens"] = json!(est_tokens(&text));
     push_message(
@@ -1165,9 +1158,7 @@ fn fail_member(app: &tauri::AppHandle, t: &mut Value, i: usize, err: &str) {
 fn team_prompt(member: &Value, board: &str, goal: &str, context: &str, total: usize) -> String {
     let name = member["name"].as_str().unwrap_or("Agent");
     let role = member["description"].as_str().unwrap_or("");
-    // The brief is written in the second person ("You are the Frontend Developer,
-    // a senior engineer…"), so it stands on its own line rather than being
-    // wrapped in a "Your role:" label.
+    // Brief is already second person — don't wrap it in "Your role:".
     format!(
         "You are {name}, {SUBTASK_ASK_MARK}.\n\n{role}\n\n\
          {total} agent(s) are working on this same goal AT THE SAME TIME as you. Do only the \

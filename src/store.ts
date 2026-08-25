@@ -243,8 +243,7 @@ export const revertPrompt = (id: string) =>
 export const revertChange = (changeId: string) =>
   invoke<{ reverted: string[]; skipped: string[] }>('revert_change', { changeId });
 
-// -- git: working-tree state of watched folders (see git.rs) --
-// Not FileChange: a prompt's edits may already be committed, or the tree may have edits with no prompt.
+// Git working-tree of watched folders (git.rs). Not FileChange: the tree can differ from prompt edits.
 
 export type GitFile = {
   /** Repo-root-relative, like `git status` reports it. */
@@ -420,8 +419,7 @@ export const setOpenpromptAgentModel = (mode: string, model: string) =>
 export const setOpenpromptAgentModels = (patch: Record<string, string>) =>
   invoke<OpenPromptAgentConfig>('openprompt_agent_set_model', { patch });
 
-// -- Agent Mode: connected CLIs collaborating on one task (see agents.rs) --
-// Plan, route sub-tasks, fail over on quota, persist to viking:// so a new session can resume.
+// Agent Mode: connected CLIs on one task (agents.rs). Plan, route, fail over, persist to viking://.
 
 export type AgentTaskKind = 'plan' | 'reasoning' | 'review' | 'code' | 'test' | 'docs' | 'research';
 export type AgentAttempt = {

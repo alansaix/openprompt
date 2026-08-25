@@ -233,10 +233,7 @@ export function SettingsView({
   );
 }
 
-/**
- * Manual update check. Deliberately a button rather than a check on launch:
- * an update that fails silently at startup is painful to diagnose.
- */
+/** Manual update check — a silent check on launch is painful to diagnose. */
 function UpdatesCard() {
   const [version, setVersion] = useState('');
   const [busy, setBusy] = useState(false);

@@ -169,9 +169,6 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            // Installs from before the per-CLI grant have bindings but no grants,
-            // which would read as "not connected" - fix the data before anything
-            // reads the roster.
             permissions::backfill_cli_grants();
             let menu = tray::build_menu(app.handle())?;
             // monochrome mark; template = macOS tints it for light/dark menu bars

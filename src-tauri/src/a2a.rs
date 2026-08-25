@@ -1,11 +1,5 @@
-//! Agent2Agent: every named team agent is a real A2A agent.
-//!
-//! A local server (agent card + JSON-RPC, one endpoint per team agent) fronts
-//! the CLI backends we already drive over ACP, and the pipeline talks to those
-//! endpoints as an A2A client. Two things fall out of that: a team agent can be
-//! any A2A agent - one of ours, or a remote one named by URL - and the whole run
-//! shares one A2A `contextId`, so an agent can read what its peers produced
-//! through `tasks/list` instead of a hand-rolled message board.
+//! Agent2Agent: each named team agent is a local A2A server in front of ACP.
+//! Shared `contextId` lets agents read peers via `tasks/list`.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -22,8 +16,7 @@ use futures::stream::{self, BoxStream, StreamExt};
 /// Loopback only: these endpoints drive real coding agents over your files.
 const HOST: &str = "127.0.0.1";
 
-/// One shared task store per process, so every team agent writes into the same
-/// context and `tasks/list` on a run's `contextId` returns the peers' work.
+/// One shared store so `tasks/list` on a run's `contextId` returns peers' work.
 #[derive(Clone)]
 struct SharedStore(Arc<InMemoryTaskStore>);
 
@@ -48,8 +41,7 @@ fn store() -> SharedStore {
     S.get_or_init(|| SharedStore(Arc::new(InMemoryTaskStore::new()))).clone()
 }
 
-/// One team agent as this server sees it. Deliberately holds nothing about
-/// *where* the work runs - see [`assign`].
+/// One team agent. Holds nothing about *where* the work runs — see [`assign`].
 #[derive(Clone)]
 pub struct Member {
     pub name: String,
@@ -59,11 +51,7 @@ pub struct Member {
     pub remote_url: Option<String>,
 }
 
-/// Which CLI and folder currently back each local agent, by name.
-///
-/// Kept out of the router so failing over to another CLI is a map write rather
-/// than a server restart - the A2A identity of the agent does not change when
-/// the machine underneath it does.
+/// Which CLI and folder currently back each local agent. Failover is a map write, not a restart.
 static ASSIGN: Mutex<Option<std::collections::HashMap<String, (String, String)>>> =
     Mutex::new(None);
 
@@ -117,8 +105,7 @@ impl TeamExecutor {
     }
 }
 
-/// Peers' finished work on this context, as prompt text. Empty when this member
-/// got there first - the agents run concurrently, so whoever starts last sees most.
+/// Peers' finished work on this context. Empty if this member started first.
 fn peer_digest(context_id: &str, me: &TaskId) -> String {
     let done: Vec<String> = context_tasks_inner(context_id)
         .into_iter()
@@ -426,8 +413,7 @@ fn context_tasks_inner(context_id: &str) -> Vec<(TaskId, TaskState, String)> {
         include_artifacts: None,
         tenant: None,
     };
-    // Called from inside the executor, which is already on the Tauri runtime, so
-    // this must not block on that runtime - futures drives the store's own locks.
+    // Already on the Tauri runtime — don't block it; futures drives the store locks.
     futures::executor::block_on(async move {
         match store().list(&req).await {
             Ok(r) => r

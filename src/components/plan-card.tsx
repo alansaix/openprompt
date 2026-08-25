@@ -13,8 +13,6 @@ import {
 import { ACCOUNT_EVENT, accountState, openUrl, type AccountState, type MeteredOp } from '@/store';
 import { cn } from '@/lib/utils';
 
-/** Plan and remaining quota, as the website reports them. */
-
 const METERS: { key: MeteredOp; label: string }[] = [
   { key: 'commit', label: 'Commit messages' },
   { key: 'enhance', label: 'Smart Enhance' },
@@ -68,7 +66,6 @@ function Meter({ label, used, limit }: { label: string; used: number; limit: num
   );
 }
 
-/** Settings is behind the sign-in gate (see App.tsx), so there is always a session. */
 export function PlanCard() {
   const [account, setAccount] = useState<AccountState | null>(null);
   const [loading, setLoading] = useState(false);
@@ -82,9 +79,7 @@ export function PlanCard() {
   };
 
   useEffect(() => {
-    // Bypass the ~30s cache so a just-changed plan shows immediately.
     load(true);
-    // Quota spent elsewhere, or a reset, shows without reopening Settings.
     const t = setInterval(() => load(false), 30_000);
     const un = listen<AccountState>(ACCOUNT_EVENT, e => setAccount(e.payload));
     return () => {
@@ -94,8 +89,8 @@ export function PlanCard() {
   }, []);
 
   const pro = account?.tier === 'pro';
+  const free = account?.tier === 'free';
   const team = account?.tier === 'team';
-  // Seat holders and owners both manage the roster on the website.
   const teamOwner = team && account?.team?.owner === true;
   const projects = account?.projects;
   const projectsFull =
@@ -180,17 +175,18 @@ export function PlanCard() {
               </p>
             ) : null}
 
-            {!pro ? (
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-8 gap-1.5 text-sm"
-                onClick={() => void openUrl(DASHBOARD_URL).catch(() => {})}
-              >
-                {teamOwner ? 'Manage team' : 'View plan'}
-                <ExternalLinkIcon className="size-3.5" />
-              </Button>
-            ) : null}
+            {/* Billing lives on the website: Stripe Checkout and the customer
+                portal are both hosted redirects, so the desktop app never
+                handles a payment - it just opens the browser. */}
+            <Button
+              size="sm"
+              variant={free ? 'default' : 'outline'}
+              className="h-8 gap-1.5 text-sm"
+              onClick={() => void openUrl(DASHBOARD_URL).catch(() => {})}
+            >
+              {free ? 'Upgrade' : teamOwner ? 'Manage team' : 'Manage plan'}
+              <ExternalLinkIcon className="size-3.5" />
+            </Button>
           </>
         )}
       </CardContent>
@@ -207,7 +203,6 @@ function SectionHead({ title, detail }: { title: string; detail: string }) {
   );
 }
 
-/** Agent Mode Bedrock-token meter — capped on Free and Pro, unlike the call meters. */
 export function AgentMeter({ agent }: { agent: AccountState['agent'] }) {
   if (!agent) return null;
   const spent = agent.remaining === 0;

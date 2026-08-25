@@ -934,9 +934,7 @@ pub fn usage() -> Value {
 mod tests {
     use super::*;
 
-    /// One bad call is bad luck; a run of them means the agent is down. Without
-    /// this an unreachable agent stayed first in the route and every run opened
-    /// by failing on it.
+    /// Cool an agent after a streak of errors so an unreachable one does not stay first in the route.
     #[test]
     fn a_streak_of_errors_cools_an_agent_down() {
         let calls = |outcomes: &[&str]| {

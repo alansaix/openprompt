@@ -284,10 +284,7 @@ fn post_turn(mode: &str, system: &str, messages: &Value, max_tokens: usize) -> R
             )
             .send_json(&wrapped)
     };
-    // A pooled connection the server has since closed fails on write, with no
-    // HTTP status to show for it - which reads as "the first agent always fails"
-    // after any idle gap. One retry gets a fresh connection; a real outage still
-    // fails, just twice.
+    // Closed idle connections fail on write with no HTTP status; one retry gets a fresh socket.
     let resp = match send() {
         Err(first) if is_transport_error(&first) => {
             log_err(&format!("agent turn retry after transport failure: {first}"));
@@ -298,15 +295,10 @@ fn post_turn(mode: &str, system: &str, messages: &Value, max_tokens: usize) -> R
     let resp = match resp {
         Ok(r) => r,
         Err(e) => {
-            // A transport failure carries no HTTP status, so the badge alone can
-            // never explain it - write the whole thing down with the size and
-            // host that produced it.
             log_err(&format!(
                 "agent turn transport failure: url={url} body={} bytes err={e:?}",
                 wrapped.to_string().len()
             ));
-            // Name the host: a dev override in .env can point this somewhere that
-            // is not serving the route, and the bare message hides that.
             return Err(format!(
                 "Couldn't reach the OpenPrompt agent service at {url}: {e}"
             ));

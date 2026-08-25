@@ -191,9 +191,7 @@ fn full_ask(prompt: &str, context: &str) -> String {
     }
 }
 
-/// Rewrite ask for a team agent's role brief. A role is not a task, so this
-/// must not reach for the task rules - that is what made the agent stop and ask
-/// the developer what to build.
+/// Rewrite a team agent's role brief. Must not use the task-rewrite rules.
 fn role_ask(name: &str, brief: &str, context: &str) -> String {
     let target = target_words(brief).min(120);
     let rules = format!(
@@ -268,9 +266,7 @@ pub fn enhance_chat_draft(project_id: &str, folder: &str, draft: &str) -> Result
     enhance_draft_with(project_id, folder, draft, &|ctx| full_ask(draft, ctx), draft)
 }
 
-/// In-app rewrite: connected CLI first with `ask`, hosted API (metered) as the
-/// fallback. `hosted_prompt` carries the purpose for the API, which only knows
-/// the task-rewrite mode.
+/// Connected CLI first; hosted API (metered) as fallback. `hosted_prompt` is the API's mode.
 fn enhance_draft_with(
     project_id: &str,
     folder: &str,

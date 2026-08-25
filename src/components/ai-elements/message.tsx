@@ -268,8 +268,7 @@ export const MessageBranchPage = ({ className, ...props }: MessageBranchPageProp
 
 export type MessageResponseProps = ComponentProps<typeof Streamdown>;
 
-// mermaid + math dropped on purpose: agent CLI answers are prose and code,
-// and the two plugins add megabytes (cytoscape, katex) to the desktop bundle
+// mermaid + math dropped: agent answers are prose/code, and the plugins add megabytes.
 const streamdownPlugins = { cjk, code };
 
 export const MessageResponse = memo(

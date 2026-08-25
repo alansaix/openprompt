@@ -39,8 +39,7 @@ fn git_output(folder: &str, args: &[&str]) -> Result<std::process::Output, Strin
 
 /// Run one git command in `folder`; non-zero exit becomes `Err(stderr)`.
 fn git(folder: &str, args: &[&str]) -> Result<String, String> {
-    // ponytail: no timeout - commands run on Tauri's async pool, so a stalled
-    // network op costs a thread, not the window.
+    // ponytail: no timeout — stalled git runs on Tauri's async pool, not the window.
     Ok(String::from_utf8_lossy(&git_output(folder, args)?.stdout).into_owned())
 }
 
@@ -827,7 +826,6 @@ pub fn action(
     };
 
     match action {
-        // GitHub Flow: cut a feature branch off the default branch (or off whatever the caller names) and switch to it.
         "branch" => {
             let name = named()?;
             git(folder, &["check-ref-format", "--branch", name])
@@ -1228,7 +1226,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// What gets handed to the agent has to be the *whole* change: a file
+    /// Diff includes staged, unstaged, and new files.
     #[test]
     fn diff_covers_staged_unstaged_and_new_files() {
         let dir = std::env::temp_dir().join(format!("git-test-diff-{}", std::process::id()));

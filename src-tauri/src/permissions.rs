@@ -75,12 +75,7 @@ fn write(key: &str, at: Option<u64>) -> Result<Value, String> {
     Ok(list())
 }
 
-/// Backfill `cli:<id>` for CLIs that were connected before that grant existed.
-///
-/// A stored binding is written only by Connect, so it is itself the record of
-/// consent - but installs from before the per-CLI grant have the binding and no
-/// grant, which reads as "not connected" and fails every prompt. Runs once:
-/// after that a revoke stays revoked.
+/// Backfill `cli:<id>` for CLIs connected before that grant existed. Runs once.
 pub fn backfill_cli_grants() {
     const DONE: &str = "cliGrantsBackfilled";
     let store = read_store();

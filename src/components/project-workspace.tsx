@@ -498,9 +498,6 @@ export function ProjectWorkspace({
   const branch = info?.branch ?? branches?.current ?? null;
   const isRepo = info?.isRepo === true;
 
-  // GitHub Desktop-style PR: a feature branch opens the GitHub PR form.
-  // Toolbar shows it only when there is nothing to push; the branch menu
-  // always offers it so you can open a PR without waiting for the Push slot.
   const githubPrUrl = React.useMemo(() => {
     const m = /github\.com[/:]([^/]+)\/(.+?)(?:\.git)?$/i.exec(info?.remote ?? '');
     if (!m || !branch) return null;

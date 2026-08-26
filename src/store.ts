@@ -95,6 +95,8 @@ export type AgentRow = {
   cli: string;
   cliFound: boolean;
   cliPath: string | null;
+  /** What to run to install this CLI - shown when it isn't on PATH. */
+  install: string;
   cliVersion?: string | null;
   /** How it would start here, or null when there is no way to. */
   command: string | null;

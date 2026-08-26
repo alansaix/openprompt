@@ -163,7 +163,9 @@ pub fn suggest_commit(folder: String, paths: Vec<String>) -> Result<Value, Strin
             Err(e) => e,
         }
     };
-    log_line(&format!("commit: agent path failed ({agent_err}), trying the hosted API"));
+    log_line(&format!(
+        "commit: agent path failed ({agent_err}), trying the hosted API"
+    ));
 
     // Only the hosted commit-message step is metered.
     let hosted = crate::account::check(crate::account::Op::Commit)

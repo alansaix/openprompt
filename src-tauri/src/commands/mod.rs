@@ -21,12 +21,17 @@ pub use settings::*;
 pub use system::*;
 
 pub(super) fn log_line(msg: &str) {
-    use std::io::Write;
     use crate::store::now_ms;
+    use std::io::Write;
     let p = crate::paths::app_data_dir().join("openprompt.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+    {
         let _ = writeln!(f, "{} {msg}", now_ms());
     }
 }
 
-pub(super) static INDEXING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(super) static INDEXING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);

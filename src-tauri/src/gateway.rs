@@ -30,11 +30,19 @@ fn log_path() -> PathBuf {
 /// In-memory copy of the log, written through on every record.
 static LOG: Mutex<Option<Value>> = Mutex::new(None);
 
+/// A snapshot with the time it was taken, so a reader can judge staleness.
+type Cached<T> = (u64, Option<T>);
+
+/// One measured Claude window: `(start, input, output)`.
+type Window = (u64, u64, u64);
+
+/// Windows measured from one transcript, with when they were measured.
+type Measured = (u64, Vec<Window>);
+
 /// Cached live provider snapshots ([`live_cached`]) and Codex rate limits.
-static LIVE_SNAPS: Mutex<Option<HashMap<&'static str, (u64, Option<Value>)>>> = Mutex::new(None);
-static CODEX_RL_SNAP: Mutex<Option<(u64, Option<Value>)>> = Mutex::new(None);
-static CLAUDE_MEASURED: Mutex<Option<HashMap<PathBuf, (u64, Vec<(u64, u64, u64)>)>>> =
-    Mutex::new(None);
+static LIVE_SNAPS: Mutex<Option<HashMap<&'static str, Cached<Value>>>> = Mutex::new(None);
+static CODEX_RL_SNAP: Mutex<Option<Cached<Value>>> = Mutex::new(None);
+static CLAUDE_MEASURED: Mutex<Option<HashMap<PathBuf, Measured>>> = Mutex::new(None);
 
 /// Drop cached provider snapshots so the next [`usage`] call re-reads quotas.
 pub fn invalidate_usage_cache() {
@@ -137,7 +145,11 @@ fn windows_exhausted_until(windows: &[Value]) -> Option<u64> {
         .iter()
         .filter(|w| w["soft"] != true)
         .filter(|w| w["usedPercent"].as_f64().unwrap_or(0.0) >= EXHAUSTED_PCT)
-        .map(|w| w["resetsAt"].as_u64().unwrap_or_else(|| now_ms() + COOLDOWN_MS))
+        .map(|w| {
+            w["resetsAt"]
+                .as_u64()
+                .unwrap_or_else(|| now_ms() + COOLDOWN_MS)
+        })
         .max()
 }
 
@@ -169,7 +181,9 @@ fn newest_rollouts(limit: usize) -> Vec<PathBuf> {
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     let mut stack = vec![root];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for ent in rd.flatten() {
             let p = ent.path();
             if p.is_dir() {
@@ -185,7 +199,8 @@ fn newest_rollouts(limit: usize) -> Vec<PathBuf> {
             }
         }
     }
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    // newest first
+    files.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     files.into_iter().take(limit).map(|(_, p)| p).collect()
 }
 
@@ -206,9 +221,13 @@ fn codex_rate_limits_cached() -> Option<Value> {
 /// Last `rate_limits` object in the newest Codex rollout.
 fn codex_rate_limits() -> Option<Value> {
     for path in newest_rollouts(3) {
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
         for line in text.lines().rev() {
-            let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
             if v["type"].as_str() != Some("event_msg")
                 || v["payload"]["type"].as_str() != Some("token_count")
             {
@@ -346,7 +365,9 @@ fn claude_oauth_token() -> Option<String> {
             return Some(token);
         }
     }
-    let path = crate::paths::home_dir().join(".claude").join(".credentials.json");
+    let path = crate::paths::home_dir()
+        .join(".claude")
+        .join(".credentials.json");
     std::fs::read_to_string(&path)
         .ok()
         .and_then(|raw| oauth_token_from_credentials(&raw))
@@ -355,7 +376,12 @@ fn claude_oauth_token() -> Option<String> {
 #[cfg(target_os = "macos")]
 fn keychain_credentials() -> Option<String> {
     let out = std::process::Command::new("security")
-        .args(["find-generic-password", "-s", "Claude Code-credentials", "-w"])
+        .args([
+            "find-generic-password",
+            "-s",
+            "Claude Code-credentials",
+            "-w",
+        ])
         .output()
         .ok()?;
     if !out.status.success() {
@@ -451,7 +477,10 @@ fn cursor_live_fetch() -> Option<Value> {
         )
         .ok()?;
     let cookie = cursor_cookie_from_token(&token)?;
-    http_get("https://cursor.com/api/usage-summary", &[("Cookie", &cookie)])
+    http_get(
+        "https://cursor.com/api/usage-summary",
+        &[("Cookie", &cookie)],
+    )
 }
 
 /// "pro_plus" → "Pro+", "free_trial" → "Free trial", "ultra" → "Ultra".
@@ -562,10 +591,7 @@ fn listening_ports(pid: u32) -> Vec<u16> {
     }
     let ss = std::process::Command::new("ss").args(["-lptn"]).output();
     match ss {
-        Ok(out) => parse(
-            &String::from_utf8_lossy(&out.stdout),
-            &format!("pid={pid}"),
-        ),
+        Ok(out) => parse(&String::from_utf8_lossy(&out.stdout), &format!("pid={pid}")),
         Err(_) => vec![],
     }
 }
@@ -677,7 +703,9 @@ fn iso_ms(ts: &str) -> Option<u64> {
     let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe as i64 - 719_468;
-    u64::try_from(days).ok()?.checked_mul(86_400_000)?
+    u64::try_from(days)
+        .ok()?
+        .checked_mul(86_400_000)?
         .checked_add(h * 3_600_000 + mi * 60_000 + s * 1000)
 }
 
@@ -692,12 +720,16 @@ fn claude_file_hours(path: &PathBuf) -> Vec<(u64, u64, u64)> {
         if !line.contains("\"usage\"") {
             continue;
         }
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
         let usage = &v["message"]["usage"];
         if !usage.is_object() {
             continue;
         }
-        let Some(ts) = v["timestamp"].as_str().and_then(iso_ms) else { continue };
+        let Some(ts) = v["timestamp"].as_str().and_then(iso_ms) else {
+            continue;
+        };
         let tokens: u64 = [
             "input_tokens",
             "output_tokens",
@@ -725,7 +757,9 @@ fn claude_measured() -> Option<Value> {
     let mut any = false;
     let mut stack = vec![root];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for ent in rd.flatten() {
             let p = ent.path();
             if p.is_dir() {
@@ -751,7 +785,9 @@ fn claude_measured() -> Option<Value> {
                 let h = claude_file_hours(&p);
                 cache.insert(p.clone(), (len, h));
             }
-            let Some((_, hours)) = cache.get(&p) else { continue };
+            let Some((_, hours)) = cache.get(&p) else {
+                continue;
+            };
             for (hour, tokens, reqs) in hours {
                 if *hour + 3_600_000 <= now.saturating_sub(WEEK_MS) {
                     continue;
@@ -937,9 +973,7 @@ mod tests {
     /// Cool an agent after a streak of errors so an unreachable one does not stay first in the route.
     #[test]
     fn a_streak_of_errors_cools_an_agent_down() {
-        let calls = |outcomes: &[&str]| {
-            json!({ "calls": outcomes.iter().map(|o| json!([1, o])).collect::<Vec<_>>() })
-        };
+        let calls = |outcomes: &[&str]| json!({ "calls": outcomes.iter().map(|o| json!([1, o])).collect::<Vec<_>>() });
         assert_eq!(trailing_errors(&calls(&[])), 0);
         assert_eq!(trailing_errors(&calls(&["ok"])), 0);
         assert_eq!(trailing_errors(&calls(&["error"])), 1);
@@ -950,9 +984,15 @@ mod tests {
         // a limit is its own, longer cooldown - not part of the error streak
         assert_eq!(trailing_errors(&calls(&["error", "limit"])), 0);
 
-        assert!(trailing_errors(&calls(&["error"])) < ERROR_STREAK, "one error must not cool");
+        assert!(
+            trailing_errors(&calls(&["error"])) < ERROR_STREAK,
+            "one error must not cool"
+        );
         assert!(trailing_errors(&calls(&["error", "error"])) >= ERROR_STREAK);
-        assert!(ERROR_COOLDOWN_MS < COOLDOWN_MS, "a guess must expire sooner than a quota");
+        assert!(
+            ERROR_COOLDOWN_MS < COOLDOWN_MS,
+            "a guess must expire sooner than a quota"
+        );
     }
 
     /// Window gauges from a Codex `rate_limits` snapshot.

@@ -141,7 +141,10 @@ mod tests {
             s("/h/.cursor/projects/Users-x-app/agent-transcripts/t.jsonl"),
             Some("cursor")
         );
-        assert_eq!(s("/h/.claude/projects/-Users-x-app/abc.jsonl"), Some("claude"));
+        assert_eq!(
+            s("/h/.claude/projects/-Users-x-app/abc.jsonl"),
+            Some("claude")
+        );
         // Cowork: the same format inside the sandbox session dir
         assert_eq!(
             s("/h/Library/Application Support/Claude/local-agent-mode-sessions/a/b/local_c/.claude/projects/-outputs/d.jsonl"),
@@ -189,8 +192,16 @@ mod tests {
             extract_prompt("codex", &event("fix the login bug")).unwrap(),
             "fix the login bug"
         );
-        assert!(extract_prompt("codex", &event("<environment_context>\ncwd: /w</environment_context>")).is_none());
-        assert!(extract_prompt("codex", &event("<user_instructions>be terse</user_instructions>")).is_none());
+        assert!(extract_prompt(
+            "codex",
+            &event("<environment_context>\ncwd: /w</environment_context>")
+        )
+        .is_none());
+        assert!(extract_prompt(
+            "codex",
+            &event("<user_instructions>be terse</user_instructions>")
+        )
+        .is_none());
         // the response_item duplicate of the same turn is ignored
         let dup = serde_json::json!({
             "type": "response_item",
@@ -407,18 +418,27 @@ mod tests {
         // a slash command: the echoed invocation, then its printed output
         assert!(extract_prompt(
             "claude",
-            &user_turn("<command-name>/goal</command-name>\n  <command-args>ship it</command-args>", false)
+            &user_turn(
+                "<command-name>/goal</command-name>\n  <command-args>ship it</command-args>",
+                false
+            )
         )
         .is_none());
         assert!(extract_prompt(
             "claude",
-            &user_turn("<local-command-stdout>Goal set: ship it</local-command-stdout>", false)
+            &user_turn(
+                "<local-command-stdout>Goal set: ship it</local-command-stdout>",
+                false
+            )
         )
         .is_none());
         // hook / reminder injections carry isMeta
         assert!(extract_prompt(
             "claude",
-            &user_turn("A session-scoped Stop hook is now active with condition: \"ship it\"", true)
+            &user_turn(
+                "A session-scoped Stop hook is now active with condition: \"ship it\"",
+                true
+            )
         )
         .is_none());
         // …and a real prompt still comes through untouched

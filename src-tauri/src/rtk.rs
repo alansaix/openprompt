@@ -14,9 +14,7 @@ fn run(args: &[&str], cwd: Option<&str>) -> Result<String, String> {
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    let out = cmd
-        .output()
-        .map_err(|e| format!("rtk didn't run: {e}"))?;
+    let out = cmd.output().map_err(|e| format!("rtk didn't run: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() {
         Ok(stdout)
@@ -36,7 +34,10 @@ fn init_args(agent_id: &str) -> Option<(Vec<&'static str>, bool)> {
     let (args, needs_folder) = match agent_id {
         "claude" => (vec!["init", "-g", "--auto-patch"], false),
         "codex" => (vec!["init", "-g", "--codex", "--auto-patch"], false),
-        "cursor" => (vec!["init", "-g", "--agent", "cursor", "--auto-patch"], false),
+        "cursor" => (
+            vec!["init", "-g", "--agent", "cursor", "--auto-patch"],
+            false,
+        ),
         "antigravity" => (vec!["init", "--agent", "antigravity", "--auto-patch"], true),
         _ => return None,
     };
@@ -119,7 +120,10 @@ mod tests {
         for id in ["claude", "codex", "cursor"] {
             let (args, needs_folder) = init_args(id).unwrap();
             assert_eq!(args[0], "init");
-            assert!(args.contains(&"--auto-patch"), "{id} must be non-interactive");
+            assert!(
+                args.contains(&"--auto-patch"),
+                "{id} must be non-interactive"
+            );
             assert!(!needs_folder, "{id} installs globally");
         }
         let (args, needs_folder) = init_args("antigravity").unwrap();

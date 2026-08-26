@@ -10,9 +10,6 @@ pub use file::*;
 pub use index::*;
 pub use walk::*;
 
-
-
-
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
@@ -26,8 +23,10 @@ mod tests {
 
     /// `db::insert` answers "did it store", not "which row" - the id has to be read back.
     fn last_prompt_id(conn: &Connection) -> i64 {
-        conn.query_row("SELECT id FROM prompts ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
-            .unwrap()
+        conn.query_row("SELECT id FROM prompts ORDER BY id DESC LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
     }
 
     /// Work log keeps the user's words; only whitespace and the first letter change.
@@ -42,8 +41,7 @@ mod tests {
             "no word was added, dropped or respelled"
         );
         // a typo is the user's word, not ours to guess at
-        assert!(bundle::tidy("need to use this icon in applicatio icon")
-            .contains("applicatio"));
+        assert!(bundle::tidy("need to use this icon in applicatio icon").contains("applicatio"));
         // punctuation that is already there is left alone
         assert_eq!(bundle::tidy("does this work?"), "Does this work?");
         assert_eq!(bundle::tidy("  "), "");
@@ -85,7 +83,10 @@ mod tests {
         assert!(log.contains("src/auth.ts: +2 -1 lines"), "{log}");
         assert!(log.contains("src/new.ts: added, 2 lines"), "{log}");
         assert!(log.contains("src/gone.ts: deleted"), "{log}");
-        assert!(log.contains("src/undone.ts: +1 -1 lines (reverted)"), "{log}");
+        assert!(
+            log.contains("src/undone.ts: +1 -1 lines (reverted)"),
+            "{log}"
+        );
         // and no bare filename list survives
         assert!(!log.contains("changed:"), "{log}");
     }
@@ -134,7 +135,10 @@ mod tests {
     /// Each entry says how a file changed, not just that it did.
     #[test]
     fn work_log_describes_each_file() {
-        assert_eq!(bundle::describe_change(None, Some("a\nb\n")), "added, 2 lines");
+        assert_eq!(
+            bundle::describe_change(None, Some("a\nb\n")),
+            "added, 2 lines"
+        );
         assert_eq!(bundle::describe_change(Some("a\n"), None), "deleted");
         assert_eq!(
             bundle::describe_change(Some("a\nb\nc\n"), Some("a\nB\nc\nd\n")),
@@ -223,12 +227,32 @@ mod tests {
         let kept = collect_tree(&root);
         assert_eq!(kept.len(), 3, "only real source survives");
         let folder = root.to_string_lossy().into_owned();
-        assert!(kept.iter().all(|(p, _)| p.starts_with(&folder)), "paths absolute");
-        for junk in ["node_modules", "target/", "package-lock", ".min.js", ".d.ts", ".svg", ".git"] {
+        assert!(
+            kept.iter().all(|(p, _)| p.starts_with(&folder)),
+            "paths absolute"
+        );
+        for junk in [
+            "node_modules",
+            "target/",
+            "package-lock",
+            ".min.js",
+            ".d.ts",
+            ".svg",
+            ".git",
+        ] {
             assert!(!kept.iter().any(|(p, _)| p.contains(junk)), "leaked {junk}");
         }
-        for secret in ["env.local", "production.env", "server.key", "secrets.yml", "credentials"] {
-            assert!(!kept.iter().any(|(p, _)| p.ends_with(secret)), "leaked secret {secret}");
+        for secret in [
+            "env.local",
+            "production.env",
+            "server.key",
+            "secrets.yml",
+            "credentials",
+        ] {
+            assert!(
+                !kept.iter().any(|(p, _)| p.ends_with(secret)),
+                "leaked secret {secret}"
+            );
         }
         assert!(
             kept.iter().all(|(_, t)| !t.contains("hunter2")),
@@ -267,7 +291,9 @@ mod tests {
             assert!(body.contains(CONTEXT_FILE), "{f} must point at the digest");
         }
 
-        assert!(write_context_file(&root, Some("resume digest v1")).unwrap().is_empty());
+        assert!(write_context_file(&root, Some("resume digest v1"))
+            .unwrap()
+            .is_empty());
         assert_eq!(
             write_context_file(&root, Some("resume digest v2")).unwrap(),
             vec![CONTEXT_FILE],
@@ -279,7 +305,10 @@ mod tests {
         write_context_file(&root, None).unwrap();
         assert!(!mdc.exists());
         assert!(!root.join(".cursor").exists());
-        assert!(!root.join("AGENTS.md").exists(), "our own file goes with us");
+        assert!(
+            !root.join("AGENTS.md").exists(),
+            "our own file goes with us"
+        );
         assert!(!root.join("CLAUDE.md").exists());
         assert!(write_context_file(&root, None).unwrap().is_empty());
 
@@ -329,7 +358,10 @@ mod tests {
         put("/w/src/App.tsx", "export {}");
         put("/w/src/store.ts", "export {}");
         put("/w/core/lib.rs", "fn main() {}");
-        put("/w/package.json", r#"{"dependencies":{"react":"18","vite":"5"}}"#);
+        put(
+            "/w/package.json",
+            r#"{"dependencies":{"react":"18","vite":"5"}}"#,
+        );
 
         let stack = tech_stack(&conn, "p1");
         assert!(stack.contains("TypeScript (2 files)"), "{stack}");
@@ -340,8 +372,16 @@ mod tests {
 
         let day = 86_400_000u64;
         let now = crate::store::now_ms();
-        crate::db::insert(&conn, "p1", "build the login page", "cursor", now - 3 * day, None, None)
-            .unwrap();
+        crate::db::insert(
+            &conn,
+            "p1",
+            "build the login page",
+            "cursor",
+            now - 3 * day,
+            None,
+            None,
+        )
+        .unwrap();
         crate::db::insert(&conn, "p1", "fix validation", "claude", now, None, None).unwrap();
         for _ in 0..2 {
             conn.execute(
@@ -380,8 +420,16 @@ mod tests {
             { "id": "off", "folders": ["/code/off"], "active": false }
         ]});
         let add = |project: &str, source: &str, folder: &str, at: u64| {
-            crate::db::insert(&conn, project, &format!("p{at}"), source, at, None, Some(folder))
-                .unwrap();
+            crate::db::insert(
+                &conn,
+                project,
+                &format!("p{at}"),
+                source,
+                at,
+                None,
+                Some(folder),
+            )
+            .unwrap();
         };
         add("web", "cursor", "/code/site", 1);
         add("api", "claude", "/code/api", 2); // newest overall
@@ -423,7 +471,10 @@ mod tests {
         assert!(w.iter().any(|f| f == CONTEXT_FILE));
         let path = root.join(CONTEXT_FILE);
         assert!(path.exists(), "written under .openprompt/");
-        assert!(!root.join(LEGACY_CONTEXT_FILE).exists(), "legacy copy removed");
+        assert!(
+            !root.join(LEGACY_CONTEXT_FILE).exists(),
+            "legacy copy removed"
+        );
         // self-ignoring, so it never lands in the user's commits
         assert_eq!(
             std::fs::read_to_string(root.join(CONTEXT_DIR).join(".gitignore"))
@@ -451,7 +502,9 @@ mod tests {
         );
 
         // unchanged content is not rewritten, and removal takes the folder too
-        assert!(write_context_file(&root, Some("digest v2")).unwrap().is_empty());
+        assert!(write_context_file(&root, Some("digest v2"))
+            .unwrap()
+            .is_empty());
         assert!(write_context_file(&root, None)
             .unwrap()
             .iter()
@@ -502,4 +555,3 @@ mod tests {
         assert_eq!(render_notes(&conn, "p1"), "");
     }
 }
-

@@ -45,7 +45,12 @@ pub(super) fn read_text(p: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "not a text file".to_string())
 }
 
-pub(super) fn upsert(conn: &Connection, project_id: &str, path: &str, text: &str) -> Result<(), String> {
+pub(super) fn upsert(
+    conn: &Connection,
+    project_id: &str,
+    path: &str,
+    text: &str,
+) -> Result<(), String> {
     conn.execute(
         "INSERT OR REPLACE INTO context_files(project_id, path, content, at)
          VALUES (?1, ?2, ?3, ?4)",
@@ -168,8 +173,11 @@ pub fn remove_paths(
     if paths.is_empty() {
         write_user_paths(project_id, &[])?;
     } else {
-        let drop: std::collections::HashSet<&str> =
-            paths.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        let drop: std::collections::HashSet<&str> = paths
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
         let roots: Vec<String> = user_paths(&read_store(), project_id)
             .into_iter()
             .filter(|r| !drop.contains(r.as_str()))
@@ -181,17 +189,29 @@ pub fn remove_paths(
 
 /// Drop the materialized index; roots, prompts, and folders stay for rebuild.
 pub fn purge_index(conn: &Connection, project_id: &str) -> Result<usize, String> {
-    let _ = conn.execute("DELETE FROM context_chunks WHERE project_id = ?1", [project_id]);
-    conn.execute("DELETE FROM context_files WHERE project_id = ?1", [project_id])
-        .map_err(err)
+    let _ = conn.execute(
+        "DELETE FROM context_chunks WHERE project_id = ?1",
+        [project_id],
+    );
+    conn.execute(
+        "DELETE FROM context_files WHERE project_id = ?1",
+        [project_id],
+    )
+    .map_err(err)
 }
 
 /// Wipe user paths and materialized file contents. Prompts stay in SQLite.
 pub fn clear(conn: &Connection, project_id: &str) -> Result<usize, String> {
     write_user_paths(project_id, &[])?;
-    let _ = conn.execute("DELETE FROM context_chunks WHERE project_id = ?1", [project_id]);
-    conn.execute("DELETE FROM context_files WHERE project_id = ?1", [project_id])
-        .map_err(err)
+    let _ = conn.execute(
+        "DELETE FROM context_chunks WHERE project_id = ?1",
+        [project_id],
+    );
+    conn.execute(
+        "DELETE FROM context_files WHERE project_id = ?1",
+        [project_id],
+    )
+    .map_err(err)
 }
 
 // -- walking a user-chosen folder (not the whole project by default) --

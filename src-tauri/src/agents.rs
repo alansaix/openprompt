@@ -20,13 +20,34 @@ pub const SUBTASK_ASK_MARK: &str = "one agent in a collaborative multi-agent pip
 
 /// Sub-task kind → agents in preference order. Hosted `openprompt` is last (failover).
 const ROUTES: &[(&str, &[&str])] = &[
-    ("plan", &["claude", "antigravity", "codex", "cursor", "openprompt"]),
-    ("reasoning", &["claude", "antigravity", "codex", "cursor", "openprompt"]),
-    ("review", &["claude", "antigravity", "codex", "cursor", "openprompt"]),
-    ("code", &["cursor", "antigravity", "codex", "claude", "openprompt"]),
-    ("test", &["antigravity", "cursor", "codex", "claude", "openprompt"]),
-    ("docs", &["antigravity", "claude", "codex", "cursor", "openprompt"]),
-    ("research", &["antigravity", "codex", "claude", "cursor", "openprompt"]),
+    (
+        "plan",
+        &["claude", "antigravity", "codex", "cursor", "openprompt"],
+    ),
+    (
+        "reasoning",
+        &["claude", "antigravity", "codex", "cursor", "openprompt"],
+    ),
+    (
+        "review",
+        &["claude", "antigravity", "codex", "cursor", "openprompt"],
+    ),
+    (
+        "code",
+        &["cursor", "antigravity", "codex", "claude", "openprompt"],
+    ),
+    (
+        "test",
+        &["antigravity", "cursor", "codex", "claude", "openprompt"],
+    ),
+    (
+        "docs",
+        &["antigravity", "claude", "codex", "cursor", "openprompt"],
+    ),
+    (
+        "research",
+        &["antigravity", "codex", "claude", "cursor", "openprompt"],
+    ),
 ];
 
 fn route(kind: &str) -> &'static [&'static str] {
@@ -41,7 +62,15 @@ fn route(kind: &str) -> &'static [&'static str] {
 fn kind_of(text: &str) -> &'static str {
     let t = text.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
-    if has(&["unit test", "write tests", "e2e", "test coverage", "qa ", "you test", "verify the"]) {
+    if has(&[
+        "unit test",
+        "write tests",
+        "e2e",
+        "test coverage",
+        "qa ",
+        "you test",
+        "verify the",
+    ]) {
         "test"
     } else if has(&["readme", "documentation", "changelog", "you write docs"]) {
         "docs"
@@ -91,7 +120,11 @@ fn test_on() -> bool {
 /// Agent id stored on the Agent page, which may be `openprompt:claude-sonnet-4-6`.
 fn stored_agent_id(raw: &str) -> Option<&str> {
     let id = raw.split_once(':').map(|(a, _)| a).unwrap_or(raw).trim();
-    if id.is_empty() { None } else { Some(id) }
+    if id.is_empty() {
+        None
+    } else {
+        Some(id)
+    }
 }
 
 /// Preferred agent for this kind; explicit Build/Test pick wins over hosted.
@@ -107,11 +140,7 @@ fn preferred_from(mode: &Value, kind: &str, hosted: bool) -> Option<&'static str
 }
 
 fn preferred_agent(kind: &str) -> Option<&'static str> {
-    preferred_from(
-        &agent_mode(),
-        kind,
-        crate::openprompt_agent::available(),
-    )
+    preferred_from(&agent_mode(), kind, crate::openprompt_agent::available())
 }
 
 /// Cap on one agent's output in the next agent's prompt.
@@ -168,7 +197,9 @@ fn viking_commit(task: &Value) -> Result<String, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
     // L2: everything, one file per task
-    let ts = task["startedAt"].as_i64().unwrap_or_else(|| now_ms() as i64);
+    let ts = task["startedAt"]
+        .as_i64()
+        .unwrap_or_else(|| now_ms() as i64);
     let goal = task["goal"].as_str().unwrap_or("");
     let mut l2 = format!("# Task {ts}\n\nGoal: {goal}\n");
     let pin = task["plannerInputTokens"].as_u64().unwrap_or(0);
@@ -213,7 +244,11 @@ fn viking_task_entries(dir: &PathBuf) -> Result<Vec<(i64, String)>, String> {
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            let ts: i64 = name.strip_prefix("task-")?.strip_suffix(".md")?.parse().ok()?;
+            let ts: i64 = name
+                .strip_prefix("task-")?
+                .strip_suffix(".md")?
+                .parse()
+                .ok()?;
             Some((ts, std::fs::read_to_string(e.path()).ok()?))
         })
         .collect();
@@ -288,7 +323,8 @@ pub fn delete_context_task(project_id: &str, task_id: i64) -> Result<(), String>
 pub fn get_context_task(project_id: &str, task_id: i64) -> Result<Value, String> {
     let dir = viking_session_dir(project_id);
     let path = dir.join(format!("task-{task_id}.md"));
-    let body = std::fs::read_to_string(&path).map_err(|_| "That saved task wasn't found.".to_string())?;
+    let body =
+        std::fs::read_to_string(&path).map_err(|_| "That saved task wasn't found.".to_string())?;
     Ok(parse_task_transcript(project_id, task_id, &body))
 }
 
@@ -490,7 +526,11 @@ pub fn viking_task_files(project_id: &str) -> Vec<(String, String)> {
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            let ts: i64 = name.strip_prefix("task-")?.strip_suffix(".md")?.parse().ok()?;
+            let ts: i64 = name
+                .strip_prefix("task-")?
+                .strip_suffix(".md")?
+                .parse()
+                .ok()?;
             Some((ts, name, std::fs::read_to_string(e.path()).ok()?))
         })
         .collect();
@@ -534,9 +574,7 @@ fn publish(app: &tauri::AppHandle, task: &Value) {
 fn runnable_agents() -> Vec<&'static str> {
     crate::acp::available_agent_ids()
         .into_iter()
-        .filter(|id| {
-            crate::acp::is_hosted(id) || crate::permissions::granted(&format!("cli:{id}"))
-        })
+        .filter(|id| crate::acp::is_hosted(id) || crate::permissions::granted(&format!("cli:{id}")))
         .collect()
 }
 
@@ -585,7 +623,9 @@ pub fn start(
 ) -> Result<(), String> {
     // Agent Mode needs an authorised named project, not "whatever folder is open".
     if project_id.trim().is_empty() || folder.trim().is_empty() {
-        return Err("Choose a project first - Agent Mode works inside one project's folders.".into());
+        return Err(
+            "Choose a project first - Agent Mode works inside one project's folders.".into(),
+        );
     }
     crate::permissions::require(
         &crate::permissions::project_key(project_id.trim()),
@@ -620,7 +660,12 @@ pub fn start(
             // The view would otherwise sit on "running" with no way back.
             let mut task = TASK.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some(t) = task.as_mut() {
-                finish(&app, t.clone(), "error", Some("The run stopped unexpectedly.".into()));
+                finish(
+                    &app,
+                    t.clone(),
+                    "error",
+                    Some("The run stopped unexpectedly.".into()),
+                );
             }
         }
     });
@@ -633,8 +678,16 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
     if let Ok(conn) = crate::db::open() {
         // edits already on disk belong to the previous prompt of this folder
         let _ = crate::track::scan(&conn, folder);
-        if crate::db::insert(&conn, project_id, goal, "agent", now_ms(), None, Some(folder))
-            .unwrap_or(false)
+        if crate::db::insert(
+            &conn,
+            project_id,
+            goal,
+            "agent",
+            now_ms(),
+            None,
+            Some(folder),
+        )
+        .unwrap_or(false)
         {
             crate::commands::mark_dirty(project_id);
         }
@@ -736,7 +789,10 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
                 task["subtasks"][i]["inputTokens"] = json!(input_tokens);
                 task["subtasks"][i]["outputTokens"] = json!(output_tokens);
                 let to = next_agent_of(&task, i).unwrap_or("pipeline").to_string();
-                let title = task["subtasks"][i]["title"].as_str().unwrap_or("").to_string();
+                let title = task["subtasks"][i]["title"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
                 push_message(
                     &mut task,
                     agent_id,
@@ -747,7 +803,10 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
             }
             Err(e) => {
                 task["subtasks"][i]["status"] = json!("failed");
-                let title = task["subtasks"][i]["title"].as_str().unwrap_or("").to_string();
+                let title = task["subtasks"][i]["title"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
                 push_message(
                     &mut task,
                     "pipeline",
@@ -1103,7 +1162,11 @@ fn run_team(
 fn log_attempt(agent: &str, title: &str, err: &str) {
     use std::io::Write;
     let p = crate::paths::app_data_dir().join("openprompt.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+    {
         let _ = writeln!(f, "{} attempt failed [{title}] on {agent}: {err}", now_ms());
     }
 }
@@ -1218,6 +1281,9 @@ fn pick_agent(
     )
 }
 
+// Every argument is a distinct filter on the same choice; a params struct would
+// only move the list somewhere else.
+#[allow(clippy::too_many_arguments)]
 fn pick_from_route(
     kind: &str,
     available: &[&str],
@@ -1322,10 +1388,10 @@ fn plan(
                 return Ok((
                     id,
                     vec![json!({
-                    "title": first_line(goal),
-                    "kind": kind_of(goal),
-                    "instruction": goal,
-                })],
+                        "title": first_line(goal),
+                        "kind": kind_of(goal),
+                        "instruction": goal,
+                    })],
                     reply.input_tokens,
                     reply.output_tokens,
                 ));
@@ -1366,7 +1432,10 @@ fn execute(
     context: &str,
     available: &[&str],
 ) -> Result<(&'static str, String, u64, u64), String> {
-    let kind = task["subtasks"][i]["kind"].as_str().unwrap_or("code").to_string();
+    let kind = task["subtasks"][i]["kind"]
+        .as_str()
+        .unwrap_or("code")
+        .to_string();
     let mut tried: Vec<String> = Vec::new();
     let mut last_err = String::new();
     // Agents already used this run (spread work; failover ignores this).
@@ -1391,7 +1460,10 @@ fn execute(
                 let limit = crate::acp::is_limit_error(&e);
                 crate::gateway::record(id, if limit { "limit" } else { "error" });
                 tried.push(id.to_string());
-                let title = task["subtasks"][i]["title"].as_str().unwrap_or("").to_string();
+                let title = task["subtasks"][i]["title"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
                 log_attempt(id, &title, &e);
                 if let Some(att) = task["subtasks"][i]["attempts"].as_array_mut() {
                     att.push(json!({ "agent": id, "error": e, "limit": limit, "at": now_ms() }));
@@ -1445,7 +1517,9 @@ fn agents_used(task: &Value, skip: usize) -> Vec<String> {
 
 /// Executor prompt: context, goal, prior handoffs, then this instruction.
 fn subtask_prompt(task: &Value, i: usize, agent_id: &str, goal: &str, context: &str) -> String {
-    let label = crate::acp::agent(agent_id).map(|a| a.label).unwrap_or(agent_id);
+    let label = crate::acp::agent(agent_id)
+        .map(|a| a.label)
+        .unwrap_or(agent_id);
     let st = &task["subtasks"][i];
     let mut messages = String::new();
     for m in task["messages"].as_array().into_iter().flatten() {
@@ -1493,7 +1567,9 @@ mod tests {
         exhausted: &[String],
         used: &[String],
     ) -> Option<&'static str> {
-        pick_from_route(kind, available, tried, cooling, exhausted, used, None, true, true)
+        pick_from_route(
+            kind, available, tried, cooling, exhausted, used, None, true, true,
+        )
     }
 
     /// @mentions: token boundaries, case-insensitive, longest name wins.
@@ -1511,7 +1587,10 @@ mod tests {
                 .collect()
         };
         // longest name wins; the shorter one inside it is the same @ token
-        assert_eq!(names("@Frontend Developer add a button"), ["Frontend Developer"]);
+        assert_eq!(
+            names("@Frontend Developer add a button"),
+            ["Frontend Developer"]
+        );
         assert_eq!(names("@frontend only"), ["Frontend"]);
         // both, when genuinely two tokens
         let mut both = names("@QA and @Frontend Developer ship it");
@@ -1533,12 +1612,23 @@ mod tests {
         assert_eq!(route("docs")[0], "antigravity");
         assert_eq!(route("unknown-kind")[0], "claude");
         for (kind, r) in ROUTES {
-            assert_eq!(r.len(), crate::acp::AGENTS.len(), "{kind} routes every agent");
+            assert_eq!(
+                r.len(),
+                crate::acp::AGENTS.len(),
+                "{kind} routes every agent"
+            );
             // Hosted agent is last resort; a local CLI is free.
-            assert_eq!(r[r.len() - 1], "openprompt", "{kind} must prefer local CLIs");
+            assert_eq!(
+                r[r.len() - 1],
+                "openprompt",
+                "{kind} must prefer local CLIs"
+            );
         }
         // …and with no CLI connected at all, it is still a complete roster.
-        assert_eq!(pick("code", &["openprompt"], &[], &[], &[], &[]), Some("openprompt"));
+        assert_eq!(
+            pick("code", &["openprompt"], &[], &[], &[], &[]),
+            Some("openprompt")
+        );
 
         let avail = ["claude", "codex", "cursor", "antigravity"];
         let none: &[String] = &[];
@@ -1562,7 +1652,12 @@ mod tests {
             pick(
                 "code",
                 &avail,
-                &["cursor".into(), "antigravity".into(), "codex".into(), "claude".into()],
+                &[
+                    "cursor".into(),
+                    "antigravity".into(),
+                    "codex".into(),
+                    "claude".into()
+                ],
                 none,
                 none,
                 none
@@ -1581,11 +1676,31 @@ mod tests {
         let avail = ["claude", "codex", "cursor", "antigravity"];
         let none: &[String] = &[];
         assert_eq!(
-            pick_from_route("code", &avail, none, none, none, none, Some("claude"), true, true),
+            pick_from_route(
+                "code",
+                &avail,
+                none,
+                none,
+                none,
+                none,
+                Some("claude"),
+                true,
+                true
+            ),
             Some("claude")
         );
         assert_eq!(
-            pick_from_route("code", &avail, none, none, none, none, Some("claude"), false, true),
+            pick_from_route(
+                "code",
+                &avail,
+                none,
+                none,
+                none,
+                none,
+                Some("claude"),
+                false,
+                true
+            ),
             Some("claude")
         );
         assert_eq!(
@@ -1617,7 +1732,10 @@ mod tests {
         assert_eq!(kind_of("review the auth change"), "review");
         assert_eq!(kind_of("research compare options for queues"), "research");
         assert_eq!(kind_of("architect the billing service"), "reasoning");
-        assert_eq!(member_kind("QA", "You test the API.", "build a calculator"), "test");
+        assert_eq!(
+            member_kind("QA", "You test the API.", "build a calculator"),
+            "test"
+        );
         assert_eq!(
             member_kind("Frontend", "You own the UI.", "build a calculator"),
             "code"
@@ -1631,10 +1749,7 @@ mod tests {
     /// Prioritize OpenPrompt prefers hosted; an explicit Build pick wins.
     #[test]
     fn prefer_openprompt_when_automatic() {
-        assert_eq!(
-            preferred_from(&json!({}), "code", true),
-            Some("openprompt")
-        );
+        assert_eq!(preferred_from(&json!({}), "code", true), Some("openprompt"));
         assert_eq!(
             preferred_from(&json!({ "preferOpenPrompt": false }), "code", true),
             None
@@ -1645,11 +1760,19 @@ mod tests {
             Some("claude")
         );
         assert_eq!(
-            preferred_from(&json!({ "build": "openprompt:claude-sonnet-4-6" }), "code", true),
+            preferred_from(
+                &json!({ "build": "openprompt:claude-sonnet-4-6" }),
+                "code",
+                true
+            ),
             Some("openprompt")
         );
         assert_eq!(
-            preferred_from(&json!({ "testAgent": "openprompt:qwen3-coder" }), "test", true),
+            preferred_from(
+                &json!({ "testAgent": "openprompt:qwen3-coder" }),
+                "test",
+                true
+            ),
             Some("openprompt")
         );
     }
@@ -1710,7 +1833,10 @@ mod tests {
         let many: Vec<String> = (0..8)
             .map(|i| format!("{{\"title\":\"t{i}\",\"kind\":\"code\",\"instruction\":\"x\"}}"))
             .collect();
-        assert_eq!(parse_plan(&format!("[{}]", many.join(","))).unwrap().len(), 5);
+        assert_eq!(
+            parse_plan(&format!("[{}]", many.join(","))).unwrap().len(),
+            5
+        );
     }
 
     /// Relay prompt carries goal, context, and prior handoffs.
@@ -1723,8 +1849,20 @@ mod tests {
             ],
             "messages": [],
         });
-        push_message(&mut task, "claude", "cursor", "handoff", "[Design] use a queue");
-        let p = subtask_prompt(&task, 1, "cursor", "ship feature X", "### Abstract (L0)\n- prior task");
+        push_message(
+            &mut task,
+            "claude",
+            "cursor",
+            "handoff",
+            "[Design] use a queue",
+        );
+        let p = subtask_prompt(
+            &task,
+            1,
+            "cursor",
+            "ship feature X",
+            "### Abstract (L0)\n- prior task",
+        );
         assert!(p.contains("ship feature X"));
         assert!(p.contains("use a queue"), "handoff relayed");
         assert!(p.contains("Persistent project context (OpenViking)"));

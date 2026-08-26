@@ -82,7 +82,10 @@ fn position_popup(win: &WebviewWindow, rect: &Rect) {
     };
     let (w, h) = match rect.size {
         Size::Physical(s) => (s.width as i32, s.height as i32),
-        Size::Logical(s) => ((s.width * scale).round() as i32, (s.height * scale).round() as i32),
+        Size::Logical(s) => (
+            (s.width * scale).round() as i32,
+            (s.height * scale).round() as i32,
+        ),
     };
     let mut px = x + w / 2 - popup_w_phys / 2;
     let py = y + h + (10.0 * scale).round() as i32;

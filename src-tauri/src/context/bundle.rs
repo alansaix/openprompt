@@ -1,12 +1,12 @@
 //! Rank indexed files and render the context bundle for Enhance.
 
-use rusqlite::{Connection};
+use rusqlite::Connection;
 use serde_json::Value;
 use std::path::Path;
 
 use crate::store::{now_ms, read_store};
 
-use super::index::{settings};
+use super::index::settings;
 
 /// …and one cross-IDE bundle. Larger, because it replaces re-explaining.
 const BUNDLE_BUDGET: usize = 24_000;
@@ -49,7 +49,12 @@ fn score(path: &str, content: &str, want: &std::collections::HashSet<String>) ->
 }
 
 /// Indexed files rendered as prompt text, stopping at `budget` chars.
-pub(super) fn render_files(conn: &Connection, project_id: &str, budget: usize, draft: &str) -> String {
+pub(super) fn render_files(
+    conn: &Connection,
+    project_id: &str,
+    budget: usize,
+    draft: &str,
+) -> String {
     let mut rows: Vec<(String, String)> = conn
         .prepare(
             "SELECT path, content FROM context_files
@@ -112,7 +117,10 @@ pub(super) fn tech_stack(conn: &Connection, project_id: &str) -> String {
         .unwrap_or_default();
     let mut langs: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for p in &paths {
-        let ext = Path::new(p).extension().and_then(|e| e.to_str()).unwrap_or("");
+        let ext = Path::new(p)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
         let lang = match ext {
             "rs" => "Rust",
             "ts" | "tsx" => "TypeScript",

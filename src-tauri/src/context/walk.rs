@@ -6,8 +6,8 @@ use std::path::Path;
 
 use crate::store::read_store;
 
+use super::err;
 use super::index::{prompt_change_paths, prompt_count, read_text, upsert, user_paths};
-use super::{err};
 
 /// Directories that are never source: dependencies, build output, caches.
 const SKIP_DIRS: [&str; 14] = [
@@ -42,22 +42,14 @@ const SKIP_NAMES: [&str; 9] = [
 
 /// Generated or machine-authored text: bundles, sourcemaps, snapshots, vector art.
 const SKIP_SUFFIXES: [&str; 8] = [
-    ".min.js",
-    ".min.css",
-    ".map",
-    ".lock",
-    ".snap",
-    ".svg",
-    ".d.ts",
-    ".pb.go",
+    ".min.js", ".min.css", ".map", ".lock", ".snap", ".svg", ".d.ts", ".pb.go",
 ];
 
 /// Files that may hold a credential.
 const SKIP_SECRET_NAMES: [&str; 5] = ["credentials", "id_rsa", "id_ed25519", "npmrc", "netrc"];
 
-const SKIP_SECRET_SUFFIXES: [&str; 7] = [
-    ".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".ovpn",
-];
+const SKIP_SECRET_SUFFIXES: [&str; 7] =
+    [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".ovpn"];
 
 fn is_secret(name: &str) -> bool {
     let n = name.to_lowercase();
@@ -132,7 +124,7 @@ fn emit_progress(
     step: &str,
 ) {
     let total = total.max(1);
-    if !(done == 1 || done == total || done % 50 == 0) {
+    if !(done == 1 || done == total || done.is_multiple_of(50)) {
         return;
     }
     if let Some(cb) = on_progress.as_mut() {
@@ -223,7 +215,14 @@ pub fn reindex(
         if seen.insert(path.clone()) {
             files.push((path.clone(), text));
         }
-        emit_progress(&mut on_progress, "indexing", i + 1, agent_count, &path, "agent");
+        emit_progress(
+            &mut on_progress,
+            "indexing",
+            i + 1,
+            agent_count,
+            &path,
+            "agent",
+        );
     }
 
     // One short transaction for the write.
@@ -231,10 +230,16 @@ pub fn reindex(
     emit_progress(&mut on_progress, "indexing", 0, total, "", "write");
     conn.execute_batch("BEGIN").map_err(err)?;
     let done = (|| -> Result<(), String> {
-        conn.execute("DELETE FROM context_files WHERE project_id = ?1", [project_id])
-            .map_err(err)?;
-        conn.execute("DELETE FROM context_chunks WHERE project_id = ?1", [project_id])
-            .map_err(err)?;
+        conn.execute(
+            "DELETE FROM context_files WHERE project_id = ?1",
+            [project_id],
+        )
+        .map_err(err)?;
+        conn.execute(
+            "DELETE FROM context_chunks WHERE project_id = ?1",
+            [project_id],
+        )
+        .map_err(err)?;
         for (path, text) in files.iter() {
             upsert(conn, project_id, path, text)?;
         }

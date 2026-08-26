@@ -535,7 +535,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                 continue;
             };
             // Re-assert Electron AX periodically; a one-shot enable often races page load.
-            if !ax_ready || tick % 25 == 0 {
+            if !ax_ready || tick.is_multiple_of(25) {
                 ax::enable_electron_ax(p);
                 enable_helper_ax(app_name, p);
                 if app_name == "Antigravity" {

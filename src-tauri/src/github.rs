@@ -64,7 +64,8 @@ pub fn connect(token: &str, method: &str) -> Result<Value, String> {
     if token.is_empty() {
         return Err("Paste a GitHub personal access token".into());
     }
-    let user = api_user(token)?.ok_or("GitHub rejected that token - check it hasn't expired and has the repo scope")?;
+    let user = api_user(token)?
+        .ok_or("GitHub rejected that token - check it hasn't expired and has the repo scope")?;
     write(&json!({
         "token": token,
         "login": user["login"],

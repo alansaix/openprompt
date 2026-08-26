@@ -2,12 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
 
-import {
-  AgentSetup,
-  FeatureToggle,
-  OpenPromptAgentPanel,
-  ModelSelect,
-} from '@/components/agent-setup';
+import { FeatureToggle, OpenPromptAgentPanel, ModelSelect } from '@/components/agent-setup';
 import { PermissionsCard } from '@/components/permissions-card';
 import { AgentMeter } from '@/components/plan-card';
 import { Button } from '@/components/ui/button';
@@ -127,8 +122,8 @@ export function AgentSettingsView({
           <CardTitle className={settingsCardTitleClass}>Agents</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
             {allowed
-              ? 'OpenPrompt runs on your account with nothing to install. Connect a local CLI as a backup, or to use your own.'
-              : 'Agent Mode runs on any coding-agent CLI you connect below - unmetered, on your own account. The hosted OpenPrompt agent, which needs no CLI at all, is included on Pro.'}
+              ? 'OpenPrompt runs on your account with nothing to install. Connect local CLIs in Settings \u2192 Agent CLIs to use your own as a backup.'
+              : 'Agent Mode runs on any coding-agent CLI you connect in Settings \u2192 Agent CLIs - unmetered, on your own account. The hosted OpenPrompt agent, which needs no CLI at all, is included on Pro.'}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 pt-(--card-spacing)">
@@ -137,7 +132,6 @@ export function AgentSettingsView({
           <div className="min-w-0 space-y-1">
             <OpenPromptAgentPanel allowed={allowed} />
             <div className="min-w-0 divide-y">
-              <AgentSetup framed={false} onLoaded={setStatus} onConnected={setStatus} />
               <FeatureToggle
                 id="prefer-openprompt"
                 label="Prioritize OpenPrompt"

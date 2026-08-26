@@ -25,28 +25,31 @@ pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value,
         return Ok(crate::acp::detect_fresh());
     }
     crate::store::update(|store| {
-    let mut list = current_agents(store);
-    if let Some(i) = list.iter().position(|b| b["agentId"].as_str() == Some(id.as_str())) {
-        // Keep the user's model pick unless the agent no longer offers it.
-        let mut binding = binding;
-        let keep = list[i]["model"].clone();
-        let offered = binding["models"]
-            .as_array()
-            .is_some_and(|ms| ms.iter().any(|m| m["id"] == keep));
-        if offered {
-            binding["model"] = keep;
+        let mut list = current_agents(store);
+        if let Some(i) = list
+            .iter()
+            .position(|b| b["agentId"].as_str() == Some(id.as_str()))
+        {
+            // Keep the user's model pick unless the agent no longer offers it.
+            let mut binding = binding;
+            let keep = list[i]["model"].clone();
+            let offered = binding["models"]
+                .as_array()
+                .is_some_and(|ms| ms.iter().any(|m| m["id"] == keep));
+            if offered {
+                binding["model"] = keep;
+            }
+            list[i] = binding;
+        } else {
+            list.push(binding);
         }
-        list[i] = binding;
-    } else {
-        list.push(binding);
-    }
-    store["settings"]["agents"] = Value::Array(list);
-    // legacy single-binding keys must not win on the next read
-    if let Some(s) = store["settings"].as_object_mut() {
-        s.remove("agent");
-        s.remove("claude");
-    }
-    Ok(())
+        store["settings"]["agents"] = Value::Array(list);
+        // legacy single-binding keys must not win on the next read
+        if let Some(s) = store["settings"].as_object_mut() {
+            s.remove("agent");
+            s.remove("claude");
+        }
+        Ok(())
     })?;
     Ok(crate::acp::detect_fresh())
 }
@@ -209,7 +212,10 @@ pub fn save_team_agent(
     id: Option<String>,
 ) -> Result<Value, String> {
     let id = match id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(s) => Some(s.parse::<i64>().map_err(|_| "Agent not found".to_string())?),
+        Some(s) => Some(
+            s.parse::<i64>()
+                .map_err(|_| "Agent not found".to_string())?,
+        ),
         None => None,
     };
     crate::db::save_team_agent(

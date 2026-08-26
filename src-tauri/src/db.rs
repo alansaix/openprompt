@@ -570,7 +570,9 @@ pub fn rank_context_files(
     let mut per_file: std::collections::HashMap<String, Vec<i64>> =
         std::collections::HashMap::new();
     for (id, _) in ranked {
-        let Some((path, ..)) = meta.get(&id) else { continue };
+        let Some((path, ..)) = meta.get(&id) else {
+            continue;
+        };
         match per_file.get_mut(path) {
             Some(v) => {
                 if v.len() < CHUNKS_PER_FILE {
@@ -787,7 +789,13 @@ pub fn save_team_agent(
             conn.execute(
                 "INSERT INTO team_agents(project_id, name, description, url, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![project_id, name, description, url, crate::store::now_ms() as i64],
+                params![
+                    project_id,
+                    name,
+                    description,
+                    url,
+                    crate::store::now_ms() as i64
+                ],
             )
             .map_err(taken)?;
             conn.last_insert_rowid()
@@ -833,7 +841,6 @@ pub fn gc_baselines(conn: &Connection, owned: &[String]) -> usize {
     rows
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -861,10 +868,17 @@ mod tests {
 
     fn counts(conn: &Connection) -> (i64, i64, i64, i64) {
         let n = |t: &str| {
-            conn.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0))
-                .unwrap()
+            conn.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
         };
-        (n("prompts"), n("changes"), n("context_files"), n("baseline"))
+        (
+            n("prompts"),
+            n("changes"),
+            n("context_files"),
+            n("baseline"),
+        )
     }
 
     /// Deleting a project leaves nothing behind in any table.
@@ -901,8 +915,18 @@ mod tests {
     fn ranks_by_path_then_body() {
         let conn = Connection::open_in_memory().unwrap();
         init_schema(&conn).unwrap();
-        put(&conn, "p1", "/src/login_form.tsx", "export function Form() {}");
-        put(&conn, "p1", "/src/notes.md", "the login flow is described here, login login");
+        put(
+            &conn,
+            "p1",
+            "/src/login_form.tsx",
+            "export function Form() {}",
+        );
+        put(
+            &conn,
+            "p1",
+            "/src/notes.md",
+            "the login flow is described here, login login",
+        );
         put(&conn, "p1", "/src/unrelated.rs", "fn helper() {}");
         // another project's file must never surface
         put(&conn, "p2", "/other/login.ts", "login");
@@ -912,10 +936,18 @@ mod tests {
         assert_eq!(paths[0], "/src/login_form.tsx", "path match outranks body");
         assert!(paths.contains(&"/src/notes.md"));
         assert!(!paths.contains(&"/src/unrelated.rs"), "no term, no hit");
-        assert!(!paths.iter().any(|p| p.starts_with("/other")), "project-scoped");
+        assert!(
+            !paths.iter().any(|p| p.starts_with("/other")),
+            "project-scoped"
+        );
 
         // the chunk index tracks an edit and a delete
-        put(&conn, "p1", "/src/login_form.tsx", "export function Renamed() {}");
+        put(
+            &conn,
+            "p1",
+            "/src/login_form.tsx",
+            "export function Renamed() {}",
+        );
         let (_, body) = &rank_context_files(&conn, "p1", "login form", 5)[0];
         assert!(body.contains("Renamed"), "update reindexed, got {body:?}");
         conn.execute(
@@ -948,12 +980,19 @@ mod tests {
         assert!(chunks.len() > 1, "a 300-line file must split");
         assert!(chunks.iter().all(|c| c.len() <= CHUNK_MAX_CHARS + 200));
         assert_eq!(chunks.join(""), big, "chunks reassemble the file exactly");
-        assert_eq!(chunk_lines(""), vec![""], "empty file keeps a path-searchable row");
+        assert_eq!(
+            chunk_lines(""),
+            vec![""],
+            "empty file keeps a path-searchable row"
+        );
 
         let hits = rank_context_files(&conn, "p1", "validate the login password", 5);
         assert_eq!(hits.len(), 1);
         let (_, excerpt) = &hits[0];
-        assert!(excerpt.contains("validate_login_password"), "payload chunk included");
+        assert!(
+            excerpt.contains("validate_login_password"),
+            "payload chunk included"
+        );
         assert!(
             excerpt.len() < big.len(),
             "excerpt ({}) must not be the whole file ({})",

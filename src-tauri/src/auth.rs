@@ -191,105 +191,68 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn respond(stream: &mut std::net::TcpStream, body: &str) {
+/// Hand the browser off to the hosted "you're signed in" page.
+///
+/// The loopback port stays the OAuth `redirect_uri` - it has to, that's what
+/// Cognito is registered against and how the code gets back here. But the
+/// listener dies the moment the code arrives, so anything the browser asks for
+/// after that (a reload, a favicon, a preconnect) hits a closed port and renders
+/// blank. A 302 moves the tab onto a real server before that can happen, and
+/// leaves the site's own URL in the address bar instead of `localhost:17890`.
+fn respond(stream: &mut std::net::TcpStream) {
+    let url = format!("{}/desktop/signed-in", crate::hosted::base());
     let _ = write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
+        "HTTP/1.1 302 Found\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     let _ = stream.flush();
 }
 
-/// Page the external browser lands on.
-const DONE_PAGE: &str = r##"<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Signed in · OpenPrompt</title>
-  <style>
-    :root {
-      color-scheme: light dark;
-      --bg: #fafafa;
-      --fg: #171717;
-      --muted: #737373;
-      --ring: #e5e5e5;
+/// The request line, read to the end of the headers rather than best-effort.
+fn read_request_line(stream: &mut std::net::TcpStream) -> String {
+    // POSIX leaves it open whether an accepted socket inherits the listener's
+    // O_NONBLOCK; say which one we want rather than depend on the platform.
+    let _ = stream.set_nonblocking(false);
+    // A browser may open a speculative connection and send nothing on it. Reading
+    // that socket without a deadline blocks the loop, so the connection actually
+    // carrying the code is never accepted - the tab then sits on
+    // `localhost:17890/?code=...` until it gives up.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < 8192 {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
     }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #0a0a0a;
-        --fg: #fafafa;
-        --muted: #a3a3a3;
-        --ring: #262626;
-      }
-    }
-    * { box-sizing: border-box; }
-    html, body { height: 100%; margin: 0; }
-    body {
-      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
-      background:
-        radial-gradient(ellipse at 50% 0%, rgba(35, 115, 252, 0.14), transparent 55%),
-        radial-gradient(ellipse at 80% 100%, rgba(169, 36, 255, 0.08), transparent 45%),
-        var(--bg);
-      color: var(--fg);
-      display: grid;
-      place-items: center;
-      padding: 24px;
-    }
-    main {
-      width: min(100%, 22rem);
-      text-align: center;
-      animation: in 420ms ease-out both;
-    }
-    @keyframes in {
-      from { opacity: 0; transform: translateY(8px); }
-      to { opacity: 1; transform: none; }
-    }
-    .logo {
-      width: 48px; height: 48px; margin: 0 auto 16px;
-      border-radius: 999px; overflow: hidden;
-      border: 1px solid var(--ring);
-    }
-    .logo svg { display: block; width: 100%; height: 100%; }
-    h1 { margin: 0 0 8px; font-size: 1.5rem; font-weight: 600; letter-spacing: -0.02em; }
-    p { margin: 0; font-size: 0.875rem; line-height: 1.6; color: var(--muted); }
-  </style>
-</head>
-<body>
-  <main>
-    <div class="logo" aria-hidden="true">
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 385.57">
-        <defs>
-          <radialGradient id="g" cx="203.55" cy="202.04" r="215.15" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stop-color="#e553dc"/>
-            <stop offset="1" stop-color="#7230f9"/>
-          </radialGradient>
-        </defs>
-        <g fill="url(#g)">
-          <polygon points="21.86 131.55 76.83 131.55 0 185.51 7.68 210.29 119.76 131.55 154.94 106.85 32.23 105.94 21.86 131.55"/>
-          <polygon points="161.8 113.06 10.23 218.51 18.18 244.15 180.27 130.28 196.21 119.09 175.44 103.47 161.8 113.06"/>
-          <polygon points="45.82 72.37 35.82 97.06 166.89 97.06 134.02 72.37 45.82 72.37"/>
-          <polygon points="90.39 253.08 65.63 329.29 86.03 346.43 103.02 294.15 130.6 383.89 156.53 384.24 116.29 253.31 103.67 212.22 90.39 253.08"/>
-          <polygon points="106.66 191.19 111.7 207.64 166.02 384.24 191.85 384.24 133.78 195.38 127.93 176.25 106.66 191.19"/>
-          <polygon points="64.69 220.67 37.17 305.37 57.57 322.52 98.32 197.05 64.69 220.67"/>
-          <polygon points="222.8 318.8 287.62 365.89 310.23 351.79 265.75 319.48 359.63 320.98 367.97 296.42 231.02 294.25 188.04 293.55 222.8 318.8"/>
-          <polygon points="170.39 284.25 186.15 284.49 371.04 287.4 379.38 262.87 181.34 259.69 162.76 259.4 170.39 284.25"/>
-          <polygon points="185.86 334.59 256.06 385.57 278.66 371.48 173.79 295.28 185.86 334.59"/>
-          <polygon points="305.4 197.78 291.46 238.43 326.22 213.18 391.33 165.87 384.61 140.23 340.13 172.54 370.57 83.72 349.8 68.2 305.4 197.78"/>
-          <polygon points="257.18 234.34 251.17 251.98 277.15 252.38 282.27 237.43 342.15 62.49 321.4 46.97 257.18 234.34"/>
-          <polygon points="288.64 252.56 329.75 253.21 400 202.17 393.7 176.25 288.64 252.56"/>
-          <polygon points="127.12 14.96 236.64 97.23 271 123.05 232.96 5.98 206.39 4.1 223.37 56.4 148.31 0 127.12 14.96"/>
-          <polygon points="98.17 35.41 256.53 154.38 271.84 165.87 280.25 141.31 267.19 131.48 119.34 20.45 98.17 35.41"/>
-          <polygon points="283.83 130.88 297.17 92 270.07 8.61 243.48 6.73 283.83 130.88"/>
-        </g>
-      </svg>
-    </div>
-    <h1>You're signed in</h1>
-    <p>Authentication complete. You can close this tab and return to OpenPrompt.</p>
-  </main>
-</body>
-</html>"##;
+    String::from_utf8_lossy(&buf)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Keep answering the redirect for a moment after the code is in hand.
+///
+/// Returning drops the listener, and the port dies with it. A browser that
+/// sends anything else at that point - a retry, a second racing connection, a
+/// favicon - gets connection refused, and the tab renders that as "This site
+/// can't be reached" while still showing `localhost:17890/?code=...`.
+fn linger(listener: TcpListener) {
+    std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = read_request_line(&mut stream);
+                    respond(&mut stream);
+                }
+                _ => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    });
+}
 
 /// Block until the browser comes back, and return the authorization code.
 fn await_code(listener: TcpListener, state: &str) -> Result<String, String> {
@@ -304,13 +267,11 @@ fn await_code(listener: TcpListener, state: &str) -> Result<String, String> {
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
-                let mut buf = [0u8; 4096];
-                let read = stream.read(&mut buf).unwrap_or(0);
-                let request = String::from_utf8_lossy(&buf[..read]);
-                let line = request.lines().next().unwrap_or_default();
+                let request = read_request_line(&mut stream);
+                let line = request.as_str();
 
                 if let Some(err) = query_param(line, "error") {
-                    respond(&mut stream, DONE_PAGE);
+                    respond(&mut stream);
                     return Err(if err == "access_denied" {
                         CANCELLED.into()
                     } else {
@@ -320,14 +281,15 @@ fn await_code(listener: TcpListener, state: &str) -> Result<String, String> {
                 if let Some(code) = query_param(line, "code") {
                     // CSRF: state must match, or any open page could forge the redirect.
                     if query_param(line, "state").as_deref() != Some(state) {
-                        respond(&mut stream, DONE_PAGE);
+                        respond(&mut stream);
                         return Err("Sign-in state didn't match. Please try again.".into());
                     }
-                    respond(&mut stream, DONE_PAGE);
+                    respond(&mut stream);
+                    linger(listener);
                     return Ok(code);
                 }
                 // Favicon and other stray requests: answer and keep waiting.
-                respond(&mut stream, DONE_PAGE);
+                respond(&mut stream);
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(120));
@@ -346,6 +308,8 @@ pub fn cancel() {
         .config()
         .timeout_global(Some(Duration::from_secs(2)))
         .http_status_as_error(false)
+        // Unblocking the listener is the whole point; don't follow it to the site.
+        .max_redirects(0)
         .build()
         .call();
 }
@@ -610,6 +574,99 @@ mod tests {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
         assert_eq!(urlencode(&a), a);
+    }
+
+    #[test]
+    fn stragglers_still_get_the_redirect_after_the_code_lands() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let waiting = std::thread::spawn(move || await_code(listener, "st4te"));
+
+        let mut client = std::net::TcpStream::connect(addr).unwrap();
+        client
+            .write_all(b"GET /?code=the-code&state=st4te HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let mut first = String::new();
+        client.read_to_string(&mut first).unwrap();
+        assert_eq!(waiting.join().unwrap().as_deref(), Ok("the-code"));
+
+        // The browser sends one more request after sign-in has already completed.
+        let mut late = std::net::TcpStream::connect(addr).expect("port still answering");
+        late.write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let mut got = String::new();
+        late.read_to_string(&mut got).unwrap();
+        assert!(got.starts_with("HTTP/1.1 302 "), "{got}");
+    }
+
+    #[test]
+    fn a_silent_preconnect_does_not_swallow_the_code() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let waiting = std::thread::spawn(move || await_code(listener, "st4te"));
+
+        // Chrome/Safari preconnect: a socket that is opened and left silent.
+        let _idle = std::net::TcpStream::connect(addr).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+
+        // The real redirect lands on a second connection.
+        let mut client = std::net::TcpStream::connect(addr).unwrap();
+        client
+            .write_all(b"GET /?code=the-code&state=st4te HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        client.flush().unwrap();
+        let mut got = String::new();
+        client.read_to_string(&mut got).unwrap();
+        assert!(got.contains("/desktop/signed-in"), "{got}");
+        assert_eq!(waiting.join().unwrap().as_deref(), Ok("the-code"));
+    }
+
+    #[test]
+    fn callback_survives_a_browser_that_is_slow_to_send() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let waiting = std::thread::spawn(move || await_code(listener, "st4te"));
+
+        let mut client = std::net::TcpStream::connect(addr).unwrap();
+        // The request arriving after accept() is what made the non-blocking read
+        // give up and lose the code.
+        std::thread::sleep(Duration::from_millis(50));
+        client
+            .write_all(b"GET /?code=the-code&state=st4te HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        client.flush().unwrap();
+
+        // Read to EOF: an RST close would fail here instead of returning bytes.
+        let mut got = String::new();
+        client
+            .read_to_string(&mut got)
+            .expect("clean close, not RST");
+        assert!(got.starts_with("HTTP/1.1 302 "), "{got}");
+        assert!(got.contains("/desktop/signed-in"), "{got}");
+        assert_eq!(waiting.join().unwrap().as_deref(), Ok("the-code"));
+    }
+
+    #[test]
+    fn callback_sends_the_browser_to_the_hosted_page() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap().0;
+            respond(&mut stream);
+        });
+        let mut got = String::new();
+        std::net::TcpStream::connect(addr)
+            .unwrap()
+            .read_to_string(&mut got)
+            .unwrap();
+        assert!(got.starts_with("HTTP/1.1 302 "), "{got}");
+        assert!(
+            got.contains(&format!(
+                "Location: {}/desktop/signed-in\r\n",
+                crate::hosted::base()
+            )),
+            "{got}"
+        );
     }
 
     #[test]

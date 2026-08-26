@@ -284,7 +284,11 @@ fn verdict(snap: &Value, op: Op) -> Result<(), String> {
             "You've used all of this period's {what} on {}. Quota resets {}. \
              Connect a coding agent in Settings to keep working - what your own agent does \
              locally is never metered{}",
-            if team { "your team seat" } else { "the free plan" },
+            if team {
+                "your team seat"
+            } else {
+                "the free plan"
+            },
             resets_in(snap),
             if team {
                 " - or ask your team owner for a larger allowance."
@@ -385,7 +389,10 @@ mod tests {
     fn iso_parses_to_epoch_ms() {
         assert_eq!(iso_to_ms("1970-01-01T00:00:00.000Z"), Some(0));
         assert_eq!(iso_to_ms("2000-01-01T00:00:00.000Z"), Some(946_684_800_000));
-        assert_eq!(iso_to_ms("2024-02-29T13:45:07.000Z"), Some(1_709_214_307_000));
+        assert_eq!(
+            iso_to_ms("2024-02-29T13:45:07.000Z"),
+            Some(1_709_214_307_000)
+        );
         assert_eq!(iso_to_ms("2026-08-10T00:00:00Z"), Some(1_786_320_000_000));
         assert_eq!(iso_to_ms("tomorrow"), None);
         assert_eq!(iso_to_ms(""), None);
@@ -448,7 +455,10 @@ mod tests {
         let err = verdict(&seat, Op::Commit).unwrap_err();
         assert!(err.contains("team seat"), "{err}");
         assert!(err.contains("team owner"), "{err}");
-        assert!(!err.contains("Pro"), "a seat holder has no Pro upgrade to take: {err}");
+        assert!(
+            !err.contains("Pro"),
+            "a seat holder has no Pro upgrade to take: {err}"
+        );
         let ok = json!({
             "tier": "team",
             "remaining": { "commit": 3, "enhance": 5, "wording": 5, "model": 5 },

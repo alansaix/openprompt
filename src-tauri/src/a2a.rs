@@ -38,7 +38,8 @@ impl TaskStore for SharedStore {
 
 fn store() -> SharedStore {
     static S: OnceLock<SharedStore> = OnceLock::new();
-    S.get_or_init(|| SharedStore(Arc::new(InMemoryTaskStore::new()))).clone()
+    S.get_or_init(|| SharedStore(Arc::new(InMemoryTaskStore::new())))
+        .clone()
 }
 
 /// One team agent. Holds nothing about *where* the work runs — see [`assign`].
@@ -82,7 +83,11 @@ pub fn slug(name: &str) -> String {
         }
     }
     let s = s.trim_matches('-');
-    if s.is_empty() { "agent".into() } else { s.to_string() }
+    if s.is_empty() {
+        "agent".into()
+    } else {
+        s.to_string()
+    }
 }
 
 // ---- the executor: an A2A agent backed by one of our CLIs ----
@@ -144,12 +149,21 @@ fn status_event(task_id: &TaskId, context_id: &str, state: TaskState) -> StreamR
     StreamResponse::StatusUpdate(TaskStatusUpdateEvent {
         task_id: task_id.clone(),
         context_id: context_id.to_string(),
-        status: TaskStatus { state, message: None, timestamp: Some(chrono::Utc::now()) },
+        status: TaskStatus {
+            state,
+            message: None,
+            timestamp: Some(chrono::Utc::now()),
+        },
         metadata: None,
     })
 }
 
-fn done_event(task_id: TaskId, context_id: String, state: TaskState, text: String) -> StreamResponse {
+fn done_event(
+    task_id: TaskId,
+    context_id: String,
+    state: TaskState,
+    text: String,
+) -> StreamResponse {
     StreamResponse::Task(Task {
         id: task_id.clone(),
         context_id: context_id.clone(),
@@ -175,7 +189,10 @@ fn done_event(task_id: TaskId, context_id: String, state: TaskState, text: Strin
 
 #[async_trait::async_trait]
 impl AgentExecutor for TeamExecutor {
-    fn execute(&self, ctx: ExecutorContext) -> BoxStream<'static, Result<StreamResponse, A2AError>> {
+    fn execute(
+        &self,
+        ctx: ExecutorContext,
+    ) -> BoxStream<'static, Result<StreamResponse, A2AError>> {
         let (task_id, context_id) = ctx.task_info();
         let ask = self.ask(&text_of(&ctx.message), &peer_digest(&context_id, &task_id));
         let working = status_event(&task_id, &context_id, TaskState::Working);
@@ -282,7 +299,11 @@ fn roster_key(members: &[Member]) -> String {
 /// Start (or restart) the local A2A server for `members`; returns its base URL.
 /// Remote members are skipped - they are already served somewhere else.
 pub fn serve(members: &[Member]) -> Result<String, String> {
-    let local: Vec<Member> = members.iter().filter(|m| m.remote_url.is_none()).cloned().collect();
+    let local: Vec<Member> = members
+        .iter()
+        .filter(|m| m.remote_url.is_none())
+        .cloned()
+        .collect();
     let key = roster_key(&local);
     {
         let cur = SERVER.lock().unwrap_or_else(|e| e.into_inner());
@@ -320,10 +341,7 @@ pub fn serve(members: &[Member]) -> Result<String, String> {
         let base = format!("http://{HOST}:{port}");
         let mut app = axum::Router::new();
         for m in &members {
-            let handler = Arc::new(DefaultRequestHandler::new(
-                TeamExecutor(m.clone()),
-                store(),
-            ));
+            let handler = Arc::new(DefaultRequestHandler::new(TeamExecutor(m.clone()), store()));
             let card = Arc::new(StaticAgentCard::new(card_for(m, &base)));
             let one = axum::Router::new()
                 .nest("/jsonrpc", a2a_server::jsonrpc::jsonrpc_router(handler))
@@ -341,8 +359,11 @@ pub fn serve(members: &[Member]) -> Result<String, String> {
     let port = ready_rx
         .recv_timeout(std::time::Duration::from_secs(10))
         .map_err(|_| "The A2A server didn't start.".to_string())??;
-    *SERVER.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(Running { port, key, shutdown: Some(stop_tx) });
+    *SERVER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Running {
+        port,
+        key,
+        shutdown: Some(stop_tx),
+    });
     Ok(format!("http://{HOST}:{port}"))
 }
 
@@ -376,7 +397,12 @@ pub fn send(agent_url: &str, context_id: &str, text: &str) -> Result<String, Str
         let mut message = Message::new(Role::User, vec![Part::text(text)]);
         // One contextId per run is what makes this a shared conversation.
         message.context_id = Some(context_id);
-        let req = SendMessageRequest { message, configuration: None, metadata: None, tenant: None };
+        let req = SendMessageRequest {
+            message,
+            configuration: None,
+            metadata: None,
+            tenant: None,
+        };
         match client.send_message(&req).await {
             Ok(SendMessageResponse::Task(t)) => reply_of(&t),
             Ok(SendMessageResponse::Message(m)) => Ok(text_of(&Some(m))),
@@ -397,7 +423,11 @@ fn reply_of(t: &Task) -> Result<String, String> {
             }
         }
         TaskState::Canceled => Err(crate::acp::CANCELLED.to_string()),
-        _ => Err(if said.trim().is_empty() { "The agent failed.".into() } else { said }),
+        _ => Err(if said.trim().is_empty() {
+            "The agent failed.".into()
+        } else {
+            said
+        }),
     }
 }
 
@@ -419,7 +449,13 @@ fn context_tasks_inner(context_id: &str) -> Vec<(TaskId, TaskState, String)> {
             Ok(r) => r
                 .tasks
                 .iter()
-                .map(|t| (t.id.clone(), t.status.state.clone(), text_of(&t.status.message)))
+                .map(|t| {
+                    (
+                        t.id.clone(),
+                        t.status.state.clone(),
+                        text_of(&t.status.message),
+                    )
+                })
                 .collect(),
             Err(_) => Vec::new(),
         }
@@ -446,9 +482,15 @@ mod tests {
             persona: "You review".into(),
             remote_url: None,
         };
-        assert_eq!(card_url(&m, "http://127.0.0.1:9"), "http://127.0.0.1:9/agents/reviewer");
+        assert_eq!(
+            card_url(&m, "http://127.0.0.1:9"),
+            "http://127.0.0.1:9/agents/reviewer"
+        );
         m.remote_url = Some("https://example.com/agent/".into());
-        assert_eq!(card_url(&m, "http://127.0.0.1:9"), "https://example.com/agent");
+        assert_eq!(
+            card_url(&m, "http://127.0.0.1:9"),
+            "https://example.com/agent"
+        );
     }
 
     /// The whole point: the agents are really reachable. Start the server and
@@ -456,16 +498,36 @@ mod tests {
     #[test]
     fn agents_are_served_and_discoverable() {
         let members = vec![
-            Member { name: "Frontend Developer".into(), persona: "You own the UI.".into(), remote_url: None },
-            Member { name: "QA".into(), persona: "You test.".into(), remote_url: None },
+            Member {
+                name: "Frontend Developer".into(),
+                persona: "You own the UI.".into(),
+                remote_url: None,
+            },
+            Member {
+                name: "QA".into(),
+                persona: "You test.".into(),
+                remote_url: None,
+            },
             // a remote member is not ours to serve
-            Member { name: "Remote".into(), persona: "elsewhere".into(), remote_url: Some("https://example.com/a".into()) },
+            Member {
+                name: "Remote".into(),
+                persona: "elsewhere".into(),
+                remote_url: Some("https://example.com/a".into()),
+            },
         ];
         let base = serve(&members).expect("server starts");
         assert!(base.starts_with("http://127.0.0.1:"), "{base}");
 
-        let url = format!("{}/.well-known/agent-card.json", card_url(&members[0], &base));
-        let body = ureq::get(&url).call().expect("card fetch").body_mut().read_to_string().unwrap();
+        let url = format!(
+            "{}/.well-known/agent-card.json",
+            card_url(&members[0], &base)
+        );
+        let body = ureq::get(&url)
+            .call()
+            .expect("card fetch")
+            .body_mut()
+            .read_to_string()
+            .unwrap();
         let card: Value = serde_json::from_str(&body).expect("card is JSON");
         assert_eq!(card["name"], "Frontend Developer");
         assert_eq!(card["skills"][0]["id"], "frontend-developer");
@@ -475,10 +537,16 @@ mod tests {
         );
 
         // the second member is served too, and the remote one is not
-        let qa = format!("{}/.well-known/agent-card.json", card_url(&members[1], &base));
+        let qa = format!(
+            "{}/.well-known/agent-card.json",
+            card_url(&members[1], &base)
+        );
         assert!(ureq::get(&qa).call().is_ok(), "QA must be served at {qa}");
         let ghost = format!("{base}/agents/remote/.well-known/agent-card.json");
-        assert!(ureq::get(&ghost).call().is_err(), "a remote agent is not ours to serve");
+        assert!(
+            ureq::get(&ghost).call().is_err(),
+            "a remote agent is not ours to serve"
+        );
 
         // same roster, same server - no restart, no new port
         assert_eq!(serve(&members).unwrap(), base);

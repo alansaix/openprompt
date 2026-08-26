@@ -151,7 +151,6 @@ pub fn folder_for_path(store: &Value, abs_path: &str) -> Option<String> {
         .max_by_key(String::len)
 }
 
-
 /// Prompt an edit belongs to: newest located, else a recent unlocated of the same source.
 // ponytail: ten minutes, and still a guess if two windows of the same IDE
 // run against different repos at once.
@@ -209,13 +208,7 @@ pub fn adopt_unassigned(
     conn.execute(
         "UPDATE prompts SET folder = ?1, project_id = ?2
          WHERE project_id = ?3 AND source = ?4 AND at >= ?5",
-        params![
-            folder,
-            project_id,
-            crate::store::UNASSIGNED,
-            source,
-            cutoff
-        ],
+        params![folder, project_id, crate::store::UNASSIGNED, source, cutoff],
     )
     .map_err(err)
 }
@@ -477,8 +470,16 @@ mod tests {
         let folder = dir.to_string_lossy().into_owned();
         let now = crate::store::now_ms();
         let ins = |text: &str, source: &str, at: u64| {
-            crate::db::insert(&conn, crate::store::UNASSIGNED, text, source, at, None, None)
-                .unwrap();
+            crate::db::insert(
+                &conn,
+                crate::store::UNASSIGNED,
+                text,
+                source,
+                at,
+                None,
+                None,
+            )
+            .unwrap();
         };
         ins("alive check", "antigravity", now);
         ins("second ask", "antigravity", now - 1000);
@@ -496,7 +497,10 @@ mod tests {
         assert!(!texts.contains(&"someone else's".to_string()));
         assert!(!texts.contains(&"stale".to_string()));
         // idempotent: nothing left to adopt on the next mention
-        assert_eq!(adopt_unassigned(&conn, &folder, "p1", "antigravity").unwrap(), 0);
+        assert_eq!(
+            adopt_unassigned(&conn, &folder, "p1", "antigravity").unwrap(),
+            0
+        );
     }
 
     /// Transcript edits attribute per tool call; the disk scan must not re-blame them.
@@ -554,7 +558,14 @@ mod tests {
         record_edit(&conn, &folder, "p1", "claude", &e).unwrap();
         // a Touch with no recorded prior content is dropped, not guessed - this file has a baseline now, an unknown one would be skipped
         std::fs::write(&nm, "patched twice").unwrap();
-        record_edit(&conn, &folder, "p1", "claude", &edit(nm, None, Change::Touch)).unwrap();
+        record_edit(
+            &conn,
+            &folder,
+            "p1",
+            "claude",
+            &edit(nm, None, Change::Touch),
+        )
+        .unwrap();
         let unknown = at(&dir.join("node_modules/pkg/unseen.js"));
         std::fs::write(&unknown, "x").unwrap();
         record_edit(

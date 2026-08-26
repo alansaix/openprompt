@@ -15,9 +15,13 @@ pub fn matches(path: &str) -> bool {
 /// Codex-injected "user" messages (environment, AGENTS.md, IDE context) — not typed.
 fn is_injected(t: &str) -> bool {
     let t = t.trim_start();
-    ["<environment_context>", "<user_instructions>", "<ide_context>"]
-        .iter()
-        .any(|tag| t.starts_with(tag))
+    [
+        "<environment_context>",
+        "<user_instructions>",
+        "<ide_context>",
+    ]
+    .iter()
+    .any(|tag| t.starts_with(tag))
 }
 
 /// Read `event_msg` only; the same turn also appears as a `response_item`.
@@ -63,7 +67,10 @@ pub fn edits(line: &Value) -> Vec<Edit> {
             let (before, change) = if let Some(c) = ch["add"]["content"].as_str() {
                 (None, Change::Write(c.to_string()))
             } else if ch["delete"].is_object() {
-                (ch["delete"]["content"].as_str().map(str::to_string), Change::Delete)
+                (
+                    ch["delete"]["content"].as_str().map(str::to_string),
+                    Change::Delete,
+                )
             } else if ch["update"].is_object() {
                 (None, Change::Touch)
             } else {

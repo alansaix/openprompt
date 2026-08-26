@@ -506,20 +506,35 @@ export function ProjectPickerTrigger({
   });
 
   return (
-    <ToolbarSegmentCell
-      active={open}
-      pixelWidth={sidebarWidthPx}
-      className="!border-r-0"
-      onClick={() => onOpenChange(!open)}
-    >
-      <ToolbarSegment label="Current project" active={open} className="pointer-events-none w-full">
-        <BookOpenIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
-        <span className="min-w-0 flex-1 truncate">{current?.name ?? 'Select project'}</span>
-        {open ? (
-          <ChevronUpIcon className="size-3.5 shrink-0 opacity-50 sm:size-4" />
-        ) : (
-          <ChevronDownIcon className="size-3.5 shrink-0 opacity-50 sm:size-4" />
-        )}
+    <ToolbarSegmentCell active={open} pixelWidth={sidebarWidthPx} className="!border-r-0">
+      <ToolbarSegment label="Current project" active={open} className="w-full">
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none sm:gap-2"
+          onClick={() => onOpenChange(!open)}
+        >
+          <BookOpenIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
+          <span className="min-w-0 flex-1 truncate">{current?.name ?? 'Select project'}</span>
+          {open ? (
+            <ChevronUpIcon className="size-3.5 shrink-0 opacity-50 sm:size-4" />
+          ) : (
+            <ChevronDownIcon className="size-3.5 shrink-0 opacity-50 sm:size-4" />
+          )}
+        </button>
+        {current ? (
+          <button
+            type="button"
+            title="Project settings"
+            className="shrink-0 text-muted-foreground outline-none hover:text-foreground"
+            onClick={() => {
+              onOpenChange(false);
+              onOpenContext(current.id);
+            }}
+          >
+            <Settings2Icon className="size-3.5 sm:size-4" />
+            <span className="sr-only">Project settings</span>
+          </button>
+        ) : null}
       </ToolbarSegment>
     </ToolbarSegmentCell>
   );
@@ -666,15 +681,6 @@ export function ProjectListPanel({
                           >
                             {isActive(p) ? <PauseIcon /> : <PlayIcon />}
                             {isActive(p) ? 'Pause monitoring' : 'Resume monitoring'}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={() => {
-                              s.onOpenContext(p.id);
-                              s.onOpenChange(false);
-                            }}
-                          >
-                            <Settings2Icon />
-                            Project settings
                           </DropdownMenuItem>
                           <DropdownMenuSub>
                             <DropdownMenuSubTrigger>

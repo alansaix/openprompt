@@ -17,9 +17,14 @@ fn git_output(folder: &str, args: &[&str]) -> Result<std::process::Output, Strin
     if let Some(token) = crate::github::token() {
         cmd.env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "http.https://github.com/.extraheader")
-            .env("GIT_CONFIG_VALUE_0", crate::github::basic_auth_header(&token));
+            .env(
+                "GIT_CONFIG_VALUE_0",
+                crate::github::basic_auth_header(&token),
+            );
     }
-    let out = cmd.output().map_err(|e| format!("git could not be run: {e}"))?;
+    let out = cmd
+        .output()
+        .map_err(|e| format!("git could not be run: {e}"))?;
     if !out.status.success() {
         let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let msg = if msg.is_empty() {
@@ -711,7 +716,10 @@ pub fn init_repository(spec: &NewRepository) -> Result<Value, String> {
             .map_err(|e| format!("Couldn't write README.md: {e}"))?;
         wrote = true;
     }
-    if let Some((_, body)) = GITIGNORE_TEMPLATES.iter().find(|(k, _)| *k == spec.gitignore) {
+    if let Some((_, body)) = GITIGNORE_TEMPLATES
+        .iter()
+        .find(|(k, _)| *k == spec.gitignore)
+    {
         std::fs::write(target.join(".gitignore"), body)
             .map_err(|e| format!("Couldn't write .gitignore: {e}"))?;
         wrote = true;
@@ -994,17 +1002,26 @@ mod tests {
         let i = info(&f);
         assert_eq!(i["isRepo"], true);
         assert_eq!(i["branch"], "main");
-        assert_eq!(i["changed"], 0, "the scaffold is committed, not left staged");
+        assert_eq!(
+            i["changed"], 0,
+            "the scaffold is committed, not left staged"
+        );
         // …holding exactly what the form asked for.
         let readme = std::fs::read_to_string(dir.join("README.md")).unwrap();
         assert!(readme.starts_with("# demo-app\n"), "{readme}");
-        assert!(readme.contains("A demo"), "the description goes in the README: {readme}");
+        assert!(
+            readme.contains("A demo"),
+            "the description goes in the README: {readme}"
+        );
         assert!(std::fs::read_to_string(dir.join(".gitignore"))
             .unwrap()
             .contains("node_modules/"));
         let license = std::fs::read_to_string(dir.join("LICENSE")).unwrap();
         assert!(license.starts_with("MIT License"), "{license}");
-        assert!(!license.contains("{year}"), "the copyright line is filled in: {license}");
+        assert!(
+            !license.contains("{year}"),
+            "the copyright line is filled in: {license}"
+        );
         let commits = log(&f, 10).unwrap();
         assert_eq!(commits.len(), 1, "one initial commit");
         assert_eq!(commits[0]["subject"], "Initial commit");
@@ -1105,7 +1122,10 @@ mod tests {
             .iter()
             .filter_map(|x| x["path"].as_str())
             .collect();
-        assert!(names.contains(&"a.txt") && names.contains(&"c.txt"), "{entry}");
+        assert!(
+            names.contains(&"a.txt") && names.contains(&"c.txt"),
+            "{entry}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1152,7 +1172,17 @@ mod tests {
         assert_eq!(branches(&f).unwrap()["default"], "main");
         action(&f, "commit", None, None, Some("second"), &[]).unwrap();
         assert_eq!(info(&f)["changed"], 0);
-        run(&dir, &["commit", "--allow-empty", "-m", "with body", "-m", "Line one\n\nLine two"]);
+        run(
+            &dir,
+            &[
+                "commit",
+                "--allow-empty",
+                "-m",
+                "with body",
+                "-m",
+                "Line one\n\nLine two",
+            ],
+        );
         let l = log(&f, 10).unwrap();
         assert_eq!(l.len(), 3);
         assert_eq!(l[0]["subject"], "with body");

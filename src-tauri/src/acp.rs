@@ -15,6 +15,10 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 /// Budget for an Agent Mode sub-task.
 const TASK_TIMEOUT: Duration = Duration::from_secs(900);
 
+/// Budget for one Connect handshake against a resolved binary - long enough for a
+/// slow agent, short enough that a wedged one errors instead of looking hung.
+const HANDSHAKE: Duration = Duration::from_secs(60);
+
 /// Budget for "list your models" - a catalog fetch, paid once per Connect.
 const MODELS_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -78,12 +82,24 @@ pub(crate) fn login_path() -> Option<&'static str> {
     static PATH: OnceLock<Option<String>> = OnceLock::new();
     PATH.get_or_init(|| {
         let shell = std::env::var("SHELL").ok()?;
-        let out = Command::new(shell)
-            .args(["-lc", "printf %s \"$PATH\""])
-            .output()
-            .ok()?;
-        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        (!p.is_empty()).then_some(p)
+        // Interactive as well as login: installers (cursor-agent, agy, nvm) append
+        // PATH in ~/.zshrc or ~/.bashrc, which a login-only shell never sources -
+        // so `-lc` alone reports a PATH the user's terminal doesn't have. Markers
+        // fence the answer off from anything an rc file prints on the way.
+        let ask = |flags: &str| {
+            let out = Command::new(&shell)
+                .arg(flags)
+                .arg("printf '<op>%s</op>' \"$PATH\"")
+                .stdin(Stdio::null())
+                .output()
+                .ok()?;
+            let s = String::from_utf8_lossy(&out.stdout);
+            let start = s.find("<op>")? + 4;
+            let rest = &s[start..];
+            let p = rest[..rest.find("</op>")?].trim().to_string();
+            (!p.is_empty()).then_some(p)
+        };
+        ask("-ilc").or_else(|| ask("-lc"))
     })
     .as_deref()
 }
@@ -110,6 +126,8 @@ pub struct Agent {
     pub print_task: Option<&'static [&'static str]>,
     /// Args that list models (`id<tab|" - ">Label` per line).
     pub list_models: Option<&'static [&'static str]>,
+    /// What to run to install the CLI - shown when it isn't on PATH.
+    pub install: &'static str,
 }
 
 /// The tools OpenPrompt captures from are the tools it connects to.
@@ -125,6 +143,7 @@ pub const AGENTS: &[Agent] = &[
         print: None,
         print_task: None,
         list_models: None,
+        install: "",
     },
     Agent {
         id: "claude",
@@ -136,6 +155,7 @@ pub const AGENTS: &[Agent] = &[
         print: None,
         print_task: None,
         list_models: None,
+        install: "npm install -g @anthropic-ai/claude-code",
     },
     Agent {
         id: "codex",
@@ -147,6 +167,7 @@ pub const AGENTS: &[Agent] = &[
         print: None,
         print_task: None,
         list_models: None,
+        install: "npm install -g @openai/codex",
     },
     Agent {
         id: "cursor",
@@ -160,6 +181,7 @@ pub const AGENTS: &[Agent] = &[
         // --force: sub-tasks edit and run commands; without it headless mode stalls.
         print_task: Some(&["-p", "--output-format", "text", "--trust", "--force"]),
         list_models: Some(&["--list-models"]),
+        install: "curl https://cursor.com/install -fsS | bash",
     },
     Agent {
         id: "antigravity",
@@ -172,11 +194,25 @@ pub const AGENTS: &[Agent] = &[
         print: Some(&["--dangerously-skip-permissions", "--print"]),
         print_task: None, // the answer flags already skip approvals
         list_models: Some(&["models"]),
+        install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
     },
 ];
 
 pub fn agent(id: &str) -> Option<&'static Agent> {
     AGENTS.iter().find(|a| a.id == id)
+}
+
+/// The command that fixes this row - the CLI it fronts, then the ACP adapter.
+fn install_hint(a: &Agent) -> String {
+    if a.cli.is_empty() || locate(a.cli).is_none() {
+        return a.install.to_string();
+    }
+    match a.npx {
+        Some((pkg, _)) if locate(a.bin).is_none() && npx_cached(a.bin).is_none() => {
+            format!("npm install -g {pkg}")
+        }
+        _ => a.install.to_string(),
+    }
 }
 
 /// Hosted backend: "installed" means signed in.
@@ -198,6 +234,10 @@ fn command_for(a: &Agent) -> Option<(&'static str, String)> {
     if a.print.is_some() {
         return locate(a.cli).map(|p| ("cli", p));
     }
+    // The adapter only drives the CLI. npx can fetch the adapter; it cannot fetch
+    // the account the CLI signs in to - so without the CLI there is nothing to
+    // connect to, and Connect stays off.
+    locate(a.cli)?;
     let join = |first: &str, rest: &[&str]| {
         std::iter::once(first.to_string())
             .chain(rest.iter().map(|s| s.to_string()))
@@ -207,9 +247,23 @@ fn command_for(a: &Agent) -> Option<(&'static str, String)> {
     if locate(a.bin).is_some() {
         return Some(("path", join(a.bin, a.bin_args)));
     }
-    let (pkg, args) = a.npx?;
-    locate("npx")?;
-    Some(("npx", join("npx", &[&["-y", pkg][..], args].concat())))
+    let (_, args) = a.npx?;
+    // No `npx -y` fallback: these adapters carry ~300MB of native binaries, so a
+    // cold fetch outlasts any sane Connect and two at once corrupt each other's
+    // half-written tree. Install it once, deliberately - see `install_hint`.
+    npx_cached(a.bin).map(|bin| ("path", join(&bin, args)))
+}
+
+/// The adapter `npx` already downloaded, if it did - same program, no wait.
+fn npx_cached(bin: &str) -> Option<String> {
+    let dirs = std::fs::read_dir(crate::paths::home_dir().join(".npm/_npx")).ok()?;
+    for entry in dirs.flatten() {
+        let p = entry.path().join("node_modules/.bin").join(bin);
+        if p.is_file() {
+            return Some(p.to_string_lossy().into_owned());
+        }
+    }
+    None
 }
 
 /// CLI bindings from Settings; hosted agent is plan-gated, not stored.
@@ -277,10 +331,9 @@ fn agent_does(key: &str) -> bool {
     if !connected() {
         return false;
     }
-    match crate::store::read_store()["settings"][key].as_bool() {
-        Some(explicit) => explicit,
-        None => true,
-    }
+    crate::store::read_store()["settings"][key]
+        .as_bool()
+        .unwrap_or(true)
 }
 
 /// Rewrite tray drafts with the agent rather than the hosted OpenPrompt API.
@@ -306,13 +359,18 @@ fn setup_command(agent_id: Option<&str>, overridden: Option<&str>) -> Result<Str
     }
     let id = agent_id.unwrap_or("claude");
     let a = agent(id).ok_or_else(|| format!("Unknown agent: {id}"))?;
-    command_for(a).map(|(_, cmd)| cmd).ok_or_else(|| {
-        match a.npx {
-            Some(_) => format!("{} isn't installed, and neither is npx to fetch it.", a.label),
-            // no npx route exists for this one, so PATH is the only answer
-            None => format!("{} isn't on your PATH - install it, then connect.", a.label),
-        }
-    })
+    command_for(a)
+        .map(|(_, cmd)| cmd)
+        .ok_or_else(|| not_on_path(a))
+}
+
+/// "Not installed" with the command that installs it - the only useful next step.
+fn not_on_path(a: &Agent) -> String {
+    format!(
+        "{} isn't ready yet. Install it, then connect:\n{}",
+        a.label,
+        install_hint(a)
+    )
 }
 
 /// Find an executable on the same `PATH` the agent will be spawned with.
@@ -417,6 +475,8 @@ pub fn detect() -> Value {
                 // CLI the user signs in to; npx can fetch an adapter, not an account.
                 "cli": a.cli,
                 "cliFound": cli.is_some(),
+                // shown verbatim whenever this row can't connect yet
+                "install": install_hint(a),
                 "cliPath": cli,
                 // "how would this start", or null when it can't
                 "command": run.as_ref().map(|(_, c)| c.clone()),
@@ -660,10 +720,45 @@ impl Conn {
                 continue;
             }
             if let Some(e) = msg["error"]["message"].as_str() {
-                return Err(e.to_string());
+                // Some agents put the real cause in `data.details` and leave
+                // `message` as a bare "Internal error"; keep both.
+                return Err(match msg["error"]["data"]["details"].as_str() {
+                    Some(d) if !d.is_empty() => format!("{e}: {d}"),
+                    _ => e.to_string(),
+                });
             }
             return Ok(msg["result"].clone());
         }
+    }
+}
+
+/// The Claude / Codex adapters carry a ~300MB native binary. A half-written npx
+/// cache entry only shows itself here, as an executable the OS refuses to run.
+fn explain(err: String) -> String {
+    let broken = [
+        "system error -88",
+        "EBADMACHO",
+        "failed to launch",
+        "not found. Reinstall",
+        "Missing optional dependency",
+    ];
+    // `npm cache clean` does not touch ~/.npm/_npx, which is where the half-written
+    // tree actually lives, so removing that tree is the repair.
+    let hint = broken.iter().any(|m| err.contains(m)).then_some(
+        "The cached adapter download is incomplete. Clear it, then connect again:\nrm -rf ~/.npm/_npx",
+    );
+    // Adapters answer with a whole Node stack trace in one JSON-RPC message.
+    // The first line is the part anyone can act on; the rest is a wall.
+    let head: String = err
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(200)
+        .collect();
+    match hint {
+        Some(h) => format!("{head}\n\n{h}"),
+        None => head,
     }
 }
 
@@ -673,20 +768,29 @@ fn connect(command: &str, cwd: &Path) -> Result<(Conn, i64, Value), String> {
     // Send both v1 and v2 handshake fields; each side ignores the other.
     let info =
         json!({"name":"openprompt","title":"OpenPrompt","version":env!("CARGO_PKG_VERSION")});
-    let init = c.call(
-        "initialize",
-        json!({
-            "protocolVersion": 2,
-            "capabilities": {},
-            "clientCapabilities": {},
-            "info": info,
-            "clientInfo": info,
-        }),
-    )?;
+    let init = c
+        .call_within(
+            "initialize",
+            json!({
+                "protocolVersion": 2,
+                "capabilities": {},
+                "clientCapabilities": {},
+                "info": info,
+                "clientInfo": info,
+            }),
+            HANDSHAKE,
+        )
+        .map_err(explain)?;
     let protocol = init["protocolVersion"].as_i64().unwrap_or(1);
     // ACP requires an absolute cwd, and rejects the request outright otherwise.
     let cwd = std::fs::canonicalize(cwd).map_err(|e| format!("{}: {e}", cwd.display()))?;
-    let session = c.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }))?;
+    let session = c
+        .call_within(
+            "session/new",
+            json!({ "cwd": cwd, "mcpServers": [] }),
+            HANDSHAKE,
+        )
+        .map_err(explain)?;
     // v1 reports the agent under `agentInfo`, v2 under `info`.
     let agent = if init["agentInfo"].is_object() {
         init["agentInfo"].clone()
@@ -727,8 +831,7 @@ pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, Str
     }
     // Print-mode CLI: located + `--version` is the handshake.
     if let Some(a) = agent_id.and_then(agent).filter(|a| a.print.is_some()) {
-        let path = locate(a.cli)
-            .ok_or_else(|| format!("{} isn't on your PATH - install it, then connect.", a.label))?;
+        let path = locate(a.cli).ok_or_else(|| not_on_path(a))?;
         let version = version_of(&path);
         let models = a
             .list_models
@@ -752,7 +855,10 @@ pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, Str
     // `agent` is initialize's name; `agentId` is the AGENTS row.
     meta["agentId"] = json!(a.map(|a| a.id).unwrap_or("custom"));
     meta["label"] = json!(a.map(|a| a.label));
-    meta["cliVersion"] = json!(a.and_then(|a| locate(a.cli)).as_deref().and_then(version_of));
+    meta["cliVersion"] = json!(a
+        .and_then(|a| locate(a.cli))
+        .as_deref()
+        .and_then(version_of));
     meta["at"] = json!(crate::store::now_ms());
     Ok(meta)
 }
@@ -782,7 +888,11 @@ pub fn prompt(cwd: &str, text: &str) -> Result<String, String> {
         .copied()
         .filter(|id| !cooling.iter().any(|c| c == *id))
         .collect();
-    order.extend(ids.iter().copied().filter(|id| cooling.iter().any(|c| c == *id)));
+    order.extend(
+        ids.iter()
+            .copied()
+            .filter(|id| cooling.iter().any(|c| c == *id)),
+    );
     order.retain(|id| !dead.iter().any(|d| d == *id));
     if order.is_empty() {
         return Err("Every connected agent is out of quota.".into());
@@ -850,7 +960,11 @@ fn estimated_out(prompt: &str, text: String) -> PromptOut {
 /// ~4 characters per token - used when a local CLI doesn't report usage.
 fn estimate_tokens(s: &str) -> u64 {
     let n = s.chars().count() as u64;
-    if n == 0 { 0 } else { (n + 3) / 4 }
+    if n == 0 {
+        0
+    } else {
+        n.div_ceil(4)
+    }
 }
 
 /// `usage.inputTokens` / `outputTokens` on a prompt result or `state_update`.
@@ -905,9 +1019,8 @@ fn prompt_agent_within(
             "start this coding agent on your machine and give it your project folders",
         )?;
     }
-    let b = binding_for(a.id).ok_or_else(|| {
-        format!("{} isn't connected - connect it in Settings.", a.label)
-    })?;
+    let b = binding_for(a.id)
+        .ok_or_else(|| format!("{} isn't connected - connect it in Settings.", a.label))?;
     // Hosted agent: in-process loop, no subprocess or ACP.
     if is_hosted(a.id) {
         let _ = (&budget, task, allow);
@@ -919,7 +1032,11 @@ fn prompt_agent_within(
         });
     }
     let model = model_for(a.id);
-    let print_args = if task { a.print_task.or(a.print) } else { a.print };
+    let print_args = if task {
+        a.print_task.or(a.print)
+    } else {
+        a.print
+    };
     if let Some(args) = print_args {
         let bin = b["command"]
             .as_str()
@@ -936,6 +1053,9 @@ fn prompt_agent_within(
     }
     let command = b["command"]
         .as_str()
+        // A binding stored before the cache lookup existed holds an `npx` line;
+        // re-resolve it rather than pay the registry round-trip on every prompt.
+        .filter(|c| !c.starts_with("npx "))
         .map(str::to_string)
         .or_else(|| command_for(a).map(|(_, c)| c))
         .ok_or_else(|| format!("{} isn't connected - connect it in Settings.", a.label))?;
@@ -990,7 +1110,10 @@ fn acp_prompt(
     if let Some(m) = model {
         let set = json!({ "sessionId": &sid, "configId": "model", "value": m });
         if c.call("session/set_config_option", set).is_err() {
-            let _ = c.call("session/set_model", json!({ "sessionId": &sid, "modelId": m }));
+            let _ = c.call(
+                "session/set_model",
+                json!({ "sessionId": &sid, "modelId": m }),
+            );
         }
     }
 
@@ -1056,7 +1179,9 @@ fn print_prompt(
     if let Some(path) = login_path() {
         cmd.env("PATH", path);
     }
-    let mut child = cmd.spawn().map_err(|e| format!("Couldn't start {label}: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Couldn't start {label}: {e}"))?;
     // drain the pipes off-thread so a chatty CLI can't deadlock on a full pipe
     let drain = |mut r: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
@@ -1078,15 +1203,26 @@ fn print_prompt(
             }
             None if Instant::now() >= deadline => {
                 let _ = child.kill();
-                return Err(format!("{label} didn't answer within {}s.", budget.as_secs()));
+                return Err(format!(
+                    "{label} didn't answer within {}s.",
+                    budget.as_secs()
+                ));
             }
             None => std::thread::sleep(Duration::from_millis(50)),
         }
     };
-    let stdout = String::from_utf8_lossy(&out_h.join().unwrap_or_default()).trim().to_string();
+    let stdout = String::from_utf8_lossy(&out_h.join().unwrap_or_default())
+        .trim()
+        .to_string();
     if !status.success() {
-        let stderr = String::from_utf8_lossy(&err_h.join().unwrap_or_default()).trim().to_string();
-        let why = if stderr.is_empty() { stdout.clone() } else { stderr };
+        let stderr = String::from_utf8_lossy(&err_h.join().unwrap_or_default())
+            .trim()
+            .to_string();
+        let why = if stderr.is_empty() {
+            stdout.clone()
+        } else {
+            stderr
+        };
         return Err(format!(
             "{label} failed: {}",
             why.chars().take(300).collect::<String>()
@@ -1160,7 +1296,9 @@ mod tests {
         assert_eq!(cursor[1]["id"], "claude-opus-5-thinking-high");
         assert_eq!(cursor[1]["label"], "Opus 5 1M Thinking");
         // Antigravity: tab-separated, after a status line.
-        let agy = parse_models("Fetching available models...\ngemini-3.6-flash-high\tGemini 3.6 Flash (High)\n");
+        let agy = parse_models(
+            "Fetching available models...\ngemini-3.6-flash-high\tGemini 3.6 Flash (High)\n",
+        );
         assert_eq!(agy.len(), 1);
         assert_eq!(agy[0]["id"], "gemini-3.6-flash-high");
     }
@@ -1175,7 +1313,8 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[0]["id"], "opus");
         // …v2 reports session model state.
-        let v2 = json!({"models":{"currentModelId":"a","availableModels":[{"modelId":"a","name":"A"}]}});
+        let v2 =
+            json!({"models":{"currentModelId":"a","availableModels":[{"modelId":"a","name":"A"}]}});
         assert_eq!(session_models(&v2)[0]["label"], "A");
         // Neither: no choice to offer, and no panic.
         assert!(session_models(&json!({"sessionId":"x"})).is_empty());
@@ -1350,7 +1489,10 @@ mod tests {
         assert_eq!(binding["agentId"], "claude");
         assert!(binding["agent"].is_string(), "the agent named itself");
         assert!(binding["protocol"].as_i64().unwrap_or(0) >= 1);
-        assert!(binding["sessionId"].is_string(), "a session actually opened");
+        assert!(
+            binding["sessionId"].is_string(),
+            "a session actually opened"
+        );
         // and a command that is not an ACP agent must fail rather than connect
         assert!(check(None, Some("echo not-an-agent")).is_err());
     }

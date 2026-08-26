@@ -97,7 +97,7 @@ pub fn enhance_trigger(app: tauri::AppHandle, mode: String) -> Result<(), String
     crate::account::sync();
     let m = match mode.as_str() {
         "wording" => crate::enhance::Mode::Wording,
-        "full" | _ => crate::enhance::Mode::Full,
+        _ => crate::enhance::Mode::Full,
     };
     crate::tray::hide_popup(&app);
     crate::enhance::run(app, m);

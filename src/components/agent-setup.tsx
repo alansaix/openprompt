@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { CheckCircle2Icon, SparklesIcon } from 'lucide-react';
+import { CheckCircle2Icon, CopyIcon, SparklesIcon } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
@@ -76,18 +76,34 @@ export function ModelSelect({
 }
 
 /** Known local CLIs - shown immediately so Connect never waits on a scan spinner. */
-const KNOWN_CLIS: { id: string; label: string; cli: string }[] = [
-  { id: 'claude', label: 'Claude', cli: 'claude' },
-  { id: 'codex', label: 'Codex', cli: 'codex' },
-  { id: 'cursor', label: 'Cursor', cli: 'cursor-agent' },
-  { id: 'antigravity', label: 'Antigravity', cli: 'agy' },
+const KNOWN_CLIS: { id: string; label: string; cli: string; install: string }[] = [
+  {
+    id: 'claude',
+    label: 'Claude',
+    cli: 'claude',
+    install: 'npm install -g @anthropic-ai/claude-code',
+  },
+  { id: 'codex', label: 'Codex', cli: 'codex', install: 'npm install -g @openai/codex' },
+  {
+    id: 'cursor',
+    label: 'Cursor',
+    cli: 'cursor-agent',
+    install: 'curl https://cursor.com/install -fsS | bash',
+  },
+  {
+    id: 'antigravity',
+    label: 'Antigravity',
+    cli: 'agy',
+    install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+  },
 ];
 
-function placeholderRow(k: { id: string; label: string; cli: string }): AgentRow {
+function placeholderRow(k: (typeof KNOWN_CLIS)[number]): AgentRow {
   return {
     id: k.id,
     label: k.label,
     cli: k.cli,
+    install: k.install,
     cliFound: false,
     cliPath: null,
     command: null,
@@ -423,6 +439,21 @@ function AgentLine({
       <div className="min-w-[7rem] flex-1">
         <p className="text-sm font-normal leading-relaxed">{agent.label}</p>
         <p className="truncate text-sm text-muted-foreground">{detail}</p>
+        {/* Can't connect yet: the command that fixes it is right here to copy. */}
+        {!binding && !agent.command && agent.install && (
+          <button
+            type="button"
+            title="Copy install command"
+            onClick={() => {
+              void navigator.clipboard.writeText(agent.install);
+              toast('Install command copied');
+            }}
+            className="mt-1 flex w-full items-center gap-1.5 rounded-md bg-muted/60 px-2 py-1 text-left font-mono text-xs text-muted-foreground hover:bg-muted"
+          >
+            <CopyIcon className="size-3 shrink-0" />
+            <span className="truncate">{agent.install}</span>
+          </button>
+        )}
       </div>
       {!compact && models.length > 0 && (
         <ModelSelect
@@ -445,7 +476,14 @@ function AgentLine({
           </Button>
         </div>
       ) : (
-        <Button className="shrink-0" size="sm" disabled={!!busy} onClick={onConnect}>
+        <Button
+          className="shrink-0"
+          size="sm"
+          // Nothing to connect to until the CLI is on this machine.
+          disabled={!!busy || !agent.command}
+          title={agent.command ? undefined : 'Run the install command below first'}
+          onClick={onConnect}
+        >
           {working ? 'Connecting…' : 'Connect'}
         </Button>
       )}

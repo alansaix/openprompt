@@ -243,7 +243,11 @@ fn is_transport_error(e: &ureq::Error) -> bool {
 fn log_err(msg: &str) {
     use std::io::Write;
     let p = crate::paths::app_data_dir().join("openprompt.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+    {
         let _ = writeln!(f, "{} openprompt-agent: {msg}", crate::store::now_ms());
     }
 }
@@ -251,7 +255,12 @@ fn log_err(msg: &str) {
 // ---- hosted turns ----
 
 /// POST one turn to the hosted route and return the parsed answer.
-fn post_turn(mode: &str, system: &str, messages: &Value, max_tokens: usize) -> Result<Value, String> {
+fn post_turn(
+    mode: &str,
+    system: &str,
+    messages: &Value,
+    max_tokens: usize,
+) -> Result<Value, String> {
     let token = crate::auth::id_token().ok_or(
         "Sign in to OpenPrompt to use the OpenPrompt agent - it runs on your account's hosted models.",
     )?;
@@ -287,7 +296,9 @@ fn post_turn(mode: &str, system: &str, messages: &Value, max_tokens: usize) -> R
     // Closed idle connections fail on write with no HTTP status; one retry gets a fresh socket.
     let resp = match send() {
         Err(first) if is_transport_error(&first) => {
-            log_err(&format!("agent turn retry after transport failure: {first}"));
+            log_err(&format!(
+                "agent turn retry after transport failure: {first}"
+            ));
             send()
         }
         other => other,
@@ -388,7 +399,10 @@ pub fn run(cwd: &str, kind: &str, prompt: &str) -> Result<(String, Usage), Strin
             }
         }
 
-        let calls: Vec<&Value> = content.iter().filter(|b| b.get("toolUse").is_some()).collect();
+        let calls: Vec<&Value> = content
+            .iter()
+            .filter(|b| b.get("toolUse").is_some())
+            .collect();
         if calls.is_empty() || answer["stopReason"] != "tool_use" {
             let out = said.trim().to_string();
             return if out.is_empty() {
@@ -471,8 +485,8 @@ fn request_config(method: &str, body: Option<&Value>) -> Result<Value, String> {
         .into_body()
         .read_to_string()
         .map_err(|e| format!("Bad response (HTTP {status}): {e}"))?;
-    let v: Value = serde_json::from_str(&raw)
-        .map_err(|_| format!("HTTP {status} with a non-JSON body."))?;
+    let v: Value =
+        serde_json::from_str(&raw).map_err(|_| format!("HTTP {status} with a non-JSON body."))?;
     if let Some(e) = v["error"].as_str().filter(|s| !s.is_empty()) {
         return Err(e.to_string());
     }
@@ -492,7 +506,10 @@ mod tests {
 
         assert!(resolve(&dir, "sub/a.txt").is_ok());
         assert!(resolve(&dir, "./sub/a.txt").is_ok());
-        assert!(resolve(&dir, "new/deep/file.txt").is_ok(), "a file to be created still resolves");
+        assert!(
+            resolve(&dir, "new/deep/file.txt").is_ok(),
+            "a file to be created still resolves"
+        );
 
         for bad in ["../escape.txt", "sub/../../escape.txt", "/etc/passwd", "  "] {
             assert!(resolve(&dir, bad).is_err(), "{bad} must be refused");
@@ -524,11 +541,17 @@ mod tests {
             .iter()
             .map(|t| t["toolSpec"]["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, vec!["read_file", "write_file", "list_files", "run_command"]);
+        assert_eq!(
+            names,
+            vec!["read_file", "write_file", "list_files", "run_command"]
+        );
         let dir = std::env::temp_dir();
         for name in names {
             let (msg, _) = run_tool(&dir, name, &json!({}));
-            assert!(!msg.starts_with("Unknown tool"), "{name} is declared but not dispatched");
+            assert!(
+                !msg.starts_with("Unknown tool"),
+                "{name} is declared but not dispatched"
+            );
         }
     }
 

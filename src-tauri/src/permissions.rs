@@ -110,7 +110,10 @@ pub fn backfill_cli_grants() {
 pub fn forget_project(project_id: &str) {
     let _ = revoke(&project_key(project_id));
     // Installs from before the two grants were merged carry these as well.
-    for legacy in [format!("folders:{project_id}"), format!("agent:{project_id}")] {
+    for legacy in [
+        format!("folders:{project_id}"),
+        format!("agent:{project_id}"),
+    ] {
         let _ = revoke(&legacy);
     }
 }
@@ -130,7 +133,10 @@ mod tests {
     fn settings(keys: &[&str]) -> Value {
         let mut map = serde_json::Map::new();
         for k in keys {
-            map.insert((*k).to_string(), json!({ "grantedAt": 1_700_000_000_000u64 }));
+            map.insert(
+                (*k).to_string(),
+                json!({ "grantedAt": 1_700_000_000_000u64 }),
+            );
         }
         json!({ KEY: Value::Object(map) })
     }
@@ -154,8 +160,14 @@ mod tests {
     #[test]
     fn a_malformed_grant_is_not_a_grant() {
         assert!(!granted_in(&json!({ KEY: { "ide": {} } }), "ide"));
-        assert!(!granted_in(&json!({ KEY: { "ide": { "grantedAt": 0 } } }), "ide"));
-        assert!(!granted_in(&json!({ KEY: { "ide": { "grantedAt": "yes" } } }), "ide"));
+        assert!(!granted_in(
+            &json!({ KEY: { "ide": { "grantedAt": 0 } } }),
+            "ide"
+        ));
+        assert!(!granted_in(
+            &json!({ KEY: { "ide": { "grantedAt": "yes" } } }),
+            "ide"
+        ));
         assert!(!granted_in(&json!({ KEY: { "ide": true } }), "ide"));
         assert!(!granted_in(&json!({ KEY: "all" }), "ide"));
     }
@@ -184,22 +196,25 @@ mod tests {
             }
         });
         for id in ["cli:claude", "cli:cursor"] {
-            assert!(!granted_in(&legacy["settings"], id), "{id} starts ungranted");
+            assert!(
+                !granted_in(&legacy["settings"], id),
+                "{id} starts ungranted"
+            );
         }
         // …and what the backfill writes is a normal grant.
         let filled = settings(&["cli:claude", "cli:cursor"]);
         assert!(granted_in(&filled, "cli:claude"));
         assert!(granted_in(&filled, "cli:cursor"));
-        assert!(!granted_in(&filled, "cli:codex"), "only bound CLIs are backfilled");
+        assert!(
+            !granted_in(&filled, "cli:codex"),
+            "only bound CLIs are backfilled"
+        );
     }
 
     #[test]
     fn a_refusal_says_what_to_do() {
         let msg = require_in(&json!({}), "project:x", "work on this project").unwrap_err();
         assert!(msg.contains("work on this project"), "{msg}");
-        assert!(
-            msg.starts_with("permission-required:project:x:"),
-            "{msg}"
-        );
+        assert!(msg.starts_with("permission-required:project:x:"), "{msg}");
     }
 }

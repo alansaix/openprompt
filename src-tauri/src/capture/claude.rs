@@ -25,7 +25,11 @@ pub fn prompt(line: &Value) -> Option<String> {
         return None;
     }
     let t = text_from_content(&line["message"]["content"]);
-    if t.is_empty() || HARNESS_TAGS.iter().any(|tag| t.trim_start().starts_with(tag)) {
+    if t.is_empty()
+        || HARNESS_TAGS
+            .iter()
+            .any(|tag| t.trim_start().starts_with(tag))
+    {
         return None;
     }
     Some(t)
@@ -34,7 +38,10 @@ pub fn prompt(line: &Value) -> Option<String> {
 /// Claude lines carry `cwd` - except Cowork's, whose cwd is its own sandbox
 pub fn folder(line: &Value) -> Option<String> {
     let cwd = line["cwd"].as_str()?;
-    if cwd.replace('\\', "/").contains("/local-agent-mode-sessions/") {
+    if cwd
+        .replace('\\', "/")
+        .contains("/local-agent-mode-sessions/")
+    {
         return cowork_selected_folder(cwd);
     }
     Some(cwd.to_string())
@@ -83,7 +90,11 @@ mod tests {
         assert_eq!(folder(&line(&cwd)).as_deref(), Some("/w/real-project"));
 
         // a chat-only session records an empty list - still no folder
-        std::fs::write(sess.join("local_x.json"), r#"{ "userSelectedFolders": [] }"#).unwrap();
+        std::fs::write(
+            sess.join("local_x.json"),
+            r#"{ "userSelectedFolders": [] }"#,
+        )
+        .unwrap();
         assert_eq!(folder(&line(&cwd)), None);
 
         // a normal Claude Code cwd passes straight through

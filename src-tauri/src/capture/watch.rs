@@ -253,7 +253,9 @@ fn note_folder_mention(source: &str, transcript: &Path, raw: &str) {
     match crate::track::adopt_unassigned(&conn, &folder, &project, source) {
         Ok(n) if n > 0 => {
             crate::commands::mark_dirty(&project);
-            log_line(&format!("transcript mention source={source} adopted {n} into {folder}"));
+            log_line(&format!(
+                "transcript mention source={source} adopted {n} into {folder}"
+            ));
         }
         Ok(_) => {}
         Err(e) => log_line(&format!("transcript mention adopt err={e}")),
@@ -438,7 +440,10 @@ mod tests {
     #[ignore]
     fn replay_real_antigravity_transcript() {
         let root = crate::paths::home_dir().join(".gemini/antigravity/brain");
-        let Some(t) = walkdir_jsonl(&root).into_iter().find(|p| source_for(p).is_some()) else {
+        let Some(t) = walkdir_jsonl(&root)
+            .into_iter()
+            .find(|p| source_for(p).is_some())
+        else {
             println!("no antigravity transcript on this machine");
             return;
         };
@@ -447,7 +452,9 @@ mod tests {
         let text = std::fs::read_to_string(&t).unwrap();
         let mut memo: Option<String> = None;
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
-            let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
             if let Some(p) = super::super::parse::extract_prompt("antigravity", &v) {
                 let before = super::super::parse::extract_folder("antigravity", &t, &v);
                 println!(
@@ -480,18 +487,28 @@ mod tests {
                 .as_deref(),
             Some("web")
         );
-        assert_eq!(hit(r#"{"content":"ran tests in /code/api/tests"}"#).as_deref(), Some("api"));
+        assert_eq!(
+            hit(r#"{"content":"ran tests in /code/api/tests"}"#).as_deref(),
+            Some("api")
+        );
         // the folder name alone, or a same-prefix sibling, is not proof
         assert_eq!(hit(r#"{"content":"about /code/site-other/x.ts"}"#), None);
         assert_eq!(hit(r#"{"content":"nothing relevant"}"#), None);
         // Windows spelling of the same path still matches
-        assert_eq!(hit(r#"{"content":"C:\\x \\code\\site\\a.ts"}"#).as_deref(), Some("web"));
+        assert_eq!(
+            hit(r#"{"content":"C:\\x \\code\\site\\a.ts"}"#).as_deref(),
+            Some("web")
+        );
     }
 
     #[test]
     fn a_transcript_inherits_only_its_own_proven_workspace() {
-        let anti = PathBuf::from("/h/.gemini/antigravity/brain/abc/.system_generated/logs/transcript.jsonl");
-        let other = PathBuf::from("/h/.gemini/antigravity/brain/xyz/.system_generated/logs/transcript.jsonl");
+        let anti = PathBuf::from(
+            "/h/.gemini/antigravity/brain/abc/.system_generated/logs/transcript.jsonl",
+        );
+        let other = PathBuf::from(
+            "/h/.gemini/antigravity/brain/xyz/.system_generated/logs/transcript.jsonl",
+        );
 
         // Nothing proved yet: prompt stays unassigned until adopted.
         assert_eq!(remembered_folder(&anti), None);

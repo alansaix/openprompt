@@ -21,7 +21,9 @@ pub fn get_store() -> Value {
         }
     }
     for p in store["projects"].as_array_mut().into_iter().flatten() {
-        let over = p["id"].as_str().is_some_and(|id| locked.iter().any(|l| l == id));
+        let over = p["id"]
+            .as_str()
+            .is_some_and(|id| locked.iter().any(|l| l == id));
         p["locked"] = json!(over);
     }
     store
@@ -95,37 +97,37 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
     }
     crate::account::sync();
     let id = crate::store::update(|store| {
-    if let Some(clash) = folder_owner(store, &folders, "") {
-        return Err(clash);
-    }
-    let projects = store["projects"].as_array_mut().ok_or("corrupt store")?;
-    // Enforce the plan's project cap here, not only in the UI.
-    if let Some(limit) = crate::account::project_limit() {
-        if projects.len() as u64 >= limit {
-            return Err(format!(
-                "Your plan keeps up to {limit} projects, and you have {}. \
-                 Delete one you're finished with, or upgrade to Pro for unlimited projects.",
-                projects.len()
-            ));
+        if let Some(clash) = folder_owner(store, &folders, "") {
+            return Err(clash);
         }
-    }
-    if projects
-        .iter()
-        .any(|p| p["name"].as_str() == Some(name.as_str()))
-    {
-        return Err(format!("Project \"{name}\" already exists"));
-    }
-    let id = now_ms().to_string();
-    projects.push(json!({
-        "id": id,
-        "name": name,
-        "createdAt": now_ms(),
-        "folders": folders,
-        // New projects start monitored.
-        "active": true,
-        "prompts": []
-    }));
-    Ok(id)
+        let projects = store["projects"].as_array_mut().ok_or("corrupt store")?;
+        // Enforce the plan's project cap here, not only in the UI.
+        if let Some(limit) = crate::account::project_limit() {
+            if projects.len() as u64 >= limit {
+                return Err(format!(
+                    "Your plan keeps up to {limit} projects, and you have {}. \
+                 Delete one you're finished with, or upgrade to Pro for unlimited projects.",
+                    projects.len()
+                ));
+            }
+        }
+        if projects
+            .iter()
+            .any(|p| p["name"].as_str() == Some(name.as_str()))
+        {
+            return Err(format!("Project \"{name}\" already exists"));
+        }
+        let id = now_ms().to_string();
+        projects.push(json!({
+            "id": id,
+            "name": name,
+            "createdAt": now_ms(),
+            "folders": folders,
+            // New projects start monitored.
+            "active": true,
+            "prompts": []
+        }));
+        Ok(id)
     })?;
     if let Ok(conn) = crate::db::open() {
         for f in crate::store::project_folders(&read_store(), &id) {
@@ -179,11 +181,11 @@ pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, St
         ));
     }
     crate::store::update(|store| {
-        if let Some(clash) = folder_owner(&store, &folders, &id) {
+        if let Some(clash) = folder_owner(store, &folders, &id) {
             return Err(clash);
         }
         // Remove generated files from dropped folders before forgetting them.
-        for gone in crate::store::project_folders(&store, &id)
+        for gone in crate::store::project_folders(store, &id)
             .iter()
             .filter(|f| !folders.contains(f))
         {
@@ -221,10 +223,9 @@ pub fn rename_project(id: String, name: String) -> Result<Value, String> {
     }
     crate::store::update(|store| {
         let projects = store["projects"].as_array_mut().ok_or("corrupt store")?;
-        if projects
-            .iter()
-            .any(|p| p["name"].as_str() == Some(name.as_str()) && p["id"].as_str() != Some(id.as_str()))
-        {
+        if projects.iter().any(|p| {
+            p["name"].as_str() == Some(name.as_str()) && p["id"].as_str() != Some(id.as_str())
+        }) {
             return Err(format!("Project \"{name}\" already exists"));
         }
         let proj = projects
@@ -251,7 +252,7 @@ pub fn delete_project(id: String) -> Result<Value, String> {
     // Drop the project's grants so a reused id cannot inherit them.
     crate::permissions::forget_project(&id);
     crate::store::update(|store| {
-        let folders = crate::store::project_folders(&store, &id);
+        let folders = crate::store::project_folders(store, &id);
         // take our generated files back out of the user's repo
         let _ = crate::context::sync_ide_files(&id, false);
 
@@ -291,8 +292,8 @@ pub fn set_project_active(id: String, active: bool) -> Result<Value, String> {
     crate::account::sync();
     crate::store::update(|store| {
         // Refuse resuming a locked project; pausing one is still allowed.
-        if active && crate::store::is_locked(&store, &id) {
-            return Err(over_limit_message(&store));
+        if active && crate::store::is_locked(store, &id) {
+            return Err(over_limit_message(store));
         }
         let proj = store["projects"]
             .as_array_mut()

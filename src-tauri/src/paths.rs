@@ -10,7 +10,11 @@ pub fn load_dotenv() {
         candidates.push(cwd.join("..").join(".env"));
     }
     // `cargo run` / tauri from `src-tauri/`
-    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join(".env"));
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(".env"),
+    );
 
     for path in candidates {
         if apply_dotenv(&path) {

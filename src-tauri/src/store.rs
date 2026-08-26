@@ -185,7 +185,6 @@ pub fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-
 /// Capture one prompt. `dedupe_id` uniquely identifies a transcript line.
 pub fn capture_prompt_deduped(
     text: &str,
@@ -222,7 +221,11 @@ pub fn capture_prompt_deduped(
     if crate::db::insert(&conn, &project, text, source, now_ms(), dedupe_id, folder)? {
         // Work log in the context file needs a refresh.
         crate::commands::mark_dirty(&project);
-        Ok(if project == UNASSIGNED { "saved unassigned" } else { "saved" })
+        Ok(if project == UNASSIGNED {
+            "saved unassigned"
+        } else {
+            "saved"
+        })
     } else {
         Ok("dropped (duplicate)")
     }
@@ -380,9 +383,16 @@ mod tests {
             .into_iter()
             .map(|(f, _)| f)
             .collect();
-        assert_eq!(watched, ["/code/site", "/code/api"], "both live ones, in parallel");
+        assert_eq!(
+            watched,
+            ["/code/site", "/code/api"],
+            "both live ones, in parallel"
+        );
 
-        assert_eq!(project_for_folder(&store, "/code/off").as_deref(), Some("off"));
+        assert_eq!(
+            project_for_folder(&store, "/code/off").as_deref(),
+            Some("off")
+        );
 
         store["projects"][1]["active"] = json!(false);
         assert_eq!(all_watched_folders(&store).len(), 1);

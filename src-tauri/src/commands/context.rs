@@ -145,17 +145,18 @@ fn start_index_job(
                     }
                     Ok(out)
                 }
-                IndexAction::Add(paths) => {
-                    crate::context::add_paths(&crate::db::open()?, &project_id, &paths, Some(&mut send))
-                }
-                IndexAction::Remove(paths) => {
-                    crate::context::remove_paths(
-                        &crate::db::open()?,
-                        &project_id,
-                        &paths,
-                        Some(&mut send),
-                    )
-                }
+                IndexAction::Add(paths) => crate::context::add_paths(
+                    &crate::db::open()?,
+                    &project_id,
+                    &paths,
+                    Some(&mut send),
+                ),
+                IndexAction::Remove(paths) => crate::context::remove_paths(
+                    &crate::db::open()?,
+                    &project_id,
+                    &paths,
+                    Some(&mut send),
+                ),
             }
         })();
 

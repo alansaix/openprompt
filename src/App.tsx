@@ -321,7 +321,7 @@ function App() {
       {view === 'settings' ? (
         <>
           <SiteHeader title={title} onBack={goPrompts} />
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <SettingsView
               settings={store.settings}
               onSaved={next => setStore(prev => ({ ...prev, settings: next.settings }))}
@@ -338,7 +338,7 @@ function App() {
       ) : view === 'context' ? (
         <>
           <SiteHeader title={title} onBack={goPrompts} />
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-none">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {selectedProject && projectLocked ? (
               <LockedProject project={selectedProject} />
             ) : selectedProject ? (

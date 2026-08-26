@@ -7,6 +7,9 @@ use serde_json::{json, Value};
 use crate::store::read_store;
 
 /// Patch settings; omitted fields keep their current value.
+// The argument list is the JS-facing API - Tauri deserializes each one by name,
+// so bundling them into a struct would change what the frontend has to send.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn set_settings(
     app: tauri::AppHandle,
@@ -68,6 +71,8 @@ fn patch_settings(
 }
 
 /// The merge itself, kept pure so it can be tested without touching disk.
+// Mirrors `set_settings` one argument at a time, deliberately.
+#[allow(clippy::too_many_arguments)]
 fn merge_settings(
     current: &Value,
     autostart: Option<bool>,
@@ -94,7 +99,10 @@ fn merge_settings(
         "engines": map(engines, "engines"),
     });
     // Which jobs the connected agent does.
-    for (key, patch) in [("enhanceAgent", enhance_agent), ("commitAgent", commit_agent)] {
+    for (key, patch) in [
+        ("enhanceAgent", enhance_agent),
+        ("commitAgent", commit_agent),
+    ] {
         if let Some(v) = patch.or_else(|| current[key].as_bool()) {
             out[key] = json!(v);
         }
@@ -158,7 +166,9 @@ pub fn complete_onboarding(
 pub fn legal_accepted(version: String) -> Value {
     let store = read_store();
     let accepted = store["settings"]["legal"]["version"].as_str().unwrap_or("");
-    let at = store["settings"]["legal"]["acceptedAt"].as_u64().unwrap_or(0);
+    let at = store["settings"]["legal"]["acceptedAt"]
+        .as_u64()
+        .unwrap_or(0);
     json!({
         "accepted": at > 0 && !accepted.is_empty() && accepted == version.trim(),
         "version": accepted,
@@ -208,7 +218,10 @@ mod tests {
     #[test]
     fn acceptance_is_per_version_and_explicit() {
         let none = json!({});
-        assert!(!accepted_in(&none, "2026-08-15"), "a fresh machine has accepted nothing");
+        assert!(
+            !accepted_in(&none, "2026-08-15"),
+            "a fresh machine has accepted nothing"
+        );
 
         let accepted =
             json!({ "legal": { "acceptedAt": 1_700_000_000_000u64, "version": "2026-08-15" } });
@@ -217,7 +230,10 @@ mod tests {
         assert!(!accepted_in(&accepted, "2027-01-01"));
 
         // Half-written or falsified records are not acceptance.
-        assert!(!accepted_in(&json!({ "legal": { "version": "2026-08-15" } }), "2026-08-15"));
+        assert!(!accepted_in(
+            &json!({ "legal": { "version": "2026-08-15" } }),
+            "2026-08-15"
+        ));
         assert!(!accepted_in(
             &json!({ "legal": { "acceptedAt": 1u64, "version": "" } }),
             "2026-08-15"
@@ -228,7 +244,16 @@ mod tests {
     /// A patch carries one toggle and must not disturb anything else.
     #[test]
     fn patch_keeps_untouched_settings() {
-        let s = merge_settings(&onboarded(), None, Some(false), None, None, None, None, None);
+        let s = merge_settings(
+            &onboarded(),
+            None,
+            Some(false),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
         assert_eq!(s["background"], false, "the toggled key is applied");
         assert_eq!(s["autostart"], false, "absent autostart falls back to off");
         assert_eq!(s["sources"]["cursor"], true, "capture sources survive");
@@ -260,11 +285,23 @@ mod tests {
     #[test]
     fn feature_toggles_stay_absent_until_chosen() {
         let s = merge_settings(&onboarded(), None, None, None, None, None, None, None);
-        assert!(s["enhanceAgent"].is_null(), "untouched = follow the connection");
+        assert!(
+            s["enhanceAgent"].is_null(),
+            "untouched = follow the connection"
+        );
         assert!(s["commitAgent"].is_null());
 
         // an explicit "off" is a real answer and must not be lost
-        let s = merge_settings(&onboarded(), None, None, None, None, Some(false), None, None);
+        let s = merge_settings(
+            &onboarded(),
+            None,
+            None,
+            None,
+            None,
+            Some(false),
+            None,
+            None,
+        );
         assert_eq!(s["enhanceAgent"], false);
         let s = merge_settings(&s, Some(true), None, None, None, None, Some(false), None);
         assert_eq!(s["enhanceAgent"], false, "survives an unrelated patch");
@@ -289,7 +326,10 @@ mod tests {
             None,
             Some(json!({ "testAgent": "codex" })),
         );
-        assert_eq!(s["agentMode"]["build"], "claude", "patch merges, it does not replace");
+        assert_eq!(
+            s["agentMode"]["build"], "claude",
+            "patch merges, it does not replace"
+        );
         assert_eq!(s["agentMode"]["testAgent"], "codex");
         assert_eq!(s["agentMode"]["test"], false);
     }
@@ -304,7 +344,10 @@ mod tests {
         assert_eq!(s["agent"]["command"], "claude-agent-acp");
         assert_eq!(s["rtkOn"], true, "token-saver state survives a toggle");
         // and a store that never connected anything gains no empty binding
-        assert!(merge_settings(&onboarded(), None, None, None, None, None, None, None)["agent"].is_null());
+        assert!(
+            merge_settings(&onboarded(), None, None, None, None, None, None, None)["agent"]
+                .is_null()
+        );
     }
 
     /// Defaults for a store that has no settings at all (first run).

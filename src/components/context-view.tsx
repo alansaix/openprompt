@@ -4,13 +4,16 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
   FileCheck2Icon,
+  FileIcon,
+  FileTextIcon,
   FolderIcon,
   FolderPlusIcon,
-  FileIcon,
+  LayersIcon,
   PlusIcon,
   RefreshCwIcon,
   Trash2Icon,
   XIcon,
+  type LucideIcon,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
@@ -24,6 +27,17 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Label } from '@/components/ui/label';
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+} from '@/components/ui/sidebar';
 import { cn } from '@/lib/utils';
 import {
   addContextFiles,
@@ -49,11 +63,19 @@ import {
   settingsCardTitleClass,
   settingsFieldLabelClass,
   settingsPageClass,
-  settingsSectionTitleClass,
 } from '@/components/workspace/shared';
 
 const textareaClass =
   'min-h-32 w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
+
+type ProjectSettingsNavId = 'folders' | 'instructions' | 'index' | 'file';
+
+const PROJECT_SETTINGS_NAV: { id: ProjectSettingsNavId; label: string; icon: LucideIcon }[] = [
+  { id: 'folders', label: 'Folders', icon: FolderIcon },
+  { id: 'instructions', label: 'Instructions', icon: FileTextIcon },
+  { id: 'index', label: 'Index', icon: LayersIcon },
+  { id: 'file', label: 'Context file', icon: FileCheck2Icon },
+];
 
 function reportSkipped(skipped: SkippedFile[] | undefined) {
   if (!skipped?.length) return;
@@ -126,6 +148,7 @@ export function ContextView({
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<ProgressState | null>(null);
   const [dropping, setDropping] = useState(false);
+  const [section, setSection] = useState<ProjectSettingsNavId>('folders');
 
   // Folders are the routing key: save to the backend (re-seeds the change baseline), not local state.
   const folders = projectFolders(project);
@@ -152,6 +175,10 @@ export function ContextView({
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    setSection('folders');
+  }, [project.id]);
 
   // Background index jobs emit `context-index` - never block the UI thread waiting.
   useEffect(() => {
@@ -282,339 +309,383 @@ export function ContextView({
   const hasIndex = promptCount > 0 || paths.length > 0 || fileCount > 0;
 
   return (
-    <div
-      className={`${settingsPageClass} ${
-        dropping ? 'outline-2 outline-dashed outline-primary' : ''
-      }`}
+    <SidebarProvider
+      className={cn(
+        'h-full min-h-0 flex-1',
+        dropping && 'outline-2 outline-dashed outline-primary'
+      )}
+      style={{ '--sidebar-width': '14rem' } as React.CSSProperties}
     >
-      <Card>
-        <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Project folders</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            IDE prompts are saved here only if they were typed in one of these folders.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3 pt-(--card-spacing)">
-          {folders.map(f => (
-            <div key={f} className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2">
-              <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
-              <span className="truncate text-sm font-normal leading-relaxed" title={f}>
-                {f}
-              </span>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                className="ml-auto"
-                disabled={folders.length === 1}
-                title={
-                  folders.length === 1
-                    ? 'A project needs at least one folder'
-                    : 'Stop watching this folder'
-                }
-                onClick={() => saveFolders(folders.filter(x => x !== f))}
-              >
-                <XIcon />
-                <span className="sr-only">Remove {f}</span>
-              </Button>
-            </div>
-          ))}
-          <Button
-            variant="outline"
-            disabled={folders.length >= MAX_PROJECT_FOLDERS}
-            title={
-              folders.length >= MAX_PROJECT_FOLDERS
-                ? `A project can have at most ${MAX_PROJECT_FOLDERS} folders`
-                : 'Add project folder'
-            }
-            onClick={async () => {
-              if (folders.length >= MAX_PROJECT_FOLDERS) return;
-              const picked = await open({
-                directory: true,
-                multiple: true,
-                title: 'Add project folder',
-              });
-              if (!picked) return;
-              const list = Array.isArray(picked) ? picked : [picked];
-              const room = MAX_PROJECT_FOLDERS - folders.length;
-              const next = [...folders, ...list.filter(p => !folders.includes(p)).slice(0, room)];
-              await saveFolders(next);
-            }}
-          >
-            <FolderPlusIcon />
-            Add folder ({folders.length}/{MAX_PROJECT_FOLDERS})
-          </Button>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Settings for {project.name}</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            Instructions, saved prompts, and extra files to share with any IDE.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-5 pt-(--card-spacing)">
-          <div className="flex items-start gap-3">
-            <Checkbox
-              id="context-on"
-              checked={enabled}
-              onCheckedChange={async v => {
-                try {
-                  onStore(await setProjectContext(project.id, { enabled: v === true }));
-                  await load();
-                } catch (e) {
-                  toast.error(String(e));
-                }
-              }}
-            />
-            <div className="space-y-1">
-              <Label htmlFor="context-on" className={settingsFieldLabelClass}>
-                Send with Enhance
-              </Label>
-              <p className={settingsBodyTextClass}>
-                Include this project&apos;s context in Enhance. Off pauses it without deleting
-                anything.
-              </p>
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            <div>
-              <h3 className={settingsSectionTitleClass}>Instructions</h3>
-              <p className={settingsBodyTextClass}>
-                Standing rules for this project: stack, conventions, and what never to do.
-              </p>
-            </div>
-            <textarea
-              className={`${textareaClass} font-normal`}
-              value={draft}
-              placeholder={
-                'e.g. TypeScript strict mode, pnpm not npm, never edit files under generated/.'
-              }
-              onChange={e => setDraft(e.target.value)}
-            />
-            <div className="flex items-center gap-2">
-              <Button disabled={draft === ctx?.instructions} onClick={saveInstructions}>
-                Save instructions
-              </Button>
-              {draft !== ctx?.instructions && (
-                <Button variant="ghost" onClick={() => setDraft(ctx?.instructions ?? '')}>
-                  Discard
-                </Button>
-              )}
-            </div>
-          </div>
-
-          <div className="space-y-3 border-t pt-5">
-            <div>
-              <h3 className={settingsSectionTitleClass}>Project index</h3>
-              <p className={settingsBodyTextClass}>
-                Indexes saved prompts, project folders, and paths you add. Sync picks up new prompts
-                and refreshes files.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                {progress ? (
-                  <>
-                    <span className={cn(settingsBodyTextClass, 'truncate')}>{progress.label}</span>
-                    <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
-                      {progress.phase === 'scanning' ? '…' : `${progress.done} / ${progress.total}`}
-                    </span>
-                  </>
-                ) : !hasIndex ? (
-                  <>
-                    <span className={settingsBodyTextClass}>Not indexed yet</span>
-                    <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
-                      0 / 0
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <span
-                      className={cn(
-                        settingsBodyTextClass,
-                        'flex flex-wrap items-center gap-x-1.5 gap-y-1'
-                      )}
+      <Sidebar
+        collapsible="none"
+        className="border-r"
+        role="navigation"
+        aria-label="Project settings"
+      >
+        <SidebarContent>
+          <SidebarGroup>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {PROJECT_SETTINGS_NAV.map(item => (
+                  <SidebarMenuItem key={item.id}>
+                    <SidebarMenuButton
+                      isActive={section === item.id}
+                      onClick={() => setSection(item.id)}
                     >
-                      <span>{promptCount.toLocaleString()} prompts</span>
-                      <span>· {changeFileCount.toLocaleString()} change files</span>
-                      <span>· {fileCount.toLocaleString()} files</span>
-                      {agentTaskCount > 0 && (
-                        <span title="Agent Mode task transcripts folded into this index">
-                          · {agentTaskCount.toLocaleString()} agent tasks
-                        </span>
-                      )}
-                      {!enabled ? <span>· paused</span> : null}
-                    </span>
-                  </>
-                )}
-              </div>
-              <div className="h-2 overflow-hidden rounded-full bg-muted">
-                <div
-                  className={`h-full rounded-full bg-primary transition-all ${
-                    progress?.pct === null ? 'w-1/3 animate-pulse' : ''
-                  }`}
-                  style={
-                    progress?.pct === null
-                      ? undefined
-                      : { width: `${progress?.pct ?? (hasIndex ? 100 : 0)}%` }
-                  }
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={<Button disabled={busy} title="Add folder or files to the index" />}
-                >
-                  <PlusIcon />
-                  Add
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start">
-                  <DropdownMenuItem onClick={() => void pickFolder()}>
-                    <FolderIcon />
-                    Folder…
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => void pickFiles()}>
-                    <FileIcon />
-                    Files…
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <Button
-                variant="outline"
-                disabled={busy}
-                title="Pick up new prompts and refresh path contents"
-                onClick={() => void startJob(() => syncContext(project.id), 'Synced')}
-              >
-                <RefreshCwIcon className={busy && progress ? 'animate-spin' : undefined} />
-                Sync
-              </Button>
-              <Button
-                variant="ghost"
-                className="text-destructive hover:text-destructive"
-                disabled={busy || (!hasIndex && paths.length === 0)}
-                title="Clear user paths and indexed file contents"
-                onClick={async () => {
-                  try {
-                    await removeContextFiles(project.id, [], true);
-                    onStore(await getStore());
-                    await load();
-                    toast('Index deleted');
-                  } catch (e) {
-                    toast.error(String(e));
-                  }
-                }}
-              >
-                <Trash2Icon />
-                Delete index
-              </Button>
-            </div>
-
-            {paths.length > 0 && (
-              <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto">
-                {paths.map(p => (
-                  <li
-                    key={p.path}
-                    className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2 text-sm font-normal"
+                      <item.icon />
+                      <span>{item.label}</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        </SidebarContent>
+      </Sidebar>
+      <SidebarInset className="min-h-0 overflow-y-auto overscroll-none">
+        <div className={settingsPageClass}>
+          {section === 'folders' && (
+            <Card>
+              <CardHeader className="border-b">
+                <CardTitle className={settingsCardTitleClass}>Project folders</CardTitle>
+                <CardDescription className={settingsCardDescriptionClass}>
+                  IDE prompts are saved here only if they were typed in one of these folders.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 pt-(--card-spacing)">
+                {folders.map(f => (
+                  <div
+                    key={f}
+                    className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2"
                   >
-                    {p.kind === 'folder' ? (
-                      <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
-                    ) : (
-                      <FileIcon className="size-4 shrink-0 text-muted-foreground" />
-                    )}
-                    <span className="truncate leading-relaxed" title={p.path}>
-                      {p.path}
+                    <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="truncate text-sm font-normal leading-relaxed" title={f}>
+                      {f}
                     </span>
-                    <Badge variant="outline" className="ml-auto h-5 shrink-0 text-sm">
-                      {p.kind}
-                    </Badge>
                     <Button
                       size="icon-sm"
                       variant="ghost"
-                      title="Remove from index"
-                      disabled={busy}
-                      onClick={() =>
-                        void startJob(() => removeContextFiles(project.id, [p.path]), 'Updated')
+                      className="ml-auto"
+                      disabled={folders.length === 1}
+                      title={
+                        folders.length === 1
+                          ? 'A project needs at least one folder'
+                          : 'Stop watching this folder'
                       }
+                      onClick={() => saveFolders(folders.filter(x => x !== f))}
                     >
                       <XIcon />
-                      <span className="sr-only">Remove {p.path}</span>
+                      <span className="sr-only">Remove {f}</span>
                     </Button>
-                  </li>
+                  </div>
                 ))}
-              </ul>
-            )}
-          </div>
+                <Button
+                  variant="outline"
+                  disabled={folders.length >= MAX_PROJECT_FOLDERS}
+                  title={
+                    folders.length >= MAX_PROJECT_FOLDERS
+                      ? `A project can have at most ${MAX_PROJECT_FOLDERS} folders`
+                      : 'Add project folder'
+                  }
+                  onClick={async () => {
+                    if (folders.length >= MAX_PROJECT_FOLDERS) return;
+                    const picked = await open({
+                      directory: true,
+                      multiple: true,
+                      title: 'Add project folder',
+                    });
+                    if (!picked) return;
+                    const list = Array.isArray(picked) ? picked : [picked];
+                    const room = MAX_PROJECT_FOLDERS - folders.length;
+                    const next = [
+                      ...folders,
+                      ...list.filter(p => !folders.includes(p)).slice(0, room),
+                    ];
+                    await saveFolders(next);
+                  }}
+                >
+                  <FolderPlusIcon />
+                  Add folder ({folders.length}/{MAX_PROJECT_FOLDERS})
+                </Button>
+              </CardContent>
+            </Card>
+          )}
 
-          <div className="space-y-3 border-t pt-5">
-            <div>
-              <h3 className={settingsSectionTitleClass}>Project context file</h3>
-              <p className={settingsBodyTextClass}>
-                Writes instructions, prompts, and indexed paths to{' '}
-                <code className="rounded bg-muted px-1 py-0.5 text-sm">OpenPrompt.context.mdc</code>{' '}
-                so other IDEs can read them. Sync keeps the file current.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                disabled={busy}
-                title="Write OpenPrompt.context.mdc into the project folder"
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    const r = await syncIdeContext(project.id, true);
-                    const n = r.folders.length;
-                    toast(
-                      r.written.length
-                        ? `Wrote context file${n > 1 ? `s to ${n} folders` : ''}`
-                        : 'Already up to date'
-                    );
-                  } catch (e) {
-                    toast.error(String(e));
-                  } finally {
-                    setBusy(false);
+          {section === 'instructions' && (
+            <Card>
+              <CardHeader className="border-b">
+                <CardTitle className={settingsCardTitleClass}>Instructions</CardTitle>
+                <CardDescription className={settingsCardDescriptionClass}>
+                  Standing rules for this project: stack, conventions, and what never to do.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-5 pt-(--card-spacing)">
+                <div className="flex items-start gap-3">
+                  <Checkbox
+                    id="context-on"
+                    checked={enabled}
+                    onCheckedChange={async v => {
+                      try {
+                        onStore(await setProjectContext(project.id, { enabled: v === true }));
+                        await load();
+                      } catch (e) {
+                        toast.error(String(e));
+                      }
+                    }}
+                  />
+                  <div className="space-y-1">
+                    <Label htmlFor="context-on" className={settingsFieldLabelClass}>
+                      Send with Enhance
+                    </Label>
+                    <p className={settingsBodyTextClass}>
+                      Include this project&apos;s context in Enhance. Off pauses it without deleting
+                      anything.
+                    </p>
+                  </div>
+                </div>
+                <textarea
+                  className={`${textareaClass} font-normal`}
+                  value={draft}
+                  placeholder={
+                    'e.g. TypeScript strict mode, pnpm not npm, never edit files under generated/.'
                   }
-                }}
-              >
-                <FileCheck2Icon />
-                Write to project
-              </Button>
-              <Button
-                variant="ghost"
-                className="text-destructive hover:text-destructive"
-                disabled={busy}
-                title="Delete OpenPrompt.context.mdc from the project folder"
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    const r = await syncIdeContext(project.id, false);
-                    toast(
-                      r.written.length
-                        ? `Removed ${r.written.length} context file${r.written.length === 1 ? '' : 's'}`
-                        : 'Nothing to remove'
-                    );
-                  } catch (e) {
-                    toast.error(String(e));
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                <Trash2Icon />
-                Remove from project
-              </Button>
-            </div>
-            <p className={settingsBodyTextClass}>
-              Uses the folder from your latest IDE prompt. IDEs pick the file up from the project
-              folder — no extra connection.
-            </p>
-          </div>
-        </CardContent>
-      </Card>
-    </div>
+                  onChange={e => setDraft(e.target.value)}
+                />
+                <div className="flex items-center gap-2">
+                  <Button disabled={draft === ctx?.instructions} onClick={saveInstructions}>
+                    Save instructions
+                  </Button>
+                  {draft !== ctx?.instructions && (
+                    <Button variant="ghost" onClick={() => setDraft(ctx?.instructions ?? '')}>
+                      Discard
+                    </Button>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {section === 'index' && (
+            <Card>
+              <CardHeader className="border-b">
+                <CardTitle className={settingsCardTitleClass}>Project index</CardTitle>
+                <CardDescription className={settingsCardDescriptionClass}>
+                  Indexes saved prompts, project folders, and paths you add. Sync picks up new
+                  prompts and refreshes files.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 pt-(--card-spacing)">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    {progress ? (
+                      <>
+                        <span className={cn(settingsBodyTextClass, 'truncate')}>
+                          {progress.label}
+                        </span>
+                        <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
+                          {progress.phase === 'scanning'
+                            ? '…'
+                            : `${progress.done} / ${progress.total}`}
+                        </span>
+                      </>
+                    ) : !hasIndex ? (
+                      <>
+                        <span className={settingsBodyTextClass}>Not indexed yet</span>
+                        <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
+                          0 / 0
+                        </span>
+                      </>
+                    ) : (
+                      <span
+                        className={cn(
+                          settingsBodyTextClass,
+                          'flex flex-wrap items-center gap-x-1.5 gap-y-1'
+                        )}
+                      >
+                        <span>{promptCount.toLocaleString()} prompts</span>
+                        <span>· {changeFileCount.toLocaleString()} change files</span>
+                        <span>· {fileCount.toLocaleString()} files</span>
+                        {agentTaskCount > 0 && (
+                          <span title="Agent Mode task transcripts folded into this index">
+                            · {agentTaskCount.toLocaleString()} agent tasks
+                          </span>
+                        )}
+                        {!enabled ? <span>· paused</span> : null}
+                      </span>
+                    )}
+                  </div>
+                  <div className="h-2 overflow-hidden rounded-full bg-muted">
+                    <div
+                      className={`h-full rounded-full bg-primary transition-all ${
+                        progress?.pct === null ? 'w-1/3 animate-pulse' : ''
+                      }`}
+                      style={
+                        progress?.pct === null
+                          ? undefined
+                          : { width: `${progress?.pct ?? (hasIndex ? 100 : 0)}%` }
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={<Button disabled={busy} title="Add folder or files to the index" />}
+                    >
+                      <PlusIcon />
+                      Add
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start">
+                      <DropdownMenuItem onClick={() => void pickFolder()}>
+                        <FolderIcon />
+                        Folder…
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => void pickFiles()}>
+                        <FileIcon />
+                        Files…
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  <Button
+                    variant="outline"
+                    disabled={busy}
+                    title="Pick up new prompts and refresh path contents"
+                    onClick={() => void startJob(() => syncContext(project.id), 'Synced')}
+                  >
+                    <RefreshCwIcon className={busy && progress ? 'animate-spin' : undefined} />
+                    Sync
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    className="text-destructive hover:text-destructive"
+                    disabled={busy || (!hasIndex && paths.length === 0)}
+                    title="Clear user paths and indexed file contents"
+                    onClick={async () => {
+                      try {
+                        await removeContextFiles(project.id, [], true);
+                        onStore(await getStore());
+                        await load();
+                        toast('Index deleted');
+                      } catch (e) {
+                        toast.error(String(e));
+                      }
+                    }}
+                  >
+                    <Trash2Icon />
+                    Delete index
+                  </Button>
+                </div>
+
+                {paths.length > 0 && (
+                  <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto">
+                    {paths.map(p => (
+                      <li
+                        key={p.path}
+                        className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2 text-sm font-normal"
+                      >
+                        {p.kind === 'folder' ? (
+                          <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+                        ) : (
+                          <FileIcon className="size-4 shrink-0 text-muted-foreground" />
+                        )}
+                        <span className="truncate leading-relaxed" title={p.path}>
+                          {p.path}
+                        </span>
+                        <Badge variant="outline" className="ml-auto h-5 shrink-0 text-sm">
+                          {p.kind}
+                        </Badge>
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          title="Remove from index"
+                          disabled={busy}
+                          onClick={() =>
+                            void startJob(() => removeContextFiles(project.id, [p.path]), 'Updated')
+                          }
+                        >
+                          <XIcon />
+                          <span className="sr-only">Remove {p.path}</span>
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {section === 'file' && (
+            <Card>
+              <CardHeader className="border-b">
+                <CardTitle className={settingsCardTitleClass}>Project context file</CardTitle>
+                <CardDescription className={settingsCardDescriptionClass}>
+                  Writes instructions, prompts, and indexed paths to{' '}
+                  <code className="rounded bg-muted px-1 py-0.5 text-sm">
+                    OpenPrompt.context.mdc
+                  </code>{' '}
+                  so other IDEs can read them. Sync keeps the file current.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 pt-(--card-spacing)">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    disabled={busy}
+                    title="Write OpenPrompt.context.mdc into the project folder"
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        const r = await syncIdeContext(project.id, true);
+                        const n = r.folders.length;
+                        toast(
+                          r.written.length
+                            ? `Wrote context file${n > 1 ? `s to ${n} folders` : ''}`
+                            : 'Already up to date'
+                        );
+                      } catch (e) {
+                        toast.error(String(e));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    <FileCheck2Icon />
+                    Write to project
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    className="text-destructive hover:text-destructive"
+                    disabled={busy}
+                    title="Delete OpenPrompt.context.mdc from the project folder"
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        const r = await syncIdeContext(project.id, false);
+                        toast(
+                          r.written.length
+                            ? `Removed ${r.written.length} context file${r.written.length === 1 ? '' : 's'}`
+                            : 'Nothing to remove'
+                        );
+                      } catch (e) {
+                        toast.error(String(e));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    <Trash2Icon />
+                    Remove from project
+                  </Button>
+                </div>
+                <p className={settingsBodyTextClass}>
+                  Uses the folder from your latest IDE prompt. IDEs pick the file up from the
+                  project folder — no extra connection.
+                </p>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      </SidebarInset>
+    </SidebarProvider>
   );
 }

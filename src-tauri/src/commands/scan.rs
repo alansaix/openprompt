@@ -11,7 +11,9 @@ pub fn spawn_scan_loop() {
     std::thread::spawn(|| loop {
         std::thread::sleep(std::time::Duration::from_secs(15));
         let store = read_store();
-        let Ok(conn) = crate::db::open() else { continue };
+        let Ok(conn) = crate::db::open() else {
+            continue;
+        };
         for (folder, project) in crate::store::all_watched_folders(&store) {
             // files moved in a watched folder → that project's index is stale
             if crate::track::scan(&conn, &folder).unwrap_or(0) > 0 {
@@ -50,7 +52,9 @@ static PURGED: std::sync::Mutex<std::collections::BTreeSet<String>> =
 /// Drop the index of every locked project, and restore the ones that came back.
 fn sync_locked_indexes(conn: &rusqlite::Connection, store: &Value) {
     let locked = crate::store::locked_project_ids(store, crate::account::lock_limit());
-    let Ok(mut purged) = PURGED.lock() else { return };
+    let Ok(mut purged) = PURGED.lock() else {
+        return;
+    };
 
     for id in &locked {
         if purged.contains(id) {

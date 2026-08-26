@@ -1,6 +1,19 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTheme } from 'next-themes';
-import { CheckIcon, MonitorIcon, MoonIcon, SunIcon } from 'lucide-react';
+import {
+  AppWindowIcon,
+  BotIcon,
+  CheckIcon,
+  CreditCardIcon,
+  GitBranchIcon,
+  MonitorIcon,
+  MoonIcon,
+  ScaleIcon,
+  ScanTextIcon,
+  ShieldIcon,
+  SunIcon,
+  type LucideIcon,
+} from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 
@@ -17,6 +30,17 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+} from '@/components/ui/sidebar';
 import { cn } from '@/lib/utils';
 import {
   settingsBodyTextClass,
@@ -35,6 +59,20 @@ const CAPTURE_SOURCES = [
   ['codex', 'Codex'],
 ] as const;
 
+type SettingsNavId =
+  'plan' | 'agents' | 'appearance' | 'app' | 'github' | 'permissions' | 'capture' | 'privacy';
+
+const SETTINGS_NAV: { id: SettingsNavId; label: string; icon: LucideIcon }[] = [
+  { id: 'plan', label: 'Plan', icon: CreditCardIcon },
+  { id: 'agents', label: 'Agents', icon: BotIcon },
+  { id: 'appearance', label: 'Appearance', icon: SunIcon },
+  { id: 'app', label: 'App', icon: AppWindowIcon },
+  { id: 'github', label: 'GitHub', icon: GitBranchIcon },
+  { id: 'permissions', label: 'Permissions', icon: ShieldIcon },
+  { id: 'capture', label: 'Capture', icon: ScanTextIcon },
+  { id: 'privacy', label: 'Privacy', icon: ScaleIcon },
+];
+
 export function SettingsView({
   settings,
   onSaved,
@@ -45,6 +83,7 @@ export function SettingsView({
   const s: Settings = settings ?? { autostart: false, background: true };
   const { theme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
+  const [section, setSection] = useState<SettingsNavId>('plan');
   // Stored settings can predate either key (onboarding writes only `sources`),
   // so the displayed value falls back to the same defaults the backend uses.
   const autostartOn = s.autostart === true;
@@ -70,166 +109,225 @@ export function SettingsView({
   };
 
   return (
-    <div className={settingsPageClass}>
-      <PlanCard />
+    <SidebarProvider
+      className="h-full min-h-0 flex-1"
+      style={{ '--sidebar-width': '14rem' } as React.CSSProperties}
+    >
+      <Sidebar collapsible="none" className="border-r" role="navigation" aria-label="Settings">
+        <SidebarContent>
+          <SidebarGroup>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {SETTINGS_NAV.map(item => (
+                  <SidebarMenuItem key={item.id}>
+                    <SidebarMenuButton
+                      isActive={section === item.id}
+                      onClick={() => setSection(item.id)}
+                    >
+                      <item.icon />
+                      <span>{item.label}</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        </SidebarContent>
+      </Sidebar>
+      <SidebarInset className="min-h-0 overflow-y-auto overscroll-none">
+        <div className={settingsPageClass}>
+          {section === 'plan' && <PlanCard />}
 
-      <Card>
-        <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Appearance</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            Light, dark, or match the system.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="pt-(--card-spacing)">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <ThemeOption
-              active={mounted && theme === 'light'}
-              icon={<SunIcon className="size-4 text-amber-500" />}
-              title="Light"
-              description="Bright."
-              onClick={() => setTheme('light')}
+          {section === 'agents' && (
+            <>
+              <Card>
+                <CardHeader className="border-b">
+                  <CardTitle className={settingsCardTitleClass}>Agent CLIs</CardTitle>
+                  <CardDescription className={settingsCardDescriptionClass}>
+                    Coding-agent CLIs on this machine. Connected ones run Enhance, commit messages,
+                    and Agent Mode on your own account.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="pt-(--card-spacing)">
+                  <AgentSetup />
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader className="border-b">
+                  <CardTitle className={settingsCardTitleClass}>Enhance &amp; Commit</CardTitle>
+                  <CardDescription className={settingsCardDescriptionClass}>
+                    Use a connected CLI, or the OpenPrompt API.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="pt-(--card-spacing)">
+                  <AgentSetup showRoster={false} onFeature={patch => void save(patch)} />
+                </CardContent>
+              </Card>
+            </>
+          )}
+
+          {section === 'appearance' && (
+            <Card>
+              <CardHeader className="border-b">
+                <CardTitle className={settingsCardTitleClass}>Appearance</CardTitle>
+                <CardDescription className={settingsCardDescriptionClass}>
+                  Light, dark, or match the system.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="pt-(--card-spacing)">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <ThemeOption
+                    active={mounted && theme === 'light'}
+                    icon={<SunIcon className="size-4 text-amber-500" />}
+                    title="Light"
+                    description="Bright."
+                    onClick={() => setTheme('light')}
+                  />
+                  <ThemeOption
+                    active={mounted && theme === 'dark'}
+                    icon={<MoonIcon className="size-4 text-sky-400" />}
+                    title="Dark"
+                    description="Dim."
+                    onClick={() => setTheme('dark')}
+                  />
+                  <ThemeOption
+                    active={mounted && theme === 'system'}
+                    icon={<MonitorIcon className="size-4 text-emerald-500" />}
+                    title="System"
+                    description="Follow the OS."
+                    onClick={() => setTheme('system')}
+                  />
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {section === 'app' && (
+            <>
+              <Card>
+                <CardHeader className="border-b">
+                  <CardTitle className={settingsCardTitleClass}>App behavior</CardTitle>
+                  <CardDescription className={settingsCardDescriptionClass}>
+                    Startup and closing the window.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4 pt-(--card-spacing)">
+                  <div className="flex items-start gap-3">
+                    <Checkbox
+                      id="autostart"
+                      checked={autostartOn}
+                      onCheckedChange={v => save({ autostart: v === true })}
+                    />
+                    <div className="space-y-1">
+                      <Label htmlFor="autostart" className={settingsFieldLabelClass}>
+                        Run on boot
+                      </Label>
+                      <p className={settingsBodyTextClass}>Launch at login.</p>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-3">
+                    <Checkbox
+                      id="background"
+                      checked={backgroundOn}
+                      onCheckedChange={v => save({ background: v === true })}
+                    />
+                    <div className="space-y-1">
+                      <Label htmlFor="background" className={settingsFieldLabelClass}>
+                        Keep running in background
+                      </Label>
+                      <p className={settingsBodyTextClass}>
+                        Stay in the menu bar when this window closes.
+                      </p>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+              <UpdatesCard />
+            </>
+          )}
+
+          {section === 'github' && <GithubCard />}
+
+          {section === 'permissions' && (
+            <PermissionsCard
+              kinds={['ide', 'cli']}
+              description="Connected CLIs and IDE file monitoring. Revoking takes effect immediately — OpenPrompt will ask again when it needs this."
             />
-            <ThemeOption
-              active={mounted && theme === 'dark'}
-              icon={<MoonIcon className="size-4 text-sky-400" />}
-              title="Dark"
-              description="Dim."
-              onClick={() => setTheme('dark')}
-            />
-            <ThemeOption
-              active={mounted && theme === 'system'}
-              icon={<MonitorIcon className="size-4 text-emerald-500" />}
-              title="System"
-              description="Follow the OS."
-              onClick={() => setTheme('system')}
-            />
-          </div>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Enhance &amp; Commit</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            Use a connected CLI, or the OpenPrompt API.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="pt-(--card-spacing)">
-          <AgentSetup showRoster={false} onFeature={patch => void save(patch)} />
-        </CardContent>
-      </Card>
+          )}
 
-      <UpdatesCard />
+          {section === 'capture' && (
+            <>
+              <Card>
+                <CardHeader className="border-b">
+                  <CardTitle className={settingsCardTitleClass}>Capture engines</CardTitle>
+                  <CardDescription className={settingsCardDescriptionClass}>
+                    How prompts are saved from your IDEs.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4 pt-(--card-spacing)">
+                  <div className="flex items-start gap-3">
+                    <Checkbox
+                      id="engine-disk"
+                      checked={s.engines?.disk !== false}
+                      onCheckedChange={v => save({ engines: { ...s.engines, disk: v === true } })}
+                    />
+                    <div className="space-y-1">
+                      <Label htmlFor="engine-disk" className={settingsFieldLabelClass}>
+                        IDE transcripts
+                      </Label>
+                      <p className={settingsBodyTextClass}>Watch on-disk chat logs.</p>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-3">
+                    <Checkbox
+                      id="engine-ax"
+                      checked={s.engines?.ax !== false}
+                      onCheckedChange={v => save({ engines: { ...s.engines, ax: v === true } })}
+                    />
+                    <div className="space-y-1">
+                      <Label htmlFor="engine-ax" className={settingsFieldLabelClass}>
+                        Enhance (accessibility)
+                      </Label>
+                      <p className={settingsBodyTextClass}>
+                        Tray Enhance only.
+                        {platform === 'macos' && ' Needs Accessibility on this Mac.'}
+                        {platform === 'linux' && ' Needs python3-gi and AT-SPI.'}
+                      </p>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader className="border-b">
+                  <CardTitle className={settingsCardTitleClass}>Capture sources</CardTitle>
+                  <CardDescription className={settingsCardDescriptionClass}>
+                    Which apps save prompts to the active project.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3 pt-(--card-spacing)">
+                  {CAPTURE_SOURCES.map(([key, label]) => (
+                    <div key={key} className="flex items-center gap-3">
+                      <Checkbox
+                        id={`src-${key}`}
+                        checked={s.sources?.[key] !== false}
+                        onCheckedChange={v =>
+                          save({ sources: { ...s.sources, [key]: v === true } })
+                        }
+                      />
+                      <Label htmlFor={`src-${key}`} className={settingsFieldLabelClass}>
+                        {label}
+                      </Label>
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+            </>
+          )}
 
-      <GithubCard />
-
-      <PermissionsCard
-        kinds={['ide', 'cli']}
-        description="Connected CLIs and IDE file monitoring. Revoking takes effect immediately — OpenPrompt will ask again when it needs this."
-      />
-
-      <Card>
-        <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>App behavior</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            Startup and closing the window.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4 pt-(--card-spacing)">
-          <div className="flex items-start gap-3">
-            <Checkbox
-              id="autostart"
-              checked={autostartOn}
-              onCheckedChange={v => save({ autostart: v === true })}
-            />
-            <div className="space-y-1">
-              <Label htmlFor="autostart" className={settingsFieldLabelClass}>
-                Run on boot
-              </Label>
-              <p className={settingsBodyTextClass}>Launch at login.</p>
-            </div>
-          </div>
-          <div className="flex items-start gap-3">
-            <Checkbox
-              id="background"
-              checked={backgroundOn}
-              onCheckedChange={v => save({ background: v === true })}
-            />
-            <div className="space-y-1">
-              <Label htmlFor="background" className={settingsFieldLabelClass}>
-                Keep running in background
-              </Label>
-              <p className={settingsBodyTextClass}>Stay in the menu bar when this window closes.</p>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Capture engines</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            How prompts are saved from your IDEs.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4 pt-(--card-spacing)">
-          <div className="flex items-start gap-3">
-            <Checkbox
-              id="engine-disk"
-              checked={s.engines?.disk !== false}
-              onCheckedChange={v => save({ engines: { ...s.engines, disk: v === true } })}
-            />
-            <div className="space-y-1">
-              <Label htmlFor="engine-disk" className={settingsFieldLabelClass}>
-                IDE transcripts
-              </Label>
-              <p className={settingsBodyTextClass}>Watch on-disk chat logs.</p>
-            </div>
-          </div>
-          <div className="flex items-start gap-3">
-            <Checkbox
-              id="engine-ax"
-              checked={s.engines?.ax !== false}
-              onCheckedChange={v => save({ engines: { ...s.engines, ax: v === true } })}
-            />
-            <div className="space-y-1">
-              <Label htmlFor="engine-ax" className={settingsFieldLabelClass}>
-                Enhance (accessibility)
-              </Label>
-              <p className={settingsBodyTextClass}>
-                Tray Enhance only.
-                {platform === 'macos' && ' Needs Accessibility on this Mac.'}
-                {platform === 'linux' && ' Needs python3-gi and AT-SPI.'}
-              </p>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Capture sources</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            Which apps save prompts to the active project.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3 pt-(--card-spacing)">
-          {CAPTURE_SOURCES.map(([key, label]) => (
-            <div key={key} className="flex items-center gap-3">
-              <Checkbox
-                id={`src-${key}`}
-                checked={s.sources?.[key] !== false}
-                onCheckedChange={v => save({ sources: { ...s.sources, [key]: v === true } })}
-              />
-              <Label htmlFor={`src-${key}`} className={settingsFieldLabelClass}>
-                {label}
-              </Label>
-            </div>
-          ))}
-        </CardContent>
-      </Card>
-
-      <LegalView />
-    </div>
+          {section === 'privacy' && <LegalView />}
+        </div>
+      </SidebarInset>
+    </SidebarProvider>
   );
 }
 

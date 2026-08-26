@@ -102,8 +102,7 @@ pub fn target_words(draft: &str) -> usize {
 }
 
 /// Enhance through the connected agent CLI instead of the hosted API.
-pub const ENHANCE_ASK_HEAD: &str =
-    "Rewrite the prompt below so a coding agent can act on it:";
+pub const ENHANCE_ASK_HEAD: &str = "Rewrite the prompt below so a coding agent can act on it:";
 
 /// Team-agent role rewrite. Capture drops any transcript turn that contains this.
 pub const ROLE_ASK_HEAD: &str =
@@ -243,7 +242,11 @@ pub fn enhance_role_brief(
     if draft.is_empty() {
         return Err("Describe the role first.".into());
     }
-    let name = if name.trim().is_empty() { "this agent" } else { name.trim() };
+    let name = if name.trim().is_empty() {
+        "this agent"
+    } else {
+        name.trim()
+    };
     // The hosted endpoint only knows the task-rewrite mode, so the purpose has to
     // ride along inside the prompt for that path.
     let hosted = format!(
@@ -254,7 +257,13 @@ pub fn enhance_role_brief(
          leave to the rest of the team. Two or three sentences. Do not turn it into work to \
          do, and do not ask any questions.\n\n{draft}"
     );
-    enhance_draft_with(project_id, folder, draft, &|ctx| role_ask(name, draft, ctx), &hosted)
+    enhance_draft_with(
+        project_id,
+        folder,
+        draft,
+        &|ctx| role_ask(name, draft, ctx),
+        &hosted,
+    )
 }
 
 /// Enhance an Agent Mode composer draft.
@@ -263,7 +272,13 @@ pub fn enhance_chat_draft(project_id: &str, folder: &str, draft: &str) -> Result
     if draft.is_empty() {
         return Err("Type a task first.".into());
     }
-    enhance_draft_with(project_id, folder, draft, &|ctx| full_ask(draft, ctx), draft)
+    enhance_draft_with(
+        project_id,
+        folder,
+        draft,
+        &|ctx| full_ask(draft, ctx),
+        draft,
+    )
 }
 
 /// Connected CLI first; hosted API (metered) as fallback. `hosted_prompt` is the API's mode.
@@ -372,7 +387,10 @@ mod tests {
     #[test]
     fn fences_come_off_and_nothing_else_does() {
         assert_eq!(strip_fences("Fix the login bug"), "Fix the login bug");
-        assert_eq!(strip_fences("```\nFix the login bug\n```"), "Fix the login bug");
+        assert_eq!(
+            strip_fences("```\nFix the login bug\n```"),
+            "Fix the login bug"
+        );
         assert_eq!(
             strip_fences("```text\nAdd retry to `login()`\n```"),
             "Add retry to `login()`"
@@ -391,7 +409,6 @@ mod tests {
         assert!(!out.is_empty());
         assert!(!out.starts_with("```"), "fences reached the caller: {out}");
     }
-
 }
 
 fn log_err(msg: &str) {

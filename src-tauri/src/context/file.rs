@@ -237,7 +237,8 @@ pub(super) const POINTER_START: &str = "<!-- openprompt:start -->";
 
 const POINTER_END: &str = "<!-- openprompt:end -->";
 
-const POINTER_BODY: &str = "At the start of each session, read `.openprompt/OpenPrompt.context.mdc` \
+const POINTER_BODY: &str =
+    "At the start of each session, read `.openprompt/OpenPrompt.context.mdc` \
 - OpenPrompt keeps this project's saved context there (goal, tech stack, how the work has \
 evolved, where it left off). Pick up from that file rather than starting over.";
 
@@ -283,7 +284,10 @@ fn strip_pointer(p: &std::path::Path) -> bool {
     }
 }
 
-pub(super) fn write_context_file(root: &std::path::Path, digest: Option<&str>) -> Result<Vec<String>, String> {
+pub(super) fn write_context_file(
+    root: &std::path::Path,
+    digest: Option<&str>,
+) -> Result<Vec<String>, String> {
     let path = root.join(CONTEXT_FILE);
     let legacy = root.join(LEGACY_CONTEXT_FILE);
     match digest {
@@ -296,7 +300,10 @@ pub(super) fn write_context_file(root: &std::path::Path, digest: Option<&str>) -
                 // Ignore our own generated file so it never lands in commits.
                 let ignore = dir.join(".gitignore");
                 if !ignore.exists() {
-                    let _ = std::fs::write(&ignore, "# OpenPrompt-generated; regenerated on every sync\n*\n");
+                    let _ = std::fs::write(
+                        &ignore,
+                        "# OpenPrompt-generated; regenerated on every sync\n*\n",
+                    );
                 }
                 std::fs::write(&path, body).map_err(err)?;
                 let _ = std::fs::remove_file(&legacy); // superseded by the .openprompt copy
@@ -362,10 +369,20 @@ mod trim_tests {
             digest.push_str(&format!("- prompt number {i} did a thing to the code\n"));
         }
         let out = trim_digest(&digest, 2_000);
-        assert!(out.chars().count() <= 2_000 + 30, "got {}", out.chars().count());
+        assert!(
+            out.chars().count() <= 2_000 + 30,
+            "got {}",
+            out.chars().count()
+        );
         assert!(out.starts_with(head), "the head sections survive whole");
-        assert!(out.contains("- prompt number 0 "), "newest entries (top) survive");
-        assert!(!out.contains("- prompt number 1999"), "oldest history is what goes");
+        assert!(
+            out.contains("- prompt number 0 "),
+            "newest entries (top) survive"
+        );
+        assert!(
+            !out.contains("- prompt number 1999"),
+            "oldest history is what goes"
+        );
         assert!(out.ends_with("… (older history trimmed)\n"));
 
         // a small digest passes through untouched - no marker, no cut

@@ -9,7 +9,7 @@ import {
 import { LEGAL_UPDATED, PRIVACY_URL, TERMS_URL } from '@/lib/legal';
 import { openUrl } from '@/store';
 
-/** Settings links to Privacy & Terms on the website — the documents are not inlined here. */
+/** Settings links to Privacy & Terms on the website — not inlined here. */
 export function LegalView() {
   return (
     <Card>

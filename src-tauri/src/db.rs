@@ -182,7 +182,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         conn.pragma_update(None, "user_version", 1).map_err(err)?;
     }
     if version < 2 {
-        // chunk whatever was indexed before chunks existed, so retrieval doesn't go dark until the next reindex; fresh DBs no-op
+            // Backfill chunks for pre-chunk indexes; fresh DBs no-op.
         let rows: Vec<(String, String, String)> = conn
             .prepare("SELECT project_id, path, content FROM context_files")
             .and_then(|mut st| {
@@ -741,7 +741,7 @@ pub fn list_team_agents(conn: &Connection, project_id: &str) -> Vec<Value> {
     .unwrap_or_default()
 }
 
-/// Create (`id` None) or rename/redescribe one team agent. Names are unique per project.
+/// Create (`id` None) or rename one team agent. Names are unique per project.
 pub fn save_team_agent(
     conn: &Connection,
     id: Option<i64>,
@@ -760,7 +760,7 @@ pub fn save_team_agent(
     if name.is_empty() {
         return Err("Give the agent a name.".into());
     }
-    // The name is typed after `@`, so a space-only or `@`-bearing name can't be matched back.
+        // Names are typed after `@`; spaces or `@` in a name cannot match back.
     if name.contains('@') || name.contains('\n') {
         return Err("Agent names can't contain @ or line breaks.".into());
     }

@@ -11,7 +11,7 @@ import {
   type GitHubStatus,
 } from '@/store';
 
-/** The GitHub sign-in flow, shared by Settings and the onboarding step so both behave identically. */
+/** GitHub sign-in, shared by Settings and onboarding so both behave the same. */
 export function useGithubConnect() {
   const [status, setStatus] = useState<GitHubStatus | null>(null);
   const [device, setDevice] = useState<GitHubDevice | null>(null);

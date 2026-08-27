@@ -44,7 +44,7 @@ import { toast } from 'sonner';
 import { PaneEmpty, paneToolbarClass } from '@/components/workspace/shared';
 import { isActive, isLocked, type Project } from '@/store';
 
-/** Resizable sidebar bounds (px). Current width = min; default & max step up from there. */
+/** Resizable sidebar bounds (px). Current = min; default & max step up from there. */
 export const SIDEBAR_WIDTH_MIN = 280;
 export const SIDEBAR_WIDTH_DEFAULT = 320;
 export const SIDEBAR_WIDTH_MAX = 380;

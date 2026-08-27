@@ -22,7 +22,7 @@ cd "$(dirname "$0")/.."
 REPO=${RELEASES_REPO:-alansaix/openprompt-releases}
 
 KEY=${TAURI_KEY_PATH:-$HOME/.tauri/openprompt.key}
-[ -f "$KEY" ] || { echo "no signing key at $KEY - see docs/updater.md"; exit 1; }
+[ -f "$KEY" ] || { echo "no signing key at $KEY - see docs/7-updater.md"; exit 1; }
 # Same key on every machine: one pubkey is baked into every build, so all three
 # platforms' updates must be signed by its pair.
 export TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY")"

@@ -36,7 +36,7 @@ pub fn git_log(folder: String, limit: Option<usize>) -> Result<Vec<Value>, Strin
     crate::git::log(&folder, limit.unwrap_or(50))
 }
 
-/// Local + remote branches, the current one, and the default branch new feature branches should be cut from.
+    /// Local + remote branches, current branch, and the default for new feature branches.
 #[tauri::command(async)]
 pub fn git_branches(folder: String) -> Result<Value, String> {
     crate::git::branches(&folder)
@@ -188,7 +188,7 @@ fn from_prompts(folder: &str, paths: &[String], why: &str) -> Result<Value, Stri
     Ok(out)
 }
 
-/// Offline suggestion: newest prompt that touched these files is the summary. Local, deterministic, offline.
+    /// Offline fallback: newest prompt that touched these files.
 fn suggest_from_prompts(folder: &str, paths: &[String]) -> Result<Value, String> {
     let (folder, paths) = (folder.to_string(), paths.to_vec());
     let conn = crate::db::open()?;

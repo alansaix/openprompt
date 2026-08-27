@@ -23,7 +23,7 @@ fn write(v: &Value) -> Result<(), String> {
     let body = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
     let tmp = p.with_extension("json.tmp");
     std::fs::write(&tmp, &body).map_err(|e| e.to_string())?;
-    // Owner-only, set before the rename so the token is never briefly readable by other accounts on a shared machine.
+        // Owner-only before rename so the token is never world-readable.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -95,7 +95,7 @@ fn client_id(from_ui: Option<&str>) -> Result<String, String> {
         })
 }
 
-/// Device-flow step 1: GitHub returns a user code; caller opens `verificationUri` and polls [`device_poll`].
+    /// Step 1: GitHub returns a user code; poll [`device_poll`] after they approve.
 pub fn device_authorize(ui_client_id: Option<&str>) -> Result<Value, String> {
     let id = client_id(ui_client_id)?;
     let v = post_json(
@@ -120,7 +120,7 @@ pub fn device_authorize(ui_client_id: Option<&str>) -> Result<Value, String> {
     }))
 }
 
-/// Step 2: has the user approved yet? `pending` while they're still in the browser, `connected` once the token is stored.
+    /// Step 2: `pending` until the user approves, then `connected`.
 pub fn device_poll(ui_client_id: Option<&str>, device_code: &str) -> Result<Value, String> {
     let id = client_id(ui_client_id)?;
     let v = post_json(
@@ -162,7 +162,7 @@ fn device_error(code: &str, v: &Value) -> String {
 fn post_json(url: &str, body: &Value) -> Result<Value, String> {
     ureq::post(url)
         .config()
-        // device-flow errors arrive as a JSON body, sometimes with a 4xx - turning those into transport errors would hide the reason
+            // Device-flow errors are JSON, even on 4xx — don't hide them as transport errors.
         .http_status_as_error(false)
         .build()
         .header("Accept", "application/json")

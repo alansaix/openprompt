@@ -2,7 +2,7 @@
 
 The repository half of Git Mode: the branch toolbar, the Changes and History
 tabs, commit-message generation, and the GitHub connection. Prompt capture,
-indexing and Enhance are documented in [`git-mode.md`](./git-mode.md).
+indexing and Enhance are documented in [`2-git-mode.md`](./2-git-mode.md).
 
 ```
 project-workspace.tsx (toolbar · 5s poll)      changes-pane / history-pane / diff-sheet

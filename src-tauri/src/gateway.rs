@@ -253,7 +253,7 @@ fn window_label(minutes: u64) -> String {
     }
 }
 
-/// The primary/secondary windows out of a Codex `rate_limits` snapshot, as the gauge rows the UI renders.
+    /// Codex `rate_limits` windows as the gauge rows the UI renders.
 fn codex_windows(rl: &Value) -> Vec<Value> {
     ["primary", "secondary"]
         .iter()
@@ -664,7 +664,7 @@ fn antigravity_windows(v: &Value) -> Vec<Value> {
     for (gi, g) in v["groups"].as_array().into_iter().flatten().enumerate() {
         let group = antigravity_group(g["displayName"].as_str().unwrap_or(""));
         let mut buckets: Vec<&Value> = g["buckets"].as_array().into_iter().flatten().collect();
-        // the provider lists weekly first; show the short window on top, like every other agent's card
+            // Weekly first from the provider; show the short window on top.
         buckets.sort_by_key(|b| b["window"].as_str() == Some("weekly"));
         for b in buckets {
             let remaining = b["remainingFraction"].as_f64().unwrap_or(1.0);
@@ -716,7 +716,7 @@ fn claude_file_hours(path: &PathBuf) -> Vec<(u64, u64, u64)> {
     };
     let mut hours: HashMap<u64, (u64, u64)> = HashMap::new();
     for line in text.lines() {
-        // cheap pre-filter: the expensive JSON parse only runs on turns that actually carry a usage record
+            // Skip the JSON parse unless the turn actually has a usage record.
         if !line.contains("\"usage\"") {
             continue;
         }
@@ -909,7 +909,7 @@ pub fn usage() -> Value {
                     let windows = live_cached("claude", claude_live_fetch)
                         .map(|v| claude_windows(&v))
                         .unwrap_or_default();
-                    // endpoint unreachable (API-key sign-in, offline) → fall back to tokens measured from the session logs
+                        // Unreachable endpoint → fall back to tokens from session logs.
                     let measured = if windows.is_empty() {
                         claude_measured().unwrap_or(Value::Null)
                     } else {
@@ -951,7 +951,7 @@ pub fn usage() -> Value {
                 "limitKinds": limit_kinds(a.id),
                 // provider-reported gauges - every agent has a live source now
                 "windows": windows,
-                // actual usage measured from Claude's own session logs, shown only when its live endpoint isn't reachable
+                    // Claude session-log usage when the live endpoint is unreachable.
                 "measured": measured,
                 "prompts24h": p24,
                 "prompts7d": p7,
@@ -970,7 +970,7 @@ pub fn usage() -> Value {
 mod tests {
     use super::*;
 
-    /// Cool an agent after a streak of errors so an unreachable one does not stay first in the route.
+        /// Cool an agent after errors so an unreachable one is not always first.
     #[test]
     fn a_streak_of_errors_cools_an_agent_down() {
         let calls = |outcomes: &[&str]| json!({ "calls": outcomes.iter().map(|o| json!([1, o])).collect::<Vec<_>>() });
@@ -1106,7 +1106,7 @@ mod tests {
         assert!(w[0]["resetsAt"].as_u64().unwrap() > 1_700_000_000_000);
         assert_eq!(w[1]["label"], "weekly · all models");
 
-        // per-model buckets appear on plans that have them, but are soft: Sonnet running dry doesn't exhaust the whole agent
+            // Per-model buckets are soft: a dry Sonnet does not exhaust the agent.
         let v = json!({
             "five_hour": { "utilization": 50.0 },
             "seven_day_sonnet": { "utilization": 97.0, "resets_at": "2026-08-11T00:00:00Z" },
@@ -1180,7 +1180,7 @@ mod tests {
         assert_eq!(w[1]["label"], "Gemini · weekly");
         assert_eq!(w[2]["label"], "Claude/GPT · weekly");
         assert_eq!(w[2]["soft"], true);
-        // the third-party pool at 99% used doesn't exhaust the agent - Gemini (the default pool) still has budget
+            // A 99% third-party pool does not exhaust the agent; Gemini still has budget.
         assert_eq!(windows_exhausted_until(&w), None);
     }
 

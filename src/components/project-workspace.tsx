@@ -91,7 +91,7 @@ import {
 } from '@/store';
 
 export type WorkspaceTab = 'changes' | 'history';
-/** Git: Changes / History. Agents: chats + pipeline. Prompts: captured list + diffs. Notes: Quill. */
+/** Git: Changes/History. Agents: chats. Prompts: list + diffs. Notes: Quill. */
 export type WorkspaceMode = 'git' | 'agents' | 'prompts' | 'notes';
 
 const BRANCH_PREFIXES = ['feature', 'fix', 'chore', 'dev', 'release', ''] as const;
@@ -128,7 +128,7 @@ type Props = {
   scanning: boolean;
   onRescan: () => void;
   onPromptReverted: () => void;
-  /** Over the plan's project cap - Git mode, Agent mode and its settings are all blocked. */
+  /** Over the plan's project cap — Git, Agent, and settings are blocked. */
   locked?: boolean;
 };
 
@@ -216,7 +216,7 @@ export function ProjectWorkspace({
   }, [newBranch !== null]);
 
   const [confirmDiscard, setConfirmDiscard] = React.useState<string[] | null>(null);
-  // Branch-menu dialogs (null = closed). Rename/delete any local branch, not only the current one.
+  // Branch-menu dialogs (null = closed). Rename/delete any local branch.
   const [rename, setRename] = React.useState<{ from: string; to: string } | null>(null);
   const [mergeFrom, setMergeFrom] = React.useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<string | null>(null);
@@ -1140,7 +1140,7 @@ export function ProjectWorkspace({
                   const el = e.currentTarget;
                   const atEnd = (el.selectionStart ?? el.value.length) >= el.value.length;
                   setNewBranch(b => b && { ...b, name: el.value });
-                  // Controlled updates reset scroll; keep the caret end in view while typing.
+                  // Controlled updates reset scroll; keep the caret end in view.
                   if (atEnd) {
                     requestAnimationFrame(() => {
                       const input = newBranchNameRef.current;

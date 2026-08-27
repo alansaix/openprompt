@@ -18,7 +18,7 @@ pub(super) const CONTEXT_FILE: &str = ".openprompt/OpenPrompt.context.mdc";
 /// Where it used to sit; cleaned up whenever the new one is written.
 pub(super) const LEGACY_CONTEXT_FILE: &str = "OpenPrompt.context.mdc";
 
-/// Frontmatter so Cursor treats it as an always-on rule; other IDEs just read the markdown body.
+    /// Cursor always-on frontmatter; other IDEs read the markdown body.
 const MDC_HEADER: &str =
     "---\ndescription: OpenPrompt saved project context\nalwaysApply: true\n---\n\n";
 
@@ -176,7 +176,7 @@ pub fn sync_ide_files(project_id: &str, write: bool) -> Result<Value, String> {
             continue;
         }
         match write_context_file(root, digest.as_deref()) {
-            // report the full path: "OpenPrompt.context.mdc" alone is useless when a project watches three folders
+                // Full path: the filename alone is useless with several watched folders.
             Ok(files) => written.extend(files.into_iter().map(|f| format!("{folder}/{f}"))),
             Err(why) => failed.push(json!({ "folder": folder, "why": why })),
         }
@@ -262,7 +262,7 @@ fn ensure_pointer(p: &std::path::Path) -> bool {
     .is_ok()
 }
 
-/// Remove our block; delete the file when nothing else is in it. True = something was removed.
+    /// Remove our block; delete the file if empty. True = something was removed.
 fn strip_pointer(p: &std::path::Path) -> bool {
     let Ok(cur) = std::fs::read_to_string(p) else {
         return false;

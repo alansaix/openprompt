@@ -1,4 +1,4 @@
-//! Tauri commands for the dashboard webview. Heavy work must be `async` (not main thread).
+//! Tauri commands for the dashboard. Heavy work must be `async` (not main thread).
 
 pub(crate) mod account;
 pub(crate) mod agent;

@@ -40,7 +40,7 @@ type DateSort = 'newest' | 'oldest';
 function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [onboarding, setOnboarding] = useState(false);
-  /** False until the async onboarding/policy check finishes, so the main window does not flash. */
+  /** False until onboarding/policy check finishes, so the window does not flash. */
   const [gateChecked, setGateChecked] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [store, setStore] = useState<Store>({ projects: [] });
@@ -57,7 +57,7 @@ function App() {
   const [scanning, setScanning] = useState(false);
   const [trusted, setTrusted] = useState(true);
   const [wasUntrusted, setWasUntrusted] = useState(false);
-  // Extra pages from "Load older" (get_store only has the newest 200). Reset on project change.
+  // Extra pages from "Load older" (get_store has the newest 200). Reset on change.
   const [older, setOlder] = useState<PagedPrompt[]>([]);
   const [hasOlder, setHasOlder] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -69,7 +69,7 @@ function App() {
       .finally(() => setAuthReady(true));
   }, []);
 
-  /** On every session: run onboarding unless `onboarded` and the current policy are both accepted. */
+  /** Run onboarding unless `onboarded` and the current policy are both accepted. */
   useEffect(() => {
     if (!session) {
       setGateChecked(false);
@@ -105,7 +105,7 @@ function App() {
         .then(apply)
         .catch(() => {});
     refresh();
-    // ponytail: 2s poll picks up captured prompts + tray changes; file watching if it ever matters
+    // ponytail: 2s poll for captured prompts + tray changes; file watching if needed
     const t = setInterval(refresh, 2000);
     return () => clearInterval(t);
   }, [session]);
@@ -127,7 +127,7 @@ function App() {
     }
     if (projects.some(p => p.id === selected)) return;
     setSelected(projects[0]!.id);
-    // projectIds tracks membership without depending on the array identity from polling
+    // projectIds tracks membership without depending on poll array identity
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectIds, selected]);
 
@@ -220,7 +220,7 @@ function App() {
   };
 
   const selectedProject = projects.find(p => p.id === selected);
-  // Locked: not monitored, index dropped — replace Git/Agent/settings rather than show stale data.
+  // Locked: not monitored, index dropped — hide Git/Agent/settings, not stale data.
   const projectLocked = !!selectedProject && isLocked(selectedProject);
 
   const title =

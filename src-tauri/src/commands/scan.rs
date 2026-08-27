@@ -85,7 +85,7 @@ fn sync_locked_indexes(conn: &rusqlite::Connection, store: &Value) {
 }
 
 /// Projects whose index and context file no longer match reality.
-// ponytail: a set of ids, not a queue of events - the work is "rebuild this project", which is idempotent and collapses naturally.
+// ponytail: id set, not event queue — rebuild is idempotent and collapses.
 static DIRTY: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 

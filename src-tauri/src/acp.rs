@@ -1287,7 +1287,7 @@ fn split_message(reply: &str) -> (String, String) {
 mod tests {
     use super::*;
 
-    /// The model's reply reaches the two form fields intact, however it chose to dress the answer up.
+        /// Keep the model's reply intact in both form fields, however it was dressed.
     #[test]
     fn model_lists_from_both_cli_shapes() {
         // Cursor: `id - Label`, with a header line and a blank one to ignore.
@@ -1391,7 +1391,7 @@ mod tests {
         );
     }
 
-    /// Every agent resolves to the command its registry entry documents, and an unknown id is refused rather than guessed at.
+        /// Resolve each agent to its registry command; refuse unknown ids.
     #[test]
     fn setup_resolves_each_agent() {
         assert_eq!(

@@ -7,7 +7,7 @@ Claude and Codex, captures every prompt typed there, **indexes** the prompts and
 files they touched, **enhances** drafts with that context, and shows
 **prompt-based file changes** next to the repository state. The git operations
 themselves (branch, commit, push, pull…) are documented separately in
-[`git-operations.md`](./git-operations.md).
+[`3-git-operations.md`](./3-git-operations.md).
 
 ```
 IDE / agent window / CLI transcripts                           AX chat draft
@@ -37,7 +37,7 @@ IDE / agent window / CLI transcripts                           AX chat draft
 | Ranking        | BM25 (FTS5) + recency bonus                                                    | Picking the excerpts Enhance attaches            |
 | HTTP           | `ureq`                                                                         | Hosted enhance API (`openprompt.tech`)           |
 | Accessibility  | `core-foundation` (macOS AX), `uiautomation` (Windows), AT-SPI (Linux)         | Reading the live chat draft for tray Enhance     |
-| Agent protocol | ACP (see [`agent-mode.md`](./agent-mode.md))                                   | Enhance via the connected CLI instead of the API |
+| Agent protocol | ACP (see [`4-agent-mode.md`](./4-agent-mode.md))                               | Enhance via the connected CLI instead of the API |
 | Frontend       | React 19 + TypeScript, Vite 7, Tailwind 4, shadcn/ui (base-ui)                 | Prompts pane, context view, diff sheet           |
 
 ## 1. Scanning the IDEs, agent windows and CLIs (capture)

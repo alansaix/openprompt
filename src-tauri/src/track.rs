@@ -12,7 +12,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-// ponytail: text files under 512 KB only; snapshots live as full text in SQLite. Move to content-hash + blob dedupe if projects ever get huge.
+// ponytail: text files <512KB in SQLite; hash+blob if projects get huge.
 const MAX_FILE_BYTES: u64 = 512 * 1024;
 const SKIP_DIRS: [&str; 3] = ["node_modules", "target", "dist"];
 
@@ -103,7 +103,7 @@ pub fn scan(conn: &Connection, folder: &str) -> Result<usize, String> {
         }
         // whatever is left in the baseline no longer exists on disk = deleted
         for (path, before) in baseline {
-            // Transcript-reported edits also track dotfiles; do not treat those as deletions.
+                // Transcript edits include dotfiles; don't treat those as deletions.
             if root.join(&path).exists() {
                 continue;
             }
@@ -151,7 +151,7 @@ pub fn folder_for_path(store: &Value, abs_path: &str) -> Option<String> {
         .max_by_key(String::len)
 }
 
-/// Prompt an edit belongs to: newest located, else a recent unlocated of the same source.
+/// Prompt for an edit: newest located, else a recent unlocated of that source.
 // ponytail: ten minutes, and still a guess if two windows of the same IDE
 // run against different repos at once.
 fn prompt_for_edit(
@@ -269,7 +269,7 @@ pub fn record_edit(
                 };
                 (Some(b), Some(after))
             }
-            // Cursor reports only the substitution: recover the pre-edit content by undoing it on what is now on disk
+                // Cursor sends the substitution; undo it on disk for pre-edit content.
             None => {
                 let disk = std::fs::read_to_string(&edit.path).map_err(err)?;
                 let before = disk.replacen(new, old, 1);
@@ -345,7 +345,7 @@ fn record(
     Ok(())
 }
 
-/// All change rows of one prompt, for the diff view. `before` null = file created, `after` null = file deleted.
+/// One prompt's diffs. `before`/`after` null = created/deleted.
 pub fn changes_for_prompt(conn: &Connection, prompt_id: i64) -> Vec<Value> {
     conn.prepare(
         "SELECT id, path, before, after, reverted, folder FROM changes
@@ -386,7 +386,7 @@ pub fn revert_prompt(conn: &Connection, folder: &str, prompt_id: i64) -> Result<
     revert_rows(conn, folder, rows)
 }
 
-/// Undo one recorded file change; same disk-must-still-match guard as [`revert_prompt`].
+/// Undo one file change; same disk-must-match guard as [`revert_prompt`].
 pub fn revert_change(conn: &Connection, folder: &str, change_id: i64) -> Result<Value, String> {
     let rows: Vec<ChangeRow> = conn
         .prepare(
@@ -538,7 +538,7 @@ mod tests {
         std::fs::write(dir.join("sub/b.md"), "new").unwrap();
         let e = edit(at(&dir.join("sub/b.md")), None, Change::Write("new".into()));
         record_edit(&conn, &folder, "p1", "claude", &e).unwrap();
-        // Cursor reports no pre-edit content: recovered from disk. The file is a dotfile, which the disk scan never sees at all.
+            // Cursor omits pre-edit content; recover from disk (scan skips dotfiles).
         std::fs::write(dir.join(".env"), "KEY=new").unwrap();
         let e = edit(
             at(&dir.join(".env")),
@@ -556,7 +556,7 @@ mod tests {
         let nm = at(&dir.join("node_modules/pkg/x.js"));
         let e = edit(nm.clone(), Some("orig"), Change::Write("patched".into()));
         record_edit(&conn, &folder, "p1", "claude", &e).unwrap();
-        // a Touch with no recorded prior content is dropped, not guessed - this file has a baseline now, an unknown one would be skipped
+            // Drop a Touch with no prior content; don't guess a baseline.
         std::fs::write(&nm, "patched twice").unwrap();
         record_edit(
             &conn,
@@ -576,7 +576,7 @@ mod tests {
             &edit(unknown, None, Change::Touch),
         )
         .unwrap();
-        // and the folder is found from the file path alone - against the project's watched folders, not against whatever prompts exist
+            // Folder from the file path vs watched folders, not prompts.
         let store = json!({ "projects": [{ "id": "p1", "folders": [&folder] }] });
         assert_eq!(
             folder_for_path(&store, &at(&dir.join("a.md"))).as_deref(),
@@ -833,7 +833,7 @@ mod tests {
             "later edit"
         );
 
-        // same-prompt coalescing: edit → edit-back dissolves the change row (both edits land on prompt 2, the folder's newest)
+            // Same-prompt edit then edit-back drops the change row.
         assert_eq!(scan(&conn, &folder).unwrap(), 1); // "later edit" attributed
         std::fs::write(dir.join("file01.md"), "file 04").unwrap();
         scan(&conn, &folder).unwrap();

@@ -52,7 +52,7 @@ pub struct Member {
     pub remote_url: Option<String>,
 }
 
-/// Which CLI and folder currently back each local agent. Failover is a map write, not a restart.
+    /// CLI and folder backing each local agent. Failover is a map write.
 static ASSIGN: Mutex<Option<std::collections::HashMap<String, (String, String)>>> =
     Mutex::new(None);
 

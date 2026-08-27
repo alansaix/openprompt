@@ -14,14 +14,14 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-// ponytail: whole files as text in SQLite, same as track.rs's baseline. Content-hash + blob dedupe only if someone indexes a whole monorepo.
+// ponytail: whole files as SQLite text, like track.rs; hash+blob if a monorepo is indexed.
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// `db::insert` answers "did it store", not "which row" - the id has to be read back.
+        /// `db::insert` is "did it store", not "which row"; read the id back.
     fn last_prompt_id(conn: &Connection) -> i64 {
         conn.query_row("SELECT id FROM prompts ORDER BY id DESC LIMIT 1", [], |r| {
             r.get(0)

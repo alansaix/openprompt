@@ -36,7 +36,7 @@ pub fn edits(line: &Value) -> Vec<Edit> {
     if !c.contains("[diff_block_start]") {
         return vec![];
     }
-    // "The following changes were made by the <tool> tool to: <path>. If relevant, proactively run…"
+    // Prose: "...tool to: <path>. If relevant..."
     let Some(rest) = c.split(" tool to: ").nth(1) else {
         return vec![];
     };

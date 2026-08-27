@@ -1,4 +1,4 @@
-/** In-app permission copy and agent limitations. Policies live at openprompt.tech; bump LEGAL_UPDATED when they change. */
+/** In-app permission copy. Policies at openprompt.tech; bump LEGAL_UPDATED on change. */
 
 export const LEGAL_UPDATED = '2026-08-15';
 export const PRIVACY_URL = 'https://openprompt.tech/privacy';
@@ -31,7 +31,7 @@ export type PermissionCopy = {
   action: string;
 };
 
-/** Per-permission prompt copy: what it allows and what can go wrong, shown before the system ask. */
+/** Per-permission prompt copy: what it allows and what can go wrong. */
 export const PERMISSION_COPY: Record<PermissionKind, PermissionCopy> = {
   project: {
     title: 'Allow OpenPrompt to work on this project',

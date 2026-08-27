@@ -1,4 +1,4 @@
-//! Plan/quota cache from `GET /api/desktop/account`. Local check is a courtesy; server re-checks.
+//! Plan/quota cache from `GET /api/desktop/account`. Server re-checks.
 
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -11,7 +11,7 @@ use crate::store::now_ms;
 /// How long a cached snapshot is trusted.
 const FRESH_MS: u64 = 30_000;
 
-/// How often background sync may mint a token. Cached ID tokens can lag a dashboard plan change.
+    /// How often background sync may mint a token. Cached IDs can lag a plan change.
 const SYNC_MS: u64 = 60_000;
 
 /// Event the UI listens on when the plan actually changed (or was re-fetched).
@@ -299,7 +299,7 @@ fn verdict(snap: &Value, op: Op) -> Result<(), String> {
     }
 }
 
-/// Cap for existing projects (`None` = lock nothing). Stale snapshots must not lock work.
+/// Cap for existing projects (`None` = lock nothing). Stale snapshots must not lock.
 pub fn lock_limit() -> Option<u64> {
     let snap = snapshot(false);
     if snap["stale"].as_bool() == Some(true) || is_pro(&snap) {
@@ -352,7 +352,7 @@ pub fn report_projects(count: usize) {
             concat!("OpenPrompt/", env!("CARGO_PKG_VERSION"), " (desktop)"),
         )
         .send_json(json!({ "projectCount": count }));
-    // The response is the updated snapshot - take it rather than making the next reader fetch again.
+        // Use the updated snapshot instead of making the next reader fetch again.
     if let Ok(resp) = sent {
         if resp.status().as_u16() < 400 {
             if let Ok(body) = resp.into_body().read_to_string() {

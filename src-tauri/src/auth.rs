@@ -1,4 +1,4 @@
-//! OpenPrompt account: Cognito hosted-UI + PKCE (Google IdP). Tokens in `~/.openprompt/auth.json`.
+//! OpenPrompt account: Cognito hosted-UI + PKCE. Tokens in `~/.openprompt/auth.json`.
 
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -60,7 +60,7 @@ fn b64url(data: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)
 }
 
-/// 32 bytes from the OS CSPRNG, base64url'd. Used for both the PKCE verifier and the CSRF `state`.
+    /// 32 CSPRNG bytes, base64url'd — PKCE verifier and CSRF `state`.
 fn random_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::getrandom(&mut bytes).map_err(|e| format!("No secure randomness available: {e}"))?;
@@ -147,7 +147,7 @@ fn fetch_config() -> Result<AuthConfig, String> {
     })
 }
 
-/// Domain/client the stored session was minted with, for refresh without a config fetch.
+/// Domain/client the stored session was minted with, for refresh without a fetch.
 fn saved_config() -> Option<(String, String)> {
     let v = read();
     let domain = v["domain"].as_str().filter(|s| !s.is_empty())?.to_string();

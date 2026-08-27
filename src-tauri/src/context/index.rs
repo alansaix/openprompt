@@ -57,7 +57,7 @@ pub(super) fn upsert(
         params![project_id, path, text, now_ms() as i64],
     )
     .map_err(err)?;
-    // the retrieval copy: ~50-line chunks, so ranking can point at the part of a big file that matches instead of its head
+        // ~50-line chunks so ranking can hit the matching part of a big file.
     crate::db::replace_chunks(conn, project_id, path, text)
 }
 

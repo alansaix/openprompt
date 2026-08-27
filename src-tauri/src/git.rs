@@ -399,7 +399,7 @@ pub fn log(folder: &str, limit: usize) -> Result<Vec<Value>, String> {
     Ok(commits)
 }
 
-/// Local and remote branches. Uses `for-each-ref` so `git branch` aliases cannot create refs.
+    /// Local and remote branches via `for-each-ref` (aliases cannot create refs).
 pub fn branches(folder: &str) -> Result<Value, String> {
     if root(folder).is_none() {
         return Err(format!("Not a git repository: {folder}"));
@@ -613,7 +613,7 @@ const GITIGNORE_TEMPLATES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Licenses the form offers, written verbatim. `{year}` and `{author}` fill at write time.
+    /// Licenses the form offers. `{year}` and `{author}` fill at write time.
 const LICENSES: &[(&str, &str)] = &[(
     "mit",
     r#"MIT License
@@ -652,7 +652,7 @@ pub fn repository_options() -> Value {
 
 /// The year a licence is granted in, without pulling in a date crate.
 fn current_year() -> i64 {
-    // ponytail: seconds since the epoch over 365.2425 days; exact enough for a copyright year.
+        // ponytail: epoch seconds / 365.2425; exact enough for a copyright year.
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as f64)
@@ -811,7 +811,7 @@ pub fn clone_github(repo: &str, dest_dir: &str) -> Result<Value, String> {
     Ok(json!({ "path": path, "name": name }))
 }
 
-/// Write ops from the repository panel: branch, checkout, commit, pull, push, fetch, discard.
+    /// Repo panel writes: branch, checkout, commit, pull, push, fetch, discard.
 pub fn action(
     folder: &str,
     action: &str,
@@ -890,7 +890,7 @@ pub fn action(
             let name = named()?;
             match git(folder, &["merge", "--no-edit", name]) {
                 Ok(out) => Ok(json!({ "output": out.trim() })),
-                // a failed merge that left MERGE_HEAD behind is a conflicted one - that's a state to resolve, not an error to relay raw
+                    // MERGE_HEAD after a failed merge is a conflict to resolve.
                 Err(e) => {
                     if line(folder, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_some() {
                         Err(format!(
@@ -1130,7 +1130,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// One pass over the whole surface: a real repo, an edit, a feature branch, a commit, and a discard.
+        /// One pass: a real repo, an edit, a feature branch, a commit, and a discard.
     #[test]
     fn repo_info_branch_commit_discard() {
         let dir = std::env::temp_dir().join(format!("git-test-{}", std::process::id()));

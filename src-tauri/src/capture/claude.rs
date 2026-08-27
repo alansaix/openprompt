@@ -47,7 +47,7 @@ pub fn folder(line: &Value) -> Option<String> {
     Some(cwd.to_string())
 }
 
-/// Cowork session cwd: read sibling `local_X.json` and return the first attached folder.
+/// Cowork cwd: read sibling `local_X.json`, return the first attached folder.
 fn cowork_selected_folder(cwd: &str) -> Option<String> {
     let slash = cwd.replace('\\', "/");
     let marker = "/local-agent-mode-sessions/";

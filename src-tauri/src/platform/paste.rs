@@ -26,7 +26,7 @@ fn paste_replace_macos(text: &str) {
         let _ = child.wait();
     }
 
-    // ⌘A then ⌘V via CGEvent - must NOT use enigo here: TSM APIs assert main-queue and crash when called from the enhance worker thread.
+    // ⌘A/⌘V via CGEvent, not enigo: TSM APIs crash off the main queue.
     key_with_cmd(0); // A
     std::thread::sleep(std::time::Duration::from_millis(40));
     key_with_cmd(9); // V

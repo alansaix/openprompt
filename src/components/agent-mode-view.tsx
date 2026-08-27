@@ -77,7 +77,7 @@ import {
   type TeamAgent,
 } from '@/store';
 
-/** True when this project has a real grant — a leftover key with grantedAt 0 is not one. */
+/** True when this project has a real grant — leftover grantedAt 0 is not one. */
 function projectIsGranted(
   granted: Record<string, { grantedAt?: number } | undefined> | undefined,
   projectId: string
@@ -86,7 +86,7 @@ function projectIsGranted(
   return typeof at === 'number' && at > 0;
 }
 
-/** Backend `require` encodes the key so the Agent page can ask in-place, not toast Settings. */
+/** Backend `require` encodes the key so the Agent page can ask in-place. */
 function permissionDeniedKey(err: unknown): string | null {
   const s = String(err);
   const prefix = 'permission-required:';
@@ -291,9 +291,9 @@ export function AgentModeView({
 }: AgentModeViewProps) {
   /** The task waiting on that permission, replayed once it is granted. */
   const [pendingGoal, setPendingGoal] = React.useState<string | null>(null);
-  /** A CLI the run needs that is not granted yet — asked in this window, not Settings. */
+  /** A CLI the run needs that is not granted yet — asked here, not Settings. */
   const [pendingCli, setPendingCli] = React.useState<{ id: string; goal: string } | null>(null);
-  /** Goal shown until the backend reports the task, so the prompt does not vanish during planning. */
+  /** Goal shown until the backend reports the task, so the prompt stays visible. */
   const [optimisticGoal, setOptimisticGoal] = React.useState<string | null>(null);
 
   React.useEffect(() => {
@@ -320,7 +320,7 @@ export function AgentModeView({
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const viewingSaved = selectedChatId !== null;
   const task = viewingSaved ? savedTask : liveTask;
-  // Optimistic send, dropped once a live task exists so the bubble is not duplicated.
+  // Optimistic send, dropped once a live task exists so the bubble isn't duplicated.
   const pendingSend = !viewingSaved && !liveTask ? optimisticGoal : null;
 
   React.useEffect(() => {
@@ -333,7 +333,7 @@ export function AgentModeView({
       .catch(() => setTeam([]));
   }, [projectId]);
 
-  // Reload on open and whenever the settings panel (where the team is edited) closes.
+  // Reload on open and whenever the settings panel (team edits) closes.
   React.useEffect(() => {
     if (!showSettings) void loadTeam();
   }, [showSettings, loadTeam]);
@@ -387,7 +387,7 @@ export function AgentModeView({
           setLiveTask(t => {
             const next = s.task && s.task.projectId === projectId ? s.task : null;
             if (next) return next;
-            // Keep the local task while a run is in flight (first publish can lag); else honor New chat.
+            // Keep the local task while a run is in flight; else honor New chat.
             if (s.running && t && t.projectId === projectId) return t;
             return null;
           });
@@ -497,7 +497,7 @@ export function AgentModeView({
   const available = status?.available ?? [];
   const canRun = available.length > 0 && !!folder && !liveRunning && !starting;
 
-  /** Start a task after the project grant; ask if missing rather than let the backend refuse. */
+  /** Start after the project grant; ask if missing rather than let the backend refuse. */
   const start = async (goal: string, justGranted = false) => {
     if (!projectId || !folder) {
       toast.error('Choose a project first - Agent Mode works inside one project’s folders.');
@@ -983,7 +983,7 @@ function MentionMenu({
   );
 }
 
-/** Assistant turn: routed sub-tasks, markdown results, then the agent-to-agent channel. */
+/** Assistant turn: routed sub-tasks, markdown results, then the A2A channel. */
 function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolean }) {
   const running = task.phase === 'planning' || task.phase === 'running';
   const seconds =
@@ -1219,7 +1219,7 @@ function SubTaskStep({ subtask: st }: { subtask: AgentSubTask }) {
               )}
               title={a.error}
             >
-              {/* the reason, not just "error" - a hover tooltip is no use when every agent fails */}
+              {/* the reason, not just "error" — tooltips fail when every agent fails */}
               {recovered ? 'skipped ' : ''}
               {label(a.agent)}: {a.limit ? 'usage limit' : firstSentence(a.error)}
             </ChainOfThoughtSearchResult>

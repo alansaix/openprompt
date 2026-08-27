@@ -268,7 +268,7 @@ export const MessageBranchPage = ({ className, ...props }: MessageBranchPageProp
 
 export type MessageResponseProps = ComponentProps<typeof Streamdown>;
 
-// mermaid + math dropped: agent answers are prose/code, and the plugins add megabytes.
+// mermaid + math dropped: agent answers are prose/code; the plugins add megabytes.
 const streamdownPlugins = { cjk, code };
 
 export const MessageResponse = memo(

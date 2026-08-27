@@ -93,7 +93,7 @@ pub fn acp_set_model(agent: String, model: String) -> Result<Value, String> {
     Ok(crate::acp::detect_fresh())
 }
 
-/// The multi-connect list, or a one-element vec migrated from the legacy singular `settings.agent` / `settings.claude`.
+    /// Connected agents, or a 1-vec migrated from `settings.agent` / `settings.claude`.
 fn current_agents(store: &Value) -> Vec<Value> {
     let raw = if let Some(arr) = store["settings"]["agents"].as_array() {
         arr.clone()

@@ -51,7 +51,7 @@ export function CreateProjectDialog({
   const [cloning, setCloning] = React.useState(false);
   const [cloneError, setCloneError] = React.useState('');
   const [gh, setGh] = React.useState<GitHubStatus | null>(null);
-  /** Open panel (`tab`) vs the route that actually supplied folders (`source`). Mixing routes is refused. */
+  /** Open panel (`tab`) vs the route that supplied folders (`source`). Don't mix. */
   const [tab, setTab] = React.useState<'' | 'new' | 'existing' | 'clone'>('');
   const [source, setSource] = React.useState<'' | 'new' | 'existing' | 'clone'>('');
   /** The folder being added on the "Add Existing" route, before it is added. */

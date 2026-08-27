@@ -150,7 +150,7 @@ export function ContextView({
   const [dropping, setDropping] = useState(false);
   const [section, setSection] = useState<ProjectSettingsNavId>('folders');
 
-  // Folders are the routing key: save to the backend (re-seeds the change baseline), not local state.
+  // Folders are the routing key: save to the backend, not local state.
   const folders = projectFolders(project);
   const saveFolders = async (next: string[]) => {
     try {
@@ -180,7 +180,7 @@ export function ContextView({
     setSection('folders');
   }, [project.id]);
 
-  // Background index jobs emit `context-index` - never block the UI thread waiting.
+  // Background index jobs emit `context-index` — never block the UI thread.
   useEffect(() => {
     let alive = true;
     const un = listen<IndexProgress>('context-index', e => {

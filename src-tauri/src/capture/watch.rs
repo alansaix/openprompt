@@ -140,7 +140,7 @@ fn record_edits(source: &str, path: &Path, line: &Value) {
     if edits.is_empty() {
         return;
     }
-    // a disabled source captures no prompts - its edits would land on some other source's prompt
+        // A disabled source captures nothing; its edits would land on another source.
     if read_store()["settings"]["sources"][source].as_bool() == Some(false) {
         return;
     }
@@ -160,7 +160,7 @@ fn record_edits(source: &str, path: &Path, line: &Value) {
             ));
             continue;
         };
-        // this edit just proved which workspace the transcript belongs to - later prompts in it no longer need one of their own
+            // This edit located the transcript's workspace; later prompts reuse it.
         remember_folder(path, &folder);
         let Some(project) = crate::store::project_for_folder(&store, &folder) else {
             continue;

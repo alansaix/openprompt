@@ -1,4 +1,4 @@
-//! Hosted OpenPrompt agent: local tool loop, Bedrock turns via `/api/desktop/agent/turn`.
+//! Hosted OpenPrompt agent: local tool loop, Bedrock via `/api/desktop/agent/turn`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -71,7 +71,7 @@ fn tool_specs() -> Value {
     ])
 }
 
-/// Resolve a model path inside the workspace; refuse `..`, absolute, and symlink escapes.
+/// Resolve a workspace path; refuse `..`, absolute, and symlink escapes.
 fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let rel = rel.trim().trim_start_matches("./");
     if rel.is_empty() {
@@ -83,7 +83,7 @@ fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     }
     let root = std::fs::canonicalize(root).map_err(|e| format!("Workspace not found: {e}"))?;
     let joined = root.join(candidate);
-    // Canonicalize an existing ancestor so `..`/symlink escapes are caught before the leaf exists.
+        // Canonicalize an ancestor so `..`/symlink escapes are caught before the leaf exists.
     let mut probe = joined.as_path();
     let anchor = loop {
         if let Ok(real) = std::fs::canonicalize(probe) {
@@ -293,7 +293,7 @@ fn post_turn(
             )
             .send_json(&wrapped)
     };
-    // Closed idle connections fail on write with no HTTP status; one retry gets a fresh socket.
+        // Closed idle connections fail on write; one retry gets a fresh socket.
     let resp = match send() {
         Err(first) if is_transport_error(&first) => {
             log_err(&format!(
@@ -412,7 +412,7 @@ pub fn run(cwd: &str, kind: &str, prompt: &str) -> Result<(String, Usage), Strin
             };
         }
 
-        // Echo the assistant turn; Converse rejects a tool result without a matching tool use.
+            // Echo the assistant turn; Converse rejects a tool result with no matching use.
         if let Some(arr) = messages.as_array_mut() {
             arr.push(json!({ "role": "assistant", "content": content }));
         }

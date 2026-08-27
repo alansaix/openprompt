@@ -38,7 +38,7 @@ type Line = {
   hidden?: Line[];
 };
 
-/** Split on newlines; treat CRLF and CR as LF so line-ending-only files do not look rewritten. */
+/** Split on newlines; treat CRLF and CR as LF so line-ending-only files look unchanged. */
 function splitLines(text: string): string[] {
   if (text === '') return [];
   return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
@@ -74,7 +74,7 @@ function lcsKeep(
   }
 }
 
-/** Unique lines that appear once on each side, in order — git patience-style anchors. */
+/** Unique lines that appear once on each side, in order — git patience anchors. */
 function uniqueAnchors(
   a: string[],
   b: string[],
@@ -149,7 +149,7 @@ function matchRange(
   matchRange(a, b, ai, ae, bi, be, keepA, keepB);
 }
 
-/** Line diff: common ends, then LCS (or unique-line anchors when the middle is large). */
+/** Line diff: common ends, then LCS (or unique-line anchors if the middle is large). */
 function diffLines(beforeText: string, afterText: string): Line[] {
   const a = splitLines(beforeText);
   const b = splitLines(afterText);
@@ -172,7 +172,7 @@ function diffLines(beforeText: string, afterText: string): Line[] {
       j++;
     }
   }
-  // Collapse unchanged runs longer than 7 to 3 lines each side plus an expandable gap.
+  // Collapse unchanged runs longer than 7 to 3 lines each side plus a gap.
   const out: Line[] = [];
   let run: Line[] = [];
   const flush = (last: boolean) => {
@@ -407,7 +407,7 @@ function uncommitted(git: GitProject | null, change: FileChange): boolean | unde
   return repo.files.some(f => f.path === full);
 }
 
-/** Side panel: the prompt, per-file diffs, and a selective revert for this prompt. */
+/** Side panel: the prompt, per-file diffs, and a selective revert. */
 export function DiffSheet({
   prompt,
   git,

@@ -5,7 +5,7 @@
 
   ⚠️ These are NOT Mac App Store entitlements. MAS requires App Sandbox
   (com.apple.security.app-sandbox), and OpenPrompt's core does things the
-  sandbox forbids outright - see docs/mac-app-store.md before attempting a MAS
+  sandbox forbids outright - see docs/8-mac-app-store.md before attempting a MAS
   build. Adding the sandbox key here without doing that work would produce an
   app that installs and then silently fails to capture anything.
 -->

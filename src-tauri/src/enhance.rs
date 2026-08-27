@@ -12,7 +12,7 @@ static DRAFT: Mutex<String> = Mutex::new(String::new());
 static SOURCE: Mutex<String> = Mutex::new(String::new());
 static BUSY: AtomicBool = AtomicBool::new(false);
 
-/// Remember an enhanceable draft and the IDE it is in. Returns true when availability flipped.
+    /// Remember an enhanceable draft and its IDE. True if availability flipped.
 pub fn arm(pid: i32, source: &str, draft: &str) -> bool {
     let was = ENHANCE_PID.swap(pid, Ordering::Relaxed) == 0;
     if let Ok(mut d) = DRAFT.lock() {
@@ -281,7 +281,7 @@ pub fn enhance_chat_draft(project_id: &str, folder: &str, draft: &str) -> Result
     )
 }
 
-/// Connected CLI first; hosted API (metered) as fallback. `hosted_prompt` is the API's mode.
+    /// Connected CLI first; hosted API as fallback. `hosted_prompt` is the API mode.
 fn enhance_draft_with(
     project_id: &str,
     folder: &str,
@@ -342,7 +342,7 @@ fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
         Mode::Full => crate::account::Op::Enhance,
     })?;
     if mode == Mode::Wording {
-        // No context; target matches the draft so wording mode does not inflate it.o room to elaborate
+        // No context; target matches the draft so wording mode does not inflate it.
         let words = prompt.split_whitespace().count().max(10);
         return crate::hosted::enhance(prompt, "", words, "wording");
     }

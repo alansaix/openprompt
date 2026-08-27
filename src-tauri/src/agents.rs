@@ -58,7 +58,7 @@ fn route(kind: &str) -> &'static [&'static str] {
         .unwrap_or(&["claude", "codex", "cursor", "antigravity", "openprompt"])
 }
 
-/// Pick Build/Test kind from the ask. An explicit agent pick still wins via [`preferred_from`].
+    /// Pick Build/Test from the ask. An explicit pick still wins via [`preferred_from`].
 fn kind_of(text: &str) -> &'static str {
     let t = text.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
@@ -570,7 +570,7 @@ fn publish(app: &tauri::AppHandle, task: &Value) {
     let _ = app.emit(EVENT, task.clone());
 }
 
-/// Installed agents this machine may start. Disk-only CLIs with no `cli:` grant fail every prompt.
+    /// Agents this machine may start. Disk-only CLIs without a `cli:` grant fail.
 fn runnable_agents() -> Vec<&'static str> {
     crate::acp::available_agent_ids()
         .into_iter()
@@ -598,7 +598,7 @@ pub fn status(project_id: &str) -> Value {
         "task": TASK.lock().unwrap().clone(),
         "available": available,
         "routes": routes,
-        // per-agent plan, provider windows, activity and cooldown state - the gateway's view of the fleet (see crate::gateway)
+            // per-agent plan, windows, activity, cooldown (see crate::gateway)
         "usage": crate::gateway::usage(),
         "contextUri": viking_uri(project_id),
         "contextTasks": tasks_stored,
@@ -834,7 +834,7 @@ fn commit_and_finish(app: &tauri::AppHandle, mut task: Value, folder: &str, proj
     // -- persist to OpenViking so the next session picks this up --
     match viking_commit(&task) {
         Ok(uri) => {
-            // the transcript just written is part of the universal project index - let the scan loop fold it in on its next tick
+                // Index the new transcript on the scan loop's next tick.
             crate::commands::scan::mark_dirty(project_id);
             push_message(
                 &mut task,
@@ -1088,7 +1088,7 @@ fn run_team(
                 }
                 let mut tried: Vec<String> = Vec::new();
                 let mut last_err = String::new();
-                // Assigned agent first, then fail over by kind. A2A identity stays; only the CLI changes.
+                    // Assigned agent first, then fail over by kind. A2A identity stays.
                 let next = |tried: &[String]| {
                     if tried.is_empty() {
                         if let Some(id) = mine.as_deref().and_then(crate::acp::agent) {
@@ -1670,7 +1670,7 @@ mod tests {
         );
     }
 
-    /// Agent-page Build pick is preferred; failover-off refuses to switch; Test off skips that kind.
+        /// Build pick wins; failover-off refuses to switch; Test off skips that kind.
     #[test]
     fn preferred_and_failover_follow_agent_page() {
         let avail = ["claude", "codex", "cursor", "antigravity"];

@@ -130,7 +130,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
     setStep('done');
     try {
       const sources = Object.fromEntries(IDES.map(i => [i.key, chosen[i.key] === true]));
-      // Backend requires a version; decline or quit leaves onboarded false and reruns this.
+      // Backend requires a version; decline or quit leaves onboarded false.
       const store = await invoke<Store>('complete_onboarding', {
         sources,
         legalVersion: LEGAL_UPDATED,
@@ -153,7 +153,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
   }, [step, connected]);
 
   const anyInstalled = detected !== null && Object.values(detected).some(Boolean);
-  // Show installed IDEs; if none were detected, show all dimmed so the step is not empty.
+  // Show installed IDEs; if none were detected, show all dimmed.
   const shown = IDES.filter(i => !detected || !anyInstalled || detected[i.key]);
 
   return (
@@ -402,7 +402,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
                     variant="ghost"
                     size="sm"
                     onClick={() => {
-                      // Decline discards setup and restarts onboarding; nothing is marked complete.
+                      // Decline discards setup and restarts onboarding.
                       setAcceptedLegal(false);
                       setChosen({});
                       setStep('ides');

@@ -26,7 +26,7 @@ import {
 
 const DEFAULT_MODEL = '__default';
 
-/** Portaled so the open list isn’t clipped, and wide enough for long model names. */
+/** Portaled so the open list isn’t clipped, and wide enough for long names. */
 export function ModelSelect({
   label,
   value,
@@ -75,7 +75,7 @@ export function ModelSelect({
   );
 }
 
-/** Known local CLIs - shown immediately so Connect never waits on a scan spinner. */
+/** Known local CLIs — shown immediately so Connect never waits on a scan. */
 const KNOWN_CLIS: { id: string; label: string; cli: string; install: string }[] = [
   {
     id: 'claude',
@@ -112,7 +112,7 @@ function placeholderRow(k: (typeof KNOWN_CLIS)[number]): AgentRow {
   };
 }
 
-/** Detect the coding-agent CLIs on this machine, connect any combination, show what is connected. */
+/** Detect coding-agent CLIs here, connect any combination, show what's connected. */
 export function AgentSetup({
   compact = false,
   showRoster = true,
@@ -122,7 +122,7 @@ export function AgentSetup({
   onFeature,
 }: {
   compact?: boolean;
-  /** Settings hides the CLI list so Enhance/Commit are not mixed with Agent Mode. */
+  /** Settings hides the CLI list so Enhance/Commit stay out of Agent Mode. */
   showRoster?: boolean;
   /** False when this list is already inside a shared bordered roster. */
   framed?: boolean;
@@ -212,7 +212,7 @@ export function AgentSetup({
   };
 
   // Show the known roster immediately; merge live detect when it arrives.
-  // Onboarding lists all four CLIs; Settings omits hosted OpenPrompt (Plan & usage).
+  // Onboarding lists all four CLIs; Settings omits hosted OpenPrompt.
   const rows: AgentRow[] = (
     compact
       ? KNOWN_CLIS.map(k => status?.agents.find(a => a.id === k.id) ?? placeholderRow(k))
@@ -288,7 +288,7 @@ export function AgentSetup({
   );
 }
 
-/** Hosted OpenPrompt agent: sign-in is the switch; models are picked in Build / Test. */
+/** Hosted OpenPrompt agent: sign-in is the switch; models live in Build / Test. */
 export function OpenPromptAgentPanel({ allowed }: { allowed: boolean }) {
   return (
     <div
@@ -426,7 +426,7 @@ function AgentLine({
           ? 'Recommended · no CLI to install'
           : 'Install this CLI, then connect';
 
-  // Models from connect-time; onboarding hides the picker (choice lives in Settings).
+  // Models from connect-time; onboarding hides the picker (choice is in Settings).
   const models = compact ? [] : (binding?.models ?? []);
 
   return (

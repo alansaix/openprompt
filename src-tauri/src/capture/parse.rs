@@ -387,7 +387,7 @@ mod tests {
         });
         let e = extract_edits("antigravity", &line);
         assert_eq!(e[0].path, "/w/data/index.ts");
-        // the hunk becomes a substitution, so the pre-edit content can be recovered by reversing it on the file as it is now
+            // Treat the hunk as a substitution so pre-edit content can be reversed from disk.
         let Change::Replace { old, new, .. } = &e[0].change else {
             panic!("expected a Replace, got Touch");
         };
@@ -484,7 +484,7 @@ mod tests {
             "{} before it works. It describes a standing ROLE.\n\nRole description:\n---\nUI\n---",
             crate::enhance::ROLE_ASK_HEAD
         )));
-        // …and still dropped when the CLI prefixes a reminder part, which text_from_content joins ahead of our text
+            // …and still dropped when the CLI prefixes a reminder ahead of our text.
         assert!(dropped(&format!(
             "<system-reminder>be careful</system-reminder>\n{}",
             crate::acp::COMMIT_ASK_HEAD

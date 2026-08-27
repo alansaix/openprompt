@@ -68,7 +68,7 @@ export function AgentChatsPane({
     void load();
   }, [load, refreshKey]);
 
-  // Same pipeline stream as the conversation, so the live row appears as the run starts.
+  // Same pipeline stream as the conversation — live row appears as the run starts.
   React.useEffect(() => {
     let alive = true;
     const un = listen<AgentTask>('agent-pipeline', e => {

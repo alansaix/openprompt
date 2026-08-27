@@ -146,9 +146,7 @@ and say which macOS versions it supports: this build sets
 
 Users who downloaded a DMG have no update path unless you give them one.
 `tauri-plugin-updater` is the usual answer: the app checks a JSON manifest you
-publish alongside the DMG and updates itself. It needs its own signing key pair
-(separate from Apple's), so it is a small piece of work rather than a config
-line — worth doing before you have many users, not after.
+publish alongside the DMG and updates itself. See [7. Updater](./7-updater.md).
 
 ## When the certificate expires
 

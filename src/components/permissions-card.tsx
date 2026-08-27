@@ -29,7 +29,7 @@ type Row = {
   grantedAt?: number;
 };
 
-/** Grant / revoke list. Main Settings shows CLI + IDE; Agent Settings shows project folders. */
+/** Grant / revoke list. Settings: CLI + IDE. Agent Settings: project folders. */
 export function PermissionsCard({
   kinds,
   title = 'Permissions',

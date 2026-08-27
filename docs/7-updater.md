@@ -31,7 +31,7 @@ Not done: code signing. No Apple Developer account, so macOS builds are
 unsigned and un-notarized (Gatekeeper warning), and Windows builds are unsigned
 too (SmartScreen warning). The updater works without either - it verifies its
 own signature - the warnings are only about how the OS greets a new binary. Do
-`docs/distribution.md` when the accounts exist. Linux needs no such thing.
+`docs/6-distribution.md` when the accounts exist. Linux needs no such thing.
 
 ## Releasing by hand, on all three platforms
 
@@ -167,7 +167,7 @@ Apple's keys for Gatekeeper, yours for the update:
 ```bash
 export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/openprompt.key)"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="your-key-password"
-# …plus the APPLE_* variables from docs/distribution.md
+# …plus the APPLE_* variables from docs/6-distribution.md
 npm run tauri build -- --target universal-apple-darwin
 ```
 
@@ -228,7 +228,7 @@ drift unless you change both.
 
 ## Order to do this in
 
-1. Get the notarized DMG working end to end first - `docs/distribution.md`.
+1. Get the notarized DMG working end to end first — `docs/6-distribution.md`.
 2. Ship one version that way.
 3. Then add the updater and ship a second.
 

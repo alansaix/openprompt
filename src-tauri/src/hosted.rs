@@ -140,7 +140,7 @@ mod tests {
         assert_eq!(b64(b"<script>"), "PHNjcmlwdD4=");
     }
 
-    /// Every body lands under the WAF limit; the protected field survives.st survive intact.
+    /// Every body fits under the WAF limit; the protected field survives.
     #[test]
     fn bodies_fit_under_the_waf_limit() {
         let prompt = "fix the login bug";
@@ -160,11 +160,11 @@ mod tests {
                 assert_eq!(sent, n, "small payloads go through whole");
             }
         }
-        // Multi-byte content cuts on a char boundary; base64 inflation is accounted for. loop
+        // Cut on a char boundary; account for base64 inflation.
         let (body, _) = fit(&"é\"\n".repeat(MAX_BODY_BYTES), MAX_BODY_BYTES, build);
         assert!(body.to_string().len() <= MAX_BODY_BYTES);
 
-        // A diff body trims the diff itself under the commit WAF cap.s un-carved-out WAF cap
+        // Diff bodies trim the diff under the commit WAF cap.
         let huge = "+line\n".repeat(MAX_BODY_BYTES);
         let (body, sent) = fit(
             &huge,

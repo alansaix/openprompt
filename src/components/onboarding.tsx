@@ -6,7 +6,13 @@ import { AgentSetup } from '@/components/agent-setup';
 import { Button } from '@/components/ui/button';
 import { useGithubConnect } from '@/lib/use-github';
 import { AGENT_LIMITATIONS, LEGAL_UPDATED, permissionKey } from '@/lib/legal';
-import { grantPermission, openUrl, PRIVACY_URL, TERMS_URL } from '@/store';
+import {
+  onboardingSteps,
+  SETUP_SECTIONS,
+  stepsCompleted,
+  type SetupStep,
+} from '@/lib/setup-sections';
+import { grantPermission, legalAccepted, openUrl, PRIVACY_URL, TERMS_URL } from '@/store';
 import { type Store } from '../store';
 
 const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[] = [
@@ -16,26 +22,25 @@ const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[]
   { key: 'codex', label: 'Codex', logo: '/sources/codex.svg', invertDark: true },
 ];
 
-type Step = 'ides' | 'agent' | 'github' | 'legal' | 'done';
+type Step = SetupStep | 'done';
 
-const SETUP_STEPS: Exclude<Step, 'done'>[] = ['ides', 'agent', 'github', 'legal'];
-
-function OnboardingProgress({ step }: { step: Step }) {
-  const current = step === 'done' ? SETUP_STEPS.length : SETUP_STEPS.indexOf(step);
+function OnboardingProgress({ steps, step }: { steps: SetupStep[]; step: Step }) {
+  const completed = stepsCompleted(steps, step);
   return (
     <div
       className="flex justify-center gap-1.5"
       role="progressbar"
       aria-label="Setup progress"
-      aria-valuemin={1}
-      aria-valuemax={SETUP_STEPS.length}
-      aria-valuenow={Math.min(current + 1, SETUP_STEPS.length)}
+      aria-valuemin={0}
+      aria-valuemax={steps.length}
+      aria-valuenow={completed}
+      aria-valuetext={`${completed} of ${steps.length} steps done`}
     >
-      {SETUP_STEPS.map((id, i) => (
+      {steps.map((id, i) => (
         <div
           key={id}
           className={`h-1 w-8 rounded-full transition-colors duration-300 ${
-            i <= current ? 'bg-primary' : 'bg-primary/25'
+            i < completed ? 'bg-primary' : i === completed ? 'bg-primary/50' : 'bg-primary/25'
           }`}
         />
       ))}
@@ -99,9 +104,13 @@ function AgentStep({
 
 /** Post-signup setup: IDEs, agents, GitHub, then hand back to the app. */
 export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
+  // Always the first screen: a resumed setup replays the flow, it does not
+  // drop the user into whatever they skipped last time.
   const [step, setStep] = useState<Step>('ides');
   /** Ticked on the acceptance step. Nothing completes without it. */
   const [acceptedLegal, setAcceptedLegal] = useState(false);
+  /** Null until the check lands; the agreement is shown until proven accepted. */
+  const [legalDone, setLegalDone] = useState<boolean | null>(null);
   const gh = useGithubConnect();
   const [detected, setDetected] = useState<Record<string, boolean> | null>(null);
   const [chosen, setChosen] = useState<Record<string, boolean>>({});
@@ -124,33 +133,62 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
       .catch(() => setDetected({}));
   }, []);
 
+  useEffect(() => {
+    legalAccepted(LEGAL_UPDATED)
+      .then(r => setLegalDone(r.accepted))
+      .catch(() => setLegalDone(false)); // unreadable: ask again rather than assume
+  }, []);
+
+  const steps = onboardingSteps(legalDone === true);
+  const needsLegal = steps.includes('legal');
+  // Both checks gate the first Continue, so the bar never changes length mid-flow.
+  const booting = detected === null || legalDone === null;
+
   const finish = async () => {
     if (finished.current) return;
+    // The agreement is the one screen with no way past it. The backend refuses
+    // too, but stopping here keeps the user on the step instead of on an error.
+    if (needsLegal && !acceptedLegal) {
+      setStep('legal');
+      return;
+    }
     finished.current = true;
     setStep('done');
     try {
       const sources = Object.fromEntries(IDES.map(i => [i.key, chosen[i.key] === true]));
+      // What the user left unset here - the home page nags about exactly these.
+      const left: Record<string, boolean> = {
+        ides: !Object.values(chosen).some(Boolean),
+        agent: !agentConnected,
+        github: gh.status?.connected !== true,
+      };
+      const skipped = SETUP_SECTIONS.map(s => s.key).filter(k => left[k]);
       // Backend requires a version; decline or quit leaves onboarded false.
       const store = await invoke<Store>('complete_onboarding', {
         sources,
         legalVersion: LEGAL_UPDATED,
+        skipped,
       });
       setTimeout(() => onDone(store), 1600); // let the checkmark land
     } catch (e) {
       toast.error(String(e));
       finished.current = false;
-      setStep('legal');
+      setStep(needsLegal ? 'legal' : 'github');
     }
   };
 
   // Skip the GitHub step once connected; pause so the confirmation can register.
   const connected = gh.status?.connected === true;
+  const afterGithub = () => {
+    if (needsLegal) setStep('legal');
+    else void finish();
+  };
   useEffect(() => {
     if (step !== 'github' || !connected) return;
-    const t = setTimeout(() => setStep('legal'), 1200);
+    const t = setTimeout(afterGithub, 1200);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, connected]);
+  }, [step, connected, needsLegal]);
 
   const anyInstalled = detected !== null && Object.values(detected).some(Boolean);
   // Show installed IDEs; if none were detected, show all dimmed.
@@ -168,7 +206,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
       />
 
       <div className="relative mx-auto flex min-h-full w-full max-w-md flex-col px-4 py-8 sm:px-6 sm:py-10">
-        <OnboardingProgress step={step} />
+        <OnboardingProgress steps={steps} step={step} />
         <div className="flex min-h-0 flex-1 flex-col justify-center pt-8">
           <div className="w-full animate-in fade-in-0 zoom-in-95 duration-500">
             {step === 'ides' && (
@@ -217,7 +255,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
                   </p>
                   <Button
                     className="w-full max-w-xs sm:w-auto sm:min-w-40"
-                    disabled={detected === null}
+                    disabled={booting}
                     onClick={() => {
                       // Recording the grant here makes it visible and revocable in Settings.
                       if (Object.values(chosen).some(Boolean)) {
@@ -231,7 +269,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
                   <Button
                     variant="ghost"
                     size="sm"
-                    disabled={detected === null}
+                    disabled={booting}
                     onClick={() => {
                       setChosen({});
                       setStep('agent');
@@ -324,7 +362,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
                       >
                         {gh.busy ? 'Opening browser…' : 'Connect with GitHub'}
                       </Button>
-                      <Button variant="ghost" size="sm" onClick={() => setStep('legal')}>
+                      <Button variant="ghost" size="sm" onClick={afterGithub}>
                         Skip for now
                       </Button>
                       <p className="text-center text-xs text-muted-foreground text-balance">

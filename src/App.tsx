@@ -12,6 +12,7 @@ import { SiteHeader } from '@/components/site-header';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import { Onboarding } from '@/components/onboarding';
+import { SetupProgressRing } from '@/components/setup-progress';
 import { LEGAL_UPDATED } from '@/lib/legal';
 import { ContextView } from '@/components/context-view';
 import {
@@ -421,12 +422,19 @@ function App() {
           onRescan={rescan}
           onPromptReverted={() => getStore().then(setStore)}
           locked={projectLocked}
+          store={store}
+          onResumeOnboarding={() => setOnboarding(true)}
         />
       ) : (
         <>
           <SiteHeader
             title="OpenPrompt"
-            actions={<AppUserMenu user={appUser} onView={openView} onSignOut={signOut} />}
+            actions={
+              <>
+                <SetupProgressRing store={store} onResume={() => setOnboarding(true)} />
+                <AppUserMenu user={appUser} onView={openView} onSignOut={signOut} />
+              </>
+            }
           />
           <Empty className="min-h-0 flex-1 border-0 py-16">
             <EmptyHeader>

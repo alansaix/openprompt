@@ -110,6 +110,8 @@ export type Store = {
   settings?: Settings;
   /** Post-signup onboarding has run. Root-level so set_settings cannot drop it. */
   onboarded?: boolean;
+  /** Setup steps the user skipped, from `SETUP_SECTIONS`. Root-level for the same reason. */
+  onboardingSkipped?: string[];
 };
 
 export const getStore = () => invoke<Store>('get_store');

@@ -40,6 +40,8 @@ import {
 import { Input } from '@/components/ui/input';
 import { FileDiff } from '@/components/diff-sheet';
 import { LockedProject } from '@/components/locked-project';
+import { UpdateCard } from '@/components/update-card';
+import { SetupProgressRing } from '@/components/setup-progress';
 import { AppUserMenu, type AppUser } from '@/components/app-user-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import {
@@ -88,6 +90,7 @@ import {
   type GitInfo,
   type Project,
   type Prompt,
+  type Store,
 } from '@/store';
 
 export type WorkspaceTab = 'changes' | 'history';
@@ -130,6 +133,8 @@ type Props = {
   onPromptReverted: () => void;
   /** Over the plan's project cap — Git, Agent, and settings are blocked. */
   locked?: boolean;
+  store: Store;
+  onResumeOnboarding: () => void;
 };
 
 /** GitHub Desktop–style workspace: branch bar, Prompts/Changes, and a full diff. */
@@ -166,6 +171,8 @@ export function ProjectWorkspace({
   onRescan,
   onPromptReverted,
   locked = false,
+  store,
+  onResumeOnboarding,
 }: Props) {
   const folders = React.useMemo(() => projectFolders(project), [project]);
   const [folder, setFolder] = React.useState(folders[0] ?? '');
@@ -845,6 +852,9 @@ export function ProjectWorkspace({
                 onRescan={onRescan}
               />
             ) : null}
+            <div className="flex shrink-0 items-center px-3 empty:hidden">
+              <SetupProgressRing store={store} onResume={onResumeOnboarding} />
+            </div>
           </div>
         </div>
 
@@ -954,6 +964,7 @@ export function ProjectWorkspace({
                 </div>
               </>
             )}
+            <UpdateCard />
             <div
               role="separator"
               aria-orientation="vertical"

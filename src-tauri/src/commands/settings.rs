@@ -129,7 +129,8 @@ fn merge_settings(
     if let Some(v) = current["rtkOn"].as_bool() {
         out["rtkOn"] = json!(v);
     }
-    for key in ["agent", "claude"] {
+    // `legal` too: dropping the accepted policy re-runs onboarding.
+    for key in ["agent", "claude", "legal"] {
         if current[key].is_object() {
             out[key] = current[key].clone();
         }
@@ -142,6 +143,7 @@ fn merge_settings(
 pub fn complete_onboarding(
     sources: HashMap<String, bool>,
     legal_version: Option<String>,
+    skipped: Option<Vec<String>>,
 ) -> Result<Value, String> {
     // Require an accepted policy; declined or quit-halfway both re-run onboarding.
     let version = legal_version
@@ -157,6 +159,9 @@ pub fn complete_onboarding(
         store["settings"]["legal"] =
             json!({ "acceptedAt": crate::store::now_ms(), "version": version });
         store["onboarded"] = json!(true);
+        // Root-level: merge_settings rebuilds `settings` from a whitelist and
+        // would drop this on the next set_settings call.
+        store["onboardingSkipped"] = json!(skipped.unwrap_or_default());
         Ok(store.clone())
     })
 }
@@ -239,6 +244,21 @@ mod tests {
             "2026-08-15"
         ));
         assert!(!accepted_in(&json!({ "legal": true }), "2026-08-15"));
+    }
+
+    /// Acceptance is written into `settings`, so every patch must carry it
+    /// through - losing it re-runs onboarding and asks for the policy again.
+    #[test]
+    fn patch_keeps_legal_acceptance() {
+        let accepted = json!({
+            "sources": { "claude": true },
+            "legal": { "acceptedAt": 1_700_000_000_000u64, "version": "2026-08-15" },
+        });
+        let s = merge_settings(&accepted, None, Some(false), None, None, None, None, None);
+        assert!(
+            accepted_in(&s, "2026-08-15"),
+            "toggling a checkbox must not un-accept the policy"
+        );
     }
 
     /// A patch carries one toggle and must not disturb anything else.

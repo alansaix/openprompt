@@ -14,7 +14,7 @@ export function PaneEmpty({
 }) {
   return (
     <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
-      <p className="text-base font-medium">{title}</p>
+      <p className="text-sm font-medium">{title}</p>
       {description ? <p className="max-w-xs text-sm text-muted-foreground">{description}</p> : null}
       {children}
     </div>

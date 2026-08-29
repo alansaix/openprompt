@@ -66,7 +66,7 @@ import { HistoryPane } from '@/components/workspace/history-pane';
 import { NoteEditor } from '@/components/workspace/note-editor';
 import { NotesPane } from '@/components/workspace/notes-pane';
 import { PromptsPane, PromptsToolbar } from '@/components/workspace/prompts-pane';
-import { type DateSort, type SourceFilter } from '@/components/workspace/shared';
+import { PaneEmpty, type DateSort, type SourceFilter } from '@/components/workspace/shared';
 import {
   getChanges,
   gitAction,
@@ -540,7 +540,7 @@ export function ProjectWorkspace({
       type="button"
       title={label}
       className={
-        'relative min-w-0 flex-1 truncate px-1 py-2.5 text-center text-xs transition-colors sm:px-2 sm:text-sm ' +
+        'relative flex min-w-0 flex-1 items-center justify-center truncate px-1 text-center text-xs transition-colors sm:px-2 sm:text-sm ' +
         (tab === id
           ? 'font-medium text-foreground after:absolute after:inset-x-0.5 after:bottom-0 after:h-0.5 after:bg-primary sm:after:inset-x-1'
           : 'text-muted-foreground hover:text-foreground')
@@ -920,7 +920,7 @@ export function ProjectWorkspace({
               />
             ) : (
               <>
-                <div className="flex shrink-0 flex-nowrap items-stretch border-b bg-card">
+                <div className="flex h-11 shrink-0 flex-nowrap items-stretch border-b bg-card">
                   {tabBtn('changes', `Changes${files.length ? ` (${files.length})` : ''}`)}
                   {tabBtn('history', `History${commits.length ? ` (${commits.length})` : ''}`)}
                 </div>
@@ -984,7 +984,6 @@ export function ProjectWorkspace({
                 noteId={selectedNoteId}
                 title={noteTitle}
                 onTitle={setNoteTitle}
-                onCreate={() => void createAndSelectNote()}
                 onMissing={() => {
                   setSelectedNoteId(null);
                   setNoteTitle('');
@@ -1026,12 +1025,18 @@ export function ProjectWorkspace({
                   <FileDiff change={diff} />
                 </div>
               ) : (
-                <div className="flex flex-1 items-center justify-center p-12">
-                  <p className="text-sm text-muted-foreground">
-                    {files.length === 0
-                      ? 'No local changes - the working tree is clean.'
-                      : 'Select a file to see what changed since the last commit.'}
-                  </p>
+                // Tab bar (h-11) + select-all toolbar (h-9) so the title shares a row
+                // with the sidebar's "No local changes".
+                <div className="mt-11">
+                  <div className="h-9" aria-hidden />
+                  <PaneEmpty
+                    title={files.length === 0 ? 'No local changes' : 'No file selected'}
+                    description={
+                      files.length === 0
+                        ? 'There are no uncommitted changes in this repository.'
+                        : 'Select a file to see what changed since the last commit.'
+                    }
+                  />
                 </div>
               )
             ) : openCommit && openPath ? (
@@ -1065,7 +1070,12 @@ export function ProjectWorkspace({
                 </div>
               </div>
             ) : (
-              <CommitDetailPane commit={openCommit} openPath={openPath} onOpenPath={setOpenPath} />
+              <CommitDetailPane
+                commit={openCommit}
+                openPath={openPath}
+                onOpenPath={setOpenPath}
+                hasCommits={commits.length > 0}
+              />
             )}
           </div>
         </div>

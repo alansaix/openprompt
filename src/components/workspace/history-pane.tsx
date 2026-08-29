@@ -1,17 +1,11 @@
 // Commit history and the branch graph drawn beside it.
 
 import * as React from 'react';
-import {
-  laneColor,
-  layoutCommits,
-  parseRefs,
-  type CommitRef,
-  type GraphRow,
-} from '@/lib/commit-graph';
+import { laneColor, layoutCommits, type GraphRow } from '@/lib/commit-graph';
 import { type GitCommit } from '@/store';
 import { PaneEmpty } from '@/components/workspace/shared';
 
-const ROW_H = 68;
+const ROW_H = 92;
 const LANE_W = 16;
 const RAIL_PAD = 10;
 const NODE_R = 4;
@@ -88,13 +82,6 @@ export function CommitRail({
   );
 }
 
-const REF_STYLE: Record<CommitRef['kind'], string> = {
-  head: 'border-primary/40 bg-primary/10 text-foreground',
-  branch: 'border-border bg-muted text-muted-foreground',
-  remote: 'border-border bg-transparent text-muted-foreground',
-  tag: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400',
-};
-
 export function HistoryPane({
   commits,
   openHash,
@@ -118,14 +105,13 @@ export function HistoryPane({
     <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto py-2 pr-2">
       {commits.map((c, i) => {
         const row = graph.rows[i];
-        const refs = parseRefs(c.refs);
         return (
           <button
             key={c.hash}
             type="button"
-            style={{ height: ROW_H }}
+            style={{ minHeight: ROW_H }}
             className={
-              'flex w-full min-w-0 items-stretch overflow-hidden text-left text-sm ' +
+              'flex w-full min-w-0 items-stretch text-left text-sm ' +
               (openHash === c.hash ? 'bg-row-selected' : 'hover:bg-muted/80')
             }
             onClick={() => onSelect(c)}
@@ -133,28 +119,19 @@ export function HistoryPane({
             {row ? (
               <CommitRail row={row} lanes={graph.lanes} selected={openHash === c.hash} />
             ) : null}
-            <span className="flex min-w-0 flex-1 flex-col justify-center gap-1 py-2 pl-2 pr-3">
-              <span className="flex min-w-0 items-center gap-1.5">
-                {refs.slice(0, 2).map(r => (
-                  <span
-                    key={r.kind + r.label}
-                    className={
-                      'max-w-[7rem] min-w-0 truncate rounded border px-1.5 py-px text-xs leading-4 ' +
-                      REF_STYLE[r.kind]
-                    }
-                    title={r.kind === 'tag' ? `tag ${r.label}` : r.label}
-                  >
-                    {r.label}
-                  </span>
-                ))}
-                <span className="min-w-0 truncate font-normal leading-relaxed">{c.subject}</span>
-              </span>
-              <span className="flex items-center gap-2.5 text-xs text-muted-foreground">
-                <span>{c.short}</span>
+            <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5 py-2 pl-2 pr-3">
+              <span className="min-w-0 truncate font-normal leading-snug">{c.subject}</span>
+              <span className="flex min-w-0 items-center gap-2.5 text-xs text-muted-foreground">
+                <span className="shrink-0">{c.short}</span>
                 <span className="truncate">{c.author}</span>
                 {row?.merge ? <span className="shrink-0">merge</span> : null}
                 <span className="ml-auto shrink-0">{new Date(c.at).toLocaleDateString()}</span>
               </span>
+              {c.refs ? (
+                <span className="min-w-0 text-xs leading-4 text-muted-foreground break-words">
+                  {c.refs}
+                </span>
+              ) : null}
             </span>
           </button>
         );

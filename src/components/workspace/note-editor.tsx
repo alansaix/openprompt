@@ -3,17 +3,9 @@
 import * as React from 'react';
 import Quill from 'quill';
 import 'quill/dist/quill.snow.css';
-import { PlusIcon, StickyNoteIcon } from 'lucide-react';
 import { toast } from 'sonner';
 
-import { Button } from '@/components/ui/button';
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/components/ui/empty';
+import { PaneEmpty } from '@/components/workspace/shared';
 import { getNote, saveNote } from '@/store';
 
 const EMPTY_DELTA = '{"ops":[{"insert":"\\n"}]}';
@@ -57,22 +49,14 @@ function formatLine(text: string, attrs?: Record<string, unknown>): string {
   return text;
 }
 
-function EmptyNote({ onCreate }: { onCreate: () => void }) {
+function EmptyNote() {
   return (
-    <div className="flex flex-1 items-center justify-center p-12">
-      <Empty className="border-0">
-        <EmptyHeader>
-          <EmptyMedia variant="icon">
-            <StickyNoteIcon />
-          </EmptyMedia>
-          <EmptyTitle>No note selected</EmptyTitle>
-          <EmptyDescription>Create a note for todos or project context.</EmptyDescription>
-        </EmptyHeader>
-        <Button variant="outline" size="sm" className="mt-2" onClick={onCreate}>
-          <PlusIcon className="size-3.5" />
-          New note
-        </Button>
-      </Empty>
+    // mt-11 matches the sidebar New note bar so the titles share a row.
+    <div className="mt-11">
+      <PaneEmpty
+        title="No note selected"
+        description="Create a note for todos or project context."
+      />
     </div>
   );
 }
@@ -96,12 +80,11 @@ type Props = {
   noteId: string | null;
   title: string;
   onTitle: (t: string) => void;
-  onCreate: () => void;
   onMissing: () => void;
   onSaved: () => void;
 };
 
-export function NoteEditor({ noteId, title, onTitle, onCreate, onMissing, onSaved }: Props) {
+export function NoteEditor({ noteId, title, onTitle, onMissing, onSaved }: Props) {
   const host = React.useRef<HTMLDivElement>(null);
   const quillRef = React.useRef<Quill | null>(null);
   const pending = React.useRef<{ id: string; title: string; delta: string; text: string } | null>(
@@ -214,7 +197,7 @@ export function NoteEditor({ noteId, title, onTitle, onCreate, onMissing, onSave
           <div ref={host} className="flex min-h-0 flex-1 flex-col" />
         </div>
       ) : (
-        <EmptyNote onCreate={onCreate} />
+        <EmptyNote />
       )}
     </div>
   );

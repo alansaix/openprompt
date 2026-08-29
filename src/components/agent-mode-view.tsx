@@ -34,7 +34,6 @@ import { CheckIcon } from 'lucide-react';
 import {
   Conversation,
   ConversationContent,
-  ConversationEmptyState,
   ConversationScrollButton,
 } from '@/components/ai-elements/conversation';
 import { Message, MessageContent, MessageResponse } from '@/components/ai-elements/message';
@@ -53,6 +52,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { AgentSetup } from '@/components/agent-setup';
 import { AgentSettingsView } from '@/components/agent-settings-view';
+import { PaneEmpty } from '@/components/workspace/shared';
 import { PERMISSION_COPY, permissionKey } from '@/lib/legal';
 import { PermissionDialog } from '@/components/permission-dialog';
 import {
@@ -496,6 +496,9 @@ export function AgentModeView({
   const running = !viewingSaved && liveRunning;
   const available = status?.available ?? [];
   const canRun = available.length > 0 && !!folder && !liveRunning && !starting;
+  // Same vertical slot as the sidebar's "No saved chats yet" (h-11 New chat bar + py-16).
+  const showIdleEmpty =
+    available.length > 0 && !task && !pendingSend && !(viewingSaved && loadingSaved);
 
   /** Start after the project grant; ask if missing rather than let the backend refuse. */
   const start = async (goal: string, justGranted = false) => {
@@ -750,7 +753,7 @@ export function AgentModeView({
         )}
 
         <Conversation className="min-h-0 flex-1">
-          <ConversationContent className="mx-auto w-full max-w-3xl">
+          <ConversationContent className={cn('mx-auto w-full max-w-3xl', showIdleEmpty && 'p-0')}>
             {viewingSaved && loadingSaved ? (
               <div className="flex flex-1 items-center justify-center py-16">
                 <Shimmer className="text-sm">Loading saved chat…</Shimmer>
@@ -780,7 +783,7 @@ export function AgentModeView({
               <div className="mx-auto w-full max-w-xl space-y-3 py-10">
                 <div className="space-y-1 text-center">
                   <WaypointsIcon className="mx-auto size-8 text-muted-foreground" />
-                  <p className="text-base font-medium">Connect your agents to start</p>
+                  <p className="text-sm font-medium">Connect your agents to start</p>
                   <p className="text-sm font-normal leading-relaxed text-muted-foreground">
                     This is the same roster as Settings - an agent connected here also runs Enhance
                     and Commit, and disconnecting it removes it everywhere.
@@ -789,22 +792,24 @@ export function AgentModeView({
                 <AgentSetup compact onConnected={refresh} />
               </div>
             ) : (
-              <ConversationEmptyState
-                icon={<WaypointsIcon className="size-8" />}
-                title="Run a task with all your agents"
-                description="Describe a task below - agents plan, split, and run it together."
-              >
-                {status.contextAbstract.trim() ? (
-                  <div className="mt-2 w-full min-w-0 max-w-3xl space-y-1 text-left">
-                    <p className="text-sm font-medium text-muted-foreground">
-                      Remembered from earlier sessions
-                    </p>
-                    <pre className="max-h-[min(11rem,32vh)] overflow-x-auto overflow-y-auto whitespace-pre-wrap break-words rounded-lg border bg-card px-2.5 py-2 text-sm font-normal leading-relaxed text-muted-foreground sm:max-h-44 sm:px-3">
-                      {status.contextAbstract.trim()}
-                    </pre>
-                  </div>
-                ) : null}
-              </ConversationEmptyState>
+              // mt-11 matches the sidebar New chat bar so the titles share a row.
+              <div className="mt-11">
+                <PaneEmpty
+                  title="Run a task with all your agents"
+                  description="Describe a task below - agents plan, split, and run it together."
+                >
+                  {status.contextAbstract.trim() ? (
+                    <div className="mt-2 w-full min-w-0 max-w-3xl space-y-1 text-left">
+                      <p className="text-sm font-medium text-muted-foreground">
+                        Remembered from earlier sessions
+                      </p>
+                      <pre className="max-h-[min(11rem,32vh)] overflow-x-auto overflow-y-auto whitespace-pre-wrap break-words rounded-lg border bg-card px-2.5 py-2 text-sm font-normal leading-relaxed text-muted-foreground sm:max-h-44 sm:px-3">
+                        {status.contextAbstract.trim()}
+                      </pre>
+                    </div>
+                  ) : null}
+                </PaneEmpty>
+              </div>
             )}
           </ConversationContent>
           <ConversationScrollButton />

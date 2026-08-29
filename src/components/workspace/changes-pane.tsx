@@ -292,7 +292,7 @@ export function ChangesPane({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className={`${paneToolbarClass} text-xs text-muted-foreground sm:text-sm`}>
+      <div className={`${paneToolbarClass} h-9 text-xs text-muted-foreground sm:text-sm`}>
         <Checkbox
           id="select-all-files"
           className="shrink-0"

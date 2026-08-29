@@ -49,7 +49,7 @@ export const ConversationEmptyState = ({
   >
     {icon && <div className="text-muted-foreground">{icon}</div>}
     <div className="w-full min-w-0 max-w-3xl space-y-1">
-      <h3 className="text-base font-medium">{title}</h3>
+      <h3 className="text-sm font-medium">{title}</h3>
       {description && (
         <p className="text-sm font-normal leading-relaxed text-muted-foreground">{description}</p>
       )}

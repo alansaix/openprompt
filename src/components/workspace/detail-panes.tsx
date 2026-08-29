@@ -16,6 +16,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { AgentModeView } from '@/components/agent-mode-view';
 import { FileDiff } from '@/components/diff-sheet';
+import { PaneEmpty } from '@/components/workspace/shared';
 import { type FileChange, type GitCommit, type Prompt } from '@/store';
 
 /** Agent Mode fills the right pane; the left sidebar lists saved chats. */
@@ -105,8 +106,12 @@ export function PromptDiffPane({
 
   if (!prompt) {
     return (
-      <div className="flex flex-1 items-center justify-center p-12">
-        <p className="text-sm text-muted-foreground">Select a prompt to see its file changes.</p>
+      // Offset matches the sidebar filter bar (py-2 + h-9) so the titles share a row.
+      <div className="mt-[3.25rem]">
+        <PaneEmpty
+          title="No prompt selected"
+          description="Select a prompt to see its file changes."
+        />
       </div>
     );
   }
@@ -281,17 +286,25 @@ export function CommitDetailPane({
   commit,
   openPath,
   onOpenPath,
+  hasCommits = false,
 }: {
   commit: GitCommit | null;
   openPath: string;
   onOpenPath: (path: string) => void;
+  hasCommits?: boolean;
 }) {
   if (!commit) {
     return (
-      <div className="flex flex-1 items-center justify-center p-12">
-        <p className="text-sm text-muted-foreground">
-          Select a commit to see the files it changed.
-        </p>
+      // mt-11 matches the Changes/History tab bar so the titles share a row.
+      <div className="mt-11">
+        <PaneEmpty
+          title={hasCommits ? 'No commit selected' : 'No commits yet'}
+          description={
+            hasCommits
+              ? 'Select a commit to see the files it changed.'
+              : 'Commit history for this repository will show up here.'
+          }
+        />
       </div>
     );
   }
@@ -299,7 +312,7 @@ export function CommitDetailPane({
     <div className="min-h-0 flex-1 overflow-y-auto p-6">
       <div className="space-y-5">
         <div className="space-y-2">
-          <h2 className="text-sm font-normal leading-relaxed">{commit.subject}</h2>
+          <h2 className="text-sm font-normal leading-relaxed break-words">{commit.subject}</h2>
           {commit.body ? (
             <p className="whitespace-pre-wrap text-sm font-normal leading-relaxed text-muted-foreground">
               {commit.body}

@@ -392,11 +392,6 @@ fn keychain_credentials() -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
-#[cfg(not(target_os = "macos"))]
-fn keychain_credentials() -> Option<String> {
-    None
-}
-
 /// Endpoint behind Claude Code's `/usage` screen.
 fn claude_live_fetch() -> Option<Value> {
     let token = claude_oauth_token()?;

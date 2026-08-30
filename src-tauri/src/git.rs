@@ -257,8 +257,20 @@ fn status_entry(entry: &str, from: Option<String>) -> Value {
 
 /// Everything the repository header and the changes list need, from one
 pub fn info(folder: &str) -> Value {
+    // A folder deleted or moved since it was added looks exactly like a folder
+    // that simply isn't a repository - both just fail `rev-parse`. Say which,
+    // or the workspace offers to `git init` somewhere that no longer exists.
+    if !Path::new(folder).is_dir() {
+        return json!({
+            "folder": folder, "isRepo": false, "missing": true,
+            "files": [], "changed": 0,
+        });
+    }
     let Some(root) = root(folder) else {
-        return json!({ "folder": folder, "isRepo": false, "files": [], "changed": 0 });
+        return json!({
+            "folder": folder, "isRepo": false, "missing": false,
+            "files": [], "changed": 0,
+        });
     };
     let out = match git(folder, &["status", "--porcelain=v1", "-b", "-z", "-uall"]) {
         Ok(o) => o,
@@ -590,61 +602,18 @@ fn pathspec(rel: &str) -> String {
 
 /// `.gitignore` templates the New Repository form offers.
 /// ponytail: a handful of short lists rather than the full github/gitignore collection.
-const GITIGNORE_TEMPLATES: &[(&str, &str)] = &[
-    (
-        "general",
-        "# OS\n.DS_Store\nThumbs.db\n\n# Editors\n.vscode/\n.idea/\n*.swp\n\n# Environment\n.env\n.env.local\n",
-    ),
-    (
-        "node",
-        "node_modules/\ndist/\nbuild/\ncoverage/\n*.log\n.env\n.env.local\n.DS_Store\n.vscode/\n.idea/\n",
-    ),
-    (
-        "rust",
-        "target/\nCargo.lock\n**/*.rs.bk\n.env\n.DS_Store\n.vscode/\n.idea/\n",
-    ),
-    (
-        "python",
-        "__pycache__/\n*.py[cod]\n.venv/\nvenv/\ndist/\nbuild/\n*.egg-info/\n.env\n.DS_Store\n.vscode/\n.idea/\n",
-    ),
-    (
-        "go",
-        "bin/\nvendor/\n*.exe\n*.test\n*.out\n.env\n.DS_Store\n.vscode/\n.idea/\n",
-    ),
-];
+// The templates themselves live in `crate::gitignore`, which carries the whole
+// collection GitHub Desktop offers rather than the five hand-written ones this
+// used to hold. See `gitignore/README.md` for where they come from.
 
-    /// Licenses the form offers. `{year}` and `{author}` fill at write time.
-const LICENSES: &[(&str, &str)] = &[(
-    "mit",
-    r#"MIT License
-
-Copyright (c) {year} {author}
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-"#,
-)];
+// The licence texts live in `crate::licenses`, which carries the whole
+// collection GitHub Desktop offers rather than MIT alone.
 
 /// Keys the New Repository form and writer share.
 pub fn repository_options() -> Value {
     json!({
-        "gitignore": GITIGNORE_TEMPLATES.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
-        "licenses": LICENSES.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+        "gitignore": crate::gitignore::names(),
+        "licenses": crate::licenses::names(),
         // Folder picker starts in a sensible parent, like GitHub Desktop.
         "defaultPath": crate::paths::home_dir().join("Documents").to_string_lossy(),
     })
@@ -667,9 +636,9 @@ pub struct NewRepository<'a> {
     /// Goes into the README under the title. Empty for none.
     pub description: &'a str,
     pub readme: bool,
-    /// A key from [`GITIGNORE_TEMPLATES`], or empty for no file.
+    /// A template name from [`crate::gitignore`], or empty for no file.
     pub gitignore: &'a str,
-    /// A key from [`LICENSES`], or empty for no file.
+    /// A licence name from [`crate::licenses`], or empty for no file.
     pub license: &'a str,
 }
 
@@ -716,45 +685,142 @@ pub fn init_repository(spec: &NewRepository) -> Result<Value, String> {
             .map_err(|e| format!("Couldn't write README.md: {e}"))?;
         wrote = true;
     }
-    if let Some((_, body)) = GITIGNORE_TEMPLATES
-        .iter()
-        .find(|(k, _)| *k == spec.gitignore)
-    {
+    if let Some(body) = crate::gitignore::content(spec.gitignore) {
         std::fs::write(target.join(".gitignore"), body)
             .map_err(|e| format!("Couldn't write .gitignore: {e}"))?;
         wrote = true;
     }
-    if let Some((_, text)) = LICENSES.iter().find(|(k, _)| *k == spec.license) {
-        // Copyright line uses git's committer name, or a placeholder.
-        let author = line(&dir, &["config", "user.name"]).unwrap_or_else(|| "the authors".into());
-        let body = text
-            .replace("{year}", &current_year().to_string())
-            .replace("{author}", &author);
+    if let Some(text) = crate::licenses::body(spec.license) {
+        // The copyright line wants a person. Git's committer is the right
+        // answer when it has one - but this runs before the first commit, so
+        // git often has nothing configured yet and the account we are signed in
+        // to is a better name than a placeholder.
+        let account = account_identity();
+        let author = line(&dir, &["config", "user.name"])
+            .or_else(|| account.as_ref().map(|(name, _)| name.clone()))
+            .unwrap_or_else(|| "the authors".into());
+        let email = line(&dir, &["config", "user.email"])
+            .or_else(|| account.as_ref().map(|(_, email)| email.clone()))
+            .unwrap_or_default();
+        let body = crate::licenses::fill(
+            text,
+            &crate::licenses::Fields {
+                fullname: &author,
+                email: &email,
+                project: name,
+                description: spec.description,
+                year: &current_year().to_string(),
+            },
+        );
         std::fs::write(target.join("LICENSE"), body)
             .map_err(|e| format!("Couldn't write LICENSE: {e}"))?;
         wrote = true;
     }
 
+    let mut identity = None;
     if wrote {
         git(&dir, &["add", "-A"])?;
-        git(&dir, &["commit", "-m", "Initial commit"]).map_err(|e| {
-            // No git identity: report it in git's own terms.
-            if e.contains("Please tell me who you are") || e.contains("unable to auto-detect") {
-                "Git doesn't know who you are yet. Set it once:\n\
-                 git config --global user.name \"Your Name\"\n\
-                 git config --global user.email \"you@example.com\""
-                    .to_string()
-            } else {
-                e
-            }
-        })?;
+        identity = commit_with_identity(&dir, "Initial commit")?;
     }
 
     let path = target
         .canonicalize()
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|p| crate::paths::plain(&p.to_string_lossy()))
         .unwrap_or(dir);
-    Ok(json!({ "path": path, "name": name, "committed": wrote }))
+    // `identity` is set only when we had to supply one, so the UI can say which
+    // address the first commit went out under rather than leave it a surprise.
+    Ok(json!({ "path": path, "name": name, "committed": wrote, "identity": identity }))
+}
+
+/// Turn an existing folder into a git repository.
+///
+/// The counterpart to [`init_repository`] for a folder a project already
+/// watches. Nothing is written and nothing is committed - the Changes tab
+/// simply fills with what is already there, and the user decides what goes in
+/// the first commit. Same command on every platform; git does the work.
+pub fn init_existing(folder: &str) -> Result<Value, String> {
+    let dir = Path::new(folder);
+    if !dir.is_dir() {
+        return Err(format!("Folder not found: {folder}"));
+    }
+    // Nesting a repository inside another one silently shadows the outer one
+    // for everything underneath, and there is no obvious way back out of it.
+    if let Some(existing) = root(folder) {
+        return Err(format!(
+            "This folder is already tracked by the git repository at {existing}."
+        ));
+    }
+    // `-b main` so the first branch matches what the rest of the app assumes.
+    git(folder, &["init", "-b", "main"])?;
+    Ok(json!({
+        "path": crate::paths::plain(&dir.to_string_lossy()),
+        "branch": "main",
+    }))
+}
+
+/// Commit, supplying an author from the signed-in account when git has none.
+///
+/// Returns the identity that had to be supplied, or `None` when git already had
+/// one. This only runs *after* git has refused, so an identity the user
+/// configured is never overridden, and what it writes is local to this repo.
+fn commit_with_identity(folder: &str, message: &str) -> Result<Option<String>, String> {
+    let Err(e) = git(folder, &["commit", "-m", message]) else {
+        return Ok(None);
+    };
+    if !is_identity_error(&e) {
+        return Err(e);
+    }
+    let (name, email) = account_identity().ok_or_else(no_identity_message)?;
+    git(folder, &["config", "user.name", &name])?;
+    git(folder, &["config", "user.email", &email])?;
+    git(folder, &["commit", "-m", message]).map_err(|e| {
+        if is_identity_error(&e) {
+            no_identity_message()
+        } else {
+            e
+        }
+    })?;
+    Ok(Some(format!("{name} <{email}>")))
+}
+
+/// Git's two ways of saying "I have no author".
+fn is_identity_error(e: &str) -> bool {
+    e.contains("Please tell me who you are") || e.contains("unable to auto-detect")
+}
+
+/// Name and email for the first commit, from the account already signed in.
+fn account_identity() -> Option<(String, String)> {
+    let who = crate::auth::status();
+    let email = who["email"].as_str().unwrap_or_default().trim().to_string();
+    if email.is_empty() {
+        return None;
+    }
+    let name = who["name"].as_str().unwrap_or_default().trim().to_string();
+    // GitHub is a separate connection and carries no usable email, but its
+    // display name is a better byline than an address when we have one.
+    let github = crate::github::status();
+    let name = if name.is_empty() {
+        github["name"]
+            .as_str()
+            .or_else(|| github["login"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&email)
+            .to_string()
+    } else {
+        name
+    };
+    Some((name, email))
+}
+
+/// Nobody is signed in and git has no identity either - the one case that still
+/// needs the user. Name the app's own fix first; `git config` is the fallback.
+fn no_identity_message() -> String {
+    "The first commit needs a name and email. Sign in to OpenPrompt and it will \
+     use your account, or set git's own:\n\
+     git config --global user.name \"Your Name\"\n\
+     git config --global user.email \"you@example.com\""
+        .to_string()
 }
 
 /// Normalize `owner/repo`, HTTPS, or SSH into a clone URL.
@@ -866,8 +932,13 @@ pub fn action(
             if git(folder, &["diff", "--cached", "--quiet"]).is_ok() {
                 return Err("Nothing staged to commit".into());
             }
-            git(folder, &["commit", "-m", msg])?;
-            Ok(json!({ "commit": line(folder, &["rev-parse", "--short", "HEAD"]) }))
+            // Same fallback as a brand-new repository: a repo initialised from
+            // here often has no identity yet, and git's own error is a dead end.
+            let identity = commit_with_identity(folder, msg)?;
+            Ok(json!({
+                "commit": line(folder, &["rev-parse", "--short", "HEAD"]),
+                "identity": identity,
+            }))
         }
         "fetch" => {
             git(folder, &["fetch", "--all", "--prune"])?;
@@ -964,6 +1035,16 @@ pub fn action(
 mod tests {
     use super::*;
 
+    /// A file git has just checked out, as content rather than as bytes.
+    ///
+    /// Git for Windows defaults to `core.autocrlf=true`, so a blob stored with
+    /// LF is written to the working tree with CRLF. That is git doing its job -
+    /// what these tests are checking is *which* content came back, so compare
+    /// the content and let the platform pick its line endings.
+    fn restored(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap().replace("\r\n", "\n")
+    }
+
     fn run(dir: &Path, args: &[&str]) {
         let out = Command::new("git")
             .arg("-C")
@@ -991,8 +1072,8 @@ mod tests {
             parent: &p,
             description: "A demo",
             readme: true,
-            gitignore: "node",
-            license: "mit",
+            gitignore: "Node",
+            license: "MIT License",
         };
         let made = init_repository(&spec("demo-app")).expect("init");
         let dir = std::path::PathBuf::from(made["path"].as_str().unwrap());
@@ -1018,13 +1099,36 @@ mod tests {
             .contains("node_modules/"));
         let license = std::fs::read_to_string(dir.join("LICENSE")).unwrap();
         assert!(license.starts_with("MIT License"), "{license}");
+        // Upstream writes the copyright line as `[year] [fullname]`; every
+        // token the writer knows about must be gone by the time it lands.
+        for token in ["[year]", "[fullname]", "[project]", "{year}", "{fullname}"] {
+            assert!(
+                !license.contains(token),
+                "{token} was left unfilled: {license}"
+            );
+        }
         assert!(
-            !license.contains("{year}"),
-            "the copyright line is filled in: {license}"
+            license.contains(&current_year().to_string()),
+            "the copyright year is filled in: {license}"
         );
         let commits = log(&f, 10).unwrap();
         assert_eq!(commits.len(), 1, "one initial commit");
         assert_eq!(commits[0]["subject"], "Initial commit");
+
+        // Git had no identity of its own here, so the account's was used - and
+        // written to this repo only, never to the machine's global config.
+        if let Some(used) = made["identity"].as_str() {
+            let author = git(&f, &["log", "-1", "--format=%an <%ae>"]).unwrap();
+            assert_eq!(author.trim(), used, "the commit is authored as reported");
+            assert!(
+                line(&f, &["config", "--local", "user.email"]).is_some(),
+                "the identity is set on the repo"
+            );
+            assert!(
+                line(&f, &["config", "--global", "user.email"]).is_none(),
+                "and never on the machine's global config"
+            );
+        }
 
         // Refuse a non-empty existing name; there is no undo.
         std::fs::write(dir.join("work.txt"), "mine\n").unwrap();
@@ -1199,7 +1303,7 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "three\n").unwrap();
         std::fs::write(dir.join("c.txt"), "keep\n").unwrap();
         action(&f, "discard", None, None, None, &["a.txt".into()]).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+        assert_eq!(restored(&dir.join("a.txt")), "two\n");
         assert!(dir.join("c.txt").exists());
         // an untracked file is discarded by deletion
         action(&f, "discard", None, None, None, &["c.txt".into()]).unwrap();
@@ -1293,6 +1397,85 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A folder deleted after it was added must not read as "just not a git
+    /// repository" - that sent the workspace on to offer `git init` into a
+    /// path that is not there any more.
+    #[test]
+    fn a_deleted_folder_is_reported_as_missing() {
+        let root = std::env::temp_dir().join(format!("missing-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        let plain = root.join("plain");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+        run(&repo, &["init", "-b", "main"]);
+
+        let at = |p: &std::path::Path| info(&p.to_string_lossy());
+
+        // Three states the UI has to tell apart.
+        let live = at(&repo);
+        assert_eq!(live["isRepo"], true);
+        assert_eq!(live["missing"], Value::Null, "a live repo says nothing here");
+
+        let not_a_repo = at(&plain);
+        assert_eq!(not_a_repo["isRepo"], false);
+        assert_eq!(not_a_repo["missing"], false, "it exists, it just isn't a repo");
+
+        std::fs::remove_dir_all(&repo).unwrap();
+        let gone = at(&repo);
+        assert_eq!(gone["isRepo"], false);
+        assert_eq!(gone["missing"], true, "the folder is gone: {gone}");
+        // Still names the folder, so the UI can show which one went.
+        assert_eq!(gone["folder"], repo.to_string_lossy().as_ref());
+
+        // And initialising into it fails rather than recreating it.
+        assert!(init_existing(&repo.to_string_lossy()).is_err());
+        assert!(!repo.exists(), "a failed init must not create the folder");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A folder added to a project without git can be made a repository here,
+    /// rather than dead-ending at "Not a git repository".
+    #[test]
+    fn an_existing_folder_becomes_a_repository() {
+        let root = std::env::temp_dir().join(format!("init-existing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let plain = root.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(plain.join("notes.txt"), "already here\n").unwrap();
+        let f = plain.to_string_lossy().into_owned();
+
+        assert_eq!(info(&f)["isRepo"], false, "starts as a plain folder");
+        let made = init_existing(&f).expect("init");
+        assert_eq!(made["branch"], "main");
+
+        // A repository on `main`, with the files that were already there
+        // waiting as changes rather than committed behind the user's back.
+        let i = info(&f);
+        assert_eq!(i["isRepo"], true);
+        assert_eq!(i["branch"], "main");
+        assert!(
+            i["changed"].as_i64().unwrap() > 0,
+            "existing files show up as changes to commit: {i}"
+        );
+        assert!(
+            log(&f, 10).map(|c| c.is_empty()).unwrap_or(true),
+            "nothing is committed without being asked"
+        );
+
+        // Doing it twice, or inside a repo, would nest one repository in
+        // another and silently shadow the outer one.
+        assert!(init_existing(&f).is_err(), "already a repository");
+        let nested = plain.join("inner");
+        std::fs::create_dir_all(&nested).unwrap();
+        let err = init_existing(&nested.to_string_lossy()).unwrap_err();
+        assert!(err.contains("already tracked"), "{err}");
+
+        assert!(init_existing(&root.join("gone").to_string_lossy()).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A project may watch a *subdirectory* of a repo.
     #[test]
     fn subdirectory_of_a_repo() {
@@ -1326,10 +1509,7 @@ mod tests {
         assert_eq!(info(&sub)["changed"], 0);
         std::fs::write(dir.join("app/a.txt"), "three\n").unwrap();
         action(&sub, "discard", None, None, None, &["app/a.txt".into()]).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.join("app/a.txt")).unwrap(),
-            "two\n"
-        );
+        assert_eq!(restored(&dir.join("app/a.txt")), "two\n");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -15,7 +15,7 @@ pub fn spawn_helpers(handle: tauri::AppHandle) {
     #[cfg(target_os = "macos")]
     macos::spawn_watcher(handle);
     #[cfg(target_os = "windows")]
-    windows::spawn_watcher(handle);
+    self::windows::spawn_watcher(handle);
     #[cfg(target_os = "linux")]
     linux::spawn_watcher(handle);
 }
@@ -29,7 +29,7 @@ pub fn apply_enhanced(pid: i32, text: &str) {
         return;
     }
     #[cfg(target_os = "windows")]
-    if windows::set_focused_value(text) {
+    if self::windows::set_focused_value(text) {
         return;
     }
     let _ = pid;
@@ -49,18 +49,7 @@ fn activate_pid(pid: i32) {
             .status();
     }
     #[cfg(target_os = "windows")]
-    {
-        // PowerShell: restore main window of the process
-        let script = format!(
-            "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p -and $p.MainWindowHandle -ne 0) {{ \
-             Add-Type -Name Win -Namespace N -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h); \
-             [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr h, int n);'; \
-             [void][N.Win]::ShowWindow($p.MainWindowHandle, 9); [void][N.Win]::SetForegroundWindow($p.MainWindowHandle) }}"
-        );
-        let _ = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", &script])
-            .status();
-    }
+    self::windows::activate_pid(pid);
     #[cfg(target_os = "linux")]
     {
         // best-effort: xdotool / wmctrl if present

@@ -117,6 +117,13 @@ fn test_on() -> bool {
     agent_mode()["test"].as_bool().unwrap_or(true)
 }
 
+/// The model half of an `agent:model` pick, when it names one.
+fn stored_model(raw: &str) -> Option<&str> {
+    raw.split_once(':')
+        .map(|(_, m)| m.trim())
+        .filter(|m| !m.is_empty())
+}
+
 /// Agent id stored on the Agent page, which may be `openprompt:claude-sonnet-4-6`.
 fn stored_agent_id(raw: &str) -> Option<&str> {
     let id = raw.split_once(':').map(|(a, _)| a).unwrap_or(raw).trim();
@@ -127,9 +134,18 @@ fn stored_agent_id(raw: &str) -> Option<&str> {
     }
 }
 
-/// Preferred agent for this kind; explicit Build/Test pick wins over hosted.
+/// Preferred agent for this kind; an explicit Plan/Build/Test pick wins over hosted.
+///
+/// Planning has its own choice because it is a different job: it reads the repo
+/// and decides what the work *is*, where a model good at reasoning may not be
+/// the one you want writing the code. Unset means Automatic - the same
+/// hosted-first rule Build and Test follow - not "whatever Build is set to".
 fn preferred_from(mode: &Value, kind: &str, hosted: bool) -> Option<&'static str> {
-    let key = if kind == "test" { "testAgent" } else { "build" };
+    let key = match kind {
+        "test" => "testAgent",
+        "plan" => "planAgent",
+        _ => "build",
+    };
     if let Some(raw) = mode[key].as_str().and_then(stored_agent_id) {
         return crate::acp::agent(raw).map(|a| a.id);
     }
@@ -944,15 +960,24 @@ fn run_team(
             let role = member["description"].as_str().unwrap_or("");
             let remote = member["url"].as_str().unwrap_or("");
             let kind = member_kind(name, role, goal);
+            // The member's own agent, the way an agent definition names its
+            // model in front matter. Empty falls back to the pipeline's pick,
+            // which is what every member did before they could carry one.
+            let own = member["model"].as_str().unwrap_or("").trim();
+            let own_agent = stored_agent_id(own).and_then(|raw| crate::acp::agent(raw).map(|a| a.id));
             // A remote A2A agent brings its own machine; only local ones need a CLI.
-            let agent = if remote.is_empty() {
+            let agent = if !remote.is_empty() {
+                None
+            } else if let Some(id) = own_agent {
+                // Named explicitly, so it is not "already used" by another member:
+                // that rule spreads automatic picks, it does not override a choice.
+                Some(id)
+            } else {
                 let a = pick_agent(kind, available, &[], &cool, &dead, &used);
                 if let Some(id) = a {
                     used.push(id.to_string());
                 }
                 a
-            } else {
-                None
             };
             json!({
                 "id": i + 1,
@@ -961,6 +986,9 @@ fn run_team(
                 "kind": kind,
                 "instruction": goal,
                 "agent": agent,
+                // Carried onto the sub-task so the run uses this member's model
+                // even when failover moves it to a different agent's turn.
+                "model": (!own.is_empty()).then(|| own.to_string()),
                 "remote": (!remote.is_empty()).then(|| remote.to_string()),
                 "status": "pending",
                 "output": "",
@@ -980,6 +1008,17 @@ fn run_team(
     let kinds: Vec<String> = subtasks
         .iter()
         .map(|st| st["kind"].as_str().unwrap_or("code").to_string())
+        .collect();
+    // The model half of each member's own `agent:model`, empty when it named
+    // only an agent or nothing at all.
+    let member_models: Vec<Option<String>> = subtasks
+        .iter()
+        .map(|st| {
+            st["model"]
+                .as_str()
+                .and_then(stored_model)
+                .map(str::to_string)
+        })
         .collect();
 
     // -- stand the team up as A2A agents ------------------------------------
@@ -1001,7 +1040,7 @@ fn run_team(
     };
     for (i, m) in members.iter().enumerate() {
         if let Some(id) = assigned[i].as_deref() {
-            crate::a2a::assign(&m.name, id, folder);
+            crate::a2a::assign(&m.name, id, folder, member_models[i].as_deref());
         }
     }
     // One A2A contextId for the whole run: every agent's task is filed under it,
@@ -1058,6 +1097,7 @@ fn run_team(
             let cool = cool.clone();
             let dead = dead.clone();
             let mine = assigned[i].clone();
+            let my_model = member_models[i].clone();
             let kind = kinds[i].clone();
             let name = members[i].name.clone();
             let url = crate::a2a::card_url(&members[i], &base);
@@ -1103,7 +1143,7 @@ fn run_team(
                         last_err = crate::acp::CANCELLED.into();
                         break;
                     }
-                    crate::a2a::assign(&name, id, &folder);
+                    crate::a2a::assign(&name, id, &folder, my_model.as_deref());
                     {
                         let mut t = lock(&shared);
                         t["subtasks"][i]["agent"] = json!(id);
@@ -1775,6 +1815,70 @@ mod tests {
             ),
             Some("openprompt")
         );
+    }
+
+    /// A team agent carries its own model the way an agent definition names one
+    /// in front matter: `agent`, `agent:model`, or nothing at all.
+    #[test]
+    fn a_team_agent_can_name_its_own_agent_and_model() {
+        // Agent only, agent + model, and the model half on its own.
+        assert_eq!(stored_agent_id("claude"), Some("claude"));
+        assert_eq!(stored_model("claude"), None, "no colon names no model");
+
+        assert_eq!(stored_agent_id("claude:opus"), Some("claude"));
+        assert_eq!(stored_model("claude:opus"), Some("opus"));
+
+        assert_eq!(
+            stored_agent_id("openprompt:qwen3-coder"),
+            Some("openprompt")
+        );
+        assert_eq!(stored_model("openprompt:qwen3-coder"), Some("qwen3-coder"));
+
+        // Nothing chosen leaves the pipeline in charge, which is what every
+        // member did before they could carry one.
+        assert_eq!(stored_agent_id(""), None);
+        assert_eq!(stored_model(""), None);
+        assert_eq!(stored_model("claude:"), None, "a bare colon is not a model");
+        assert_eq!(stored_model("claude:  "), None);
+
+        // And a named agent has to resolve to a real row, or it is ignored.
+        assert!(crate::acp::agent("claude").is_some());
+        assert!(crate::acp::agent("nope").is_none());
+    }
+
+    /// Plan is its own stage: unset means Automatic, never "same as Build".
+    #[test]
+    fn plan_is_automatic_until_it_is_given_an_agent() {
+        // No planner chosen: Automatic, i.e. the hosted-first rule - and
+        // explicitly *not* whatever Build happens to be set to.
+        assert_eq!(preferred_from(&json!({}), "plan", true), Some("openprompt"));
+        assert_eq!(preferred_from(&json!({}), "plan", false), None);
+        assert_eq!(
+            preferred_from(&json!({ "preferOpenPrompt": false }), "plan", true),
+            None
+        );
+        let build_only = json!({ "build": "claude" });
+        assert_eq!(preferred_from(&build_only, "code", true), Some("claude"));
+        assert_eq!(
+            preferred_from(&build_only, "plan", true),
+            Some("openprompt"),
+            "an unset planner is Automatic, not a copy of Build"
+        );
+
+        // Chosen: plan goes its own way and build is untouched.
+        let split = json!({ "planAgent": "codex", "build": "claude" });
+        assert_eq!(preferred_from(&split, "plan", true), Some("codex"));
+        assert_eq!(preferred_from(&split, "code", true), Some("claude"));
+        assert_eq!(preferred_from(&split, "test", true), Some("openprompt"));
+
+        // A hosted planner alongside a CLI builder.
+        let hosted_plan = json!({ "planAgent": "openprompt:qwen3-coder", "build": "cursor" });
+        assert_eq!(preferred_from(&hosted_plan, "plan", true), Some("openprompt"));
+        assert_eq!(preferred_from(&hosted_plan, "code", true), Some("cursor"));
+
+        // An empty string is not a pick - it falls through to Automatic.
+        let blank = json!({ "planAgent": "", "build": "claude" });
+        assert_eq!(preferred_from(&blank, "plan", true), Some("openprompt"));
     }
 
     /// Cooldown steers around; exhausted quota is a hard skip.

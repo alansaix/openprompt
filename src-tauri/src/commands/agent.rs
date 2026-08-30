@@ -210,6 +210,8 @@ pub fn save_team_agent(
     description: String,
     url: Option<String>,
     id: Option<String>,
+    // `agent` or `agent:model` this member runs on; empty leaves it automatic.
+    model: Option<String>,
 ) -> Result<Value, String> {
     let id = match id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) => Some(
@@ -225,6 +227,7 @@ pub fn save_team_agent(
         &name,
         &description,
         url.as_deref().unwrap_or(""),
+        model.as_deref().unwrap_or("").trim(),
     )
 }
 

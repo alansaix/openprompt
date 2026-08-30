@@ -74,7 +74,9 @@ pub fn project_folders(store: &Value, project_id: &str) -> Vec<String> {
             .filter_map(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_string)
+            // Read through `plain` as well as writing through it, so a folder
+            // added before this was fixed starts matching without a migration.
+            .map(crate::paths::plain)
             .collect();
     }
     p["path"]
@@ -237,6 +239,43 @@ pub const UNASSIGNED: &str = "";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reported bug: a folder added on Windows was stored in the `\\?\`
+    /// form `canonicalize` returns, and every prompt captured inside it was
+    /// dropped as "folder not watched" because no transcript ever says `\\?\`.
+    #[test]
+    fn a_folder_stored_verbatim_still_matches_what_the_ide_reports() {
+        let verbatim = if cfg!(windows) {
+            r"\\?\C:\Users\dev\Desktop\Test"
+        } else {
+            "/Users/dev/Desktop/Test"
+        };
+        let reported = if cfg!(windows) {
+            r"C:\Users\dev\Desktop\Test"
+        } else {
+            "/Users/dev/Desktop/Test"
+        };
+        let store = json!({
+            "projects": [{ "id": "p1", "folders": [verbatim] }]
+        });
+
+        assert_eq!(project_folders(&store, "p1"), vec![reported.to_string()]);
+        assert_eq!(
+            project_for_folder(&store, reported).as_deref(),
+            Some("p1"),
+            "the workspace an IDE names must resolve to its project"
+        );
+        // And a file inside it, which is what an edit line carries.
+        let inside = std::path::Path::new(reported).join("index.html");
+        assert_eq!(
+            project_for_folder(&store, &inside.to_string_lossy()).as_deref(),
+            Some("p1")
+        );
+        // The watcher's roster is built from the same accessor.
+        assert!(all_watched_folders(&store)
+            .iter()
+            .all(|(f, _)| !f.starts_with(r"\\?\")));
+    }
 
     /// Concurrent `update`s must not drop each other's writes.
     #[test]

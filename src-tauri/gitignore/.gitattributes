@@ -1,0 +1,5 @@
+# Copied verbatim from github/gitignore and embedded with include_str!, so the
+# bytes the app writes must be upstream's bytes. `-text` turns off end-of-line
+# conversion entirely: without it the repo's `* text=auto` would rewrite these
+# per platform, and one upstream template (Lasal) is genuinely CRLF.
+* -text

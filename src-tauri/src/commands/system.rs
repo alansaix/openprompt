@@ -14,28 +14,65 @@ pub fn open_browser(url: &str) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("Only http(s) links can be opened".into());
     }
-    let url = url.to_string();
-    #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("open");
-        c.arg(&url);
-        c
-    };
     #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", "", &url]);
-        c
+    return windows_open(url);
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        #[cfg(target_os = "macos")]
+        let mut cmd = {
+            let mut c = std::process::Command::new("open");
+            c.arg(url);
+            c
+        };
+        #[cfg(target_os = "linux")]
+        let mut cmd = {
+            let mut c = std::process::Command::new("xdg-open");
+            c.arg(url);
+            c
+        };
+        cmd.status()
+            .map_err(|e| format!("Couldn't open the browser: {e}"))?;
+        Ok(())
+    }
+}
+
+/// Hand the URL to the shell the way the Windows "open" verb does.
+///
+/// Not `cmd /C start`: cmd parses `&` as a command separator before anything
+/// sees it as an argument, so an OAuth URL arrives at the browser truncated at
+/// its first parameter - Cognito then answers `Required parameters missing`
+/// because `client_id` and `redirect_uri` never left this machine. Quoting
+/// around cmd is possible but then `%xx` percent-escapes meet cmd's variable
+/// expansion. ShellExecuteW skips the shell entirely, and takes the URL as one
+/// wide string, so neither character means anything special.
+#[cfg(target_os = "windows")]
+fn windows_open(url: &str) -> Result<(), String> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb = HSTRING::from("open");
+    let file = HSTRING::from(url);
+    let rc = unsafe {
+        ShellExecuteW(
+            None,
+            &verb,
+            &file,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
     };
-    #[cfg(target_os = "linux")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(&url);
-        c
-    };
-    cmd.status()
-        .map_err(|e| format!("Couldn't open the browser: {e}"))?;
-    Ok(())
+    // Legacy API: the HINSTANCE-shaped return is an error code at or below 32.
+    if rc.0 as usize > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Couldn't open the browser (ShellExecute error {}).",
+            rc.0 as usize
+        ))
+    }
 }
 
 // -- Claude CLI setup (see acp.rs) --

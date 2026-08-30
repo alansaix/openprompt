@@ -21,16 +21,6 @@ import {
   type GitHubStatus,
 } from '@/store';
 
-/** Human names for the template keys the backend offers. */
-const IGNORE_LABELS: Record<string, string> = {
-  general: 'General',
-  node: 'Node',
-  rust: 'Rust',
-  python: 'Python',
-  go: 'Go',
-};
-const LICENSE_LABELS: Record<string, string> = { mit: 'MIT' };
-
 /** Keep in sync with create_project max in src-tauri/src/commands.rs */
 export const MAX_PROJECT_NAME_LEN = 40;
 export const MAX_PROJECT_FOLDERS = 5;
@@ -59,11 +49,15 @@ export function CreateProjectDialog({
   const [existingError, setExistingError] = React.useState('');
   const [initing, setIniting] = React.useState(false);
   const [initError, setInitError] = React.useState('');
+  /** Set only when git had no identity and the account's was used instead. */
+  const [initIdentity, setInitIdentity] = React.useState('');
   const [repoName, setRepoName] = React.useState('');
   const [parentDir, setParentDir] = React.useState('');
   const [description, setDescription] = React.useState('');
   const [withReadme, setWithReadme] = React.useState(true);
-  const [ignore, setIgnore] = React.useState('general');
+  // "None" by default, as GitHub Desktop does — the old default named a
+  // hand-written "general" template that the full collection has no equivalent of.
+  const [ignore, setIgnore] = React.useState('');
   const [license, setLicense] = React.useState('');
   const [options, setOptions] = React.useState<{
     gitignore: string[];
@@ -99,7 +93,7 @@ export function CreateProjectDialog({
     setRepoName('');
     setDescription('');
     setWithReadme(true);
-    setIgnore('general');
+    setIgnore('');
     setLicense('');
     setTab('');
     setSource('');
@@ -175,6 +169,7 @@ export function CreateProjectDialog({
     if (folders.length >= MAX_PROJECT_FOLDERS) return;
     setIniting(true);
     setInitError('');
+    setInitIdentity('');
     try {
       const made = await gitInitRepository({
         name: n,
@@ -186,6 +181,7 @@ export function CreateProjectDialog({
       });
       setFolders(f => (f.includes(made.path) ? f : [...f, made.path]));
       setName(current => current.trim() || made.name.slice(0, MAX_PROJECT_NAME_LEN));
+      setInitIdentity(made.identity ?? '');
       setSource('new');
     } catch (e) {
       setInitError(String(e));
@@ -408,9 +404,11 @@ export function CreateProjectDialog({
                         onChange={e => setIgnore(e.target.value)}
                       >
                         <option value="">None</option>
+                        {/* The name is the template's own file name, as in
+                            GitHub Desktop — no separate label table to drift. */}
                         {(options?.gitignore ?? []).map(k => (
                           <option key={k} value={k}>
-                            {IGNORE_LABELS[k] ?? k}
+                            {k}
                           </option>
                         ))}
                       </select>
@@ -427,9 +425,12 @@ export function CreateProjectDialog({
                         onChange={e => setLicense(e.target.value)}
                       >
                         <option value="">None</option>
+                        {/* Already the licence's own name ("MIT License",
+                            "GNU GPLv3"), and already ordered with the featured
+                            ones first — render it as the backend sends it. */}
                         {(options?.licenses ?? []).map(k => (
                           <option key={k} value={k}>
-                            {LICENSE_LABELS[k] ?? k.toUpperCase()}
+                            {k}
                           </option>
                         ))}
                       </select>
@@ -459,6 +460,15 @@ export function CreateProjectDialog({
                   </button>
                   {initError && (
                     <p className="text-sm whitespace-pre-line text-destructive">{initError}</p>
+                  )}
+                  {/* Git had no author of its own, so the account supplied one —
+                      say which, rather than commit under a surprise address. */}
+                  {initIdentity && (
+                    <p className="text-xs text-muted-foreground">
+                      Git had no name and email set, so the first commit was authored as{' '}
+                      <span className="font-medium">{initIdentity}</span>. This was saved to the new
+                      repository only.
+                    </p>
                   )}
                 </div>
               )}

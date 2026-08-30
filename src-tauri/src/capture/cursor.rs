@@ -157,14 +157,24 @@ mod tests {
         std::fs::create_dir_all(root.join("home/dev/demo-app")).unwrap();
         std::fs::create_dir_all(root.join("home/dev/demo/app")).unwrap();
         let dec = |enc: &str| decode_dashed_path_from(&root, enc);
+        // Joined a component at a time: `join("a/b")` keeps the forward slash on
+        // Windows, where the decoder returns the OS separator - comparing the
+        // two forms failed the test for a difference that isn't one.
+        let want = |parts: &[&str]| {
+            parts
+                .iter()
+                .fold(root.clone(), |p, part| p.join(part))
+                .to_string_lossy()
+                .into_owned()
+        };
         assert_eq!(
             dec("home-dev-My-Projects-demo-app").unwrap(),
-            root.join("home/dev/My Projects/demo-app").to_string_lossy()
+            want(&["home", "dev", "My Projects", "demo-app"])
         );
         // both "demo-app" and "demo/app" exist → longest single name wins
         assert_eq!(
             dec("home-dev-demo-app").unwrap(),
-            root.join("home/dev/demo-app").to_string_lossy()
+            want(&["home", "dev", "demo-app"])
         );
         assert_eq!(dec("home-dev-nope"), None);
         let _ = std::fs::remove_dir_all(&root);

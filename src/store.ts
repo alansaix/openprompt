@@ -56,6 +56,12 @@ export type Settings = {
   agentMode?: AgentModeSettings;
 };
 export type AgentModeSettings = {
+  /**
+   * Preferred Plan agent — the one that reads the repo and decides what the
+   * sub-tasks are. Empty = follow Build, which is what planning always did.
+   * May be `openprompt:modelKey`.
+   */
+  planAgent?: string | null;
   /** Preferred Build agent. Empty = auto. May be `openprompt:modelKey`. */
   build?: string | null;
   /** Test sub-tasks. Missing = on. */
@@ -84,6 +90,12 @@ export type AgentBinding = {
   models?: { id: string; label: string }[];
   /** The one the user picked, or absent for the CLI's own default. */
   model?: string | null;
+  /**
+   * The CLI's own words when it refused for want of a sign-in. Present means
+   * the agent is connected but has no account behind it, so prompts will fail;
+   * absent means no evidence of a problem, not proof of a good session.
+   */
+  authError?: string | null;
   /** When the handshake last succeeded. */
   at: number;
 };
@@ -183,13 +195,22 @@ export type NewRepository = {
 };
 /** Start a repository: git init, the chosen files, and an initial commit. */
 export const gitInitRepository = (spec: NewRepository) =>
-  invoke<{ path: string; name: string; committed: boolean }>('git_init_repository', {
+  invoke<{
+    path: string;
+    name: string;
+    committed: boolean;
+    /** Set only when git had no identity and the signed-in account supplied one. */
+    identity: string | null;
+  }>('git_init_repository', {
     description: '',
     readme: true,
     gitignore: '',
     license: '',
     ...spec,
   });
+/** `git init` a folder the project already watches but git doesn't track yet. */
+export const gitInitExisting = (folder: string) =>
+  invoke<{ path: string; branch: string }>('git_init_existing', { folder });
 /** The templates and licences the form offers, and where its path field starts. */
 export const gitRepositoryOptions = () =>
   invoke<{ gitignore: string[]; licenses: string[]; defaultPath: string }>(
@@ -265,6 +286,8 @@ export type GitFile = {
 export type GitInfo = {
   folder: string;
   isRepo: boolean;
+  /** The folder is gone from disk — deleted, moved, or on an unmounted drive. */
+  missing?: boolean;
   root?: string;
   /** Path of `folder` inside the repo ('' when it is the root). */
   prefix?: string;
@@ -568,6 +591,12 @@ export type TeamAgent = {
   description: string;
   /** Set when this is a remote A2A agent we call rather than run locally. */
   url: string;
+  /**
+   * The agent this one runs on, optionally `agent:model` — the same shape the
+   * pipeline roles use, and the equivalent of an agent definition naming its
+   * model in front matter. Empty means the pipeline picks.
+   */
+  model: string;
   createdAt: number;
 };
 export const listTeamAgents = (projectId: string) =>
@@ -578,8 +607,17 @@ export const saveTeamAgent = (
   name: string,
   description: string,
   url: string,
-  id?: string
-) => invoke<TeamAgent>('save_team_agent', { projectId, name, description, url, id: id ?? null });
+  id?: string,
+  model?: string
+) =>
+  invoke<TeamAgent>('save_team_agent', {
+    projectId,
+    name,
+    description,
+    url,
+    id: id ?? null,
+    model: model ?? '',
+  });
 
 /** One team agent as an addressable A2A agent. */
 export type A2AEndpoint = {
@@ -619,6 +657,14 @@ export const rtkEnable = (folder: string | null) =>
 export const rtkDisable = () => invoke<{ status: RtkStatus }>('rtk_disable');
 /** Run the ACP handshake and store the agent only if it answers. */
 export const connectAgent = (agent: string) =>
+  invoke<AgentStatus>('acp_bind', { agent, command: null });
+/**
+ * Re-run the handshake for an already-connected agent and replace what is
+ * stored. The same call as connecting: signing a CLI in happens outside this
+ * app, so re-asking is the only way to notice that it worked — and the reason
+ * disconnecting and reconnecting used to be the only cure.
+ */
+export const refreshAgent = (agent: string) =>
   invoke<AgentStatus>('acp_bind', { agent, command: null });
 /** Drop one agent from the shared roster (or every agent when omitted). */
 export const disconnectAgent = (agent?: string) =>

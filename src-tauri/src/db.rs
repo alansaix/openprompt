@@ -165,6 +165,8 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
             description TEXT NOT NULL,
             -- set when the agent is a remote A2A agent we call rather than run
             url TEXT NOT NULL DEFAULT '',
+            -- agent (or `agent:model`) this member runs on; empty = pipeline picks
+            model TEXT NOT NULL DEFAULT '',
             created_at INTEGER NOT NULL
         );
         -- names are the @mention key, so they must be unique inside a project
@@ -240,6 +242,13 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
     );
     let _ = conn.execute(
         "ALTER TABLE team_agents ADD COLUMN url TEXT NOT NULL DEFAULT ''",
+        [],
+    );
+    // The agent (optionally `agent:model`) a team member runs on, the way an
+    // agent definition names its model in front matter. Empty = the pipeline
+    // picks, which is what every member did before this column existed.
+    let _ = conn.execute(
+        "ALTER TABLE team_agents ADD COLUMN model TEXT NOT NULL DEFAULT ''",
         [],
     );
     let _ = conn.execute("ALTER TABLE prompts ADD COLUMN folder TEXT", []);
@@ -728,13 +737,14 @@ fn team_agent_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "name": r.get::<_, String>(2)?,
         "description": r.get::<_, String>(3)?,
         "url": r.get::<_, String>(4)?,
-        "createdAt": r.get::<_, i64>(5)?,
+        "model": r.get::<_, String>(5)?,
+        "createdAt": r.get::<_, i64>(6)?,
     }))
 }
 
 pub fn list_team_agents(conn: &Connection, project_id: &str) -> Vec<Value> {
     conn.prepare(
-        "SELECT id, project_id, name, description, url, created_at FROM team_agents
+        "SELECT id, project_id, name, description, url, model, created_at FROM team_agents
          WHERE project_id = ?1 ORDER BY name COLLATE NOCASE",
     )
     .and_then(|mut st| st.query_map([project_id], team_agent_row)?.collect())
@@ -749,6 +759,9 @@ pub fn save_team_agent(
     name: &str,
     description: &str,
     url: &str,
+    // `agent` or `agent:model`, as an agent definition names its model in
+    // front matter. Empty leaves the choice to the pipeline.
+    model: &str,
 ) -> Result<Value, String> {
     let name = name.trim();
     let description = description.trim();
@@ -776,8 +789,9 @@ pub fn save_team_agent(
         Some(id) => {
             let n = conn
                 .execute(
-                    "UPDATE team_agents SET name = ?1, description = ?2, url = ?3 WHERE id = ?4",
-                    params![name, description, url, id],
+                    "UPDATE team_agents SET name = ?1, description = ?2, url = ?3, model = ?4
+                     WHERE id = ?5",
+                    params![name, description, url, model, id],
                 )
                 .map_err(taken)?;
             if n == 0 {
@@ -787,13 +801,14 @@ pub fn save_team_agent(
         }
         None => {
             conn.execute(
-                "INSERT INTO team_agents(project_id, name, description, url, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO team_agents(project_id, name, description, url, model, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     project_id,
                     name,
                     description,
                     url,
+                    model,
                     crate::store::now_ms() as i64
                 ],
             )
@@ -802,7 +817,7 @@ pub fn save_team_agent(
         }
     };
     conn.query_row(
-        "SELECT id, project_id, name, description, url, created_at FROM team_agents WHERE id = ?1",
+        "SELECT id, project_id, name, description, url, model, created_at FROM team_agents WHERE id = ?1",
         [id],
         team_agent_row,
     )

@@ -87,16 +87,65 @@ fn position_popup(win: &WebviewWindow, rect: &Rect) {
             (s.height * scale).round() as i32,
         ),
     };
-    let mut px = x + w / 2 - popup_w_phys / 2;
-    let py = y + h + (10.0 * scale).round() as i32;
-    if let Ok(Some(monitor)) = win.current_monitor() {
-        let origin = monitor.position();
-        let size = monitor.size();
-        let max_x = origin.x + size.width as i32 - popup_w_phys;
-        px = px.clamp(origin.x, max_x.max(origin.x));
-    }
+    let popup_h_phys = (POPUP_H * scale).round() as i32;
+    let gap = (10.0 * scale).round() as i32;
+
+    // The monitor holding the tray icon, not whichever one the hidden popup was
+    // last placed on, and its work area rather than its full size: the work area
+    // already excludes the taskbar and the menu bar, so "does it fit below" is
+    // asked of the space actually available.
+    let work_area = win
+        .monitor_from_point(x as f64, y as f64)
+        .ok()
+        .flatten()
+        .map(|monitor| {
+            let area = monitor.work_area();
+            (
+                area.position.x,
+                area.position.y,
+                area.position.x + area.size.width as i32,
+                area.position.y + area.size.height as i32,
+            )
+        });
+
+    let (px, py) = popup_origin(
+        (x, y, w, h),
+        (popup_w_phys, popup_h_phys),
+        gap,
+        work_area,
+    );
     let _ = win.set_size(LogicalSize::new(POPUP_W, POPUP_H));
     let _ = win.set_position(PhysicalPosition::new(px, py));
+}
+
+/// The popup's top-left corner, in physical pixels.
+///
+/// Hanging under the icon is right for the macOS menu bar. It is wrong for a
+/// tray along the bottom of the screen - the Windows taskbar's usual home -
+/// where it put the whole popup past the bottom edge, leaving nothing that
+/// could be clicked. So: below the icon when that fits inside the usable area,
+/// above it when it does not.
+///
+/// `icon` is (x, y, w, h) and `work_area` is (left, top, right, bottom) with the
+/// taskbar and menu bar already taken out. Kept free of any window handle so
+/// both screen shapes are testable.
+fn popup_origin(
+    (ix, iy, iw, ih): (i32, i32, i32, i32),
+    (popup_w, popup_h): (i32, i32),
+    gap: i32,
+    work_area: Option<(i32, i32, i32, i32)>,
+) -> (i32, i32) {
+    let mut px = ix + iw / 2 - popup_w / 2;
+    let mut py = iy + ih + gap;
+    let Some((left, top, right, bottom)) = work_area else {
+        return (px, py);
+    };
+    px = px.clamp(left, (right - popup_w).max(left));
+    let above = iy - gap - popup_h;
+    if py + popup_h > bottom && above >= top {
+        py = above;
+    }
+    (px, py.clamp(top, (bottom - popup_h).max(top)))
 }
 
 /// Left-click: toggle the enhance popup if armed, else open the main window.
@@ -123,4 +172,61 @@ fn toggle_popup(app: &AppHandle, rect: Option<&Rect>) {
     let _ = win.show();
     #[cfg(not(target_os = "macos"))]
     let _ = win.set_focus();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 300x236 popup, 10px gap, on a 1440x900 screen at scale 1.
+    const POPUP: (i32, i32) = (300, 236);
+    const GAP: i32 = 10;
+
+    /// macOS: the menu bar runs along the top, so the popup hangs below the icon.
+    #[test]
+    fn popup_hangs_below_a_menu_bar_icon() {
+        // Work area starts under the 24pt menu bar and runs to the bottom.
+        let menu_bar = Some((0, 24, 1440, 900));
+        let (x, y) = popup_origin((1200, 0, 40, 24), POPUP, GAP, menu_bar);
+        assert_eq!(y, 34, "the gap below the icon");
+        assert_eq!(x, 1070, "centred under the icon");
+    }
+
+    /// Windows: the taskbar runs along the bottom, so below the icon is off the
+    /// screen entirely and the popup has to go above it.
+    #[test]
+    fn popup_sits_above_a_taskbar_icon() {
+        // 1440x900 with a 48px taskbar: the usable area stops at 852.
+        let taskbar = Some((0, 0, 1440, 852));
+        let (_, y) = popup_origin((1200, 852, 40, 40), POPUP, GAP, taskbar);
+        // Below would have been 902 - past the 900px screen bottom.
+        assert_eq!(y, 606, "the gap above the icon");
+        assert!(y + POPUP.1 <= 852, "clear of the taskbar");
+    }
+
+    /// Centring on an icon at the edge would hang the popup off the screen.
+    #[test]
+    fn popup_stays_inside_the_work_area() {
+        let taskbar = Some((0, 0, 1440, 852));
+        let (x, y) = popup_origin((1430, 852, 40, 40), POPUP, GAP, taskbar);
+        assert_eq!(x, 1140, "pulled back to the right edge");
+        assert!(x >= 0 && x + POPUP.0 <= 1440);
+        assert!(y >= 0 && y + POPUP.1 <= 852);
+    }
+
+    /// A second monitor left of the primary one: origins can be negative.
+    #[test]
+    fn popup_follows_the_monitor_the_icon_is_on() {
+        let left_screen = Some((-1920, 0, 0, 1032));
+        let (x, y) = popup_origin((-200, 1032, 40, 40), POPUP, GAP, left_screen);
+        assert_eq!(x, -330, "centred, still on the left screen");
+        assert_eq!(y, 786, "above the icon");
+        assert!(x + POPUP.0 <= 0, "never spills onto the primary screen");
+    }
+
+    /// No monitor answered: place it below and leave it alone.
+    #[test]
+    fn popup_without_a_monitor_falls_back_to_below() {
+        assert_eq!(popup_origin((100, 0, 40, 24), POPUP, GAP, None), (-30, 34));
+    }
 }

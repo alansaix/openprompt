@@ -41,10 +41,13 @@ fn clean_folders(folders: &[String]) -> Result<Vec<String>, String> {
         if !p.is_dir() {
             return Err(format!("Folder not found: {f}"));
         }
-        // canonicalize so /tmp and /private/tmp can't split one folder in two
+        // canonicalize so /tmp and /private/tmp can't split one folder in two,
+        // then back out of the `\\?\` form it returns on Windows - see
+        // `paths::plain`, which is the difference between a watched folder and
+        // one nothing ever matches.
         let c = p
             .canonicalize()
-            .map(|c| c.to_string_lossy().into_owned())
+            .map(|c| crate::paths::plain(&c.to_string_lossy()))
             .unwrap_or_else(|_| f.to_string());
         if !out.contains(&c) {
             out.push(c);

@@ -81,6 +81,24 @@ pub fn path_slash(path: &std::path::Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+/// A Windows extended-length path written the ordinary way.
+///
+/// `canonicalize` returns the verbatim form - `\\?\C:\…`, or `\\?\UNC\srv\share`
+/// for a network path. Nothing else on the machine speaks it: an IDE transcript
+/// reports `C:\…`, and `Path::starts_with` compares prefix *components*, so
+/// `VerbatimDisk('C')` never matches `Disk('C')`. A folder stored verbatim
+/// therefore matches nothing that is ever captured, and every prompt in it is
+/// dropped as "folder not watched". No-op off Windows.
+pub fn plain(path: &str) -> String {
+    if !cfg!(windows) {
+        return path.to_string();
+    }
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}");
+    }
+    path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
+}
+
 /// Transcript roots shared by Cursor / Claude / Antigravity / Codex on every OS.
 pub fn transcript_roots() -> Vec<PathBuf> {
     let h = home_dir();

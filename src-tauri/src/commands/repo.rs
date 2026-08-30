@@ -132,6 +132,12 @@ pub fn git_init_repository(
     })
 }
 
+/// `git init` a folder the project already watches but git doesn't track yet.
+#[tauri::command(async)]
+pub fn git_init_existing(folder: String) -> Result<Value, String> {
+    crate::git::init_existing(&folder)
+}
+
 /// Templates, licences, and starting folder for the New Repository form.
 #[tauri::command(async)]
 pub fn git_repository_options() -> Value {

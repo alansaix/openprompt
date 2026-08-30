@@ -73,6 +73,7 @@ import {
   gitBranches,
   gitCommitFileDiff,
   gitFileDiff,
+  gitInitExisting,
   gitInfo,
   gitLog,
   githubStatus,
@@ -504,6 +505,8 @@ export function ProjectWorkspace({
 
   const branch = info?.branch ?? branches?.current ?? null;
   const isRepo = info?.isRepo === true;
+  /** The folder was deleted, moved, or is on a drive that isn't mounted. */
+  const folderMissing = info?.missing === true;
 
   const githubPrUrl = React.useMemo(() => {
     const m = /github\.com[/:]([^/]+)\/(.+?)(?:\.git)?$/i.exec(info?.remote ?? '');
@@ -820,7 +823,14 @@ export function ProjectWorkspace({
                 ) : folders.length > 0 && info && !isRepo ? (
                   <ToolbarSegmentCell width="segment" className="text-muted-foreground">
                     <ToolbarSegment label="Repository" className="pointer-events-none w-full">
-                      <span className="truncate text-xs sm:text-sm">Not a git repository</span>
+                      {/* A missing folder also reports "not a repository" —
+                          saying so would send the user looking for the wrong thing. */}
+                      <span
+                        className={`truncate text-xs sm:text-sm${folderMissing ? ' text-destructive' : ''}`}
+                        title={folderMissing ? folder : undefined}
+                      >
+                        {folderMissing ? 'Folder is missing' : 'Not a git repository'}
+                      </span>
                     </ToolbarSegment>
                   </ToolbarSegmentCell>
                 ) : null}
@@ -852,7 +862,7 @@ export function ProjectWorkspace({
                 onRescan={onRescan}
               />
             ) : null}
-            <div className="flex shrink-0 items-center px-3 empty:hidden">
+            <div className="ml-auto flex shrink-0 items-center px-3 empty:hidden">
               <SetupProgressRing store={store} onResume={onResumeOnboarding} />
             </div>
           </div>
@@ -953,6 +963,12 @@ export function ProjectWorkspace({
                       }
                       isRepo={isRepo}
                       hasFolder={folders.length > 0}
+                      onInitRepo={() =>
+                        run('init', () => gitInitExisting(folder), 'Repository initialized')
+                      }
+                      missing={folderMissing}
+                      folder={folder}
+                      onManageFolders={() => onOpenContext(project.id)}
                     />
                   ) : (
                     <HistoryPane

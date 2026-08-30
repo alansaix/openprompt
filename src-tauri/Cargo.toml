@@ -62,3 +62,16 @@ tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2"
 
 [target."cfg(windows)".dependencies]
 uiautomation = "0.17"
+# The Win32 side of what macOS gets from ApplicationServices: ShellExecuteW to
+# open a URL without a shell (`cmd /C start` reads the `&` in an OAuth URL as a
+# command separator), the foreground window and its process name for the Enhance
+# watcher, and window activation for the write-back. Already in the tree via
+# uiautomation, so this costs no extra build.
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

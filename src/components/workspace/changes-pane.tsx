@@ -4,6 +4,7 @@ import * as React from 'react';
 import {
   ArchiveIcon,
   ArchiveRestoreIcon,
+  FolderIcon,
   GitCommitVerticalIcon,
   MoreHorizontalIcon,
   SparklesIcon,
@@ -225,6 +226,10 @@ export function ChangesPane({
   onStashPop,
   isRepo,
   hasFolder,
+  onInitRepo,
+  missing,
+  folder,
+  onManageFolders,
 }: {
   files: GitFile[];
   staged: GitFile[];
@@ -248,6 +253,14 @@ export function ChangesPane({
   onStashPop: () => void;
   isRepo: boolean;
   hasFolder: boolean;
+  /** Turn the folder into a repository, when it isn't one yet. */
+  onInitRepo: () => void;
+  /** The folder is no longer on disk. */
+  missing: boolean;
+  /** The folder this pane is showing, for the "it's gone" message. */
+  folder: string;
+  /** Open project settings, where a folder can be removed or replaced. */
+  onManageFolders: () => void;
 }) {
   const togglePath = (path: string, include: boolean) =>
     setUnticked(prev => {
@@ -280,12 +293,49 @@ export function ChangesPane({
       </div>
     );
   }
+  // Checked before `isRepo`: a folder that is gone also reports "not a
+  // repository", and offering to `git init` into it would only fail.
+  if (missing) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="space-y-3 p-6">
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            This folder is no longer on disk:
+          </p>
+          <p className="rounded-md bg-muted/60 px-2 py-1 font-mono text-xs break-all">{folder}</p>
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            It was deleted, moved, or is on a drive that isn&apos;t mounted. Nothing is captured
+            from it until it comes back.
+          </p>
+          <Button size="sm" variant="outline" onClick={onManageFolders}>
+            <FolderIcon className="size-4" />
+            Manage project folders
+          </Button>
+          <p className="text-xs text-muted-foreground">
+            The folder is kept on the project until you remove it, so an unmounted drive
+            doesn&apos;t cost you the setup.
+          </p>
+        </div>
+      </div>
+    );
+  }
   if (!isRepo) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <p className="p-6 text-sm leading-relaxed text-muted-foreground">
-          This folder is not a git repository, so there are no uncommitted changes to show.
-        </p>
+        <div className="space-y-3 p-6">
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            This folder is not a git repository, so there are no changes to track yet. Start one
+            here and its files show up as changes for you to commit.
+          </p>
+          <Button size="sm" disabled={!!busy} onClick={onInitRepo}>
+            <GitCommitVerticalIcon className="size-4" />
+            {busy === 'init' ? 'Initializing…' : 'Initialize repository'}
+          </Button>
+          <p className="text-xs text-muted-foreground">
+            Runs <span className="font-mono">git init -b main</span> in this folder. Nothing is
+            committed until you choose what goes in.
+          </p>
+        </div>
       </div>
     );
   }

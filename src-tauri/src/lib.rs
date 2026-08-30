@@ -12,8 +12,10 @@ mod db;
 mod enhance;
 mod gateway;
 mod git;
+mod gitignore;
 mod github;
 mod hosted;
+mod licenses;
 mod openprompt_agent;
 mod paths;
 mod permissions;
@@ -95,6 +97,7 @@ pub fn run() {
             commands::github_device_poll,
             commands::github_clone,
             commands::git_init_repository,
+            commands::git_init_existing,
             commands::git_repository_options,
             commands::open_url,
             commands::acp_status,
@@ -261,14 +264,14 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| {
+        .run(|_app, _event| {
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen {
                 has_visible_windows: false,
                 ..
-            } = event
+            } = _event
             {
-                show_main_window(app);
+                show_main_window(_app);
             }
         });
 }

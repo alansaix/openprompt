@@ -116,7 +116,15 @@ export function AgentSettingsView({
 
   return (
     <div className={cn(settingsPageClass, className)}>
-      {projectId ? <TeamAgentsCard projectId={projectId} folder={folder ?? ''} /> : null}
+      {projectId ? (
+        <TeamAgentsCard
+          projectId={projectId}
+          folder={folder ?? ''}
+          agents={connected}
+          includeOpenPrompt={allowed}
+          hostedModels={hostedModels}
+        />
+      ) : null}
       <Card>
         <CardHeader className="border-b">
           <CardTitle className={settingsCardTitleClass}>Agents</CardTitle>
@@ -159,9 +167,20 @@ export function AgentSettingsView({
         </CardHeader>
         <CardContent className="pt-(--card-spacing)">
           <div className="min-w-0 divide-y">
+            {/* Plan is its own stage: it reads the repo and decides what the
+                sub-tasks are, which is a different job from writing them. */}
+            <RoleRow
+              title="Plan"
+              detail="Read the repo and break the task into sub-tasks."
+              agents={connected}
+              includeOpenPrompt={allowed}
+              hostedModels={hostedModels}
+              value={mode.planAgent ?? ''}
+              onChange={v => void pickRole(v, 'planAgent', save)}
+            />
             <RoleRow
               title="Build"
-              detail="Plan and write code."
+              detail="Write the code for each sub-task."
               agents={connected}
               includeOpenPrompt={allowed}
               hostedModels={hostedModels}
@@ -206,10 +225,30 @@ export function AgentSettingsView({
   );
 }
 
-type TeamDraft = { id?: string; name: string; description: string; url: string };
+type TeamDraft = {
+  id?: string;
+  name: string;
+  description: string;
+  url: string;
+  /** The agent (optionally `agent:model`) this one runs on. '' = pipeline picks. */
+  model: string;
+};
 
 /** Named agents for this project - the roster the composer's `@` offers. */
-function TeamAgentsCard({ projectId, folder }: { projectId: string; folder: string }) {
+function TeamAgentsCard({
+  projectId,
+  folder,
+  agents,
+  includeOpenPrompt,
+  hostedModels,
+}: {
+  projectId: string;
+  folder: string;
+  /** Connected CLIs, so each agent can be pinned to one. */
+  agents: AgentRow[];
+  includeOpenPrompt: boolean;
+  hostedModels: BedrockModelRow[];
+}) {
   const [team, setTeam] = useState<TeamAgent[]>([]);
   const [draft, setDraft] = useState<TeamDraft | null>(null);
   const [busy, setBusy] = useState(false);
@@ -236,7 +275,14 @@ function TeamAgentsCard({ projectId, folder }: { projectId: string; folder: stri
     if (!draft?.name.trim() || busy) return;
     setBusy(true);
     try {
-      await saveTeamAgent(projectId, draft.name, draft.description, draft.url, draft.id);
+      await saveTeamAgent(
+        projectId,
+        draft.name,
+        draft.description,
+        draft.url,
+        draft.id,
+        draft.model
+      );
       await reload();
       setDraft(null);
     } catch (e) {
@@ -280,6 +326,9 @@ function TeamAgentsCard({ projectId, folder }: { projectId: string; folder: stri
                 draft={draft}
                 projectId={projectId}
                 folder={folder}
+                agents={agents}
+                includeOpenPrompt={includeOpenPrompt}
+                hostedModels={hostedModels}
                 busy={busy}
                 onChange={setDraft}
                 onSave={save}
@@ -296,6 +345,7 @@ function TeamAgentsCard({ projectId, folder }: { projectId: string; folder: stri
                       name: a.name,
                       description: a.description,
                       url: a.url,
+                      model: a.model ?? '',
                     })
                   }
                 >
@@ -328,6 +378,9 @@ function TeamAgentsCard({ projectId, folder }: { projectId: string; folder: stri
               draft={draft}
               projectId={projectId}
               folder={folder}
+              agents={agents}
+              includeOpenPrompt={includeOpenPrompt}
+              hostedModels={hostedModels}
               busy={busy}
               onChange={setDraft}
               onSave={save}
@@ -340,7 +393,7 @@ function TeamAgentsCard({ projectId, folder }: { projectId: string; folder: stri
             variant="outline"
             size="sm"
             className="gap-1.5"
-            onClick={() => setDraft({ name: '', description: '', url: '' })}
+            onClick={() => setDraft({ name: '', description: '', url: '', model: '' })}
           >
             <PlusIcon className="size-3.5" />
             Add agent
@@ -355,6 +408,9 @@ function TeamAgentForm({
   draft,
   projectId,
   folder,
+  agents,
+  includeOpenPrompt,
+  hostedModels,
   busy,
   onChange,
   onSave,
@@ -363,6 +419,9 @@ function TeamAgentForm({
   draft: TeamDraft;
   projectId: string;
   folder: string;
+  agents: AgentRow[];
+  includeOpenPrompt: boolean;
+  hostedModels: BedrockModelRow[];
   busy: boolean;
   onChange: (d: TeamDraft) => void;
   onSave: () => void;
@@ -404,6 +463,29 @@ function TeamAgentForm({
         }
         onChange={e => onChange({ ...draft, description: e.target.value })}
       />
+      {/* This agent's own model, the way an agent definition names one in front
+          matter. Meaningless for a remote agent, which brings its own. */}
+      {!draft.url.trim() && (
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="text-sm leading-none font-normal">Model</p>
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              What this agent runs on, whatever the pipeline picks for the rest.
+            </p>
+          </div>
+          <ModelSelect
+            label={`Model for ${draft.name || 'this agent'}`}
+            value={selectedValue(
+              draft.model,
+              agents,
+              agentOptions(agents, includeOpenPrompt, hostedModels)
+            )}
+            onChange={v => onChange({ ...draft, model: v })}
+            placeholder="Automatic"
+            options={agentOptions(agents, includeOpenPrompt, hostedModels)}
+          />
+        </div>
+      )}
       <Input
         value={draft.url}
         placeholder="Remote A2A agent URL (optional) - https://host/agents/reviewer"
@@ -443,7 +525,7 @@ function TeamAgentForm({
 
 async function pickRole(
   value: string,
-  key: 'build' | 'testAgent',
+  key: 'planAgent' | 'build' | 'testAgent',
   save: (patch: Settings['agentMode']) => Promise<void>
 ) {
   const i = value.indexOf(':');
@@ -452,9 +534,15 @@ async function pickRole(
   await save({ [key]: value });
   try {
     if (agent === 'openprompt' && model) {
-      await setOpenpromptAgentModels(
-        key === 'build' ? { plan: model, code: model } : { test: model }
-      );
+      // The hosted agent keeps plan/code/test as separate model slots, and each
+      // stage owns exactly one of them — Build no longer writes Plan's.
+      const slots: Record<string, string> =
+        key === 'testAgent'
+          ? { test: model }
+          : key === 'planAgent'
+            ? { plan: model }
+            : { code: model };
+      await setOpenpromptAgentModels(slots);
     } else if (agent && model) {
       await setAgentModel(agent, model);
     }
@@ -471,6 +559,7 @@ function RoleRow({
   hostedModels,
   value,
   onChange,
+  placeholder = 'Automatic',
 }: {
   title: string;
   detail: string;
@@ -479,6 +568,8 @@ function RoleRow({
   hostedModels: BedrockModelRow[];
   value: string;
   onChange: (v: string) => void;
+  /** What an empty pick means here — not always "Automatic". */
+  placeholder?: string;
 }) {
   const options = agentOptions(agents, includeOpenPrompt, hostedModels);
   const selected = selectedValue(value, agents, options);
@@ -492,7 +583,7 @@ function RoleRow({
         label={title}
         value={selected}
         onChange={onChange}
-        placeholder="Automatic"
+        placeholder={placeholder}
         options={options}
       />
     </div>

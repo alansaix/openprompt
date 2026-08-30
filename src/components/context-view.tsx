@@ -43,12 +43,14 @@ import {
   addContextFiles,
   getContext,
   getStore,
+  gitProject,
   removeContextFiles,
   projectFolders,
   setProjectFolders,
   setProjectContext,
   syncContext,
   syncIdeContext,
+  type GitProject,
   type IndexProgress,
   type IndexResult,
   type ProjectContext,
@@ -152,6 +154,24 @@ export function ContextView({
 
   // Folders are the routing key: save to the backend, not local state.
   const folders = projectFolders(project);
+
+  // Which folders are gone from disk. A project keeps watching a folder that
+  // disappears - it may be an unmounted drive - so this page is where the user
+  // finds out which one and decides whether to drop it.
+  const [missing, setMissing] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    let live = true;
+    gitProject(project.id)
+      .then(
+        (g: GitProject) =>
+          live && setMissing(new Set(g.repos.filter(r => r.missing).map(r => r.folder)))
+      )
+      .catch(() => live && setMissing(new Set()));
+    return () => {
+      live = false;
+    };
+  }, [project.id, JSON.stringify(folders)]);
+
   const saveFolders = async (next: string[]) => {
     try {
       onStore(await setProjectFolders(project.id, next));
@@ -358,10 +378,22 @@ export function ContextView({
                     key={f}
                     className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2"
                   >
-                    <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+                    <FolderIcon
+                      className={`size-4 shrink-0 ${
+                        missing.has(f) ? 'text-destructive' : 'text-muted-foreground'
+                      }`}
+                    />
                     <span className="truncate text-sm font-normal leading-relaxed" title={f}>
                       {f}
                     </span>
+                    {missing.has(f) && (
+                      <span
+                        className="shrink-0 rounded-md border border-destructive/40 px-1.5 py-0.5 text-xs text-destructive"
+                        title="Deleted, moved, or on a drive that isn't mounted"
+                      >
+                        Missing
+                      </span>
+                    )}
                     <Button
                       size="icon-sm"
                       variant="ghost"

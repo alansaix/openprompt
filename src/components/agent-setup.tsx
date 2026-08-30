@@ -1,5 +1,11 @@
 import * as React from 'react';
-import { CheckCircle2Icon, CopyIcon, SparklesIcon } from 'lucide-react';
+import {
+  AlertTriangleIcon,
+  CheckCircle2Icon,
+  CopyIcon,
+  RefreshCwIcon,
+  SparklesIcon,
+} from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
@@ -17,6 +23,7 @@ import { cn } from '@/lib/utils';
 import {
   agentStatus,
   connectAgent,
+  refreshAgent,
   permissionStatus,
   disconnectAgent,
   setAgentModel,
@@ -75,27 +82,19 @@ export function ModelSelect({
   );
 }
 
-/** Known local CLIs — shown immediately so Connect never waits on a scan. */
-const KNOWN_CLIS: { id: string; label: string; cli: string; install: string }[] = [
-  {
-    id: 'claude',
-    label: 'Claude',
-    cli: 'claude',
-    install: 'npm install -g @anthropic-ai/claude-code',
-  },
-  { id: 'codex', label: 'Codex', cli: 'codex', install: 'npm install -g @openai/codex' },
-  {
-    id: 'cursor',
-    label: 'Cursor',
-    cli: 'cursor-agent',
-    install: 'curl https://cursor.com/install -fsS | bash',
-  },
-  {
-    id: 'antigravity',
-    label: 'Antigravity',
-    cli: 'agy',
-    install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
-  },
+/**
+ * Known local CLIs — shown immediately so Connect never waits on a scan.
+ *
+ * No install command here: it is platform-specific (`curl … | bash` on macOS and
+ * Linux, PowerShell on Windows) and the scan that replaces these rows carries the
+ * right one for this machine. Duplicating it would mean shipping a command that
+ * is wrong on two platforms out of three.
+ */
+const KNOWN_CLIS: { id: string; label: string; cli: string }[] = [
+  { id: 'claude', label: 'Claude', cli: 'claude' },
+  { id: 'codex', label: 'Codex', cli: 'codex' },
+  { id: 'cursor', label: 'Cursor', cli: 'cursor-agent' },
+  { id: 'antigravity', label: 'Antigravity', cli: 'agy' },
 ];
 
 function placeholderRow(k: (typeof KNOWN_CLIS)[number]): AgentRow {
@@ -103,7 +102,8 @@ function placeholderRow(k: (typeof KNOWN_CLIS)[number]): AgentRow {
     id: k.id,
     label: k.label,
     cli: k.cli,
-    install: k.install,
+    // Filled in by the scan; the row renders no install line until then.
+    install: '',
     cliFound: false,
     cliPath: null,
     command: null,
@@ -193,6 +193,35 @@ export function AgentSetup({
     }
   };
 
+  /**
+   * Re-run the handshake for an agent that is already connected.
+   *
+   * Signing a CLI in happens outside this app, so nothing here finds out that
+   * it worked until it asks again. Without this the only cure was to disconnect
+   * and connect back. Permission was granted when it was first connected, so
+   * this does not ask a second time.
+   */
+  const refresh = async (id: string) => {
+    setBusy(id);
+    setError('');
+    try {
+      const next = await refreshAgent(id);
+      apply(next);
+      const row = next.agents.find(a => a.id === id);
+      const label = row?.label ?? id;
+      const stillStuck = row?.binding?.authError;
+      if (stillStuck) {
+        toast.error(`${label} still isn't signed in`, { description: stillStuck });
+      } else {
+        toast(`${label} refreshed`);
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy('');
+    }
+  };
+
   const pickModel = async (id: string, model: string) => {
     try {
       apply(await setAgentModel(id, model));
@@ -231,6 +260,7 @@ export function AgentSetup({
               compact={compact}
               padded={framed}
               onConnect={() => requestConnect(a.id, a.label)}
+              onRefresh={() => void refresh(a.id)}
               onDisconnect={() => void disconnect(a.id)}
               onModel={m => void pickModel(a.id, m)}
             />
@@ -397,6 +427,7 @@ function AgentLine({
   compact,
   padded,
   onConnect,
+  onRefresh,
   onDisconnect,
   onModel,
 }: {
@@ -405,6 +436,8 @@ function AgentLine({
   compact: boolean;
   padded: boolean;
   onConnect: () => void;
+  /** Re-run the handshake for a connected agent — after signing its CLI in. */
+  onRefresh: () => void;
   onDisconnect: () => void;
   onModel: (model: string) => void;
 }) {
@@ -412,26 +445,36 @@ function AgentLine({
   const binding = agent.connected ? agent.binding : undefined;
   // Hosted agent: "not ready" means sign in, not install a CLI.
   const hosted = agent.id === 'openprompt';
-  const detail = binding
-    ? hosted
-      ? 'Connected · hosted'
-      : `Connected · ${[binding.agent, binding.agentVersion].filter(Boolean).join(' ')}`
-    : agent.cliVersion
-      ? agent.cliVersion
-      : agent.command
-        ? hosted
-          ? 'Ready · nothing to install'
-          : 'Ready to connect'
-        : hosted
-          ? 'Recommended · no CLI to install'
-          : 'Install this CLI, then connect';
+  /**
+   * Connected, but the CLI told us it has no account behind it. The handshake
+   * only proves the program starts — every prompt fails until this is dealt
+   * with, so it must not read as a working connection.
+   */
+  const needsSignIn = !!binding?.authError;
+  const detail = needsSignIn
+    ? 'Connected · not signed in'
+    : binding
+      ? hosted
+        ? 'Connected · hosted'
+        : `Connected · ${[binding.agent, binding.agentVersion].filter(Boolean).join(' ')}`
+      : agent.cliVersion
+        ? agent.cliVersion
+        : agent.command
+          ? hosted
+            ? 'Ready · nothing to install'
+            : 'Ready to connect'
+          : hosted
+            ? 'Recommended · no CLI to install'
+            : 'Install this CLI, then connect';
 
   // Models from connect-time; onboarding hides the picker (choice is in Settings).
   const models = compact ? [] : (binding?.models ?? []);
 
   return (
     <div className={cn('flex items-center gap-3 py-3', padded && 'px-3')}>
-      {binding ? (
+      {needsSignIn ? (
+        <AlertTriangleIcon className="size-5 shrink-0 text-amber-600 dark:text-amber-500" />
+      ) : binding ? (
         <CheckCircle2Icon className="size-5 shrink-0 text-emerald-600 dark:text-emerald-500" />
       ) : (
         <span className="size-5 shrink-0" />
@@ -454,6 +497,13 @@ function AgentLine({
             <span className="truncate">{agent.install}</span>
           </button>
         )}
+        {/* The CLI's own words, not a paraphrase: it usually names the exact
+            command to run. Sign in outside the app, then press Refresh. */}
+        {needsSignIn && (
+          <p className="mt-1 rounded-md bg-amber-500/10 px-2 py-1 text-xs leading-relaxed text-amber-700 dark:text-amber-400">
+            {binding?.authError} Sign in, then press Refresh.
+          </p>
+        )}
       </div>
       {!compact && models.length > 0 && (
         <ModelSelect
@@ -466,11 +516,18 @@ function AgentLine({
       )}
       {hosted ? null : binding ? (
         <div className="flex shrink-0 gap-1.5">
-          {!compact && (
-            <Button variant="outline" size="sm" disabled={!!busy} onClick={onConnect}>
-              {working ? 'Reconnecting…' : 'Update'}
-            </Button>
-          )}
+          {/* Also in compact (onboarding): signing a CLI in is exactly what
+              happens mid-onboarding, and this is what notices it. */}
+          <Button
+            variant={needsSignIn ? 'default' : 'outline'}
+            size="sm"
+            disabled={!!busy}
+            title="Re-run the handshake — use this after signing the CLI in"
+            onClick={onRefresh}
+          >
+            <RefreshCwIcon className={cn('size-3.5', working && 'animate-spin')} />
+            {working ? 'Refreshing…' : 'Refresh'}
+          </Button>
           <Button variant="ghost" size="sm" disabled={!!busy} onClick={onDisconnect}>
             Disconnect
           </Button>

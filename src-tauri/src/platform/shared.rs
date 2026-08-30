@@ -36,6 +36,7 @@ pub const EDITOR_HINTS: [&str; 6] = [
     "code editor",
 ];
 
+/// Claude = chat-only app. Cursor/Antigravity = chat-hint filter.
 pub fn is_prompt_box(app_name: &str, label: &str) -> bool {
     let label = label.to_lowercase();
     if EDITOR_HINTS.iter().any(|k| label.contains(k)) {

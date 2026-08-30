@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+#[cfg(any(unix, windows))]
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -104,9 +105,116 @@ pub(crate) fn login_path() -> Option<&'static str> {
     .as_deref()
 }
 
-#[cfg(not(unix))]
+/// The `PATH` this process was *not* started with.
+///
+/// The Windows half of the problem above. An installer that appends to `PATH`
+/// writes it to the registry and broadcasts `WM_SETTINGCHANGE`; it does not, and
+/// cannot, rewrite the environment block of a process that is already running.
+/// So installing `agy` or `cursor-agent` while OpenPrompt is open leaves them
+/// invisible to it forever - the CLI is on the user's PATH by every check they
+/// know how to make, and Settings still says it isn't installed.
+///
+/// Reading the persisted value is the same move `login_path` makes on macOS:
+/// ask where the PATH really lives rather than trust the one we inherited.
+#[cfg(windows)]
 pub(crate) fn login_path() -> Option<&'static str> {
-    None // Windows GUI processes inherit the real PATH
+    static PATH: OnceLock<Option<String>> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let inherited = std::env::var("PATH").unwrap_or_default();
+        // Machine then user, the order Windows composes them in.
+        let persisted = [
+            (
+                windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+                r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+            ),
+            (windows::Win32::System::Registry::HKEY_CURRENT_USER, "Environment"),
+        ]
+        .into_iter()
+        .filter_map(|(root, subkey)| registry_path(root, subkey))
+        .collect::<Vec<_>>()
+        .join(";");
+        if persisted.is_empty() {
+            return None;
+        }
+
+        // Keep what we were launched with and add only what is missing: the
+        // inherited PATH can hold entries no registry value mentions, and losing
+        // one of those would trade this bug for a worse one.
+        let mut merged: Vec<String> = std::env::split_paths(&inherited)
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let seen = |list: &[String], dir: &str| {
+            list.iter()
+                .any(|d| d.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(dir.trim_end_matches(['\\', '/'])))
+        };
+        for dir in std::env::split_paths(&persisted) {
+            let dir = dir.to_string_lossy().into_owned();
+            if !dir.is_empty() && !seen(&merged, &dir) {
+                merged.push(dir);
+            }
+        }
+        Some(merged.join(";"))
+    })
+    .as_deref()
+}
+
+/// One `PATH` value out of the registry, with `%VAR%` references expanded.
+#[cfg(windows)]
+fn registry_path(root: windows::Win32::System::Registry::HKEY, subkey: &str) -> Option<String> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegGetValueW, RRF_RT_ANY};
+
+    let subkey = HSTRING::from(subkey);
+    let name = HSTRING::from("Path");
+    let mut bytes: u32 = 0;
+    unsafe {
+        // Size first: PATH has no useful upper bound to guess at.
+        if RegGetValueW(
+            root,
+            &subkey,
+            &name,
+            RRF_RT_ANY,
+            None,
+            None,
+            Some(&mut bytes),
+        ) != ERROR_SUCCESS
+            || bytes == 0
+        {
+            return None;
+        }
+        let mut buf = vec![0u16; bytes as usize / 2 + 1];
+        let mut len = bytes;
+        // RegGetValue expands REG_EXPAND_SZ for us unless asked not to, so a
+        // PATH written as `%USERPROFILE%\.local\bin` arrives usable.
+        if RegGetValueW(
+            root,
+            &subkey,
+            &name,
+            RRF_RT_ANY,
+            None,
+            Some(buf.as_mut_ptr() as *mut _),
+            Some(&mut len),
+        ) != ERROR_SUCCESS
+        {
+            return None;
+        }
+        let chars = (len as usize / 2).min(buf.len());
+        let value = String::from_utf16_lossy(&buf[..chars]);
+        // Everything up to the terminator. `RegGetValueW` reports the size of
+        // the *unexpanded* string when asked for a length first, so an expanded
+        // REG_EXPAND_SZ can leave the terminator mid-buffer with slack after it.
+        // A PATH entry cannot hold a NUL, so cutting at the first one is always
+        // right - and leaving one in makes every later spawn fail with
+        // "nul byte found in provided data".
+        let value = value.split('\0').next().unwrap_or_default().to_string();
+        (!value.is_empty()).then_some(value)
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn login_path() -> Option<&'static str> {
+    None
 }
 
 /// A coding agent OpenPrompt can drive over ACP or print mode.
@@ -127,7 +235,50 @@ pub struct Agent {
     /// Args that list models (`id<tab|" - ">Label` per line).
     pub list_models: Option<&'static [&'static str]>,
     /// What to run to install the CLI - shown when it isn't on PATH.
-    pub install: &'static str,
+    pub install: Install,
+}
+
+/// What to run to install a CLI, per platform.
+///
+/// An npm-published agent is the same one line everywhere. A shell installer is
+/// not: `curl … | bash` needs a POSIX shell, and Windows has neither that nor
+/// the same install script, so pasting the Unix line there just fails.
+#[derive(Clone, Copy)]
+pub struct Install {
+    pub macos: &'static str,
+    pub linux: &'static str,
+    pub windows: &'static str,
+}
+
+impl Install {
+    /// One command that works the same on all three.
+    const fn every(cmd: &'static str) -> Self {
+        Self {
+            macos: cmd,
+            linux: cmd,
+            windows: cmd,
+        }
+    }
+
+    /// A POSIX shell one-liner for macOS and Linux, PowerShell for Windows.
+    const fn shell(unix: &'static str, windows: &'static str) -> Self {
+        Self {
+            macos: unix,
+            linux: unix,
+            windows,
+        }
+    }
+
+    /// The command for the platform this copy is running on.
+    pub fn here(&self) -> &'static str {
+        if cfg!(target_os = "windows") {
+            self.windows
+        } else if cfg!(target_os = "linux") {
+            self.linux
+        } else {
+            self.macos
+        }
+    }
 }
 
 /// The tools OpenPrompt captures from are the tools it connects to.
@@ -143,7 +294,7 @@ pub const AGENTS: &[Agent] = &[
         print: None,
         print_task: None,
         list_models: None,
-        install: "",
+        install: Install::every(""),
     },
     Agent {
         id: "claude",
@@ -155,7 +306,7 @@ pub const AGENTS: &[Agent] = &[
         print: None,
         print_task: None,
         list_models: None,
-        install: "npm install -g @anthropic-ai/claude-code",
+        install: Install::every("npm install -g @anthropic-ai/claude-code"),
     },
     Agent {
         id: "codex",
@@ -167,7 +318,7 @@ pub const AGENTS: &[Agent] = &[
         print: None,
         print_task: None,
         list_models: None,
-        install: "npm install -g @openai/codex",
+        install: Install::every("npm install -g @openai/codex"),
     },
     Agent {
         id: "cursor",
@@ -181,7 +332,10 @@ pub const AGENTS: &[Agent] = &[
         // --force: sub-tasks edit and run commands; without it headless mode stalls.
         print_task: Some(&["-p", "--output-format", "text", "--trust", "--force"]),
         list_models: Some(&["--list-models"]),
-        install: "curl https://cursor.com/install -fsS | bash",
+        install: Install::shell(
+            "curl https://cursor.com/install -fsS | bash",
+            "irm 'https://cursor.com/install?win32=true' | iex",
+        ),
     },
     Agent {
         id: "antigravity",
@@ -194,7 +348,10 @@ pub const AGENTS: &[Agent] = &[
         print: Some(&["--dangerously-skip-permissions", "--print"]),
         print_task: None, // the answer flags already skip approvals
         list_models: Some(&["models"]),
-        install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+        install: Install::shell(
+            "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            "irm https://antigravity.google/cli/install.ps1 | iex",
+        ),
     },
 ];
 
@@ -205,13 +362,13 @@ pub fn agent(id: &str) -> Option<&'static Agent> {
 /// The command that fixes this row - the CLI it fronts, then the ACP adapter.
 fn install_hint(a: &Agent) -> String {
     if a.cli.is_empty() || locate(a.cli).is_none() {
-        return a.install.to_string();
+        return a.install.here().to_string();
     }
     match a.npx {
         Some((pkg, _)) if locate(a.bin).is_none() && npx_cached(a.bin).is_none() => {
             format!("npm install -g {pkg}")
         }
-        _ => a.install.to_string(),
+        _ => a.install.here().to_string(),
     }
 }
 
@@ -220,8 +377,39 @@ pub fn is_hosted(id: &str) -> bool {
     id == crate::openprompt_agent::AGENT_ID
 }
 
+/// Split a stored command line into argv, keeping quoted runs together.
+///
+/// A command is stored as one string and split again on the way to `spawn`, so
+/// a program under `C:\Program Files\...` - or any home directory with a space
+/// in it - has to survive the round trip. [`quoted`] puts the quotes on.
 fn argv(cmd: &str) -> Vec<String> {
-    cmd.split_whitespace().map(str::to_string).collect()
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    for ch in cmd.chars() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            c if c.is_whitespace() && !in_quotes => {
+                if !current.is_empty() {
+                    out.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Quote one argv entry if [`argv`] would otherwise split it.
+fn quoted(part: &str) -> String {
+    if part.contains(char::is_whitespace) {
+        format!("\"{part}\"")
+    } else {
+        part.to_string()
+    }
 }
 
 /// How this agent would start here (own binary, else `npx`).
@@ -239,13 +427,16 @@ fn command_for(a: &Agent) -> Option<(&'static str, String)> {
     // connect to, and Connect stays off.
     locate(a.cli)?;
     let join = |first: &str, rest: &[&str]| {
-        std::iter::once(first.to_string())
+        std::iter::once(quoted(first))
             .chain(rest.iter().map(|s| s.to_string()))
             .collect::<Vec<_>>()
             .join(" ")
     };
-    if locate(a.bin).is_some() {
-        return Some(("path", join(a.bin, a.bin_args)));
+    // The path `locate` resolved, not the bare name. Windows `CreateProcess`
+    // looks only for `.exe`, so the npm shim that PATH resolves perfectly well
+    // as `claude-agent-acp.cmd` fails to spawn by name with "program not found".
+    if let Some(path) = locate(a.bin) {
+        return Some(("path", join(&path, a.bin_args)));
     }
     let (_, args) = a.npx?;
     // No `npx -y` fallback: these adapters carry ~300MB of native binaries, so a
@@ -396,9 +587,21 @@ fn locate(bin: &str) -> Option<String> {
 }
 
 /// Model choices a print-mode CLI reports; empty if it cannot answer.
-fn cli_models(bin: &str, args: &[&str]) -> Vec<Value> {
-    let out = print_prompt(bin, args, "", "", "models", MODELS_TIMEOUT).unwrap_or_default();
-    parse_models(&out)
+/// Models a print-mode CLI reports, and why it refused when the reason is that
+/// nobody is signed in.
+///
+/// This doubles as the sign-in probe: asking a CLI to list its models is the
+/// cheapest question that still needs an account, so a refusal here is what
+/// separates "connected" from "connected and actually usable". The refusal used
+/// to be discarded, which is why Connect succeeded and prompts then failed.
+fn cli_models(bin: &str, args: &[&str]) -> (Vec<Value>, Option<String>) {
+    match print_prompt(bin, args, "", "", "models", MODELS_TIMEOUT) {
+        Ok(out) => (parse_models(&out), None),
+        Err(e) => {
+            let auth = is_auth_error(&e).then_some(e);
+            (vec![], auth)
+        }
+    }
 }
 
 /// Parse `id<TAB>Label` or `id - Label` lines into `{id,label}`.
@@ -833,7 +1036,7 @@ pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, Str
     if let Some(a) = agent_id.and_then(agent).filter(|a| a.print.is_some()) {
         let path = locate(a.cli).ok_or_else(|| not_on_path(a))?;
         let version = version_of(&path);
-        let models = a
+        let (models, auth_error) = a
             .list_models
             .map(|args| cli_models(&path, args))
             .unwrap_or_default();
@@ -845,6 +1048,9 @@ pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, Str
             "agentVersion": version,
             "cliVersion": version,
             "models": models,
+            // Present only when the CLI told us nobody is signed in. Absent is
+            // "no evidence of a problem", not "definitely signed in".
+            "authError": auth_error,
             "at": crate::store::now_ms(),
         }));
     }
@@ -859,8 +1065,37 @@ pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, Str
         .and_then(|a| locate(a.cli))
         .as_deref()
         .and_then(version_of));
+    // An ACP agent has no equivalent of `--list-models` to probe with: the
+    // handshake opens a session whether or not an account is behind it. So this
+    // starts clear and is filled in by [`note_auth_error`] the first time a
+    // prompt comes back saying nobody is signed in.
+    meta["authError"] = Value::Null;
     meta["at"] = json!(crate::store::now_ms());
     Ok(meta)
+}
+
+/// Remember (or clear) "this agent has nobody signed in to it".
+///
+/// The probe at Connect only reaches print-mode CLIs. Everything else finds out
+/// the first time it is actually used, and that answer is worth keeping: without
+/// it the agent sits in Settings looking connected while every prompt fails.
+pub fn note_auth_error(agent_id: &str, error: Option<&str>) {
+    let _ = crate::store::update(|store| {
+        let Some(list) = store["settings"]["agents"].as_array_mut() else {
+            return Ok(());
+        };
+        for b in list.iter_mut() {
+            if b["agentId"].as_str() != Some(agent_id) {
+                continue;
+            }
+            let next = error.map_or(Value::Null, |e| json!(e));
+            // Only write when it changes; this runs on every prompt.
+            if b["authError"] != next {
+                b["authError"] = next;
+            }
+        }
+        Ok(())
+    });
 }
 
 /// Send one prompt in `cwd` and return everything the agent said.
@@ -902,11 +1137,16 @@ pub fn prompt(cwd: &str, text: &str) -> Result<String, String> {
         match prompt_agent(id, cwd, text) {
             Ok(out) => {
                 crate::gateway::record(id, "ok");
+                // It answered, so whatever we thought about its sign-in is stale.
+                note_auth_error(id, None);
                 return Ok(out);
             }
             Err(e) => {
                 let limit = is_limit_error(&e);
                 crate::gateway::record(id, if limit { "limit" } else { "error" });
+                if is_auth_error(&e) {
+                    note_auth_error(id, Some(&e));
+                }
                 last = e;
             }
         }
@@ -939,7 +1179,7 @@ pub fn installed_agent_ids() -> Vec<&'static str> {
 
 /// One prompt to a specific agent; answer-sized, no file edits.
 pub fn prompt_agent(agent_id: &str, cwd: &str, text: &str) -> Result<String, String> {
-    prompt_agent_within(agent_id, cwd, text, TIMEOUT, false, false, "plan").map(|o| o.text)
+    prompt_agent_within(agent_id, cwd, text, TIMEOUT, false, false, "plan", None).map(|o| o.text)
 }
 
 /// Reply text plus tokens billed for the turn.
@@ -988,7 +1228,7 @@ fn usage_of(v: &Value) -> (u64, u64) {
 
 /// Answer-sized prompt that may read the repo (Agent Mode planner).
 pub fn prompt_agent_plan(agent_id: &str, cwd: &str, text: &str) -> Result<PromptOut, String> {
-    prompt_agent_within(agent_id, cwd, text, TIMEOUT, false, true, "plan")
+    prompt_agent_within(agent_id, cwd, text, TIMEOUT, false, true, "plan", None)
 }
 
 /// Agent Mode sub-task: long budget, and print-mode flags that allow edits.
@@ -998,7 +1238,22 @@ pub fn prompt_agent_task(
     text: &str,
     kind: &str,
 ) -> Result<PromptOut, String> {
-    prompt_agent_within(agent_id, cwd, text, TASK_TIMEOUT, true, true, kind)
+    prompt_agent_within(agent_id, cwd, text, TASK_TIMEOUT, true, true, kind, None)
+}
+
+/// The same, on a named model rather than the one the agent is bound to.
+///
+/// A team agent carries its own model the way an agent definition names one in
+/// front matter, and that has to win for this call only - the binding is shared
+/// by every other use of the same CLI.
+pub fn prompt_agent_task_on(
+    agent_id: &str,
+    cwd: &str,
+    text: &str,
+    kind: &str,
+    model: Option<&str>,
+) -> Result<PromptOut, String> {
+    prompt_agent_within(agent_id, cwd, text, TASK_TIMEOUT, true, true, kind, model)
 }
 
 /// The Agent Mode building block behind both fronts above.
@@ -1010,6 +1265,8 @@ fn prompt_agent_within(
     task: bool,
     allow: bool,
     kind: &str,
+    // Model for this call only, overriding the agent's binding.
+    on_model: Option<&str>,
 ) -> Result<PromptOut, String> {
     let a = agent(agent_id).ok_or_else(|| format!("Unknown agent: {agent_id}"))?;
     // Require the CLI grant here so Enhance / Agent Mode cannot bypass Connect.
@@ -1031,7 +1288,12 @@ fn prompt_agent_within(
             output_tokens: u.output,
         });
     }
-    let model = model_for(a.id);
+    // A caller-named model wins over the binding for this call only.
+    let model = on_model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+        .or_else(|| model_for(a.id));
     let print_args = if task {
         a.print_task.or(a.print)
     } else {
@@ -1063,6 +1325,35 @@ fn prompt_agent_within(
 }
 
 /// True if the error means out of quota rather than a broken CLI.
+/// True if the agent refused because nobody is signed in to it.
+///
+/// A CLI can be installed, on PATH, and answer `--version` while having no
+/// account behind it - Connect then succeeds and every prompt afterwards fails.
+/// These are the phrases the agents we drive actually use; `cursor-agent` says
+/// "Authentication required. Run 'agent login'", `agy` says "Authentication
+/// required. Please visit the URL to log in".
+pub fn is_auth_error(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    [
+        "authentication required",
+        "not authenticated",
+        "unauthenticated",
+        "not logged in",
+        "please log in",
+        "please login",
+        "run 'agent login'",
+        "login first",
+        "unauthorized",
+        "invalid api key",
+        "missing api key",
+        "no credentials",
+        "credentials not found",
+        "401",
+    ]
+    .iter()
+    .any(|k| e.contains(k))
+}
+
 pub fn is_limit_error(err: &str) -> bool {
     let e = err.to_ascii_lowercase();
     [
@@ -1157,6 +1448,39 @@ fn acp_prompt(
 }
 
 /// Print-mode prompt: `<bin> <args…> <text>` in `cwd`; stdout is the answer.
+/// A `Command` for `bin`, routed around `cmd.exe` when it cannot carry `argv`.
+///
+/// A Windows command line cannot hold a literal newline through `cmd.exe`, and a
+/// `.cmd` shim is how npm and Cursor put a CLI on PATH. So a multi-line prompt -
+/// an ordinary prompt - cannot reach the CLI at all: the spawn fails with
+/// "batch file arguments are invalid" before the program ever runs. These shims
+/// ship a PowerShell twin beside them, and `powershell.exe` is a normal
+/// executable that receives its arguments as an argv, newlines and all.
+///
+/// Only newlines defeat `cmd.exe` here - `%`, quotes and `&` are escaped
+/// correctly by std - so the direct path stays the common one.
+fn spawnable(bin: &str, argv: &[String]) -> Command {
+    #[cfg(windows)]
+    {
+        let batch = Path::new(bin)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+        if batch && argv.iter().any(|a| a.contains('\n')) {
+            let ps1 = Path::new(bin).with_extension("ps1");
+            if ps1.is_file() {
+                let mut cmd = Command::new("powershell");
+                cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                    .arg(&ps1)
+                    .args(argv);
+                return cmd;
+            }
+        }
+    }
+    let mut cmd = Command::new(bin);
+    cmd.args(argv);
+    cmd
+}
+
 fn print_prompt(
     bin: &str,
     args: &[&str],
@@ -1166,11 +1490,13 @@ fn print_prompt(
     budget: Duration,
 ) -> Result<String, String> {
     use std::io::Read;
-    let mut cmd = Command::new(bin);
-    cmd.args(args)
-        // `--list-models` takes no prompt; a real prompt is never empty.
-        .args((!text.is_empty()).then_some(text))
-        .stdin(Stdio::null())
+    let mut argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    // `--list-models` takes no prompt; a real prompt is never empty.
+    if !text.is_empty() {
+        argv.push(text.to_string());
+    }
+    let mut cmd = spawnable(bin, &argv);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if !cwd.is_empty() {
@@ -1421,6 +1747,127 @@ mod tests {
         }
     }
 
+    /// An installed CLI with nobody signed in must be told apart from a broken
+    /// one, and from one that is merely out of quota: the fix is different in
+    /// each case, and only this one is cured by signing in and refreshing.
+    #[test]
+    fn a_signed_out_cli_is_told_apart_from_a_broken_one() {
+        // Verbatim from the CLIs themselves, captured on a machine with both
+        // installed and neither signed in.
+        for signed_out in [
+            "Cursor failed: Error: Authentication required. Run 'agent login', pass \
+             --api-key/--auth-token, or set CURSOR_API_KEY/CURSOR_AUTH_TOKEN.",
+            "Antigravity failed: Authentication required. Please visit the URL to log in: \
+             https://accounts.google.com/o/oauth2/auth?access_type=offline",
+            "Error: not logged in",
+            "HTTP 401 Unauthorized",
+            "invalid api key",
+        ] {
+            assert!(is_auth_error(signed_out), "missed: {signed_out}");
+        }
+
+        // Everything else must not be mistaken for it - a quota problem and a
+        // sign-in problem need different answers from the user.
+        for other in [
+            "Cursor failed: rate limit exceeded, try again later",
+            "Couldn't start Cursor: program not found",
+            "Claude didn't answer within 60s.",
+            "usage limit reached",
+            "Cancelled",
+        ] {
+            assert!(!is_auth_error(other), "false positive: {other}");
+        }
+
+        // The two classifiers must not both claim the same error.
+        let quota = "You have exhausted your quota";
+        assert!(is_limit_error(quota) && !is_auth_error(quota));
+    }
+
+    /// Every agent has an install command for every platform, and none of them
+    /// hands a Windows user a POSIX shell line they cannot run.
+    #[test]
+    fn install_commands_suit_each_platform() {
+        for a in AGENTS.iter().filter(|a| !a.cli.is_empty()) {
+            for (os, cmd) in [
+                ("macos", a.install.macos),
+                ("linux", a.install.linux),
+                ("windows", a.install.windows),
+            ] {
+                assert!(!cmd.is_empty(), "{}: no {os} install command", a.id);
+            }
+            let win = a.install.windows;
+            assert!(
+                !win.contains("| bash") && !win.contains("curl -fsSL"),
+                "{}: the Windows command is a POSIX shell line: {win}",
+                a.id
+            );
+        }
+
+        // The two shell installers are the ones that actually differ.
+        let cursor = agent("cursor").unwrap();
+        assert_ne!(cursor.install.windows, cursor.install.macos);
+        assert!(cursor.install.windows.starts_with("irm "));
+        let agy = agent("antigravity").unwrap();
+        assert_ne!(agy.install.windows, agy.install.macos);
+        assert!(agy.install.windows.starts_with("irm "));
+
+        // npm-published agents are one command everywhere.
+        let claude = agent("claude").unwrap();
+        assert_eq!(claude.install.windows, claude.install.macos);
+        assert_eq!(claude.install.linux, claude.install.macos);
+    }
+
+    /// `here()` reports this build's platform, which is what the UI shows.
+    #[test]
+    fn install_hint_is_for_the_running_platform() {
+        let cursor = agent("cursor").unwrap();
+        let expected = if cfg!(target_os = "windows") {
+            cursor.install.windows
+        } else if cfg!(target_os = "linux") {
+            cursor.install.linux
+        } else {
+            cursor.install.macos
+        };
+        assert_eq!(cursor.install.here(), expected);
+    }
+
+    /// A program path survives being stored as one line and split back apart.
+    #[test]
+    fn argv_keeps_a_quoted_path_in_one_piece() {
+        assert_eq!(argv("my-agent --acp"), ["my-agent", "--acp"]);
+        assert_eq!(argv("  spaced   out  "), ["spaced", "out"]);
+        assert_eq!(argv(""), Vec::<String>::new());
+
+        // The case that matters: an installed adapter under a path with a space.
+        let path = r"C:\Program Files\nodejs\claude-agent-acp.cmd";
+        let line = format!("{} --acp", quoted(path));
+        assert_eq!(line, r#""C:\Program Files\nodejs\claude-agent-acp.cmd" --acp"#);
+        assert_eq!(argv(&line), [path, "--acp"]);
+
+        // Nothing to quote, nothing quoted - the common case stays readable.
+        assert_eq!(quoted("claude-agent-acp"), "claude-agent-acp");
+    }
+
+    /// The launch command has to name a file, not a bare program: Windows
+    /// resolves `.cmd` on PATH but cannot `CreateProcess` it by name.
+    #[test]
+    fn resolved_commands_point_at_a_real_file() {
+        for a in AGENTS.iter().filter(|a| !a.bin.is_empty()) {
+            let Some((kind, cmd)) = command_for(a) else {
+                continue; // not installed here
+            };
+            if kind != "path" {
+                continue;
+            }
+            let program = argv(&cmd).remove(0);
+            assert!(
+                std::path::Path::new(&program).is_file(),
+                "{}: {program} is not a file",
+                a.id
+            );
+        }
+    }
+
     /// Zero connections: Enhance / Commit use the hosted API.
     #[test]
     fn agent_does_is_off_when_nobody_is_connected() {
@@ -1495,5 +1942,142 @@ mod tests {
         );
         // and a command that is not an ACP agent must fail rather than connect
         assert!(check(None, Some("echo not-an-agent")).is_err());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_path_tests {
+    use super::*;
+
+    /// An installer appends to `PATH` in the registry; a process already running
+    /// keeps the environment it started with. The CLI is installed and on the
+    /// user's PATH, and Settings still says it is not - unless we go and look.
+    #[test]
+    fn login_path_recovers_entries_this_process_never_inherited() {
+        let Some(path) = login_path() else {
+            eprintln!("no persisted PATH on this machine; nothing to check");
+            return;
+        };
+        let inherited = std::env::var("PATH").unwrap_or_default();
+
+        // A registry string arrives NUL-terminated, sometimes with slack after
+        // the terminator. One left in makes every later spawn die with
+        // "nul byte found in provided data" rather than anything diagnostic.
+        assert!(
+            !path.contains('\0'),
+            "PATH carries an embedded NUL: {path:?}"
+        );
+
+        let key = |d: &std::path::Path| {
+            d.to_string_lossy()
+                .trim_end_matches(['\\', '/'])
+                .to_lowercase()
+        };
+        let inherited: Vec<String> = std::env::split_paths(&inherited).map(|d| key(&d)).collect();
+        let merged: Vec<String> = std::env::split_paths(&path).map(|d| key(&d)).collect();
+
+        // Nothing we were launched with may go missing. (The inherited PATH may
+        // hold duplicates of its own - Windows PATHs usually do - so this checks
+        // presence, not counts.)
+        for dir in &inherited {
+            assert!(merged.contains(dir), "dropped an inherited PATH entry: {dir}");
+        }
+
+        // Whatever the merge appended must be genuinely new, and appended once:
+        // re-listing a directory the process already had would be pure noise.
+        let added = &merged[inherited.len()..];
+        for dir in added {
+            assert!(
+                !inherited.contains(dir),
+                "re-added an entry the process already had: {dir}"
+            );
+            assert_eq!(
+                added.iter().filter(|d| *d == dir).count(),
+                1,
+                "added {dir} more than once"
+            );
+        }
+    }
+
+    /// The bug as reported: `agy` and `cursor-agent` installed, Settings blind
+    /// to both. Only meaningful on a machine that actually has them.
+    #[test]
+    fn installed_clis_are_found_even_with_a_stale_process_path() {
+        for cli in ["agy", "cursor-agent"] {
+            match locate(cli) {
+                Some(found) => println!("{cli}: {found}"),
+                None => println!("{cli}: not installed here"),
+            }
+        }
+        // Whatever is installed, locate must agree with the persisted PATH.
+        let Some(path) = login_path() else { return };
+        for cli in ["agy", "cursor-agent"] {
+            let on_disk = std::env::split_paths(&path).find_map(|dir| {
+                [format!("{cli}.cmd"), format!("{cli}.exe")]
+                    .iter()
+                    .map(|n| dir.join(n))
+                    .find(|p| p.is_file())
+            });
+            assert_eq!(
+                locate(cli).is_some(),
+                on_disk.is_some(),
+                "{cli}: locate disagrees with the persisted PATH ({on_disk:?})"
+            );
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_spawn_tests {
+    use super::*;
+
+    /// A multi-line prompt could not reach a `.cmd`-shimmed CLI at all: Cursor
+    /// failed with "batch file arguments are invalid" before it ran.
+    #[test]
+    fn a_multiline_prompt_reaches_a_cmd_shimmed_cli() {
+        let Some(bin) = locate("cursor-agent") else {
+            eprintln!("cursor-agent not installed here");
+            return;
+        };
+        if !bin.to_lowercase().ends_with(".cmd") {
+            eprintln!("{bin} is not a .cmd shim; nothing to route around");
+            return;
+        }
+        let multiline = "Create index.html\nwith Hello World".to_string();
+
+        // Direct: this is the failure as reported.
+        let direct = Command::new(&bin)
+            .arg(&multiline)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        assert!(
+            direct.is_err(),
+            "cmd.exe accepted a newline argument; the workaround may be unnecessary now"
+        );
+
+        // Routed: reaches the program, whatever the program then decides.
+        let mut child = spawnable(&bin, &[multiline])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("routed spawn should start the CLI");
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// Single-line arguments keep the direct path - no PowerShell in the way.
+    #[test]
+    fn ordinary_arguments_are_not_rerouted() {
+        let bin = r"C:\somewhere\tool.cmd";
+        let plain = spawnable(bin, &["--version".to_string()]);
+        assert_eq!(plain.get_program(), std::ffi::OsStr::new(bin));
+        // `%`, quotes and `&` are escaped by std and need no help either.
+        for arg in ["50% more", "say \"hi\"", "foo & bar"] {
+            let c = spawnable(bin, &[arg.to_string()]);
+            assert_eq!(c.get_program(), std::ffi::OsStr::new(bin), "{arg}");
+        }
     }
 }

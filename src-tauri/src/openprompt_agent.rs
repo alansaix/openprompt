@@ -185,11 +185,11 @@ fn run_tool(root: &Path, name: &str, input: &Value) -> (String, bool) {
 /// Shell out in the workspace, with a hard timeout and both pipes drained.
 fn run_command(root: &Path, cmd: &str) -> Result<String, String> {
     use std::io::Read;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let shell = if cfg!(windows) { "cmd" } else { "sh" };
     let flag = if cfg!(windows) { "/C" } else { "-c" };
-    let mut command = Command::new(shell);
+    let mut command = crate::proc::command(shell);
     command
         .args([flag, cmd])
         .current_dir(root)

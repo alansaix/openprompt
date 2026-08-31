@@ -20,6 +20,7 @@ mod openprompt_agent;
 mod paths;
 mod permissions;
 mod platform;
+mod proc;
 mod rtk;
 mod store;
 mod track;

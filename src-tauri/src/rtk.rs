@@ -1,12 +1,12 @@
 //! rtk token-saver integration for Agent Mode (detect, init hooks, surface `rtk gain`).
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::{json, Value};
 
 /// Run `rtk` with args, non-interactive (stdin closed so a consent prompt
 fn run(args: &[&str], cwd: Option<&str>) -> Result<String, String> {
-    let mut cmd = Command::new("rtk");
+    let mut cmd = crate::proc::command("rtk");
     cmd.args(args).stdin(Stdio::null());
     if let Some(path) = crate::acp::login_path() {
         cmd.env("PATH", path);

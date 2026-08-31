@@ -1,14 +1,13 @@
 //! Git state and ops for project folders (branch, status, history, commit/pull/push).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 
 /// Run one git command in `folder`; non-zero exit becomes `Err(stderr)`.
 fn git_output(folder: &str, args: &[&str]) -> Result<std::process::Output, String> {
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::proc::command("git");
     cmd.arg("-C")
         .arg(folder)
         .args(args)
@@ -1046,7 +1045,7 @@ mod tests {
     }
 
     fn run(dir: &Path, args: &[&str]) {
-        let out = Command::new("git")
+        let out = crate::proc::command("git")
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -1514,15 +1513,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A credential-helper stack trace becomes one actionable line. Which line
+    /// depends on whether a GitHub token is stored, which is a property of the
+    /// machine the test runs on - so assert the branch that matches it rather
+    /// than only passing for a developer who has never connected GitHub.
     #[test]
     fn auth_error_without_token_is_short() {
         let raw = "Missing or invalid credentials. Error: connect ECONNREFUSED /var/folders/vscode-git.sock\n\
                    remote: Repository not found.\n\
                    fatal: Authentication failed for 'https://github.com/org/repo.git/'";
-        assert_eq!(
-            friendly_error(raw),
+        let expected = if crate::github::token().is_none() {
             "Connect GitHub in Settings to fetch and push."
-        );
+        } else {
+            "GitHub sign-in failed - reconnect in Settings."
+        };
+        assert_eq!(friendly_error(raw), expected);
+        // Either way it replaces the trace instead of forwarding it.
+        assert!(!friendly_error(raw).contains("ECONNREFUSED"));
     }
 
     #[test]

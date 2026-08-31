@@ -651,7 +651,7 @@ fn model_for(agent_id: &str) -> Option<String> {
 
 /// Ask a located binary for its version, for the Settings page to show.
 fn version_of(path: &str) -> Option<String> {
-    let out = Command::new(path).arg("--version").output().ok()?;
+    let out = crate::proc::command(path).arg("--version").output().ok()?;
     let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!v.is_empty()).then_some(v)
 }
@@ -716,7 +716,7 @@ pub fn detect_fresh() -> Value {
 }
 
 fn try_spawn(argv: &[String]) -> Result<Conn, String> {
-    let mut cmd = Command::new(&argv[0]);
+    let mut cmd = crate::proc::command(&argv[0]);
     cmd.args(&argv[1..])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1468,7 +1468,7 @@ fn spawnable(bin: &str, argv: &[String]) -> Command {
         if batch && argv.iter().any(|a| a.contains('\n')) {
             let ps1 = Path::new(bin).with_extension("ps1");
             if ps1.is_file() {
-                let mut cmd = Command::new("powershell");
+                let mut cmd = crate::proc::command("powershell");
                 cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
                     .arg(&ps1)
                     .args(argv);
@@ -1476,7 +1476,7 @@ fn spawnable(bin: &str, argv: &[String]) -> Command {
             }
         }
     }
-    let mut cmd = Command::new(bin);
+    let mut cmd = crate::proc::command(bin);
     cmd.args(argv);
     cmd
 }

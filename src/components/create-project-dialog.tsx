@@ -36,6 +36,8 @@ export function CreateProjectDialog({
 }) {
   const [name, setName] = React.useState('');
   const [folders, setFolders] = React.useState<string[]>([]);
+  /** Set by a Create attempt; the missing-field states clear themselves as fields fill. */
+  const [tried, setTried] = React.useState(false);
 
   const [repo, setRepo] = React.useState('');
   const [cloning, setCloning] = React.useState(false);
@@ -97,6 +99,7 @@ export function CreateProjectDialog({
     setLicense('');
     setTab('');
     setSource('');
+    setTried(false);
   };
 
   const close = () => {
@@ -212,13 +215,20 @@ export function CreateProjectDialog({
     }
   };
 
-  const canCreate =
-    name.trim().length > 0 && name.trim().length <= MAX_PROJECT_NAME_LEN && folders.length > 0;
+  const nameMissing = tried && !name.trim();
+  const foldersMissing = tried && folders.length === 0;
   /** Any long-running route is in flight - the dialog stays put until it lands. */
   const busy = cloning || initing;
 
+  /** Create, or show what is still missing. Never silently does nothing. */
   const create = () => {
-    if (!canCreate) return;
+    if (busy) return;
+    setTried(true);
+    if (!name.trim()) {
+      document.getElementById('new-project-name')?.focus();
+      return;
+    }
+    if (folders.length === 0) return;
     onCreate(name.trim(), folders);
     reset();
     onOpenChange(false);
@@ -245,7 +255,9 @@ export function CreateProjectDialog({
           </button>
         </AlertDialogHeader>
 
-        <div className="flex w-full min-h-0 flex-col gap-4 overflow-y-auto text-left">
+        {/* overflow-y-auto forces overflow-x too, so the invalid ring on a full-width
+            input clips at the edges - the negative margin buys it room to draw. */}
+        <div className="-mx-1 flex w-[calc(100%+0.5rem)] min-h-0 flex-col gap-4 overflow-y-auto px-1 text-left">
           <div className="flex flex-col gap-4">
             <Label htmlFor="new-project-name" className="font-normal text-muted-foreground">
               Project Name
@@ -254,14 +266,26 @@ export function CreateProjectDialog({
               id="new-project-name"
               className="h-9"
               autoFocus
+              required
               placeholder="e.g. OpenPrompt"
               value={name}
               maxLength={MAX_PROJECT_NAME_LEN}
+              aria-invalid={nameMissing}
+              aria-describedby={nameMissing ? 'new-project-name-error' : undefined}
               onChange={e => setName(e.target.value.slice(0, MAX_PROJECT_NAME_LEN))}
               onKeyDown={e => {
-                if (e.key === 'Enter' && canCreate) create();
+                if (e.key === 'Enter') create();
               }}
             />
+            {nameMissing && (
+              <p
+                id="new-project-name-error"
+                role="alert"
+                className="-mt-2 text-xs text-destructive"
+              >
+                Required
+              </p>
+            )}
           </div>
 
           <div className="flex flex-col gap-4">
@@ -271,6 +295,11 @@ export function CreateProjectDialog({
                 ({folders.length}/{MAX_PROJECT_FOLDERS})
               </span>
             </Label>
+            {foldersMissing && (
+              <p role="alert" className="-mt-2 text-xs text-destructive">
+                Add a folder
+              </p>
+            )}
             {source !== '' && (
               <p className="-mt-2 text-xs text-muted-foreground">
                 {source === 'new'
@@ -598,7 +627,7 @@ export function CreateProjectDialog({
           <AlertDialogCancel className="h-9" disabled={busy} onClick={close}>
             Cancel
           </AlertDialogCancel>
-          <AlertDialogAction className="h-9" disabled={!canCreate || busy} onClick={create}>
+          <AlertDialogAction className="h-9" disabled={busy} onClick={create}>
             Create
           </AlertDialogAction>
         </AlertDialogFooter>

@@ -128,7 +128,7 @@ pub fn enhance_status() -> Value {
     crate::enhance::status()
 }
 
-/// Run Smart Enhance or Fix Wording from the tray popup, then hide it.
+/// Run Smart Enhance or Quick Enhance from the tray popup, then hide it.
 #[tauri::command(async)]
 pub fn enhance_trigger(app: tauri::AppHandle, mode: String) -> Result<(), String> {
     crate::account::sync();

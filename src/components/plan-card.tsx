@@ -16,7 +16,7 @@ import { cn } from '@/lib/utils';
 const METERS: { key: MeteredOp; label: string }[] = [
   { key: 'commit', label: 'Commit messages' },
   { key: 'enhance', label: 'Smart Enhance' },
-  { key: 'wording', label: 'Fix Wording' },
+  { key: 'wording', label: 'Quick Enhance' },
   { key: 'model', label: 'All model calls' },
 ];
 

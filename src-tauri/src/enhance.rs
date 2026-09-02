@@ -101,6 +101,41 @@ pub fn target_words(draft: &str) -> usize {
     (MIN_TARGET_WORDS + words * 2).clamp(MIN_TARGET_WORDS, MAX_TARGET_WORDS)
 }
 
+/// Quick Enhance has no project context, so it stays closer to the draft.
+const QUICK_MAX_WORDS: usize = 160;
+
+/// How long a Quick Enhance rewrite should be.
+pub fn quick_target_words(draft: &str) -> usize {
+    target_words(draft).min(QUICK_MAX_WORDS)
+}
+
+/// A draft this short may earn one clarifying question; anything longer never does.
+pub const ASK_MAX_WORDS: usize = 8;
+
+/// True when the draft is too thin to rewrite without asking something.
+pub fn may_ask(draft: &str) -> bool {
+    draft.split_whitespace().count() <= ASK_MAX_WORDS
+}
+
+/// The question rule for a draft: one question when it is tiny, none otherwise.
+fn question_rule(draft: &str) -> &'static str {
+    if may_ask(draft) {
+        "- The draft is only a few words. Rewrite it as an instruction anyway, and only if a \
+         genuine ambiguity blocks the work may you end with ONE short question on its own \
+         final line. Never more than one, and never for detail you can reasonably assume."
+    } else {
+        "- NEVER ask the developer anything: no clarifying questions, no \"let me know if\", \
+         no menu of options, no TODO addressed to a human. This draft has enough to work \
+         from - resolve any ambiguity by stating the most reasonable assumption inside the \
+         rewritten prompt."
+    }
+}
+
+/// House voice for both modes.
+const CODER_VOICE: &str = "- Write like a senior developer briefing a teammate: direct, \
+     imperative and concrete. \"Add retry to login() so a dropped socket does not sign the \
+     user out\", never \"it would be nice if\".";
+
 /// Enhance through the connected agent CLI instead of the hosted API.
 pub const ENHANCE_ASK_HEAD: &str = "Rewrite the prompt below so a coding agent can act on it:";
 
@@ -113,20 +148,14 @@ pub const ROLE_ASK_HEAD: &str =
 pub enum Mode {
     /// Rewrite with project context: specific, agent-ready.
     Full,
-    /// Fix grammar, spelling and phrasing only - keep the words and the size.
+    /// Quick Enhance: rewrite from the draft alone, no project context.
     Wording,
 }
 
 fn call_agent(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
     if mode == Mode::Wording {
         // no context and no workspace needed - the draft is the whole input
-        let ask = format!(
-            "{ENHANCE_ASK_HEAD} fix ONLY grammar, spelling and awkward phrasing.\n\
-             Keep the author's words, intent, order and length - do not add detail, \
-             structure or requirements, and do not remove any.\n\
-             Output ONLY the corrected prompt: no preamble, no code fences.\n\n\
-             Prompt:\n---\n{prompt}\n---"
-        );
+        let ask = quick_ask(prompt);
         let cwd = crate::paths::home_dir().to_string_lossy().into_owned();
         let out = strip_fences(&crate::acp::prompt(&cwd, &ask)?);
         if out.is_empty() {
@@ -150,9 +179,36 @@ fn call_agent(prompt: &str, source: &str, mode: Mode) -> Result<String, String> 
     Ok(out)
 }
 
+/// Quick Enhance ask: no project context, the draft is the whole input.
+fn quick_ask(prompt: &str) -> String {
+    let target = quick_target_words(prompt);
+    let questions = question_rule(prompt);
+    format!(
+        "{ENHANCE_ASK_HEAD} you have no project context, so work from the draft alone.\n\n\
+         - This is a rewrite, not a proofread. Fix grammar, spelling and awkward phrasing, \
+         then turn the draft into an instruction an agent can act on: state the goal, what \
+         it applies to, and the expected result, in that order.\n\
+         - Keep the intent and the scope exactly: the same task, no extra work bolted on. Do \
+         NOT invent file names, APIs, requirements or acceptance criteria the draft does not \
+         imply - you cannot see the codebase.\n\
+         - Match the shape of the request. A one-line tweak stays a one-line instruction - no \
+         goals, no acceptance criteria, no steps. Only a feature or an investigation earns \
+         that structure.\n\
+         - Say WHAT to achieve, never HOW to implement it: no step-by-step edit plans and no \
+         code.\n\
+         {CODER_VOICE}\n\
+         - Aim for about {target} words (a soft target - never pad with filler).\n\
+         {questions}\n\
+         - Output ONLY the rewritten prompt: no preamble, no explanation, no code fences.\n\
+         - Write plain text - no Markdown headings, bullets or tables.\n\n\
+         Prompt:\n---\n{prompt}\n---"
+    )
+}
+
 /// Full-mode rewrite ask, shared by the tray and Agent Mode.
 fn full_ask(prompt: &str, context: &str) -> String {
     let target = target_words(prompt);
+    let questions = question_rule(prompt);
     let rules = format!(
         "{ENHANCE_ASK_HEAD} specific and unambiguous, so it can act without asking \
          follow-up questions.\n\n\
@@ -173,9 +229,10 @@ fn full_ask(prompt: &str, context: &str) -> String {
          - Say WHAT to achieve, never HOW to implement it: no step-by-step edit plans, no \
          code, no \"change file X like this\". Naming the relevant files, functions and \
          conventions is welcome - deciding the edits is the coding agent's job.\n\
+         {CODER_VOICE}\n\
          - Output ONLY the rewritten prompt: no preamble, no explanation, no code fences.\n\
-         - Write the prompt as an instruction to the agent. Never address the developer and \
-         never ask them questions - an unclear draft still becomes an instruction.\n\
+         - Write the prompt as an instruction to the agent, never as a note to the developer.\n\
+         {questions}\n\
          - Write plain text - no Markdown headings, bullets or tables."
     );
     if context.trim().is_empty() {
@@ -342,9 +399,8 @@ fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
         Mode::Full => crate::account::Op::Enhance,
     })?;
     if mode == Mode::Wording {
-        // No context; target matches the draft so wording mode does not inflate it.
-        let words = prompt.split_whitespace().count().max(10);
-        return crate::hosted::enhance(prompt, "", words, "wording");
+        // No context: the hosted side applies the Quick Enhance rules from `mode`.
+        return crate::hosted::enhance(prompt, "", quick_target_words(prompt), "wording");
     }
     let found = crate::context::enhance_context(source, prompt, CONTEXT_BUDGET);
     if let Some((folder, ctx)) = &found {
@@ -381,6 +437,29 @@ mod tests {
             assert!(t >= last, "{n} words asked for {t}, less than {last}");
             last = t;
         }
+    }
+
+    /// Only a tiny draft may earn a question; a real one never does.
+    #[test]
+    fn questions_stop_once_the_draft_has_words() {
+        assert!(may_ask("fix login"));
+        assert!(may_ask(&"word ".repeat(ASK_MAX_WORDS)));
+        assert!(!may_ask(&"word ".repeat(ASK_MAX_WORDS + 1)));
+        assert!(question_rule("fix login").contains("ONE short question"));
+        let long = "word ".repeat(40);
+        assert!(question_rule(&long).contains("NEVER ask"));
+        // both asks carry the rule that matches the draft
+        assert!(quick_ask(&long).contains("NEVER ask"));
+        assert!(full_ask(&long, "").contains("NEVER ask"));
+        assert!(quick_ask("fix login").contains("ONE short question"));
+    }
+
+    /// Quick Enhance rewrites rather than mirrors the draft, but stays bounded.
+    #[test]
+    fn quick_target_is_a_bounded_rewrite() {
+        assert_eq!(quick_target_words("fix login"), MIN_TARGET_WORDS + 4);
+        assert_eq!(quick_target_words(&"word ".repeat(5_000)), QUICK_MAX_WORDS);
+        assert!(quick_target_words(&"word ".repeat(300)) <= target_words(&"word ".repeat(300)));
     }
 
     /// Wrapping fences come off; inner text stays.

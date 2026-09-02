@@ -8,7 +8,7 @@ import { enhancePopupHide, enhanceStatus, enhanceTrigger, type EnhanceStatus } f
 
 import './App.css';
 
-/** Tray popup: draft preview + Smart Enhance / Fix Wording as shadcn buttons. */
+/** Tray popup: draft preview + Smart Enhance / Quick Enhance as shadcn buttons. */
 export function EnhancePopup() {
   const [status, setStatus] = useState<EnhanceStatus>({
     available: false,
@@ -88,11 +88,11 @@ export function EnhancePopup() {
               size="sm"
               variant="outline"
               className="h-8 w-full justify-start gap-2 px-2.5 whitespace-normal"
-              title="Grammar and phrasing only"
+              title="Rewrite from the draft alone - no project context"
               onClick={() => run('wording')}
             >
               <PenLineIcon className="size-3.5 shrink-0" />
-              <span className="flex-1 truncate text-left text-xs font-medium">Fix Wording</span>
+              <span className="flex-1 truncate text-left text-xs font-medium">Quick Enhance</span>
             </Button>
           </>
         )}

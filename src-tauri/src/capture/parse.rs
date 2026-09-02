@@ -474,9 +474,9 @@ mod tests {
              Prompt:\n---\nfix the login bug\n---",
             crate::enhance::ENHANCE_ASK_HEAD
         )));
-        // the wording-only ask opens with the same head, so it is dropped too
+        // Quick Enhance opens with the same head, so it is dropped too
         assert!(dropped(&format!(
-            "{} fix ONLY grammar, spelling and awkward phrasing.\n\nPrompt:\n---\nhi\n---",
+            "{} you have no project context, so work from the draft alone.\n\nPrompt:\n---\nhi\n---",
             crate::enhance::ENHANCE_ASK_HEAD
         )));
         // team-agent role enhance - a different head, same "not the user's prompt"

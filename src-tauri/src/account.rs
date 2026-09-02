@@ -245,7 +245,7 @@ impl Op {
         match self {
             Op::Commit => "commit messages",
             Op::Enhance => "Smart Enhance",
-            Op::Wording => "Fix Wording",
+            Op::Wording => "Quick Enhance",
         }
     }
 }

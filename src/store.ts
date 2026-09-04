@@ -261,6 +261,8 @@ export type FileChange = {
   folder?: string | null;
 };
 export const scanProject = (id: string) => invoke<Store>('scan_project', { id });
+/** Delete captured prompts and the file changes they recorded. */
+export const deletePrompts = (ids: string[]) => invoke<Store>('delete_prompts', { ids });
 export const getChanges = (promptId: string) => invoke<FileChange[]>('get_changes', { promptId });
 export const revertPrompt = (id: string) =>
   invoke<{ reverted: string[]; skipped: string[] }>('revert_prompt', { id });
@@ -617,6 +619,9 @@ export const saveTeamAgent = (
     url,
     id: id ?? null,
     model: model ?? '',
+  }).then(r => {
+    notifyTeamAgentsChanged();
+    return r;
   });
 
 /** One team agent as an addressable A2A agent. */
@@ -630,7 +635,16 @@ export type A2AEndpoint = {
 /** Start the local A2A server and report where each agent is reachable. */
 export const a2aEndpoints = (projectId: string) =>
   invoke<{ base: string; agents: A2AEndpoint[] }>('a2a_endpoints', { projectId });
-export const deleteTeamAgent = (id: string) => invoke<void>('delete_team_agent', { id });
+export const deleteTeamAgent = (id: string) =>
+  invoke<void>('delete_team_agent', { id }).then(r => {
+    notifyTeamAgentsChanged();
+    return r;
+  });
+
+/** Fired after any team-agent write, so every list on screen reloads. */
+export const TEAM_AGENTS_CHANGED = 'openprompt:team-agents-changed';
+export const notifyTeamAgentsChanged = () =>
+  window.dispatchEvent(new CustomEvent(TEAM_AGENTS_CHANGED));
 /** Smart Enhance for a role brief - rewritten as a role, not as a task to do. */
 export const enhanceTeamAgent = (
   projectId: string,

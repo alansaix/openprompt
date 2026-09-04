@@ -29,7 +29,7 @@ import {
   type SourceFilter,
 } from '@/components/workspace/shared';
 
-const SOURCE_LABELS: Record<SourceFilter, string> = {
+export const SOURCE_LABELS: Record<SourceFilter, string> = {
   all: 'All sources',
   claude: 'Claude',
   cursor: 'Cursor',
@@ -38,14 +38,21 @@ const SOURCE_LABELS: Record<SourceFilter, string> = {
   agent: 'Agent Mode',
 };
 
-const SOURCE_OPTIONS: SourceFilter[] = ['all', 'claude', 'cursor', 'antigravity', 'codex', 'agent'];
+export const SOURCE_OPTIONS: SourceFilter[] = [
+  'all',
+  'claude',
+  'cursor',
+  'antigravity',
+  'codex',
+  'agent',
+];
 
-const SORT_LABELS: Record<DateSort, string> = {
+export const SORT_LABELS: Record<DateSort, string> = {
   newest: 'Newest',
   oldest: 'Oldest',
 };
 
-const SORT_OPTIONS: DateSort[] = ['newest', 'oldest'];
+export const SORT_OPTIONS: DateSort[] = ['newest', 'oldest'];
 
 function FilterDropdown<T extends string>({
   value,

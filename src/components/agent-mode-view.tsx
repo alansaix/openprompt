@@ -68,6 +68,7 @@ import {
   rtkEnable,
   rtkStatus,
   listTeamAgents,
+  TEAM_AGENTS_CHANGED,
   runAgentTask,
   type AgentModeStatus,
   type AgentSubTask,
@@ -108,17 +109,7 @@ const AGENT_LABELS: Record<string, string> = {
   openviking: 'OpenViking',
 };
 /** Roster order, matching the AGENTS table in acp.rs. */
-const AGENT_IDS = ['openprompt', 'claude', 'codex', 'cursor', 'antigravity'] as const;
 const label = (id: string | null | undefined) => (id ? (AGENT_LABELS[id] ?? id) : '-');
-
-function activeAgentFromTask(task: AgentTask | null): string | null {
-  if (!task) return null;
-  if (task.phase === 'planning') return task.planner ?? null;
-  if (task.phase === 'running') {
-    return task.subtasks.find(s => s.status === 'running')?.agent ?? null;
-  }
-  return null;
-}
 
 /** Top-bar roster: connected agents, usage, settings, refresh. */
 export function AgentModeToolbar({
@@ -136,40 +127,18 @@ export function AgentModeToolbar({
   onToggleSettings: () => void;
   onRefresh: () => void;
 }) {
-  const [available, setAvailable] = React.useState<string[]>([]);
-  const [activeAgent, setActiveAgent] = React.useState<string | null>(null);
   const [refreshing, setRefreshing] = React.useState(false);
 
   const load = React.useCallback(
     (force = false) => {
       setRefreshing(true);
       return agentModeStatus(projectId, force)
-        .then(s => {
-          setAvailable(s.available);
-          const t = s.task?.projectId === projectId ? s.task : null;
-          setActiveAgent(activeAgentFromTask(t));
-        })
+        .then(() => {})
         .catch(() => {})
         .finally(() => setRefreshing(false));
     },
     [projectId]
   );
-
-  React.useEffect(() => {
-    void load(false);
-  }, [load]);
-
-  React.useEffect(() => {
-    let alive = true;
-    const un = listen<AgentTask>('agent-pipeline', e => {
-      if (!alive || e.payload.projectId !== projectId) return;
-      setActiveAgent(activeAgentFromTask(e.payload));
-    });
-    return () => {
-      alive = false;
-      void un.then(f => f());
-    };
-  }, [projectId]);
 
   const refresh = () => {
     void load(true);
@@ -178,38 +147,10 @@ export function AgentModeToolbar({
 
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overscroll-x-contain px-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {AGENT_IDS.map(id => {
-          const on = available.includes(id);
-          const active = activeAgent === id;
-          return (
-            <Badge
-              key={id}
-              variant={active ? 'secondary' : 'outline'}
-              className={cn(
-                'h-6 shrink-0 rounded-sm px-2 text-sm font-normal',
-                active && 'gap-1.5 border-primary/30 bg-primary/10 text-foreground',
-                !on && 'opacity-40'
-              )}
-              title={
-                active
-                  ? `${label(id)} is working on this task`
-                  : on
-                    ? `${label(id)} is connected and can take sub-tasks`
-                    : `${label(id)} isn't connected - sub-tasks fail over past it`
-              }
-            >
-              {active && (
-                <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden />
-              )}
-              {label(id)}
-            </Badge>
-          );
-        })}
-      </div>
       <Button
         variant={showUsage ? 'default' : 'outline'}
-        className="h-9 shrink-0 gap-1.5 px-2.5 text-sm font-normal"
+        data-agent-panel-toggle
+        className="h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
         title={showUsage ? 'Hide usage panel' : 'Show usage: plan, limits and rtk'}
         aria-expanded={showUsage}
         aria-pressed={showUsage}
@@ -226,7 +167,8 @@ export function AgentModeToolbar({
       <Button
         variant={showSettings ? 'default' : 'outline'}
         size="icon"
-        className="size-8 shrink-0 sm:size-9"
+        data-agent-panel-toggle
+        className="size-7 shrink-0 rounded-sm"
         title={showSettings ? 'Hide agent settings' : 'Agent settings'}
         aria-expanded={showSettings}
         aria-pressed={showSettings}
@@ -237,7 +179,8 @@ export function AgentModeToolbar({
       <Button
         variant="outline"
         size="icon"
-        className="size-8 shrink-0 sm:size-9"
+        data-agent-panel-toggle
+        className="size-7 shrink-0 rounded-sm"
         title="Refresh agents, usage quotas and rtk"
         disabled={refreshing}
         onClick={refresh}
@@ -274,6 +217,8 @@ type AgentModeViewProps = {
   showSettings?: boolean;
   /** Bumped when the top-bar refresh button runs. */
   toolbarRefreshKey?: number;
+  /** Prompts captured from the IDEs, rendered as turns at the top of this conversation. */
+  idePrompts?: React.ReactNode;
 };
 
 /** Agent Mode: one task through the collaborative pipeline, rendered as a chat. */
@@ -288,6 +233,7 @@ export function AgentModeView({
   showUsage: showUsageProp,
   showSettings: showSettingsProp,
   toolbarRefreshKey = 0,
+  idePrompts,
 }: AgentModeViewProps) {
   /** The task waiting on that permission, replayed once it is granted. */
   const [pendingGoal, setPendingGoal] = React.useState<string | null>(null);
@@ -337,6 +283,14 @@ export function AgentModeView({
   React.useEffect(() => {
     if (!showSettings) void loadTeam();
   }, [showSettings, loadTeam]);
+
+  // …and whenever an agent is saved or deleted anywhere - the sidebar included,
+  // which never opens this panel and so would leave `@` offering a stale list.
+  React.useEffect(() => {
+    const on = () => void loadTeam();
+    window.addEventListener(TEAM_AGENTS_CHANGED, on);
+    return () => window.removeEventListener(TEAM_AGENTS_CHANGED, on);
+  }, [loadTeam]);
 
   const loadRtk = React.useCallback(() => {
     return rtkStatus()
@@ -695,7 +649,10 @@ export function AgentModeView({
       {/* Usage overlays the chat so opening the panel does not shift it. */}
       <div className="relative flex min-h-0 flex-1 flex-col">
         {showUsage && (
-          <div className="absolute inset-x-0 top-0 z-20 max-h-full overflow-y-auto border-b bg-card/95 p-4 shadow-md backdrop-blur-sm">
+          <div
+            data-agent-panel
+            className="absolute inset-x-0 top-0 z-20 max-h-full overflow-y-auto border-b bg-card/95 p-4 shadow-md backdrop-blur-sm"
+          >
             <div className="mx-auto w-full min-w-0 max-w-5xl space-y-3">
               {available.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
@@ -725,7 +682,10 @@ export function AgentModeView({
         )}
 
         {showSettings && (
-          <div className="absolute inset-0 z-20 overflow-y-auto border-b bg-card/95 shadow-md backdrop-blur-sm">
+          <div
+            data-agent-panel
+            className="absolute inset-0 z-20 overflow-y-auto border-b bg-card/95 shadow-md backdrop-blur-sm"
+          >
             <AgentSettingsView
               className="py-4"
               projectId={projectId}
@@ -753,7 +713,20 @@ export function AgentModeView({
         )}
 
         <Conversation className="min-h-0 flex-1">
-          <ConversationContent className={cn('mx-auto w-full max-w-3xl', showIdleEmpty && 'p-0')}>
+          <ConversationContent
+            className={cn('mx-auto w-full max-w-3xl', showIdleEmpty && !idePrompts && 'p-0')}
+          >
+            {idePrompts && status?.contextAbstract.trim() ? (
+              <details className="rounded-lg border bg-card px-2.5 py-1.5 sm:px-3">
+                <summary className="cursor-pointer list-none text-xs font-medium text-muted-foreground">
+                  Remembered from earlier sessions
+                </summary>
+                <pre className="mt-1.5 max-h-[min(11rem,32vh)] overflow-x-auto overflow-y-auto text-sm leading-relaxed font-normal whitespace-pre-wrap break-words text-muted-foreground">
+                  {status.contextAbstract.trim()}
+                </pre>
+              </details>
+            ) : null}
+            {idePrompts}
             {viewingSaved && loadingSaved ? (
               <div className="flex flex-1 items-center justify-center py-16">
                 <Shimmer className="text-sm">Loading saved chat…</Shimmer>
@@ -791,7 +764,7 @@ export function AgentModeView({
                 </div>
                 <AgentSetup compact onConnected={refresh} />
               </div>
-            ) : (
+            ) : idePrompts ? null : (
               // mt-11 matches the sidebar New chat bar so the titles share a row.
               <div className="mt-11">
                 <PaneEmpty

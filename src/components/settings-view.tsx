@@ -76,14 +76,17 @@ const SETTINGS_NAV: { id: SettingsNavId; label: string; icon: LucideIcon }[] = [
 export function SettingsView({
   settings,
   onSaved,
+  initialSection = 'plan',
 }: {
   settings?: Settings;
   onSaved: (s: Store) => void;
+  /** Deep link target, e.g. the nav's "Connect an agent CLI". */
+  initialSection?: SettingsNavId;
 }) {
   const s: Settings = settings ?? { autostart: false, background: true };
   const { theme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
-  const [section, setSection] = useState<SettingsNavId>('plan');
+  const [section, setSection] = useState<SettingsNavId>(initialSection);
   // Stored settings can predate either key (onboarding writes only `sources`),
   // so the displayed value falls back to the same defaults the backend uses.
   const autostartOn = s.autostart === true;

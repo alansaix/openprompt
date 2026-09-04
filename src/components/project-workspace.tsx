@@ -5,17 +5,19 @@ import {
   ArrowDownToLineIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
+  StickyNoteIcon,
   FolderIcon,
   GitBranchIcon,
   GitMergeIcon,
   GitPullRequestIcon,
   FileText,
+  FilterIcon,
+  WaypointsIcon,
   LockIcon,
   PlusIcon,
   RefreshCwIcon,
-  TextQuoteIcon,
   UploadIcon,
-  WaypointsIcon,
 } from 'lucide-react';
 import {
   AlertDialog,
@@ -43,7 +45,6 @@ import { LockedProject } from '@/components/locked-project';
 import { UpdateCard } from '@/components/update-card';
 import { SetupProgressRing } from '@/components/setup-progress';
 import { AppUserMenu, type AppUser } from '@/components/app-user-menu';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import {
   ProjectListPanel,
   ProjectPickerTrigger,
@@ -56,6 +57,13 @@ import {
 import type { View } from '@/components/app-sidebar';
 import { AgentModeToolbar } from '@/components/agent-mode-view';
 import { AgentChatsPane } from '@/components/workspace/agent-chats-pane';
+import { ConnectionsNav } from '@/components/workspace/connections-nav';
+import { TeamAgentsPane } from '@/components/workspace/team-agents-pane';
+import {
+  groupCaptures,
+  readCaptureBreaks,
+  writeCaptureBreaks,
+} from '@/components/workspace/capture-sessions';
 import { ChangesPane } from '@/components/workspace/changes-pane';
 import {
   AgentModePane,
@@ -65,8 +73,19 @@ import {
 import { HistoryPane } from '@/components/workspace/history-pane';
 import { NoteEditor } from '@/components/workspace/note-editor';
 import { NotesPane } from '@/components/workspace/notes-pane';
-import { PromptsPane, PromptsToolbar } from '@/components/workspace/prompts-pane';
-import { PaneEmpty, type DateSort, type SourceFilter } from '@/components/workspace/shared';
+import {
+  SORT_LABELS,
+  SORT_OPTIONS,
+  SOURCE_LABELS,
+  SOURCE_OPTIONS,
+} from '@/components/workspace/prompts-pane';
+import { Message, MessageContent } from '@/components/ai-elements/message';
+import {
+  PaneEmpty,
+  sourceMeta,
+  type DateSort,
+  type SourceFilter,
+} from '@/components/workspace/shared';
 import {
   getChanges,
   gitAction,
@@ -78,6 +97,7 @@ import {
   gitLog,
   githubStatus,
   createNote,
+  deletePrompts,
   openUrl,
   projectFolders,
   revertPrompt,
@@ -95,8 +115,6 @@ import {
 } from '@/store';
 
 export type WorkspaceTab = 'changes' | 'history';
-/** Git: Changes/History. Agents: chats. Prompts: list + diffs. Notes: Quill. */
-export type WorkspaceMode = 'git' | 'agents' | 'prompts' | 'notes';
 
 const BRANCH_PREFIXES = ['feature', 'fix', 'chore', 'dev', 'release', ''] as const;
 
@@ -105,6 +123,8 @@ type Props = {
   projects: Project[];
   user?: AppUser;
   onView: (v: View) => void;
+  /** Opens Settings on the section where agent CLIs are connected. */
+  onOpenAgentSettings: () => void;
   onSignOut: () => void | Promise<void>;
   onSelectProject: (id: string) => void;
   onCreateProject: (name: string, folders: string[]) => void;
@@ -113,10 +133,10 @@ type Props = {
   onRenameProject: (id: string, name: string) => void;
   onOpenContext: (id: string) => void;
   prompts: (Prompt & { project: string })[];
+  /** Unfiltered - the chat history must not shrink when the thread is filtered. */
+  allPrompts: (Prompt & { project: string })[];
   tab: WorkspaceTab;
   onTab: (t: WorkspaceTab) => void;
-  mode: WorkspaceMode;
-  onMode: (m: WorkspaceMode) => void;
   query: string;
   onQuery: (q: string) => void;
   sourceFilter: SourceFilter;
@@ -144,6 +164,7 @@ export function ProjectWorkspace({
   projects,
   user,
   onView,
+  onOpenAgentSettings,
   onSignOut,
   onSelectProject,
   onCreateProject,
@@ -152,10 +173,9 @@ export function ProjectWorkspace({
   onRenameProject,
   onOpenContext,
   prompts,
+  allPrompts,
   tab,
   onTab,
-  mode,
-  onMode,
   query,
   onQuery,
   sourceFilter,
@@ -250,16 +270,8 @@ export function ProjectWorkspace({
     };
   }, [branchCtx]);
   const { width: sidebarWidth, onResizePointerDown } = useWorkspaceSidebarWidth();
-  const {
-    branchWidth,
-    fetchWidth,
-    folderWidth,
-    actionWidth,
-    onBranchResize,
-    onFetchResize,
-    onFolderResize,
-    onActionResize,
-  } = useToolbarGitSegmentWidths();
+  const { fetchWidth, folderWidth, actionWidth, onFetchResize, onFolderResize, onActionResize } =
+    useToolbarGitSegmentWidths();
 
   const projectPickerProps = {
     projects,
@@ -302,6 +314,11 @@ export function ProjectWorkspace({
   }, []);
 
   React.useEffect(() => {
+    setCaptureSessionId(null);
+    setCaptureBreaks(readCaptureBreaks(project.id));
+  }, [project.id]);
+
+  React.useEffect(() => {
     setSelectedPrompt(null);
     setSelectedAgentChatId(null);
     setOpenPath('');
@@ -312,11 +329,37 @@ export function ProjectWorkspace({
     setDescription('');
   }, [project.id, folder]);
 
+  /** Which pane fills the main column. The sidebar buttons switch between them. */
+  // The usage and agent-settings panels overlay the chat, so a click anywhere
+  // else dismisses them - they are panels, not a mode you have to exit.
   React.useEffect(() => {
-    if (mode === 'agents') return;
-    setAgentShowUsage(false);
-    setAgentShowSettings(false);
-  }, [mode]);
+    if (!agentShowUsage && !agentShowSettings) return;
+    const close = () => {
+      setAgentShowUsage(false);
+      setAgentShowSettings(false);
+    };
+    const onDown = (e: PointerEvent) => {
+      const el = e.target as Element | null;
+      if (el?.closest('[data-agent-panel],[data-agent-panel-toggle]')) return;
+      // a dialog or menu opened from inside the panel is not "outside"
+      if (el?.closest('[role="dialog"],[role="menu"],[data-slot="dropdown-menu-content"]')) return;
+      close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [agentShowUsage, agentShowSettings]);
+
+  const [pane, setPane] = React.useState<'chat' | 'git' | 'notes' | 'prompt'>('chat');
+  const gitOpen = pane === 'git';
+  const togglePane = (next: 'git' | 'notes') => setPane(p => (p === next ? 'chat' : next));
+  const notesOpen = pane === 'notes';
 
   React.useEffect(() => {
     setOpenPath('');
@@ -404,6 +447,37 @@ export function ProjectWorkspace({
       .then(setPromptChanges)
       .catch(() => setPromptChanges([]));
   }, [promptId]);
+
+  /** Captures grouped into sessions - a capture with no open one starts a session. */
+  const [captureBreaks, setCaptureBreaks] = React.useState<number[]>(() =>
+    readCaptureBreaks(project.id)
+  );
+  const captureSessions = React.useMemo(
+    () => groupCaptures(allPrompts, captureBreaks),
+    [allPrompts, captureBreaks]
+  );
+  const [captureSessionId, setCaptureSessionId] = React.useState<string | null>(null);
+  /**
+   * After New, the open session is empty - there are no captures past the break
+   * yet. Without this the newest *existing* session stays on screen and New
+   * looks like it did nothing.
+   */
+  const openSessionEmpty = React.useMemo(() => {
+    const newest = captureSessions[0];
+    const lastCaptureAt = newest ? (newest.items[newest.items.length - 1]?.at ?? 0) : 0;
+    return captureBreaks.some(b => b > lastCaptureAt);
+  }, [captureSessions, captureBreaks]);
+  const [confirmCaptureDelete, setConfirmCaptureDelete] = React.useState<string | null>(null);
+  const activeSession =
+    captureSessions.find(x => x.id === captureSessionId) ??
+    (captureSessionId === null && openSessionEmpty ? null : (captureSessions[0] ?? null));
+
+  /** The session's captures, narrowed by the filter - the session list stays whole. */
+  const shownIds = React.useMemo(() => new Set(prompts.map(p => p.id)), [prompts]);
+  const ideTurnOrder = React.useMemo(
+    () => (activeSession?.items ?? []).filter(p => shownIds.has(p.id)),
+    [activeSession, shownIds]
+  );
 
   const files = info?.files ?? [];
   const staged = files.filter(f => f.staged && !f.untracked);
@@ -538,6 +612,156 @@ export function ProjectWorkspace({
     openUrl(githubPrUrl).catch(e => toast.error(String(e)));
   };
 
+  /** A filter that is doing something should look like it is. */
+  const captureFilterOn =
+    query.trim() !== '' || favOnly || sourceFilter !== 'all' || dateSort !== 'newest';
+  const captureFilterLabel = captureFilterOn
+    ? [
+        sourceFilter !== 'all' ? SOURCE_LABELS[sourceFilter] : null,
+        favOnly ? 'Favourites' : null,
+        dateSort !== 'newest' ? SORT_LABELS[dateSort] : null,
+        query.trim() ? `“${query.trim()}”` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : 'Filter';
+
+  /** IDE captures as conversation turns - the same thread, never a second window. */
+  const idePromptTurns =
+    locked || !activeSession ? null : (
+      <>
+        {/* Filters what this thread shows, so it lives with the thread. */}
+        <div className="flex items-center justify-end">
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant={captureFilterOn ? 'default' : 'outline'}
+                  size="sm"
+                  className="h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
+                  aria-label="Filter captured prompts"
+                  title="Filter captured prompts"
+                />
+              }
+            >
+              <FilterIcon className="size-3.5 shrink-0" />
+              {captureFilterLabel}
+              <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-60">
+              <div className="p-1">
+                <Input
+                  className="h-7 text-xs"
+                  placeholder="Search prompts"
+                  value={query}
+                  autoFocus
+                  // the menu's own typeahead would otherwise eat every keystroke
+                  onKeyDown={e => e.stopPropagation()}
+                  onChange={e => onQuery(e.target.value)}
+                />
+              </div>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Source</DropdownMenuLabel>
+                {SOURCE_OPTIONS.map(o => (
+                  <DropdownMenuItem
+                    key={o}
+                    onClick={() => onSourceFilter(o)}
+                    className={sourceFilter === o ? 'font-medium' : ''}
+                  >
+                    <SourceMark source={o} />
+                    <span className="min-w-0 flex-1 truncate">{SOURCE_LABELS[o]}</span>
+                    {sourceFilter === o && <CheckIcon className="size-3.5 shrink-0" />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Sort</DropdownMenuLabel>
+                {SORT_OPTIONS.map(o => (
+                  <DropdownMenuItem
+                    key={o}
+                    onClick={() => onDateSort(o)}
+                    className={dateSort === o ? 'font-medium' : ''}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{SORT_LABELS[o]}</span>
+                    {dateSort === o && <CheckIcon className="size-3.5 shrink-0" />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => onFavOnly(!favOnly)}>
+                <span className="min-w-0 flex-1 truncate">Favourites only</span>
+                {favOnly && <CheckIcon className="size-3.5 shrink-0" />}
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled={scanning} onClick={onRescan}>
+                <RefreshCwIcon className={`size-3.5 shrink-0 ${scanning ? 'animate-spin' : ''}`} />
+                {scanning ? 'Checking…' : 'Check for file changes'}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+        {ideTurnOrder.length === 0 && (
+          <p className="text-xs text-muted-foreground">No captures match this filter.</p>
+        )}
+        {ideTurnOrder.length > 0 && hasOlder && (
+          <div className="flex justify-center pb-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs font-normal text-muted-foreground"
+              disabled={loadingOlder}
+              onClick={onLoadOlder}
+            >
+              {loadingOlder ? 'Loading…' : 'Show earlier prompts'}
+            </Button>
+          </div>
+        )}
+        {ideTurnOrder.map(p => (
+          <React.Fragment key={p.id}>
+            <Message from="user" className="mr-auto ml-0 justify-start">
+              <MessageContent className="group-[.is-user]:ml-0">
+                <span className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <SourceMark source={(p.source || '').trim().toLowerCase() as SourceFilter} />
+                    <span className="font-medium text-foreground">
+                      {sourceMeta(p.source).label}
+                    </span>
+                    <span className="truncate">{new Date(p.at).toLocaleString()}</span>
+                  </span>
+                  <button
+                    type="button"
+                    aria-pressed={!!p.favorite}
+                    aria-label={p.favorite ? 'Unfavourite' : 'Favourite'}
+                    className={p.favorite ? 'text-foreground' : 'hover:text-foreground'}
+                    onClick={() => onToggleFavorite(p.id, !p.favorite)}
+                  >
+                    {p.favorite ? '★' : '☆'}
+                  </button>
+                </span>
+                {p.text}
+                {/* Always stated, so "no changes" is a fact rather than a missing control. */}
+                <button
+                  type="button"
+                  title="Open the file changes"
+                  className="mt-1 flex w-fit items-center gap-1.5 rounded-md border bg-background px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  onClick={() => {
+                    setSelectedPrompt(p);
+                    setPane('prompt');
+                  }}
+                >
+                  <FileText className="size-3.5 shrink-0" />
+                  {p.changes ?? 0} file{p.changes === 1 ? '' : 's'} changed
+                  {p.revertedChanges ? ` · ${p.revertedChanges} reverted` : ''}
+                  <ChevronRightIcon className="size-3.5 shrink-0 opacity-60" />
+                </button>
+              </MessageContent>
+            </Message>
+          </React.Fragment>
+        ))}
+      </>
+    );
+
   const tabBtn = (id: WorkspaceTab, label: string) => (
     <button
       type="button"
@@ -556,11 +780,10 @@ export function ProjectWorkspace({
 
   return (
     <div className="flex min-h-0 flex-1">
-      <ActivityRail mode={mode} onMode={onMode} user={user} onView={onView} onSignOut={onSignOut} />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Top bar: project fixed (sidebar width) · git segments scroll */}
         <div
-          className="flex min-w-0 shrink-0 flex-col border-b bg-card sm:min-h-12 sm:flex-row sm:items-stretch"
+          className="flex min-w-0 shrink-0 flex-col border-b bg-card sm:min-h-10 sm:flex-row sm:items-stretch"
           style={{ '--workspace-sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
         >
           <div className="flex min-w-0 shrink-0 items-stretch sm:shrink-0">
@@ -569,137 +792,165 @@ export function ProjectWorkspace({
             </div>
           </div>
 
-          {/* Mode chrome: git branch/fetch, agent roster, or prompt filters. */}
+          {/* One bar: git on the left, surface and account on the right. */}
           <div className="flex min-w-0 flex-1 items-stretch border-t sm:border-t-0">
-            {mode === 'git' ? (
-              <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                {folders.length > 1 && (
-                  <ResizableToolbarSegment
-                    segmentWidth={folderWidth}
-                    onResizePointerDown={onFolderResize}
-                    className="hidden sm:block"
-                  >
-                    <FolderPicker folders={folders} folder={folder} onFolder={setFolder} />
-                  </ResizableToolbarSegment>
-                )}
+            <div
+              className={
+                'min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ' +
+                (gitOpen && !locked ? 'flex' : 'hidden')
+              }
+            >
+              {folders.length > 1 && (
+                <ResizableToolbarSegment
+                  segmentWidth={folderWidth}
+                  onResizePointerDown={onFolderResize}
+                  className="hidden sm:block"
+                >
+                  <FolderPicker folders={folders} folder={folder} onFolder={setFolder} />
+                </ResizableToolbarSegment>
+              )}
 
-                {folders.length > 0 && isRepo ? (
-                  <>
-                    <ResizableToolbarSegment
-                      segmentWidth={branchWidth}
-                      onResizePointerDown={onBranchResize}
-                    >
-                      <DropdownMenu modal={false}>
-                        <DropdownMenuTrigger
-                          render={
-                            <button
-                              type="button"
-                              className="h-full w-full border-r-0 text-left outline-none transition-colors hover:bg-muted/80"
-                            />
+              {folders.length > 0 && isRepo ? (
+                <>
+                  <ResizableToolbarSegment
+                    segmentWidth={sidebarWidth}
+                    onResizePointerDown={onResizePointerDown}
+                  >
+                    <DropdownMenu modal={false}>
+                      <DropdownMenuTrigger
+                        render={
+                          <button
+                            type="button"
+                            className="h-full w-full border-r-0 text-left outline-none transition-colors hover:bg-muted/80"
+                          />
+                        }
+                      >
+                        <ToolbarSegment
+                          compact
+                          label="Current branch"
+                          className="pointer-events-none w-full"
+                        >
+                          <GitBranchIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
+                          <span className="min-w-0 flex-1 truncate">
+                            {branch ?? 'detached HEAD'}
+                          </span>
+                          <ChevronDownIcon className="size-3.5 shrink-0 opacity-50 sm:size-4" />
+                        </ToolbarSegment>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" className="max-h-96 w-72 overflow-y-auto">
+                        <DropdownMenuItem
+                          onClick={() =>
+                            setNewBranch({
+                              prefix: 'feature',
+                              name: '',
+                              from: branches?.default ?? branch ?? '',
+                            })
                           }
                         >
-                          <ToolbarSegment
-                            label="Current branch"
-                            className="pointer-events-none w-full"
-                          >
-                            <GitBranchIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
-                            <span className="min-w-0 flex-1 truncate">
-                              {branch ?? 'detached HEAD'}
-                            </span>
-                            <ChevronDownIcon className="size-3.5 shrink-0 opacity-50 sm:size-4" />
-                          </ToolbarSegment>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent
-                          align="start"
-                          className="max-h-96 w-72 overflow-y-auto"
-                        >
-                          <DropdownMenuItem
-                            onClick={() =>
-                              setNewBranch({
-                                prefix: 'feature',
-                                name: '',
-                                from: branches?.default ?? branch ?? '',
-                              })
-                            }
-                          >
-                            <PlusIcon />
-                            New branch…
+                          <PlusIcon />
+                          New branch…
+                        </DropdownMenuItem>
+                        {branch && (branches?.local ?? []).some(b => b.name !== branch) && (
+                          <DropdownMenuItem onClick={() => setMergeFrom('')}>
+                            <GitMergeIcon />
+                            Merge into {branch}…
                           </DropdownMenuItem>
-                          {branch && (branches?.local ?? []).some(b => b.name !== branch) && (
-                            <DropdownMenuItem onClick={() => setMergeFrom('')}>
-                              <GitMergeIcon />
-                              Merge into {branch}…
+                        )}
+                        {githubPrUrl && (
+                          <DropdownMenuItem onClick={createPullRequest}>
+                            <GitPullRequestIcon />
+                            Create Pull Request
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuSeparator />
+                        <DropdownMenuGroup>
+                          <DropdownMenuLabel>Local branches</DropdownMenuLabel>
+                          {(branches?.local ?? []).map(b => (
+                            <DropdownMenuItem
+                              key={b.name}
+                              onClick={() =>
+                                b.name !== branch &&
+                                run(
+                                  'checkout',
+                                  () => gitAction(folder, 'checkout', { name: b.name }),
+                                  `On ${b.name}`
+                                )
+                              }
+                              onPointerDown={e => {
+                                if (e.button === 2) e.stopPropagation();
+                              }}
+                              onContextMenu={e => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setBranchCtx({ name: b.name, x: e.clientX, y: e.clientY });
+                              }}
+                            >
+                              <GitBranchIcon
+                                className={b.name === branch ? 'opacity-100' : 'opacity-30'}
+                              />
+                              <span className="truncate">{b.name}</span>
+                              <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                                {b.at}
+                              </span>
                             </DropdownMenuItem>
-                          )}
-                          {githubPrUrl && (
-                            <DropdownMenuItem onClick={createPullRequest}>
-                              <GitPullRequestIcon />
-                              Create Pull Request
-                            </DropdownMenuItem>
-                          )}
-                          <DropdownMenuSeparator />
-                          <DropdownMenuGroup>
-                            <DropdownMenuLabel>Local branches</DropdownMenuLabel>
-                            {(branches?.local ?? []).map(b => (
-                              <DropdownMenuItem
-                                key={b.name}
-                                onClick={() =>
-                                  b.name !== branch &&
-                                  run(
-                                    'checkout',
-                                    () => gitAction(folder, 'checkout', { name: b.name }),
-                                    `On ${b.name}`
-                                  )
-                                }
-                                onPointerDown={e => {
-                                  if (e.button === 2) e.stopPropagation();
-                                }}
-                                onContextMenu={e => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  setBranchCtx({ name: b.name, x: e.clientX, y: e.clientY });
-                                }}
-                              >
-                                <GitBranchIcon
-                                  className={b.name === branch ? 'opacity-100' : 'opacity-30'}
-                                />
-                                <span className="truncate">{b.name}</span>
-                                <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-                                  {b.at}
-                                </span>
-                              </DropdownMenuItem>
-                            ))}
-                          </DropdownMenuGroup>
-                          {(branches?.remote ?? []).length > 0 && (
-                            <>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuGroup>
-                                <DropdownMenuLabel>Remote branches</DropdownMenuLabel>
-                                {(branches?.remote ?? []).slice(0, 20).map(b => (
-                                  <DropdownMenuItem
-                                    key={b.name}
-                                    onClick={() =>
-                                      run(
-                                        'checkout',
-                                        () =>
-                                          gitAction(folder, 'checkout', {
-                                            name: b.name.replace(/^[^/]+\//, ''),
-                                          }),
-                                        'Branch checked out'
-                                      )
-                                    }
-                                  >
-                                    <GitBranchIcon className="opacity-30" />
-                                    <span className="truncate">{b.name}</span>
-                                  </DropdownMenuItem>
-                                ))}
-                              </DropdownMenuGroup>
-                            </>
-                          )}
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </ResizableToolbarSegment>
+                          ))}
+                        </DropdownMenuGroup>
+                        {(branches?.remote ?? []).length > 0 && (
+                          <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuGroup>
+                              <DropdownMenuLabel>Remote branches</DropdownMenuLabel>
+                              {(branches?.remote ?? []).slice(0, 20).map(b => (
+                                <DropdownMenuItem
+                                  key={b.name}
+                                  onClick={() =>
+                                    run(
+                                      'checkout',
+                                      () =>
+                                        gitAction(folder, 'checkout', {
+                                          name: b.name.replace(/^[^/]+\//, ''),
+                                        }),
+                                      'Branch checked out'
+                                    )
+                                  }
+                                >
+                                  <GitBranchIcon className="opacity-30" />
+                                  <span className="truncate">{b.name}</span>
+                                </DropdownMenuItem>
+                              ))}
+                            </DropdownMenuGroup>
+                          </>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </ResizableToolbarSegment>
 
+                  <ResizableToolbarSegment
+                    segmentWidth={fetchWidth}
+                    onResizePointerDown={onFetchResize}
+                  >
+                    <ToolbarSegmentCell
+                      width="segment"
+                      segmentPixelWidth={fetchWidth}
+                      disabled={!!busy}
+                      title="git fetch --all --prune"
+                      onClick={() => run('fetch', () => gitAction(folder, 'fetch'), 'Fetched')}
+                    >
+                      <ToolbarSegment
+                        compact
+                        label="Fetch origin"
+                        className="pointer-events-none w-full"
+                      >
+                        <RefreshCwIcon
+                          className={`size-3.5 shrink-0 opacity-70 sm:size-4 ${busy === 'fetch' ? 'animate-spin' : ''}`}
+                        />
+                        <span className="min-w-0 flex-1 truncate max-sm:hidden">Fetch origin</span>
+                        <span className="min-w-0 flex-1 truncate sm:hidden">Fetch</span>
+                      </ToolbarSegment>
+                    </ToolbarSegmentCell>
+                  </ResizableToolbarSegment>
+
+                  {canPull && (
                     <ResizableToolbarSegment
                       segmentWidth={fetchWidth}
                       onResizePointerDown={onFetchResize}
@@ -708,162 +959,139 @@ export function ProjectWorkspace({
                         width="segment"
                         segmentPixelWidth={fetchWidth}
                         disabled={!!busy}
-                        title="git fetch --all --prune"
-                        onClick={() => run('fetch', () => gitAction(folder, 'fetch'), 'Fetched')}
+                        title={`Pull ${info.behind ?? 0} commit(s) from origin`}
+                        onClick={() => run('pull', () => gitAction(folder, 'pull'), 'Pulled')}
                       >
-                        <ToolbarSegment label="Fetch origin" className="pointer-events-none w-full">
-                          <RefreshCwIcon
-                            className={`size-3.5 shrink-0 opacity-70 sm:size-4 ${busy === 'fetch' ? 'animate-spin' : ''}`}
-                          />
-                          <span className="min-w-0 flex-1 truncate max-sm:hidden">
-                            Fetch origin
+                        <ToolbarSegment
+                          compact
+                          label="Pull origin"
+                          className="pointer-events-none w-full"
+                        >
+                          <ArrowDownToLineIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
+                          <span className="truncate">
+                            Pull{(info.behind ?? 0) > 0 ? ` · ${info.behind}` : ''}
                           </span>
-                          <span className="min-w-0 flex-1 truncate sm:hidden">Fetch</span>
                         </ToolbarSegment>
                       </ToolbarSegmentCell>
                     </ResizableToolbarSegment>
+                  )}
 
-                    {canPull && (
-                      <ResizableToolbarSegment
-                        segmentWidth={fetchWidth}
-                        onResizePointerDown={onFetchResize}
-                      >
-                        <ToolbarSegmentCell
-                          width="segment"
-                          segmentPixelWidth={fetchWidth}
-                          disabled={!!busy}
-                          title={`Pull ${info.behind ?? 0} commit(s) from origin`}
-                          onClick={() => run('pull', () => gitAction(folder, 'pull'), 'Pulled')}
-                        >
-                          <ToolbarSegment
-                            label="Pull origin"
-                            className="pointer-events-none w-full"
-                          >
-                            <ArrowDownToLineIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
-                            <span className="truncate">
-                              Pull{(info.behind ?? 0) > 0 ? ` · ${info.behind}` : ''}
-                            </span>
-                          </ToolbarSegment>
-                        </ToolbarSegmentCell>
-                      </ResizableToolbarSegment>
-                    )}
-
-                    {canPush ? (
-                      <ResizableToolbarSegment
-                        segmentWidth={actionWidth}
-                        onResizePointerDown={onActionResize}
-                      >
-                        <ToolbarSegmentCell
-                          width="segment"
-                          segmentPixelWidth={actionWidth}
-                          disabled={!!busy}
-                          title={
-                            needsGithub
-                              ? 'Connect GitHub in Settings to push'
-                              : info?.upstream
-                                ? `Push ${info.ahead ?? 0} commit(s)`
-                                : 'Publish branch to origin'
+                  {canPush ? (
+                    <ResizableToolbarSegment
+                      segmentWidth={actionWidth}
+                      onResizePointerDown={onActionResize}
+                    >
+                      <ToolbarSegmentCell
+                        width="segment"
+                        segmentPixelWidth={actionWidth}
+                        disabled={!!busy}
+                        title={
+                          needsGithub
+                            ? 'Connect GitHub in Settings to push'
+                            : info?.upstream
+                              ? `Push ${info.ahead ?? 0} commit(s)`
+                              : 'Publish branch to origin'
+                        }
+                        onClick={() => {
+                          if (needsGithub) {
+                            toast.message('Connect GitHub to push', {
+                              description:
+                                'Open Settings → GitHub and paste a personal access token with repo scope.',
+                            });
+                            return;
                           }
-                          onClick={() => {
-                            if (needsGithub) {
-                              toast.message('Connect GitHub to push', {
-                                description:
-                                  'Open Settings → GitHub and paste a personal access token with repo scope.',
-                              });
-                              return;
-                            }
-                            run(
-                              'push',
-                              () => gitAction(folder, 'push'),
-                              info?.upstream ? 'Pushed' : 'Branch published'
-                            );
-                          }}
-                        >
-                          <ToolbarSegment
-                            label="Push origin"
-                            className="pointer-events-none w-full"
-                          >
-                            <UploadIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
-                            <span className="truncate">
-                              {needsGithub
-                                ? 'Connect'
-                                : info?.upstream
-                                  ? `Push${(info.ahead ?? 0) > 0 ? ` · ${info.ahead}` : ''}`
-                                  : 'Publish'}
-                            </span>
-                          </ToolbarSegment>
-                        </ToolbarSegmentCell>
-                      </ResizableToolbarSegment>
-                    ) : prUrl ? (
-                      <ResizableToolbarSegment
-                        segmentWidth={actionWidth}
-                        onResizePointerDown={onActionResize}
+                          run(
+                            'push',
+                            () => gitAction(folder, 'push'),
+                            info?.upstream ? 'Pushed' : 'Branch published'
+                          );
+                        }}
                       >
-                        <ToolbarSegmentCell
-                          width="segment"
-                          segmentPixelWidth={actionWidth}
-                          disabled={!!busy}
-                          title={`Open a pull request for ${branch} on GitHub`}
-                          onClick={createPullRequest}
+                        <ToolbarSegment
+                          compact
+                          label="Push origin"
+                          className="pointer-events-none w-full"
                         >
-                          <ToolbarSegment
-                            label="Pull request"
-                            className="pointer-events-none w-full min-w-0"
-                          >
-                            <GitPullRequestIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
-                            <span className="min-w-0 flex-1 truncate max-sm:hidden">
-                              Create Pull Request
-                            </span>
-                            <span className="min-w-0 flex-1 truncate sm:hidden">Create PR</span>
-                          </ToolbarSegment>
-                        </ToolbarSegmentCell>
-                      </ResizableToolbarSegment>
-                    ) : null}
-                  </>
-                ) : folders.length > 0 && info && !isRepo ? (
-                  <ToolbarSegmentCell width="segment" className="text-muted-foreground">
-                    <ToolbarSegment label="Repository" className="pointer-events-none w-full">
-                      {/* A missing folder also reports "not a repository" —
-                          saying so would send the user looking for the wrong thing. */}
-                      <span
-                        className={`truncate text-xs sm:text-sm${folderMissing ? ' text-destructive' : ''}`}
-                        title={folderMissing ? folder : undefined}
+                          <UploadIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
+                          <span className="truncate">
+                            {needsGithub
+                              ? 'Connect'
+                              : info?.upstream
+                                ? `Push${(info.ahead ?? 0) > 0 ? ` · ${info.ahead}` : ''}`
+                                : 'Publish'}
+                          </span>
+                        </ToolbarSegment>
+                      </ToolbarSegmentCell>
+                    </ResizableToolbarSegment>
+                  ) : prUrl ? (
+                    <ResizableToolbarSegment
+                      segmentWidth={actionWidth}
+                      onResizePointerDown={onActionResize}
+                    >
+                      <ToolbarSegmentCell
+                        width="segment"
+                        segmentPixelWidth={actionWidth}
+                        disabled={!!busy}
+                        title={`Open a pull request for ${branch} on GitHub`}
+                        onClick={createPullRequest}
                       >
-                        {folderMissing ? 'Folder is missing' : 'Not a git repository'}
-                      </span>
-                    </ToolbarSegment>
-                  </ToolbarSegmentCell>
-                ) : null}
+                        <ToolbarSegment
+                          compact
+                          label="Pull request"
+                          className="pointer-events-none w-full min-w-0"
+                        >
+                          <GitPullRequestIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
+                          <span className="min-w-0 flex-1 truncate max-sm:hidden">
+                            Create Pull Request
+                          </span>
+                          <span className="min-w-0 flex-1 truncate sm:hidden">Create PR</span>
+                        </ToolbarSegment>
+                      </ToolbarSegmentCell>
+                    </ResizableToolbarSegment>
+                  ) : null}
+                </>
+              ) : folders.length > 0 && info && !isRepo ? (
+                <ToolbarSegmentCell width="segment" className="text-muted-foreground">
+                  <ToolbarSegment compact label="Repository" className="pointer-events-none w-full">
+                    {/* A missing folder also reports "not a repository" —
+                        saying so would send the user looking for the wrong thing. */}
+                    <span
+                      className={`truncate text-xs sm:text-sm${folderMissing ? ' text-destructive' : ''}`}
+                      title={folderMissing ? folder : undefined}
+                    >
+                      {folderMissing ? 'Folder is missing' : 'Not a git repository'}
+                    </span>
+                  </ToolbarSegment>
+                </ToolbarSegmentCell>
+              ) : null}
+            </div>
+            {pane === 'chat' && !locked && (
+              <div className="flex shrink-0 items-stretch">
+                <ConnectionsNav onOpenSettings={onOpenAgentSettings} />
               </div>
-            ) : mode === 'agents' && !locked ? (
-              <AgentModeToolbar
-                projectId={project.id}
-                showUsage={agentShowUsage}
-                showSettings={agentShowSettings}
-                onToggleUsage={() => {
-                  setAgentShowUsage(v => !v);
-                  setAgentShowSettings(false);
-                }}
-                onToggleSettings={() => {
-                  setAgentShowSettings(v => !v);
-                  setAgentShowUsage(false);
-                }}
-                onRefresh={() => setAgentToolbarRefreshKey(n => n + 1)}
-              />
-            ) : mode === 'prompts' && !locked ? (
-              <PromptsToolbar
-                sourceFilter={sourceFilter}
-                onSourceFilter={onSourceFilter}
-                dateSort={dateSort}
-                onDateSort={onDateSort}
-                favOnly={favOnly}
-                onFavOnly={onFavOnly}
-                scanning={scanning}
-                onRescan={onRescan}
-              />
-            ) : null}
-            <div className="ml-auto flex shrink-0 items-center px-3 empty:hidden">
+            )}
+            {pane === 'chat' && !locked && (
+              <div className="flex min-w-0 flex-1 items-stretch">
+                <AgentModeToolbar
+                  projectId={project.id}
+                  showUsage={agentShowUsage}
+                  showSettings={agentShowSettings}
+                  onToggleUsage={() => {
+                    setAgentShowUsage(v => !v);
+                    setAgentShowSettings(false);
+                  }}
+                  onToggleSettings={() => {
+                    setAgentShowSettings(v => !v);
+                    setAgentShowUsage(false);
+                  }}
+                  onRefresh={() => setAgentToolbarRefreshKey(n => n + 1)}
+                />
+              </div>
+            )}
+            {/* ml-auto: the roster and git chrome come and go, this cluster never moves. */}
+            <div className="ml-auto flex shrink-0 items-center gap-2 px-2">
               <SetupProgressRing store={store} onResume={onResumeOnboarding} />
+              <AppUserMenu user={user} onView={onView} onSignOut={onSignOut} align="end" />
             </div>
           </div>
         </div>
@@ -880,7 +1108,7 @@ export function ProjectWorkspace({
           >
             {projectPickerOpen ? (
               <ProjectListPanel {...projectPickerProps} />
-            ) : locked && mode !== 'notes' ? (
+            ) : locked ? (
               <div className="flex min-h-0 flex-1 flex-col">
                 {/* Mobile: full locked message lives in the only visible column */}
                 <div className="min-h-0 flex-1 sm:hidden">
@@ -896,89 +1124,73 @@ export function ProjectWorkspace({
                   </Button>
                 </div>
               </div>
-            ) : mode === 'agents' ? (
+            ) : (
               <AgentChatsPane
+                beforeList={
+                  <TeamAgentsPane projectId={project.id} folder={folder || folders[0] || ''} />
+                }
+                captures={captureSessions.map(x => ({
+                  id: x.id,
+                  at: x.at,
+                  label: x.label,
+                  count: x.items.length,
+                }))}
+                captureSelectedId={activeSession?.id ?? null}
+                onSelectCapture={id => {
+                  setCaptureSessionId(id);
+                  setSelectedAgentChatId(null);
+                  setPane('chat');
+                }}
+                onNewCapture={() => {
+                  const next = [...captureBreaks, Date.now()];
+                  writeCaptureBreaks(project.id, next);
+                  setCaptureBreaks(next);
+                  setCaptureSessionId(null);
+                }}
+                onDeleteCapture={row => setConfirmCaptureDelete(row.id)}
+                actions={
+                  <>
+                    <Button
+                      variant={pane === 'chat' ? 'default' : 'outline'}
+                      size="sm"
+                      aria-pressed={pane === 'chat'}
+                      className="h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
+                      title="The agent conversation"
+                      onClick={() => setPane('chat')}
+                    >
+                      <WaypointsIcon className="size-3.5" />
+                      Agent
+                    </Button>
+                    <Button
+                      variant={gitOpen ? 'default' : 'outline'}
+                      size="sm"
+                      aria-pressed={gitOpen}
+                      className="h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
+                      title={gitOpen ? 'Hide changes' : 'Changes and history'}
+                      onClick={() => togglePane('git')}
+                    >
+                      <GitBranchIcon className="size-3.5" />
+                      {isRepo && files.length > 0 ? `Git (${files.length})` : 'Git'}
+                    </Button>
+                    <Button
+                      variant={notesOpen ? 'default' : 'outline'}
+                      size="sm"
+                      aria-pressed={notesOpen}
+                      className="h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
+                      title={notesOpen ? 'Hide notes' : 'Project notes'}
+                      onClick={() => togglePane('notes')}
+                    >
+                      <StickyNoteIcon className="size-3.5" />
+                      Notes
+                    </Button>
+                  </>
+                }
                 projectId={project.id}
                 selectedId={selectedAgentChatId}
                 onSelect={setSelectedAgentChatId}
                 refreshKey={agentChatsRefresh}
                 onLiveCleared={() => setAgentLiveClearKey(n => n + 1)}
               />
-            ) : mode === 'notes' ? (
-              <NotesPane
-                projectId={project.id}
-                selectedId={selectedNoteId}
-                onSelect={setSelectedNoteId}
-                onCreate={() => void createAndSelectNote()}
-                onRenamed={(id, title) => {
-                  if (id === selectedNoteId) setNoteTitle(title);
-                }}
-                refreshKey={notesRefresh}
-              />
-            ) : mode === 'prompts' ? (
-              <PromptsPane
-                prompts={prompts}
-                selectedId={selectedPrompt?.id ?? ''}
-                onSelect={setSelectedPrompt}
-                query={query}
-                onQuery={onQuery}
-                dateSort={dateSort}
-                onToggleFavorite={onToggleFavorite}
-                hasOlder={hasOlder}
-                loadingOlder={loadingOlder}
-                onLoadOlder={onLoadOlder}
-              />
-            ) : (
-              <>
-                <div className="flex h-11 shrink-0 flex-nowrap items-stretch border-b bg-card">
-                  {tabBtn('changes', `Changes${files.length ? ` (${files.length})` : ''}`)}
-                  {tabBtn('history', `History${commits.length ? ` (${commits.length})` : ''}`)}
-                </div>
-                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                  {tab === 'changes' ? (
-                    <ChangesPane
-                      files={files}
-                      staged={staged}
-                      unstaged={unstaged}
-                      selected={selected}
-                      unticked={unticked}
-                      setUnticked={setUnticked}
-                      openPath={openPath}
-                      onOpenPath={setOpenPath}
-                      summary={summary}
-                      onSummary={setSummary}
-                      description={description}
-                      onDescription={setDescription}
-                      branch={branch}
-                      busy={busy}
-                      onCommit={commit}
-                      onGenerate={generateMessage}
-                      onDiscard={() => setConfirmDiscard(selected)}
-                      stashes={info?.stashes ?? 0}
-                      onStash={() =>
-                        run('stash', () => gitAction(folder, 'stash'), 'Changes stashed')
-                      }
-                      onStashPop={() =>
-                        run('stash-pop', () => gitAction(folder, 'stash-pop'), 'Stash restored')
-                      }
-                      isRepo={isRepo}
-                      hasFolder={folders.length > 0}
-                      onInitRepo={() =>
-                        run('init', () => gitInitExisting(folder), 'Repository initialized')
-                      }
-                      missing={folderMissing}
-                      folder={folder}
-                      onManageFolders={() => onOpenContext(project.id)}
-                    />
-                  ) : (
-                    <HistoryPane
-                      commits={commits}
-                      openHash={openCommit?.hash ?? ''}
-                      onSelect={setOpenCommit}
-                    />
-                  )}
-                </div>
-              </>
             )}
             <UpdateCard />
             <div
@@ -993,108 +1205,247 @@ export function ProjectWorkspace({
 
           {/* Right: locked notice, agent pipeline, prompts, or git detail */}
           <div className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex">
-            {locked && mode !== 'notes' ? (
+            {locked ? (
               <LockedProject project={project} onDelete={onDeleteProject} />
-            ) : mode === 'notes' ? (
-              <NoteEditor
-                noteId={selectedNoteId}
-                title={noteTitle}
-                onTitle={setNoteTitle}
-                onMissing={() => {
-                  setSelectedNoteId(null);
-                  setNoteTitle('');
-                  setNotesRefresh(k => k + 1);
-                }}
-                onSaved={() => setNotesRefresh(k => k + 1)}
-              />
-            ) : mode === 'agents' ? (
-              <AgentModePane
-                projectId={project.id}
-                projectName={project.name}
-                folder={folder || folders[0] || ''}
-                selectedChatId={selectedAgentChatId}
-                onSelectChat={setSelectedAgentChatId}
-                onContextChanged={() => setAgentChatsRefresh(n => n + 1)}
-                liveClearKey={agentLiveClearKey}
-                showUsage={agentShowUsage}
-                showSettings={agentShowSettings}
-                toolbarRefreshKey={agentToolbarRefreshKey}
-              />
-            ) : mode === 'prompts' ? (
-              <PromptDiffPane
-                prompt={selectedPrompt}
-                changes={promptChanges}
-                busy={promptBusy}
-                onCopy={() =>
-                  selectedPrompt &&
-                  navigator.clipboard
-                    .writeText(selectedPrompt.text)
-                    .then(() => toast('Copied to clipboard'))
-                    .catch(() => {})
-                }
-                onRevert={revertSelectedPrompt}
-                onDiscardFile={revertPromptFile}
-              />
-            ) : tab === 'changes' ? (
-              diff ? (
-                <div className="min-h-0 flex-1 overflow-y-auto bg-diff-canvas">
-                  <FileDiff change={diff} />
-                </div>
-              ) : (
-                // Tab bar (h-11) + select-all toolbar (h-9) so the title shares a row
-                // with the sidebar's "No local changes".
-                <div className="mt-11">
-                  <div className="h-9" aria-hidden />
-                  <PaneEmpty
-                    title={files.length === 0 ? 'No local changes' : 'No file selected'}
-                    description={
-                      files.length === 0
-                        ? 'There are no uncommitted changes in this repository.'
-                        : 'Select a file to see what changed since the last commit.'
-                    }
-                  />
-                </div>
-              )
-            ) : openCommit && openPath ? (
-              <div className="flex min-h-0 flex-1 flex-col bg-diff-canvas">
-                <div className="flex shrink-0 items-center gap-2 border-b bg-diff-panel px-3 py-2.5">
+            ) : pane === 'prompt' && selectedPrompt ? (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <div className="flex h-11 shrink-0 items-center gap-2 border-b bg-card px-2">
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-8 shrink-0 px-2 text-sm font-normal"
-                    onClick={() => {
-                      setOpenPath('');
-                      setDiff(null);
-                    }}
+                    className="h-7 gap-1.5 px-2 text-sm font-normal text-muted-foreground"
+                    onClick={() => setPane('chat')}
                   >
-                    ← {openCommit.short}
+                    ← Back to chat
                   </Button>
-                  <span className="min-w-0 truncate text-sm font-normal leading-relaxed text-muted-foreground">
-                    {openPath}
+                  <SourceMark
+                    source={(selectedPrompt.source || '').trim().toLowerCase() as SourceFilter}
+                  />
+                  <span className="min-w-0 truncate text-sm">
+                    {sourceMeta(selectedPrompt.source).label}
                   </span>
                 </div>
-                <div className="min-h-0 flex-1 overflow-y-auto">
-                  {diff ? (
-                    <FileDiff change={diff} />
-                  ) : diffLoading ? (
-                    <p className="px-4 pt-4 text-sm text-muted-foreground">Loading diff…</p>
+                <PromptDiffPane
+                  prompt={selectedPrompt}
+                  changes={promptChanges}
+                  busy={promptBusy}
+                  onCopy={() =>
+                    navigator.clipboard
+                      .writeText(selectedPrompt.text)
+                      .then(() => toast('Copied to clipboard'))
+                      .catch(() => {})
+                  }
+                  onRevert={revertSelectedPrompt}
+                  onDiscardFile={revertPromptFile}
+                />
+              </div>
+            ) : notesOpen ? (
+              <div
+                className="flex min-h-0 flex-1 items-stretch"
+                style={{ '--workspace-sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
+              >
+                <div className="flex w-full min-w-0 shrink-0 flex-col overflow-hidden border-r sm:w-[var(--workspace-sidebar-width)]">
+                  <NotesPane
+                    projectId={project.id}
+                    selectedId={selectedNoteId}
+                    onSelect={setSelectedNoteId}
+                    onCreate={() => void createAndSelectNote()}
+                    onRenamed={(id, title) => {
+                      if (id === selectedNoteId) setNoteTitle(title);
+                    }}
+                    refreshKey={notesRefresh}
+                  />
+                </div>
+                <div className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex">
+                  <NoteEditor
+                    noteId={selectedNoteId}
+                    title={noteTitle}
+                    onTitle={setNoteTitle}
+                    onMissing={() => {
+                      setSelectedNoteId(null);
+                      setNoteTitle('');
+                      setNotesRefresh(k => k + 1);
+                    }}
+                    onSaved={() => setNotesRefresh(k => k + 1)}
+                  />
+                </div>
+              </div>
+            ) : gitOpen ? (
+              <div
+                className="flex min-h-0 flex-1 items-stretch"
+                style={{ '--workspace-sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
+              >
+                <div className="flex w-full min-w-0 shrink-0 flex-col overflow-hidden border-r sm:w-[var(--workspace-sidebar-width)]">
+                  <div className="flex h-11 shrink-0 flex-nowrap items-stretch border-b bg-card">
+                    {tabBtn('changes', `Changes${files.length ? ` (${files.length})` : ''}`)}
+                    {tabBtn('history', `History${commits.length ? ` (${commits.length})` : ''}`)}
+                  </div>
+                  <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                    {tab === 'changes' ? (
+                      <ChangesPane
+                        files={files}
+                        staged={staged}
+                        unstaged={unstaged}
+                        selected={selected}
+                        unticked={unticked}
+                        setUnticked={setUnticked}
+                        openPath={openPath}
+                        onOpenPath={setOpenPath}
+                        summary={summary}
+                        onSummary={setSummary}
+                        description={description}
+                        onDescription={setDescription}
+                        branch={branch}
+                        busy={busy}
+                        onCommit={commit}
+                        onGenerate={generateMessage}
+                        onDiscard={() => setConfirmDiscard(selected)}
+                        stashes={info?.stashes ?? 0}
+                        onStash={() =>
+                          run('stash', () => gitAction(folder, 'stash'), 'Changes stashed')
+                        }
+                        onStashPop={() =>
+                          run('stash-pop', () => gitAction(folder, 'stash-pop'), 'Stash restored')
+                        }
+                        isRepo={isRepo}
+                        hasFolder={folders.length > 0}
+                        onInitRepo={() =>
+                          run('init', () => gitInitExisting(folder), 'Repository initialized')
+                        }
+                        missing={folderMissing}
+                        folder={folder}
+                        onManageFolders={() => onOpenContext(project.id)}
+                      />
+                    ) : (
+                      <HistoryPane
+                        commits={commits}
+                        openHash={openCommit?.hash ?? ''}
+                        onSelect={setOpenCommit}
+                      />
+                    )}
+                  </div>
+                </div>
+                <div className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex">
+                  {tab === 'changes' ? (
+                    diff ? (
+                      <div className="min-h-0 flex-1 overflow-y-auto bg-diff-canvas">
+                        <FileDiff change={diff} />
+                      </div>
+                    ) : (
+                      // Tab bar (h-11) + select-all toolbar (h-9) so the title shares a row
+                      // with the sidebar's "No local changes".
+                      <div className="mt-11">
+                        <div className="h-9" aria-hidden />
+                        <PaneEmpty
+                          title={files.length === 0 ? 'No local changes' : 'No file selected'}
+                          description={
+                            files.length === 0
+                              ? 'There are no uncommitted changes in this repository.'
+                              : 'Select a file to see what changed since the last commit.'
+                          }
+                        />
+                      </div>
+                    )
+                  ) : openCommit && openPath ? (
+                    <div className="flex min-h-0 flex-1 flex-col bg-diff-canvas">
+                      <div className="flex shrink-0 items-center gap-2 border-b bg-diff-panel px-3 py-2.5">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 shrink-0 px-2 text-sm font-normal"
+                          onClick={() => {
+                            setOpenPath('');
+                            setDiff(null);
+                          }}
+                        >
+                          ← {openCommit.short}
+                        </Button>
+                        <span className="min-w-0 truncate text-sm font-normal leading-relaxed text-muted-foreground">
+                          {openPath}
+                        </span>
+                      </div>
+                      <div className="min-h-0 flex-1 overflow-y-auto">
+                        {diff ? (
+                          <FileDiff change={diff} />
+                        ) : diffLoading ? (
+                          <p className="px-4 pt-4 text-sm text-muted-foreground">Loading diff…</p>
+                        ) : (
+                          <p className="px-4 pt-4 text-sm text-muted-foreground">
+                            Could not load changes for this file.
+                          </p>
+                        )}
+                      </div>
+                    </div>
                   ) : (
-                    <p className="px-4 pt-4 text-sm text-muted-foreground">
-                      Could not load changes for this file.
-                    </p>
+                    <CommitDetailPane
+                      commit={openCommit}
+                      openPath={openPath}
+                      onOpenPath={setOpenPath}
+                      hasCommits={commits.length > 0}
+                    />
                   )}
                 </div>
               </div>
             ) : (
-              <CommitDetailPane
-                commit={openCommit}
-                openPath={openPath}
-                onOpenPath={setOpenPath}
-                hasCommits={commits.length > 0}
-              />
+              <div className="flex min-h-0 min-w-0 flex-1 items-stretch">
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                  <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                    <AgentModePane
+                      idePrompts={idePromptTurns}
+                      projectId={project.id}
+                      projectName={project.name}
+                      folder={folder || folders[0] || ''}
+                      selectedChatId={selectedAgentChatId}
+                      onSelectChat={setSelectedAgentChatId}
+                      onContextChanged={() => setAgentChatsRefresh(n => n + 1)}
+                      liveClearKey={agentLiveClearKey}
+                      showUsage={agentShowUsage}
+                      showSettings={agentShowSettings}
+                      toolbarRefreshKey={agentToolbarRefreshKey}
+                    />
+                  </div>
+                </div>
+              </div>
             )}
           </div>
         </div>
+
+        <AlertDialog
+          open={confirmCaptureDelete !== null}
+          onOpenChange={o => !o && setConfirmCaptureDelete(null)}
+        >
+          <AlertDialogContent className="data-[size=default]:sm:max-w-md">
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete this capture session?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Removes the prompts it captured and the file changes recorded against them. The
+                files themselves are untouched, but you can no longer revert those prompts.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                className="h-9 bg-destructive text-white hover:bg-destructive/90"
+                onClick={e => {
+                  e.preventDefault();
+                  const target = captureSessions.find(x => x.id === confirmCaptureDelete);
+                  setConfirmCaptureDelete(null);
+                  if (!target) return;
+                  deletePrompts(target.items.map(x => x.id))
+                    .then(() => {
+                      setCaptureSessionId(null);
+                      setSelectedPrompt(null);
+                      onPromptReverted();
+                      toast('Capture session deleted');
+                    })
+                    .catch(e => toast.error(String(e)));
+                }}
+              >
+                Delete
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
         <AlertDialog open={newBranch !== null} onOpenChange={o => !o && setNewBranch(null)}>
           <AlertDialogContent className="data-[size=default]:sm:max-w-md">
@@ -1439,59 +1790,18 @@ export function ProjectWorkspace({
   );
 }
 
-/** Far-left icon rail: Git, Agent, Prompts, Notes; account at the bottom. */
-function ActivityRail({
-  mode,
-  onMode,
-  user,
-  onView,
-  onSignOut,
-}: {
-  mode: WorkspaceMode;
-  onMode: (m: WorkspaceMode) => void;
-  user?: AppUser;
-  onView: (v: View) => void;
-  onSignOut: () => void | Promise<void>;
-}) {
-  const item = (id: WorkspaceMode, label: string, icon: React.ReactNode) => {
-    const active = mode === id;
-    return (
-      <Tooltip key={id}>
-        <TooltipTrigger
-          render={
-            <button
-              type="button"
-              aria-label={label}
-              aria-pressed={active}
-              className={
-                'flex size-9 items-center justify-center rounded-md transition-colors [&_svg]:size-5 [&_svg]:shrink-0 ' +
-                (active
-                  ? 'bg-primary text-primary-foreground'
-                  : 'text-muted-foreground hover:bg-muted hover:text-foreground')
-              }
-              onClick={() => onMode(id)}
-            />
-          }
-        >
-          {icon}
-        </TooltipTrigger>
-        <TooltipContent side="right">{label}</TooltipContent>
-      </Tooltip>
-    );
-  };
+/** The IDE's own mark in menus - Agent Mode and "All" have no logo of their own. */
+function SourceMark({ source }: { source: SourceFilter }) {
+  if (source === 'all') return <FilterIcon className="size-4 shrink-0 opacity-70" />;
+  if (source === 'agent') return <WaypointsIcon className="size-4 shrink-0 opacity-70" />;
+  const meta = sourceMeta(source);
+  if (!meta.logo) return <span className="size-4 shrink-0" aria-hidden />;
   return (
-    <nav
-      aria-label="Workspace"
-      className="flex w-12 shrink-0 flex-col items-center gap-1 border-r bg-card py-2"
-    >
-      {item('git', 'Git', <GitBranchIcon />)}
-      {item('agents', 'Agent', <WaypointsIcon />)}
-      {item('prompts', 'Prompts', <TextQuoteIcon />)}
-      {item('notes', 'Notes', <FileText />)}
-      <div className="mt-auto flex justify-center">
-        <AppUserMenu user={user} onView={onView} onSignOut={onSignOut} side="right" align="end" />
-      </div>
-    </nav>
+    <img
+      src={meta.logo}
+      alt=""
+      className={meta.invertDark ? 'size-4 shrink-0 dark:invert' : 'size-4 shrink-0'}
+    />
   );
 }
 
@@ -1511,7 +1821,7 @@ function FolderPicker({
   if (folders.length === 0) {
     return (
       <div className="flex h-full w-full items-center px-2 sm:px-3">
-        <ToolbarSegment label="Folder" className="pointer-events-none w-full min-w-0">
+        <ToolbarSegment compact label="Folder" className="pointer-events-none w-full min-w-0">
           <span className="min-w-0 flex-1 truncate text-muted-foreground">No folders linked</span>
         </ToolbarSegment>
       </div>
@@ -1528,7 +1838,7 @@ function FolderPicker({
           />
         }
       >
-        <ToolbarSegment label="Folder" className="pointer-events-none w-full min-w-0">
+        <ToolbarSegment compact label="Folder" className="pointer-events-none w-full min-w-0">
           <FolderIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
           <span className="min-w-0 flex-1 truncate" title={folder}>
             {folderBasename(folder)}

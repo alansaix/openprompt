@@ -36,13 +36,34 @@ type Props = {
   refreshKey?: number;
   /** After a successful New chat, so the live pane can drop the last run. */
   onLiveCleared?: () => void;
+  /** Pane switches (Agent, Git, Notes) - they scroll if the sidebar is narrow. */
+  actions?: React.ReactNode;
+  /** Rendered between the pane switches and the chat history. */
+  beforeList?: React.ReactNode;
+  /** IDE capture sessions, listed as ordinary chats alongside saved runs. */
+  captures?: CaptureRow[];
+  captureSelectedId?: string | null;
+  onSelectCapture?: (id: string) => void;
+  onDeleteCapture?: (row: CaptureRow) => void;
+  /** Ends the open capture session so the next capture starts a new one. */
+  onNewCapture?: () => void;
 };
+
+/** A capture session shown in the chat list. Not a saved run - nothing to delete. */
+export type CaptureRow = { id: string; at: number; label: string; count: number };
 
 export function AgentChatsPane({
   projectId,
   selectedId,
   onSelect,
   refreshKey = 0,
+  actions,
+  beforeList,
+  captures = [],
+  captureSelectedId = null,
+  onSelectCapture,
+  onDeleteCapture,
+  onNewCapture,
   onLiveCleared,
 }: Props) {
   const [items, setItems] = React.useState<AgentContextItem[]>([]);
@@ -117,16 +138,44 @@ export function AgentChatsPane({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Same height as the agent CLI roster strip (h-11) in Agent Mode */}
-      <div className="flex h-11 shrink-0 flex-nowrap items-center gap-2 border-b bg-card px-3">
+      <div className="flex h-11 shrink-0 items-center gap-2 border-b bg-card px-3">
+        {/* Pane switches scroll rather than clip when the sidebar is narrow. */}
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {actions}
+        </div>
+      </div>
+
+      {beforeList}
+
+      {/* Chats own their New and Clear all, the way Agents owns its New. */}
+      <div className="flex h-9 shrink-0 items-center gap-2 border-b bg-card pr-1.5 pl-3">
+        <span className="shrink-0 text-xs font-medium text-muted-foreground">
+          Chats{items.length ? ` (${items.length})` : ''}
+        </span>
+        {items.length > 0 && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="ml-auto h-7 shrink-0 px-2 text-sm font-normal text-muted-foreground hover:text-destructive"
+            disabled={busy}
+            onClick={() => setClearAllOpen(true)}
+          >
+            Clear all
+          </Button>
+        )}
         <Button
-          variant="outline"
+          variant="ghost"
           size="sm"
-          className="h-7 gap-1.5 rounded-sm px-2 text-sm font-normal"
+          className={
+            'h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal' +
+            (items.length > 0 ? '' : ' ml-auto')
+          }
           title="Start a fresh conversation"
           onClick={() => {
             void (async () => {
               try {
                 await newAgentChat();
+                onNewCapture?.();
                 onSelect(null);
                 onLiveCleared?.();
               } catch (e) {
@@ -136,19 +185,8 @@ export function AgentChatsPane({
           }}
         >
           <PlusIcon className="size-3.5" />
-          New chat
+          New
         </Button>
-        {items.length > 0 && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="ml-auto h-7 px-2 text-sm font-normal text-muted-foreground hover:text-destructive"
-            disabled={busy}
-            onClick={() => setClearAllOpen(true)}
-          >
-            Clear all
-          </Button>
-        )}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -167,15 +205,54 @@ export function AgentChatsPane({
             </button>
           </div>
         )}
-        {loading && items.length === 0 && !live ? (
+        {loading && items.length === 0 && captures.length === 0 && !live ? (
           <p className="px-3 py-4 text-sm text-muted-foreground">Loading saved chats…</p>
-        ) : items.length === 0 && !live ? (
+        ) : items.length === 0 && captures.length === 0 && !live ? (
           <PaneEmpty
             title="No saved chats yet"
             description="Finished Agent Mode runs show up here so you can reopen what happened."
           />
         ) : (
           <ul className="divide-y">
+            {captures.map(c => (
+              <li key={`capture-${c.id}`}>
+                <div
+                  className={cn(
+                    'group flex w-full items-start gap-1 px-2 py-2',
+                    captureSelectedId === c.id && 'bg-secondary/70'
+                  )}
+                >
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 rounded-md px-1.5 py-1 text-left hover:bg-secondary/50"
+                    onClick={() => onSelectCapture?.(c.id)}
+                  >
+                    <p className="line-clamp-2 text-sm leading-relaxed font-normal">
+                      {c.label || 'Untitled'}
+                    </p>
+                    <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <span className="shrink-0 rounded-sm border px-1 py-px text-[10px] leading-none font-medium tracking-wide uppercase">
+                        IDE
+                      </span>
+                      {new Date(c.at).toLocaleString()} · {c.count} prompt
+                      {c.count === 1 ? '' : 's'}
+                    </p>
+                  </button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-7 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-destructive focus-visible:opacity-100"
+                    title="Delete this capture session"
+                    onClick={e => {
+                      e.stopPropagation();
+                      onDeleteCapture?.(c);
+                    }}
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </div>
+              </li>
+            ))}
             {items.map(item => {
               const active = selectedId === item.id;
               return (

@@ -249,6 +249,27 @@ pub fn set_favorite(id: String, favorite: bool) -> Result<Value, String> {
     Ok(get_store())
 }
 
+/// Delete captured prompts by id - one IDE capture session at a time.
+#[tauri::command(async)]
+pub fn delete_prompts(ids: Vec<String>) -> Result<Value, String> {
+    let parsed: Vec<i64> = ids.iter().filter_map(|i| i.parse().ok()).collect();
+    if parsed.is_empty() {
+        return Err("No prompts to delete".into());
+    }
+    let conn = crate::db::open()?;
+    crate::db::delete_prompts(&conn, &parsed)?;
+    // The store keeps a recent copy of each project's prompts; drop them there too.
+    crate::store::update(|store| {
+        for p in store["projects"].as_array_mut().ok_or("corrupt store")? {
+            if let Some(list) = p["prompts"].as_array_mut() {
+                list.retain(|pr| !ids.iter().any(|i| pr["id"].as_str() == Some(i.as_str())));
+            }
+        }
+        Ok(())
+    })?;
+    Ok(get_store())
+}
+
 /// Delete a project and everything it owns.
 #[tauri::command(async)]
 pub fn delete_project(id: String) -> Result<Value, String> {

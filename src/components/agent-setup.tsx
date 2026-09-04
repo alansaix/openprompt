@@ -3,8 +3,8 @@ import {
   AlertTriangleIcon,
   CheckCircle2Icon,
   CopyIcon,
+  ExternalLinkIcon,
   RefreshCwIcon,
-  SparklesIcon,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -23,6 +23,7 @@ import { cn } from '@/lib/utils';
 import {
   agentStatus,
   connectAgent,
+  openUrl,
   refreshAgent,
   permissionStatus,
   disconnectAgent,
@@ -163,6 +164,29 @@ export function AgentSetup({
     onConnected?.(next);
   };
 
+  const [scanning, setScanning] = React.useState(false);
+  /** Re-scan the machine: what the install block means by "press Refresh". */
+  const rescan = async () => {
+    if (scanning) return;
+    setScanning(true);
+    setError('');
+    try {
+      const next = await agentStatus();
+      setStatus(next);
+      onLoaded?.(next);
+      const ready = next.agents.filter(a => a.id !== 'openprompt' && a.command && !a.connected);
+      toast(
+        ready.length
+          ? `Ready to connect: ${ready.map(a => a.label).join(', ')}`
+          : 'No new CLIs found'
+      );
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setScanning(false);
+    }
+  };
+
   /** First connect asks permission before starting a CLI on this machine. */
   const requestConnect = (id: string, label: string) => {
     if (granted[permissionKey('cli', id)]) {
@@ -250,6 +274,23 @@ export function AgentSetup({
 
   return (
     <div className={framed ? 'min-w-0 space-y-3' : 'contents'}>
+      {showRoster && framed && (
+        <div className="flex items-center gap-2">
+          <p className="min-w-0 flex-1 text-sm text-muted-foreground">
+            Installed something? Re-scan to pick it up.
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 shrink-0 gap-1.5 text-sm font-normal"
+            disabled={scanning}
+            onClick={() => void rescan()}
+          >
+            <RefreshCwIcon className={cn('size-3.5', scanning && 'animate-spin')} />
+            {scanning ? 'Checking…' : 'Refresh'}
+          </Button>
+        </div>
+      )}
       {showRoster && (
         <div className={framed ? 'min-w-0 divide-y overflow-hidden rounded-xl border' : 'contents'}>
           {rows.map(a => (
@@ -319,19 +360,17 @@ export function AgentSetup({
 }
 
 /** Hosted OpenPrompt agent: sign-in is the switch; models live in Build / Test. */
+/** Billing lives on the website - Stripe Checkout and the portal are hosted redirects. */
+const DASHBOARD_URL = 'https://openprompt.tech/dashboard';
+
 export function OpenPromptAgentPanel({ allowed }: { allowed: boolean }) {
   return (
     <div
       className={cn(
-        'flex min-w-0 flex-wrap items-center gap-2 py-3 sm:gap-3',
-        !allowed && 'my-1 rounded-lg border border-primary/25 bg-primary/5 px-3'
+        'my-1 flex min-w-0 flex-wrap items-center gap-2 rounded-lg border px-3 py-3 sm:gap-3',
+        allowed ? 'border-border bg-muted/40' : 'border-primary/30 bg-primary/5'
       )}
     >
-      {allowed ? (
-        <CheckCircle2Icon className="size-5 shrink-0 text-emerald-600 dark:text-emerald-500" />
-      ) : (
-        <SparklesIcon className="size-5 shrink-0 text-primary" />
-      )}
       <div className="min-w-0 flex-1 basis-[min(100%,10rem)]">
         <p className="flex items-center gap-2 truncate text-sm font-normal leading-relaxed">
           OpenPrompt
@@ -342,11 +381,20 @@ export function OpenPromptAgentPanel({ allowed }: { allowed: boolean }) {
           )}
         </p>
         <p className="truncate text-sm text-muted-foreground">
-          {allowed
-            ? 'Connected · no CLI to install'
-            : 'Included on Pro · no CLI to install. Agent Mode works on Free with a connected CLI.'}
+          {allowed ? 'Connected · no CLI to install' : 'Included on Pro · no CLI to install'}
         </p>
       </div>
+      {/* Billing is hosted: the desktop app opens the browser, never takes payment. */}
+      {!allowed && (
+        <Button
+          size="sm"
+          className="h-8 shrink-0 gap-1.5 text-sm"
+          onClick={() => void openUrl(DASHBOARD_URL).catch(() => {})}
+        >
+          Upgrade to Pro
+          <ExternalLinkIcon className="size-3.5" />
+        </Button>
+      )}
     </div>
   );
 }
@@ -465,7 +513,7 @@ function AgentLine({
             : 'Ready to connect'
           : hosted
             ? 'Recommended · no CLI to install'
-            : 'Install this CLI, then connect';
+            : 'Not installed';
 
   // Models from connect-time; onboarding hides the picker (choice is in Settings).
   const models = compact ? [] : (binding?.models ?? []);
@@ -484,18 +532,30 @@ function AgentLine({
         <p className="truncate text-sm text-muted-foreground">{detail}</p>
         {/* Can't connect yet: the command that fixes it is right here to copy. */}
         {!binding && !agent.command && agent.install && (
-          <button
-            type="button"
-            title="Copy install command"
-            onClick={() => {
-              void navigator.clipboard.writeText(agent.install);
-              toast('Install command copied');
-            }}
-            className="mt-1 flex w-full items-center gap-1.5 rounded-md bg-muted/60 px-2 py-1 text-left font-mono text-xs text-muted-foreground hover:bg-muted"
-          >
-            <CopyIcon className="size-3 shrink-0" />
-            <span className="truncate">{agent.install}</span>
-          </button>
+          <div className="mt-1.5 rounded-md border bg-muted/40 p-2">
+            <p className="pb-1.5 text-xs leading-relaxed text-muted-foreground">
+              Paste this into a terminal to install it, then press{' '}
+              <span className="font-medium text-foreground">Refresh</span>.
+            </p>
+            <div className="flex items-start gap-2">
+              {/* break-all, not truncate: a half-shown command cannot be typed out */}
+              <code className="min-w-0 flex-1 font-mono text-xs break-all text-foreground">
+                {agent.install}
+              </code>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-6 shrink-0 gap-1 px-1.5 text-xs font-normal"
+                onClick={() => {
+                  void navigator.clipboard.writeText(agent.install);
+                  toast('Install command copied');
+                }}
+              >
+                <CopyIcon className="size-3 shrink-0" />
+                Copy
+              </Button>
+            </div>
+          </div>
         )}
         {/* The CLI's own words, not a paraphrase: it usually names the exact
             command to run. Sign in outside the app, then press Refresh. */}

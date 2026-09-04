@@ -9,10 +9,11 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { PlusIcon, SparklesIcon, Trash2Icon } from 'lucide-react';
+import { SparklesIcon } from 'lucide-react';
 import {
   settingsCardDescriptionClass,
   settingsCardTitleClass,
+  settingsSectionTitleClass,
   settingsPageClass,
 } from '@/components/workspace/shared';
 import {
@@ -27,8 +28,6 @@ import {
   a2aEndpoints,
   enhanceTeamAgent,
   listTeamAgents,
-  saveTeamAgent,
-  deleteTeamAgent,
   type AccountState,
   type AgentRow,
   type AgentStatus,
@@ -44,7 +43,6 @@ import { cn } from '@/lib/utils';
 export function AgentSettingsView({
   settings: settingsProp,
   projectId,
-  folder,
   onSaved,
   className,
 }: {
@@ -116,22 +114,12 @@ export function AgentSettingsView({
 
   return (
     <div className={cn(settingsPageClass, className)}>
-      {projectId ? (
-        <TeamAgentsCard
-          projectId={projectId}
-          folder={folder ?? ''}
-          agents={connected}
-          includeOpenPrompt={allowed}
-          hostedModels={hostedModels}
-        />
-      ) : null}
       <Card>
-        <CardHeader className="border-b">
+        <CardHeader className="-mt-(--card-spacing) border-b bg-muted pt-(--card-spacing)">
           <CardTitle className={settingsCardTitleClass}>Agents</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            {allowed
-              ? 'OpenPrompt runs on your account with nothing to install. Connect local CLIs in Settings \u2192 Agent CLIs to use your own as a backup.'
-              : 'Agent Mode runs on any coding-agent CLI you connect in Settings \u2192 Agent CLIs - unmetered, on your own account. The hosted OpenPrompt agent, which needs no CLI at all, is included on Pro.'}
+            Connect coding-agent CLIs in Settings \u2192 Agent CLIs. They run unmetered, on your own
+            account.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 pt-(--card-spacing)">
@@ -143,22 +131,19 @@ export function AgentSettingsView({
               <FeatureToggle
                 id="prefer-openprompt"
                 label="Prioritize OpenPrompt"
-                description={
-                  allowed
-                    ? 'Try the hosted agent first. A connected CLI runs if it is unavailable or out of tokens.'
-                    : 'Available on Pro. On Free, Agent Mode always runs on a connected CLI.'
-                }
+                description="Try the hosted agent first, falling back to a connected CLI."
                 on={allowed && mode.preferOpenPrompt !== false}
                 disabled={!allowed}
                 onChange={v => void save({ preferOpenPrompt: v })}
               />
             </div>
           </div>
+          {projectId ? <TeamAgentsCard projectId={projectId} /> : null}
         </CardContent>
       </Card>
 
       <Card>
-        <CardHeader className="border-b">
+        <CardHeader className="-mt-(--card-spacing) border-b bg-muted pt-(--card-spacing)">
           <CardTitle className={settingsCardTitleClass}>Pipeline</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
             Automatic picks the best model for the prompt. Quota failover still switches when a
@@ -225,7 +210,42 @@ export function AgentSettingsView({
   );
 }
 
-type TeamDraft = {
+/** Connected CLIs plus the hosted models - what a team agent can be pinned to. */
+export function useAgentModelOptions() {
+  const [status, setStatus] = useState<AgentStatus | null>(null);
+  const [account, setAccount] = useState<AccountState | null>(null);
+  const [hostedModels, setHostedModels] = useState<BedrockModelRow[]>([]);
+
+  useEffect(() => {
+    agentStatus()
+      .then(setStatus)
+      .catch(() => {});
+    accountState(true)
+      .then(setAccount)
+      .catch(() => {});
+  }, []);
+
+  const pro = account?.tier === 'pro';
+  const includeOpenPrompt = pro || !!account?.agent?.available || (account?.agent?.limit ?? 0) > 0;
+
+  useEffect(() => {
+    if (!includeOpenPrompt) {
+      setHostedModels([]);
+      return;
+    }
+    openpromptAgentConfig()
+      .then(c => setHostedModels(c.models))
+      .catch(() => {});
+  }, [includeOpenPrompt]);
+
+  return {
+    agents: (status?.agents ?? []).filter(a => a.connected && a.id !== 'openprompt'),
+    includeOpenPrompt,
+    hostedModels,
+  };
+}
+
+export type TeamDraft = {
   id?: string;
   name: string;
   description: string;
@@ -235,23 +255,8 @@ type TeamDraft = {
 };
 
 /** Named agents for this project - the roster the composer's `@` offers. */
-function TeamAgentsCard({
-  projectId,
-  folder,
-  agents,
-  includeOpenPrompt,
-  hostedModels,
-}: {
-  projectId: string;
-  folder: string;
-  /** Connected CLIs, so each agent can be pinned to one. */
-  agents: AgentRow[];
-  includeOpenPrompt: boolean;
-  hostedModels: BedrockModelRow[];
-}) {
+function TeamAgentsCard({ projectId }: { projectId: string }) {
   const [team, setTeam] = useState<TeamAgent[]>([]);
-  const [draft, setDraft] = useState<TeamDraft | null>(null);
-  const [busy, setBusy] = useState(false);
   const [endpoints, setEndpoints] = useState<A2AEndpoint[]>([]);
 
   const reload = useCallback(async () => {
@@ -271,140 +276,46 @@ function TeamAgentsCard({
     void reload();
   }, [reload]);
 
-  const save = async () => {
-    if (!draft?.name.trim() || busy) return;
-    setBusy(true);
-    try {
-      await saveTeamAgent(
-        projectId,
-        draft.name,
-        draft.description,
-        draft.url,
-        draft.id,
-        draft.model
-      );
-      await reload();
-      setDraft(null);
-    } catch (e) {
-      toast.error(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const remove = async (id: string) => {
-    try {
-      await deleteTeamAgent(id);
-      await reload();
-    } catch (e) {
-      toast.error(String(e));
-    }
-  };
-
   const endpointOf = (name: string) => endpoints.find(e => e.name === name);
 
   return (
-    <Card>
-      <CardHeader className="border-b">
-        <CardTitle className={settingsCardTitleClass}>Team</CardTitle>
-        <CardDescription className={settingsCardDescriptionClass}>
-          Name roles like Frontend or Reviewer, then <code className="text-xs">@</code> mention them
-          in the composer. Mentioned agents run together and can read each other&apos;s work.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-3 pt-(--card-spacing)">
+    <div className="min-w-0 space-y-1 border-t pt-4">
+      <p className={settingsSectionTitleClass}>Team</p>
+      <p className={settingsCardDescriptionClass}>
+        Name roles like Frontend or Reviewer, then <code className="text-xs">@</code> mention them
+        in the composer. Mentioned agents run together.
+      </p>
+      <div className="min-w-0 pt-1">
         <div className="min-w-0 divide-y">
-          {team.length === 0 && !draft && (
+          {team.length === 0 && (
             <p className="py-3 text-sm text-muted-foreground">
-              No named agents yet. Without them Agent Mode plans and routes as it always has.
+              No named agents yet. Create them from the Agents section in the project sidebar.
             </p>
           )}
-          {team.map(a =>
-            draft?.id === a.id ? (
-              <TeamAgentForm
-                key={a.id}
-                draft={draft}
-                projectId={projectId}
-                folder={folder}
-                agents={agents}
-                includeOpenPrompt={includeOpenPrompt}
-                hostedModels={hostedModels}
-                busy={busy}
-                onChange={setDraft}
-                onSave={save}
-                onCancel={() => setDraft(null)}
-              />
-            ) : (
-              <div key={a.id} className="flex items-center gap-3 py-3">
-                <button
-                  type="button"
-                  className="min-w-0 flex-1 text-left"
-                  onClick={() =>
-                    setDraft({
-                      id: a.id,
-                      name: a.name,
-                      description: a.description,
-                      url: a.url,
-                      model: a.model ?? '',
-                    })
-                  }
-                >
-                  <p className="truncate text-sm leading-relaxed">
-                    @{a.name}
-                    {a.url && <span className="ml-2 text-xs text-muted-foreground">remote</span>}
-                  </p>
-                  <p className="truncate text-sm text-muted-foreground">
-                    {a.description || 'No description'}
-                  </p>
-                  {/* the A2A address - any A2A client can call this agent here */}
-                  <p className="truncate font-mono text-xs text-muted-foreground/70">
-                    {endpointOf(a.name)?.card ?? a.url}
-                  </p>
-                </button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-8 shrink-0 text-muted-foreground"
-                  title={`Delete ${a.name}`}
-                  onClick={() => void remove(a.id)}
-                >
-                  <Trash2Icon />
-                </Button>
+          {team.map(a => (
+            <div key={a.id} className="flex items-center gap-3 py-3">
+              <div className="min-w-0 flex-1 text-left">
+                <p className="truncate text-sm leading-relaxed">
+                  @{a.name}
+                  {a.url && <span className="ml-2 text-xs text-muted-foreground">remote</span>}
+                </p>
+                <p className="truncate text-sm text-muted-foreground">
+                  {a.description || 'No description'}
+                </p>
+                {/* the A2A address - any A2A client can call this agent here */}
+                <p className="truncate font-mono text-xs text-muted-foreground/70">
+                  {endpointOf(a.name)?.card ?? a.url}
+                </p>
               </div>
-            )
-          )}
-          {draft && !draft.id && (
-            <TeamAgentForm
-              draft={draft}
-              projectId={projectId}
-              folder={folder}
-              agents={agents}
-              includeOpenPrompt={includeOpenPrompt}
-              hostedModels={hostedModels}
-              busy={busy}
-              onChange={setDraft}
-              onSave={save}
-              onCancel={() => setDraft(null)}
-            />
-          )}
+            </div>
+          ))}
         </div>
-        {!draft && (
-          <Button
-            variant="outline"
-            size="sm"
-            className="gap-1.5"
-            onClick={() => setDraft({ name: '', description: '', url: '', model: '' })}
-          >
-            <PlusIcon className="size-3.5" />
-            Add agent
-          </Button>
-        )}
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   );
 }
 
-function TeamAgentForm({
+export function TeamAgentForm({
   draft,
   projectId,
   folder,
@@ -456,23 +367,14 @@ function TeamAgentForm({
         value={draft.description}
         rows={3}
         disabled={enhancing}
-        placeholder={
-          'What this agent owns, e.g. React components and styling under src/components. ' +
-          'Enhance rewrites it as the agent\u2019s own brief: \u201cYou are the Frontend ' +
-          'Developer, a senior engineer who\u2026\u201d'
-        }
+        placeholder="What this agent owns, e.g. React components under src/components"
         onChange={e => onChange({ ...draft, description: e.target.value })}
       />
       {/* This agent's own model, the way an agent definition names one in front
           matter. Meaningless for a remote agent, which brings its own. */}
       {!draft.url.trim() && (
         <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <p className="text-sm leading-none font-normal">Model</p>
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              What this agent runs on, whatever the pipeline picks for the rest.
-            </p>
-          </div>
+          <p className="shrink-0 text-sm font-normal">Model</p>
           <ModelSelect
             label={`Model for ${draft.name || 'this agent'}`}
             value={selectedValue(
@@ -488,13 +390,9 @@ function TeamAgentForm({
       )}
       <Input
         value={draft.url}
-        placeholder="Remote A2A agent URL (optional) - https://host/agents/reviewer"
+        placeholder="Remote A2A agent URL (optional)"
         onChange={e => onChange({ ...draft, url: e.target.value })}
       />
-      <p className="text-xs text-muted-foreground">
-        Leave the URL empty and this agent runs here, on one of your connected CLIs, served as an
-        A2A agent of its own. Fill it in to hand the role to an A2A agent running somewhere else.
-      </p>
       <div className="flex items-center gap-2">
         <Button
           size="sm"
@@ -590,7 +488,7 @@ function RoleRow({
   );
 }
 
-function agentOptions(
+export function agentOptions(
   agents: AgentRow[],
   includeOpenPrompt: boolean,
   hostedModels: BedrockModelRow[]
@@ -617,7 +515,7 @@ function agentOptions(
   return rows;
 }
 
-function selectedValue(stored: string, agents: AgentRow[], options: { value: string }[]) {
+export function selectedValue(stored: string, agents: AgentRow[], options: { value: string }[]) {
   if (!stored) return '';
   if (options.some(o => o.value === stored)) return stored;
   if (stored.includes(':')) return stored;

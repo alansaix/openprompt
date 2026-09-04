@@ -77,6 +77,7 @@ pub fn run() {
             commands::create_project,
             commands::rename_project,
             commands::set_favorite,
+            commands::delete_prompts,
             commands::delete_project,
             commands::set_project_active,
             commands::set_project_folders,

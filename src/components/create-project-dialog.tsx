@@ -29,10 +29,13 @@ export function CreateProjectDialog({
   open: dialogOpen,
   onOpenChange,
   onCreate,
+  initialRoute = '',
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreate: (name: string, folders: string[]) => void;
+  /** Open straight onto one route's panel - the landing rows point at these. */
+  initialRoute?: '' | 'new' | 'existing' | 'clone';
 }) {
   const [name, setName] = React.useState('');
   const [folders, setFolders] = React.useState<string[]>([]);
@@ -66,6 +69,10 @@ export function CreateProjectDialog({
     licenses: string[];
     defaultPath: string;
   } | null>(null);
+
+  React.useEffect(() => {
+    if (dialogOpen) setTab(initialRoute);
+  }, [dialogOpen, initialRoute]);
 
   React.useEffect(() => {
     if (!dialogOpen) return;

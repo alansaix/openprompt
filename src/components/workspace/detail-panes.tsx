@@ -31,6 +31,7 @@ export function AgentModePane({
   showUsage,
   showSettings,
   toolbarRefreshKey,
+  idePrompts,
 }: {
   projectId: string;
   projectName?: string;
@@ -42,6 +43,7 @@ export function AgentModePane({
   showUsage?: boolean;
   showSettings?: boolean;
   toolbarRefreshKey?: number;
+  idePrompts?: React.ReactNode;
 }) {
   return (
     <AgentModeView
@@ -55,6 +57,7 @@ export function AgentModePane({
       showUsage={showUsage}
       showSettings={showSettings}
       toolbarRefreshKey={toolbarRefreshKey}
+      idePrompts={idePrompts}
     />
   );
 }

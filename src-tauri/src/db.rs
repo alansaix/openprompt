@@ -419,6 +419,21 @@ pub fn prompts_page(
     .unwrap_or_default()
 }
 
+/// Drop prompts and the changes they recorded. Returns how many prompts went.
+pub fn delete_prompts(conn: &Connection, ids: &[i64]) -> Result<usize, String> {
+    let mut gone = 0;
+    for id in ids {
+        // changes first: they reference the prompt, and the FTS index follows
+        // the prompts row via the prompts_ad trigger.
+        conn.execute("DELETE FROM changes WHERE prompt_id = ?1", params![id])
+            .map_err(err)?;
+        gone += conn
+            .execute("DELETE FROM prompts WHERE id = ?1", params![id])
+            .map_err(err)?;
+    }
+    Ok(gone)
+}
+
 pub fn set_favorite(conn: &Connection, prompt_id: i64, favorite: bool) -> Result<(), String> {
     conn.execute(
         "UPDATE prompts SET favorite = ?1 WHERE id = ?2",

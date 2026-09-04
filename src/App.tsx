@@ -15,11 +15,8 @@ import { Onboarding } from '@/components/onboarding';
 import { SetupProgressRing } from '@/components/setup-progress';
 import { LEGAL_UPDATED } from '@/lib/legal';
 import { ContextView } from '@/components/context-view';
-import {
-  ProjectWorkspace,
-  type WorkspaceMode,
-  type WorkspaceTab,
-} from '@/components/project-workspace';
+import { AgentLanding } from '@/components/agent-landing';
+import { ProjectWorkspace, type WorkspaceTab } from '@/components/project-workspace';
 import { restoreSession, signOut as endSession, type AuthSession } from '@/lib/auth';
 import {
   createProject,
@@ -47,14 +44,16 @@ function App() {
   const [store, setStore] = useState<Store>({ projects: [] });
   const [view, setView] = useState<View>('prompts');
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('changes');
-  // Git / Agent / Prompts rail. Held here so leaving Settings does not lose it.
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('git');
   const [selected, setSelected] = useState('');
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [favOnly, setFavOnly] = useState(false);
   const [dateSort, setDateSort] = useState<DateSort>('newest');
   const [platform, setPlatform] = useState('');
+  /** Which Settings section a deep link asked for. */
+  const [settingsSection, setSettingsSection] = useState<'plan' | 'agents'>('plan');
+  /** Which create-project route the landing asked for ('' = the plain dialog). */
+  const [createRoute, setCreateRoute] = useState<'' | 'new' | 'existing' | 'clone'>('');
   const [scanning, setScanning] = useState(false);
   const [trusted, setTrusted] = useState(true);
   const [wasUntrusted, setWasUntrusted] = useState(false);
@@ -114,7 +113,7 @@ function App() {
   useEffect(() => {
     if (!session) return;
     void syncAccount();
-  }, [session, selected, workspaceMode]);
+  }, [session, selected]);
 
   const projects = store.projects ?? [];
   const projectIds = projects.map(p => p.id).join('\0');
@@ -153,8 +152,8 @@ function App() {
     return () => clearInterval(t);
   }, [platform, axEngineOn]);
 
-  const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
+  /** Every captured prompt for this project - the chat history groups from this. */
+  const allPrompts = useMemo(() => {
     const names = new Map(projects.map(p => [p.id, p.name]));
     const base = projects
       .filter(p => p.id === selected)
@@ -163,16 +162,20 @@ function App() {
     const extra = older
       .filter(pr => !seen.has(pr.id) && names.has(pr.projectId))
       .map(pr => ({ ...pr, project: names.get(pr.projectId)! }));
-    return [...base, ...extra]
-      .filter(pr => {
-        if (favOnly && !pr.favorite) return false;
-        if (sourceFilter !== 'all' && pr.source.trim().toLowerCase() !== sourceFilter) {
-          return false;
-        }
-        return !q || pr.text.toLowerCase().includes(q);
-      })
-      .sort((a, b) => (dateSort === 'newest' ? b.at - a.at : a.at - b.at));
-  }, [projects, older, selected, query, sourceFilter, favOnly, dateSort]);
+    return [...base, ...extra].sort((a, b) => (dateSort === 'newest' ? b.at - a.at : a.at - b.at));
+  }, [projects, older, selected, dateSort]);
+
+  /** …and the filtered view of it, which is what one thread renders. */
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return allPrompts.filter(pr => {
+      if (favOnly && !pr.favorite) return false;
+      if (sourceFilter !== 'all' && pr.source.trim().toLowerCase() !== sourceFilter) {
+        return false;
+      }
+      return !q || pr.text.toLowerCase().includes(q);
+    });
+  }, [allPrompts, query, sourceFilter, favOnly]);
 
   const toggleFavorite = (id: string, favorite: boolean) => {
     invoke<Store>('set_favorite', { id, favorite })
@@ -275,6 +278,14 @@ function App() {
     setSession(null);
   };
 
+  /** Setup ring + account, pinned to the right of every header in the app. */
+  const headerActions = (
+    <>
+      <SetupProgressRing store={store} onResume={() => setOnboarding(true)} />
+      <AppUserMenu user={appUser} onView={openView} onSignOut={signOut} />
+    </>
+  );
+
   const handleCreate = async (name: string, folders: string[]) => {
     try {
       const s = await createProject(name, folders);
@@ -321,9 +332,10 @@ function App() {
       ) : null}
       {view === 'settings' ? (
         <>
-          <SiteHeader title={title} onBack={goPrompts} />
+          <SiteHeader title={title} onBack={goPrompts} actions={headerActions} />
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <SettingsView
+              initialSection={settingsSection}
               settings={store.settings}
               onSaved={next => setStore(prev => ({ ...prev, settings: next.settings }))}
             />
@@ -331,14 +343,14 @@ function App() {
         </>
       ) : view === 'profile' ? (
         <>
-          <SiteHeader title={title} onBack={goPrompts} />
+          <SiteHeader title={title} onBack={goPrompts} actions={headerActions} />
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
             <ProfileView session={session} />
           </div>
         </>
       ) : view === 'context' ? (
         <>
-          <SiteHeader title={title} onBack={goPrompts} />
+          <SiteHeader title={title} onBack={goPrompts} actions={headerActions} />
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {selectedProject && projectLocked ? (
               <LockedProject project={selectedProject} />
@@ -362,6 +374,10 @@ function App() {
           projects={projects}
           user={appUser}
           onView={openView}
+          onOpenAgentSettings={() => {
+            setSettingsSection('agents');
+            openView('settings');
+          }}
           onSignOut={signOut}
           onSelectProject={id => {
             setSelected(id);
@@ -402,10 +418,9 @@ function App() {
             setView('context');
           }}
           prompts={shown}
+          allPrompts={allPrompts}
           tab={workspaceTab}
           onTab={setWorkspaceTab}
-          mode={workspaceMode}
-          onMode={setWorkspaceMode}
           query={query}
           onQuery={setQuery}
           sourceFilter={sourceFilter}
@@ -427,30 +442,18 @@ function App() {
         />
       ) : (
         <>
-          <SiteHeader
-            title="OpenPrompt"
-            actions={
-              <>
-                <SetupProgressRing store={store} onResume={() => setOnboarding(true)} />
-                <AppUserMenu user={appUser} onView={openView} onSignOut={signOut} />
-              </>
-            }
+          <SiteHeader title="OpenPrompt" actions={headerActions} />
+          <AgentLanding
+            onStart={route => {
+              setCreateRoute(route ?? '');
+              setCreateOpen(true);
+            }}
           />
-          <Empty className="min-h-0 flex-1 border-0 py-16">
-            <EmptyHeader>
-              <EmptyTitle>No project yet</EmptyTitle>
-              <EmptyDescription>
-                Create a project and link at least one folder to start capturing prompts.
-              </EmptyDescription>
-              <Button className="mt-4" onClick={() => setCreateOpen(true)}>
-                Create project
-              </Button>
-            </EmptyHeader>
-          </Empty>
           <CreateProjectDialog
             open={createOpen}
             onOpenChange={setCreateOpen}
             onCreate={handleCreate}
+            initialRoute={createRoute}
           />
         </>
       )}

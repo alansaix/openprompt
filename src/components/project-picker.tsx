@@ -105,8 +105,8 @@ export function useWorkspaceSidebarWidth() {
 }
 
 /** Git toolbar segment bounds (px). */
-export const TOOLBAR_GIT_SEGMENT_MIN = 112;
-export const TOOLBAR_GIT_SEGMENT_DEFAULT = 168;
+export const TOOLBAR_GIT_SEGMENT_MIN = 88;
+export const TOOLBAR_GIT_SEGMENT_DEFAULT = 128;
 export const TOOLBAR_GIT_SEGMENT_MAX = 280;
 
 /** Push / PR needs more room for “Create Pull Request”. */
@@ -374,25 +374,42 @@ export function ToolbarSegment({
   children,
   className = '',
   active = false,
+  compact = false,
 }: {
   label: string;
   children: React.ReactNode;
   className?: string;
   active?: boolean;
+  /** One line, caption for screen readers only - for segments sharing a bar. */
+  compact?: boolean;
 }) {
   return (
     <div
       className={
-        'flex min-h-11 min-w-0 flex-col justify-center gap-0.5 overflow-hidden px-2 py-2 text-left transition-colors sm:min-h-12 sm:px-3 sm:py-2.5 ' +
+        'flex min-w-0 overflow-hidden px-2 text-left transition-colors sm:px-3 ' +
+        (compact ? 'min-h-10 ' : 'min-h-11 sm:min-h-12 ') +
+        (compact ? 'items-center ' : 'flex-col justify-center gap-0.5 py-2 sm:py-2.5 ') +
         (active ? 'bg-row-selected' : 'hover:bg-muted/80') +
         ' ' +
         className
       }
     >
-      <span className="truncate whitespace-nowrap text-[11px] leading-tight text-muted-foreground sm:text-xs">
+      <span
+        className={
+          compact
+            ? 'sr-only'
+            : 'truncate whitespace-nowrap text-[11px] leading-tight text-muted-foreground sm:text-xs'
+        }
+      >
         {label}
       </span>
-      <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium sm:gap-2 sm:text-sm">
+      <span
+        className={
+          'flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium sm:gap-2 sm:text-sm' +
+          // one row, so the content has to fill it or trailing actions bunch up left
+          (compact ? ' flex-1' : '')
+        }
+      >
         {children}
       </span>
     </div>
@@ -507,7 +524,12 @@ export function ProjectPickerTrigger({
 
   return (
     <ToolbarSegmentCell active={open} pixelWidth={sidebarWidthPx} className="!border-r-0">
-      <ToolbarSegment label="Current project" active={open} className="w-full">
+      <ToolbarSegment
+        compact
+        label="Current project"
+        active={open}
+        className="w-full pr-1 sm:pr-1.5"
+      >
         <button
           type="button"
           className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none sm:gap-2"

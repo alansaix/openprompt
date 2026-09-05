@@ -32,6 +32,8 @@ export function AgentModePane({
   showSettings,
   toolbarRefreshKey,
   idePrompts,
+  captureOnly,
+  onOpenAgentSettings,
 }: {
   projectId: string;
   projectName?: string;
@@ -44,6 +46,8 @@ export function AgentModePane({
   showSettings?: boolean;
   toolbarRefreshKey?: number;
   idePrompts?: React.ReactNode;
+  captureOnly?: boolean;
+  onOpenAgentSettings?: () => void;
 }) {
   return (
     <AgentModeView
@@ -58,6 +62,8 @@ export function AgentModePane({
       showSettings={showSettings}
       toolbarRefreshKey={toolbarRefreshKey}
       idePrompts={idePrompts}
+      captureOnly={captureOnly}
+      onOpenAgentSettings={onOpenAgentSettings}
     />
   );
 }

@@ -19,6 +19,8 @@ const ACCOUNT_EVENT: &str = "account";
 
 /// Free-plan project cap; an unreachable server must not hand out Pro.
 const FREE_PROJECT_LIMIT: u64 = 5;
+/// Named agents a free project may define. Mirrors FREE_TEAM_AGENTS on the site.
+const FREE_TEAM_AGENT_LIMIT: u64 = 3;
 
 /// Free-plan OpenPrompt-agent allowance (Pro-only). Server enforces.
 const FREE_AGENT_TOKENS: u64 = 0;
@@ -39,6 +41,7 @@ fn offline_default() -> Value {
         "limits": { "commit": 10, "enhance": 10, "wording": 20, "model": 30 },
         "remaining": { "commit": 10, "enhance": 10, "wording": 20, "model": 30 },
         "projects": { "count": 0, "limit": FREE_PROJECT_LIMIT },
+        "teamAgents": { "limit": FREE_TEAM_AGENT_LIMIT },
         "features": { "promptContext": true, "codebaseIndexing": true },
         "agent": {
             "tokens": 0,
@@ -319,6 +322,19 @@ pub fn openprompt_agent_allowed() -> bool {
     }
     snap["agent"]["available"].as_bool() == Some(true)
         || snap["agent"]["limit"].as_u64().unwrap_or(0) > 0
+}
+
+/// Named agents a project may define, or `None` for unlimited. Stale allows.
+pub fn team_agent_limit() -> Option<u64> {
+    let snap = snapshot(false);
+    if snap["stale"].as_bool() == Some(true) || is_pro(&snap) {
+        return None;
+    }
+    // A number is the cap; an absent field falls back to the free allowance.
+    match snap["teamAgents"]["limit"] {
+        serde_json::Value::Null => Some(FREE_TEAM_AGENT_LIMIT),
+        ref v => v.as_u64().or(Some(FREE_TEAM_AGENT_LIMIT)),
+    }
 }
 
 /// How many projects this plan allows, or `None` for unlimited.

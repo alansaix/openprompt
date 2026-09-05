@@ -45,14 +45,17 @@ static CODEX_RL_SNAP: Mutex<Option<Cached<Value>>> = Mutex::new(None);
 static CLAUDE_MEASURED: Mutex<Option<HashMap<PathBuf, Measured>>> = Mutex::new(None);
 
 /// Drop cached provider snapshots so the next [`usage`] call re-reads quotas.
+///
+/// Every cache lock here is taken poisoned-or-not: one panic in a provider
+/// fetch would otherwise wedge Refresh for the rest of the process.
 pub fn invalidate_usage_cache() {
-    *LIVE_SNAPS.lock().unwrap() = None;
-    *CODEX_RL_SNAP.lock().unwrap() = None;
-    *CLAUDE_MEASURED.lock().unwrap() = None;
+    *LIVE_SNAPS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *CODEX_RL_SNAP.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *CLAUDE_MEASURED.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 fn with_log<R>(f: impl FnOnce(&mut Value) -> R) -> R {
-    let mut guard = LOG.lock().unwrap();
+    let mut guard = LOG.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         *guard = Some(
             std::fs::read_to_string(log_path())
@@ -207,7 +210,7 @@ fn newest_rollouts(limit: usize) -> Vec<PathBuf> {
 /// [`codex_rate_limits`] behind a 60s cache.
 fn codex_rate_limits_cached() -> Option<Value> {
     let now = now_ms();
-    let mut guard = CODEX_RL_SNAP.lock().unwrap();
+    let mut guard = CODEX_RL_SNAP.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, rl)) = guard.as_ref() {
         if now.saturating_sub(*at) < 60_000 {
             return rl.clone();
@@ -312,25 +315,27 @@ fn claude_plan() -> Option<String> {
 
 // ---- live provider usage (each tool's own usage source, user's own sign-in) ----
 
-/// One cache for all live snapshots.
+/// One cache for all live snapshots. A miss is remembered too, for a minute:
+/// a signed-out CLI or a closed IDE otherwise costs a fresh timeout on every
+/// [`usage`] call, and three of those in a row is what makes the panel hang
+/// with no bars. Refresh clears this, so a retry is always one click away.
 fn live_cached(key: &'static str, fetch: fn() -> Option<Value>) -> Option<Value> {
     let now = now_ms();
     {
-        let mut guard = LIVE_SNAPS.lock().unwrap();
+        let mut guard = LIVE_SNAPS.lock().unwrap_or_else(|e| e.into_inner());
         let snaps = guard.get_or_insert_with(HashMap::new);
         if let Some((at, v)) = snaps.get(key) {
-            if v.is_some() && now.saturating_sub(*at) < 300_000 {
+            let ttl = if v.is_some() { 300_000 } else { 60_000 };
+            if now.saturating_sub(*at) < ttl {
                 return v.clone();
             }
         }
     }
     let v = fetch();
-    if v.is_some() {
-        let mut guard = LIVE_SNAPS.lock().unwrap();
-        guard
-            .get_or_insert_with(HashMap::new)
-            .insert(key, (now, v.clone()));
-    }
+    let mut guard = LIVE_SNAPS.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .get_or_insert_with(HashMap::new)
+        .insert(key, (now, v.clone()));
     v
 }
 
@@ -745,7 +750,7 @@ fn claude_file_hours(path: &PathBuf) -> Vec<(u64, u64, u64)> {
 fn claude_measured() -> Option<Value> {
     let now = now_ms();
     let root = crate::paths::home_dir().join(".claude").join("projects");
-    let mut guard = CLAUDE_MEASURED.lock().unwrap();
+    let mut guard = CLAUDE_MEASURED.lock().unwrap_or_else(|e| e.into_inner());
     let cache = guard.get_or_insert_with(HashMap::new);
 
     let (mut t5, mut r5, mut t7, mut r7) = (0u64, 0u64, 0u64, 0u64);

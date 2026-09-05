@@ -155,6 +155,8 @@ export type AccountState = {
   limits: Record<MeteredOp, number | null>;
   remaining: Record<MeteredOp, number | null>;
   projects: { count: number; limit: number | null };
+  /** Named agents a project may define; `null` is unlimited. */
+  teamAgents?: { limit: number | null };
   features: { promptContext: boolean; codebaseIndexing: boolean };
   /** Agent Mode's own meter: Bedrock tokens, capped on Free *and* Pro. */
   agent: AgentAllowance;

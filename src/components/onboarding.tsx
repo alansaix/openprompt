@@ -103,7 +103,7 @@ function AgentStep({
 }
 
 /** Post-signup setup: IDEs, agents, GitHub, then hand back to the app. */
-export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
+export function Onboarding({ store, onDone }: { store: Store; onDone: (store: Store) => void }) {
   // Always the first screen: a resumed setup replays the flow, it does not
   // drop the user into whatever they skipped last time.
   const [step, setStep] = useState<Step>('ides');
@@ -116,6 +116,16 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
   const [chosen, setChosen] = useState<Record<string, boolean>>({});
   const [agentConnected, setAgentConnected] = useState(false);
   const finished = useRef(false);
+  /**
+   * Sources already captured from. A resumed setup starts from these and falls
+   * back to them on skip, so replaying the flow never disconnects an IDE.
+   */
+  const savedRef = useRef(
+    Object.fromEntries(
+      Object.entries(store.settings?.sources ?? {}).filter(([, v]) => v === true)
+    ) as Record<string, boolean>
+  );
+  const saved = savedRef.current;
 
   useEffect(() => {
     invoke<Record<string, boolean>>('detect_ides')
@@ -123,15 +133,17 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
         setDetected(d);
         // everything installed starts selected - one click through is the norm
         setChosen(
-          Object.fromEntries(
-            Object.entries(d)
-              .filter(([, v]) => v)
-              .map(([k]) => [k, true])
-          )
+          Object.keys(saved).length > 0
+            ? saved
+            : Object.fromEntries(
+                Object.entries(d)
+                  .filter(([, v]) => v)
+                  .map(([k]) => [k, true])
+              )
         );
       })
       .catch(() => setDetected({}));
-  }, []);
+  }, [saved]);
 
   useEffect(() => {
     legalAccepted(LEGAL_UPDATED)
@@ -205,7 +217,13 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
         className="pointer-events-none fixed inset-0 opacity-[0.35] dark:opacity-[0.2] [background-image:linear-gradient(to_right,oklch(0.5_0_0_/_0.06)_1px,transparent_1px),linear-gradient(to_bottom,oklch(0.5_0_0_/_0.06)_1px,transparent_1px)] [background-size:48px_48px] [mask-image:radial-gradient(ellipse_at_center,black_20%,transparent_70%)]"
       />
 
-      <div className="relative mx-auto flex min-h-full w-full max-w-md flex-col px-4 py-8 sm:px-6 sm:py-10">
+      {/* Wider on the agent step: install commands are long, and wrapping them
+          into three lines of monospace is what made this screen look broken. */}
+      <div
+        className={`relative mx-auto flex min-h-full w-full flex-col px-4 py-8 sm:px-6 sm:py-10 ${
+          step === 'agent' ? 'max-w-2xl' : 'max-w-md'
+        }`}
+      >
         <OnboardingProgress steps={steps} step={step} />
         <div className="flex min-h-0 flex-1 flex-col justify-center pt-8">
           <div className="w-full animate-in fade-in-0 zoom-in-95 duration-500">
@@ -271,7 +289,8 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
                     size="sm"
                     disabled={booting}
                     onClick={() => {
-                      setChosen({});
+                      // Skip means "leave it as it is", not "turn off what I connected".
+                      setChosen(saved);
                       setStep('agent');
                     }}
                   >
@@ -442,7 +461,7 @@ export function Onboarding({ onDone }: { onDone: (store: Store) => void }) {
                     onClick={() => {
                       // Decline discards setup and restarts onboarding.
                       setAcceptedLegal(false);
-                      setChosen({});
+                      setChosen(saved);
                       setStep('ides');
                       toast('OpenPrompt needs your acceptance before it can run.');
                     }}

@@ -50,7 +50,6 @@ import { Task, TaskContent, TaskTrigger } from '@/components/ai-elements/task';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { AgentSetup } from '@/components/agent-setup';
 import { AgentSettingsView } from '@/components/agent-settings-view';
 import { PaneEmpty } from '@/components/workspace/shared';
 import { PERMISSION_COPY, permissionKey } from '@/lib/legal';
@@ -217,8 +216,12 @@ type AgentModeViewProps = {
   showSettings?: boolean;
   /** Bumped when the top-bar refresh button runs. */
   toolbarRefreshKey?: number;
-  /** Prompts captured from the IDEs, rendered as turns at the top of this conversation. */
+  /** Prompts captured from the IDEs, rendered as the turns of the capture chat. */
   idePrompts?: React.ReactNode;
+  /** The IDE capture chat is the open one: show its turns and nothing else. */
+  captureOnly?: boolean;
+  /** Opens Settings where agent CLIs are connected. */
+  onOpenAgentSettings?: () => void;
 };
 
 /** Agent Mode: one task through the collaborative pipeline, rendered as a chat. */
@@ -234,6 +237,8 @@ export function AgentModeView({
   showSettings: showSettingsProp,
   toolbarRefreshKey = 0,
   idePrompts,
+  captureOnly = false,
+  onOpenAgentSettings,
 }: AgentModeViewProps) {
   /** The task waiting on that permission, replayed once it is granted. */
   const [pendingGoal, setPendingGoal] = React.useState<string | null>(null);
@@ -241,6 +246,11 @@ export function AgentModeView({
   const [pendingCli, setPendingCli] = React.useState<{ id: string; goal: string } | null>(null);
   /** Goal shown until the backend reports the task, so the prompt stays visible. */
   const [optimisticGoal, setOptimisticGoal] = React.useState<string | null>(null);
+  /**
+   * Whether the pending permission ask came from Enhance. Allowing a rewrite
+   * must rewrite the draft, not start the run.
+   */
+  const pendingEnhance = React.useRef(false);
 
   React.useEffect(() => {
     setPendingGoal(null);
@@ -398,6 +408,7 @@ export function AgentModeView({
 
   React.useEffect(() => {
     if (!liveTask || pendingGoal || pendingCli) return;
+    pendingEnhance.current = false; // a failed run, not a rewrite
     const texts = [
       liveTask.error,
       ...liveTask.subtasks.flatMap(st => st.attempts.map(a => a.error)),
@@ -456,6 +467,7 @@ export function AgentModeView({
 
   /** Start after the project grant; ask if missing rather than let the backend refuse. */
   const start = async (goal: string, justGranted = false) => {
+    pendingEnhance.current = false;
     if (!projectId || !folder) {
       toast.error('Choose a project first - Agent Mode works inside one project’s folders.');
       setDraft(goal);
@@ -495,13 +507,17 @@ export function AgentModeView({
     }
   };
 
-  /** Grant this project, then run the task that was waiting on it. */
+  /** Grant this project, then do the thing that was waiting on it. */
   const allowProject = async () => {
     const goal = pendingGoal;
+    const rewrite = pendingEnhance.current;
     try {
       await grantPermission(permissionKey('project', projectId));
       setPendingGoal(null);
-      if (goal) await start(goal, true);
+      pendingEnhance.current = false;
+      if (!goal) return;
+      if (rewrite) await enhanceDraft(goal);
+      else await start(goal, true);
     } catch (e) {
       toast.error(String(e));
     }
@@ -511,12 +527,19 @@ export function AgentModeView({
   const declineProject = () => {
     if (pendingGoal) setDraft(pendingGoal);
     setPendingGoal(null);
+    pendingEnhance.current = false;
   };
 
   const allowPendingCli = async () => {
     const pending = pendingCli;
     if (!pending) return;
+    const rewrite = pendingEnhance.current;
     setPendingCli(null);
+    pendingEnhance.current = false;
+    if (rewrite) {
+      await enhanceDraft(pending.goal);
+      return;
+    }
     if (liveRunning) return;
     await start(pending.goal);
   };
@@ -553,9 +576,11 @@ export function AgentModeView({
   };
 
   // Same Smart Enhance the tray offers for outside apps, on the in-app draft.
-  const enhanceDraft = async () => {
-    const text = draft.trim();
+  // `retry` is the text a just-granted permission was asked for.
+  const enhanceDraft = async (retry?: string) => {
+    const text = (retry ?? draft).trim();
     if (!text || enhancing) return;
+    if (retry) setDraft(text);
     if (viewingSaved) {
       const ok = await openNewChat();
       if (!ok) return;
@@ -564,6 +589,7 @@ export function AgentModeView({
       .then(p => projectIsGranted(p.granted, projectId))
       .catch(() => false);
     if (!granted) {
+      pendingEnhance.current = true;
       setPendingGoal(text);
       return;
     }
@@ -574,10 +600,12 @@ export function AgentModeView({
     } catch (e) {
       const key = permissionDeniedKey(e);
       if (key === permissionKey('project', projectId)) {
+        pendingEnhance.current = true;
         setPendingGoal(text);
         return;
       }
       if (key?.startsWith('cli:')) {
+        pendingEnhance.current = true;
         setPendingCli({ id: key.slice(4), goal: text });
         return;
       }
@@ -630,7 +658,7 @@ export function AgentModeView({
   const onDraftChange = (value: string, caret: number) => {
     setDraft(value);
     setMention(mentionAt(value, caret));
-    if (!viewingSaved || value.length === 0) return;
+    if ((!viewingSaved && !captureOnly) || value.length === 0) return;
     // Leave the saved transcript immediately so more keystrokes don't re-trigger.
     onSelectChat(null);
     void openNewChat();
@@ -698,7 +726,7 @@ export function AgentModeView({
         )}
 
         {/* A run continues while you read history; this is the way back to it. */}
-        {viewingSaved && liveRunning && (
+        {(viewingSaved || captureOnly) && liveRunning && (
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-primary/5 px-3 py-2">
             <Shimmer className="text-sm">A task is still running</Shimmer>
             <Button
@@ -714,20 +742,12 @@ export function AgentModeView({
 
         <Conversation className="min-h-0 flex-1">
           <ConversationContent
-            className={cn('mx-auto w-full max-w-3xl', showIdleEmpty && !idePrompts && 'p-0')}
+            className={cn('mx-auto w-full max-w-3xl', showIdleEmpty && !captureOnly && 'p-0')}
           >
-            {idePrompts && status?.contextAbstract.trim() ? (
-              <details className="rounded-lg border bg-card px-2.5 py-1.5 sm:px-3">
-                <summary className="cursor-pointer list-none text-xs font-medium text-muted-foreground">
-                  Remembered from earlier sessions
-                </summary>
-                <pre className="mt-1.5 max-h-[min(11rem,32vh)] overflow-x-auto overflow-y-auto text-sm leading-relaxed font-normal whitespace-pre-wrap break-words text-muted-foreground">
-                  {status.contextAbstract.trim()}
-                </pre>
-              </details>
-            ) : null}
-            {idePrompts}
-            {viewingSaved && loadingSaved ? (
+            {/* The capture chat is its own thread: IDE turns only, no agent run. */}
+            {captureOnly ? (
+              idePrompts
+            ) : viewingSaved && loadingSaved ? (
               <div className="flex flex-1 items-center justify-center py-16">
                 <Shimmer className="text-sm">Loading saved chat…</Shimmer>
               </div>
@@ -752,19 +772,18 @@ export function AgentModeView({
                 </Message>
               </>
             ) : available.length === 0 ? (
-              // same connect interface as Settings - one roster everywhere
-              <div className="mx-auto w-full max-w-xl space-y-3 py-10">
-                <div className="space-y-1 text-center">
-                  <WaypointsIcon className="mx-auto size-8 text-muted-foreground" />
-                  <p className="text-sm font-medium">Connect your agents to start</p>
-                  <p className="text-sm font-normal leading-relaxed text-muted-foreground">
-                    This is the same roster as Settings - an agent connected here also runs Enhance
-                    and Commit, and disconnecting it removes it everywhere.
-                  </p>
-                </div>
-                <AgentSetup compact onConnected={refresh} />
+              <div className="mt-11">
+                <PaneEmpty
+                  title="Connect an agent to start"
+                  description="Agent Mode runs on a coding-agent CLI you connect, or the hosted OpenPrompt agent."
+                >
+                  <Button className="mt-3" onClick={onOpenAgentSettings}>
+                    <WaypointsIcon className="size-4" />
+                    Connect an agent
+                  </Button>
+                </PaneEmpty>
               </div>
-            ) : idePrompts ? null : (
+            ) : (
               // mt-11 matches the sidebar New chat bar so the titles share a row.
               <div className="mt-11">
                 <PaneEmpty
@@ -864,7 +883,7 @@ export function AgentModeView({
                     ? 'No agent connected - connect one above to use Agent Mode.'
                     : !folder
                       ? 'Link a folder to this project - the agents run inside it.'
-                      : viewingSaved
+                      : viewingSaved || captureOnly
                         ? 'Type to start a new chat…'
                         : team.length > 0
                           ? 'Describe a task, or @mention agents to run them in parallel.'
@@ -882,7 +901,7 @@ export function AgentModeView({
                   className="h-7 gap-1.5 px-2 text-sm font-normal text-muted-foreground"
                   title="Rewrite the draft with project context before running it"
                   disabled={!draft.trim() || enhancing || liveRunning}
-                  onClick={enhanceDraft}
+                  onClick={() => void enhanceDraft()}
                 >
                   <SparklesIcon className={cn('size-3.5', enhancing && 'animate-pulse')} />
                   {enhancing ? 'Enhancing…' : 'Enhance'}

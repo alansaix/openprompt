@@ -576,18 +576,20 @@ function AgentLine({
       )}
       {hosted ? null : binding ? (
         <div className="flex shrink-0 gap-1.5">
-          {/* Also in compact (onboarding): signing a CLI in is exactly what
-              happens mid-onboarding, and this is what notices it. */}
-          <Button
-            variant={needsSignIn ? 'default' : 'outline'}
-            size="sm"
-            disabled={!!busy}
-            title="Re-run the handshake — use this after signing the CLI in"
-            onClick={onRefresh}
-          >
-            <RefreshCwIcon className={cn('size-3.5', working && 'animate-spin')} />
-            {working ? 'Refreshing…' : 'Refresh'}
-          </Button>
+          {/* Settings only, except on a row that is signed out: there this is the
+              only way back to a working connection, so the clutter earns itself. */}
+          {(!compact || needsSignIn) && (
+            <Button
+              variant={needsSignIn ? 'default' : 'outline'}
+              size="sm"
+              disabled={!!busy}
+              title="Re-run the handshake — use this after signing the CLI in"
+              onClick={onRefresh}
+            >
+              <RefreshCwIcon className={cn('size-3.5', working && 'animate-spin')} />
+              {working ? 'Refreshing…' : 'Refresh'}
+            </Button>
+          )}
           <Button variant="ghost" size="sm" disabled={!!busy} onClick={onDisconnect}>
             Disconnect
           </Button>

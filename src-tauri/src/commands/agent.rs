@@ -220,8 +220,21 @@ pub fn save_team_agent(
         ),
         None => None,
     };
+    let conn = crate::db::open()?;
+    // Editing an existing agent never trips the cap - only adding one more does.
+    if id.is_none() {
+        if let Some(limit) = crate::account::team_agent_limit() {
+            let have = crate::db::list_team_agents(&conn, &project_id).len() as u64;
+            if have >= limit {
+                return Err(format!(
+                    "Your plan keeps up to {limit} agents per project, and you have {have}. \
+                     Delete one you're finished with, or upgrade to Pro for unlimited agents."
+                ));
+            }
+        }
+    }
     crate::db::save_team_agent(
-        &crate::db::open()?,
+        &conn,
         id,
         &project_id,
         &name,

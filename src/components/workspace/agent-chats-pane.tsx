@@ -45,8 +45,6 @@ type Props = {
   captureSelectedId?: string | null;
   onSelectCapture?: (id: string) => void;
   onDeleteCapture?: (row: CaptureRow) => void;
-  /** Ends the open capture session so the next capture starts a new one. */
-  onNewCapture?: () => void;
 };
 
 /** A capture session shown in the chat list. Not a saved run - nothing to delete. */
@@ -63,7 +61,6 @@ export function AgentChatsPane({
   captureSelectedId = null,
   onSelectCapture,
   onDeleteCapture,
-  onNewCapture,
   onLiveCleared,
 }: Props) {
   const [items, setItems] = React.useState<AgentContextItem[]>([]);
@@ -175,7 +172,6 @@ export function AgentChatsPane({
             void (async () => {
               try {
                 await newAgentChat();
-                onNewCapture?.();
                 onSelect(null);
                 onLiveCleared?.();
               } catch (e) {

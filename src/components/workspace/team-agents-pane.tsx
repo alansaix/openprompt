@@ -18,6 +18,7 @@ import {
   type TeamDraft,
 } from '@/components/agent-settings-view';
 import {
+  accountState,
   deleteTeamAgent,
   listTeamAgents,
   saveTeamAgent,
@@ -36,6 +37,16 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
   const [busy, setBusy] = React.useState(false);
   const [confirmDelete, setConfirmDelete] = React.useState<TeamAgent | null>(null);
   const { agents, includeOpenPrompt, hostedModels } = useAgentModelOptions();
+  /** Plan ceiling from Cognito; null is unlimited (Pro and Team). */
+  const [limit, setLimit] = React.useState<number | null>(null);
+
+  React.useEffect(() => {
+    accountState(false)
+      .then(a => setLimit(a.tier === 'free' ? (a.teamAgents?.limit ?? 3) : null))
+      .catch(() => setLimit(null));
+  }, []);
+
+  const atLimit = limit !== null && team.length >= limit;
 
   const reload = React.useCallback(() => {
     listTeamAgents(projectId)
@@ -90,20 +101,31 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
           <ChevronDownIcon
             className={'size-3.5 shrink-0 transition-transform' + (open ? '' : ' -rotate-90')}
           />
-          Agents{team.length ? ` (${team.length})` : ''}
+          Agents
+          {limit !== null ? ` (${team.length}/${limit})` : team.length ? ` (${team.length})` : ''}
         </button>
         <Button
-          variant="ghost"
+          variant={atLimit ? 'outline' : 'default'}
           size="sm"
+          disabled={atLimit}
           className="ml-auto h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
-          title="Create an agent for this project"
+          title={
+            atLimit
+              ? `Your plan keeps up to ${limit} agents per project`
+              : 'Create an agent for this project'
+          }
           onClick={() => setDraft({ name: '', description: '', url: '', model: '' })}
         >
           <PlusIcon className="size-3.5" />
-          New
+          New agent
         </Button>
       </div>
 
+      {open && atLimit && (
+        <p className="px-3 pb-2 text-xs text-muted-foreground">
+          {limit} of {limit} used. Upgrade to Pro for unlimited agents.
+        </p>
+      )}
       {open && (
         <div className="max-h-48 overflow-y-auto pb-1">
           {team.length === 0 ? (

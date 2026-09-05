@@ -251,6 +251,7 @@ function App() {
   if (onboarding) {
     return (
       <Onboarding
+        store={store}
         onDone={s => {
           setStore(s);
           setOnboarding(false);

@@ -563,7 +563,7 @@ pub fn new_chat() -> Result<(), String> {
     if RUNNING.load(Ordering::SeqCst) {
         return Err("A task is running - stop it before starting a new chat.".into());
     }
-    *TASK.lock().unwrap() = None;
+    *TASK.lock().unwrap_or_else(|e| e.into_inner()) = None;
     Ok(())
 }
 
@@ -582,7 +582,7 @@ pub fn clear_context(project_id: &str) -> Result<usize, String> {
 // ---- pipeline state ----
 
 fn publish(app: &tauri::AppHandle, task: &Value) {
-    *TASK.lock().unwrap() = Some(task.clone());
+    *TASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(task.clone());
     let _ = app.emit(EVENT, task.clone());
 }
 
@@ -611,7 +611,7 @@ pub fn status(project_id: &str) -> Value {
         .unwrap_or(0);
     json!({
         "running": RUNNING.load(Ordering::SeqCst),
-        "task": TASK.lock().unwrap().clone(),
+        "task": TASK.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         "available": available,
         "routes": routes,
             // per-agent plan, windows, activity, cooldown (see crate::gateway)

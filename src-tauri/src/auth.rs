@@ -494,6 +494,12 @@ pub fn id_token() -> Option<String> {
     refresh_id_token()
 }
 
+/// True only when Cognito rejected the refresh token itself (revoked, expired,
+/// or signed out elsewhere). Everything else is transient and keeps the session.
+fn is_dead_grant(err: &str) -> bool {
+    err.contains("invalid_grant") || err.contains("invalid_client")
+}
+
 /// Mint a new ID token now so Cognito attributes (plan) are current.
 pub fn refresh_id_token() -> Option<String> {
     // Coalesce bursts (two Plan cards, repeated Refresh) into one Cognito call per 15s.
@@ -528,9 +534,12 @@ pub fn refresh_id_token() -> Option<String> {
             let _ = store_tokens(&domain, &client_id, &tokens, Some(refresh));
             (!next.is_empty()).then_some(next)
         }
-        Err(_) => {
-            // Refresh token dead; clear the session so Enhance does not retry it.
-            let _ = std::fs::remove_file(path());
+        Err(e) => {
+            // Only a rejected grant means the session is really gone. A network
+            // blip, a 5xx or throttling must not sign the user out.
+            if is_dead_grant(&e) {
+                let _ = std::fs::remove_file(path());
+            }
             None
         }
     }
@@ -539,6 +548,20 @@ pub fn refresh_id_token() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_rejected_grant_ends_the_session() {
+        assert!(is_dead_grant("Sign-in failed (invalid_grant)."));
+        assert!(is_dead_grant("Sign-in failed (invalid_client)."));
+        for transient in [
+            "Couldn't reach the sign-in service: dns error",
+            "HTTP 503 from the sign-in service.",
+            "HTTP 429 from the sign-in service.",
+            "Bad reply from the sign-in service (HTTP 200): timed out",
+        ] {
+            assert!(!is_dead_grant(transient), "{transient} must not sign out");
+        }
+    }
 
     /// RFC 7636 appendix B: the one published verifier/challenge pair.
     #[test]

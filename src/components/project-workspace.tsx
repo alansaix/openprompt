@@ -59,11 +59,7 @@ import { AgentModeToolbar } from '@/components/agent-mode-view';
 import { AgentChatsPane } from '@/components/workspace/agent-chats-pane';
 import { ConnectionsNav } from '@/components/workspace/connections-nav';
 import { TeamAgentsPane } from '@/components/workspace/team-agents-pane';
-import {
-  groupCaptures,
-  readCaptureBreaks,
-  writeCaptureBreaks,
-} from '@/components/workspace/capture-sessions';
+import { groupCaptures } from '@/components/workspace/capture-sessions';
 import { ChangesPane } from '@/components/workspace/changes-pane';
 import {
   AgentModePane,
@@ -315,7 +311,6 @@ export function ProjectWorkspace({
 
   React.useEffect(() => {
     setCaptureSessionId(null);
-    setCaptureBreaks(readCaptureBreaks(project.id));
   }, [project.id]);
 
   React.useEffect(() => {
@@ -448,29 +443,15 @@ export function ProjectWorkspace({
       .catch(() => setPromptChanges([]));
   }, [promptId]);
 
-  /** Captures grouped into sessions - a capture with no open one starts a session. */
-  const [captureBreaks, setCaptureBreaks] = React.useState<number[]>(() =>
-    readCaptureBreaks(project.id)
-  );
-  const captureSessions = React.useMemo(
-    () => groupCaptures(allPrompts, captureBreaks),
-    [allPrompts, captureBreaks]
-  );
+  /** The one standing IDE capture chat (none before the first capture). */
+  const captureSessions = React.useMemo(() => groupCaptures(allPrompts), [allPrompts]);
   const [captureSessionId, setCaptureSessionId] = React.useState<string | null>(null);
-  /**
-   * After New, the open session is empty - there are no captures past the break
-   * yet. Without this the newest *existing* session stays on screen and New
-   * looks like it did nothing.
-   */
-  const openSessionEmpty = React.useMemo(() => {
-    const newest = captureSessions[0];
-    const lastCaptureAt = newest ? (newest.items[newest.items.length - 1]?.at ?? 0) : 0;
-    return captureBreaks.some(b => b > lastCaptureAt);
-  }, [captureSessions, captureBreaks]);
   const [confirmCaptureDelete, setConfirmCaptureDelete] = React.useState<string | null>(null);
-  const activeSession =
-    captureSessions.find(x => x.id === captureSessionId) ??
-    (captureSessionId === null && openSessionEmpty ? null : (captureSessions[0] ?? null));
+  /**
+   * Only when its row is picked. The IDE thread is a chat beside the agent
+   * chats, so it must not ride along on top of whichever one is open.
+   */
+  const activeSession = captureSessions.find(x => x.id === captureSessionId) ?? null;
 
   /** The session's captures, narrowed by the filter - the session list stays whole. */
   const shownIds = React.useMemo(() => new Set(prompts.map(p => p.id)), [prompts]);
@@ -1141,12 +1122,6 @@ export function ProjectWorkspace({
                   setSelectedAgentChatId(null);
                   setPane('chat');
                 }}
-                onNewCapture={() => {
-                  const next = [...captureBreaks, Date.now()];
-                  writeCaptureBreaks(project.id, next);
-                  setCaptureBreaks(next);
-                  setCaptureSessionId(null);
-                }}
                 onDeleteCapture={row => setConfirmCaptureDelete(row.id)}
                 actions={
                   <>
@@ -1187,7 +1162,10 @@ export function ProjectWorkspace({
                 }
                 projectId={project.id}
                 selectedId={selectedAgentChatId}
-                onSelect={setSelectedAgentChatId}
+                onSelect={id => {
+                  setSelectedAgentChatId(id);
+                  setCaptureSessionId(null);
+                }}
                 refreshKey={agentChatsRefresh}
                 onLiveCleared={() => setAgentLiveClearKey(n => n + 1)}
               />
@@ -1392,11 +1370,16 @@ export function ProjectWorkspace({
                   <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                     <AgentModePane
                       idePrompts={idePromptTurns}
+                      captureOnly={activeSession !== null}
+                      onOpenAgentSettings={onOpenAgentSettings}
                       projectId={project.id}
                       projectName={project.name}
                       folder={folder || folders[0] || ''}
                       selectedChatId={selectedAgentChatId}
-                      onSelectChat={setSelectedAgentChatId}
+                      onSelectChat={id => {
+                        setSelectedAgentChatId(id);
+                        setCaptureSessionId(null);
+                      }}
                       onContextChanged={() => setAgentChatsRefresh(n => n + 1)}
                       liveClearKey={agentLiveClearKey}
                       showUsage={agentShowUsage}

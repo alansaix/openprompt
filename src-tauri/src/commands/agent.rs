@@ -185,6 +185,19 @@ pub fn agent_enhance_draft(
     Ok(json!({ "text": out }))
 }
 
+/// Reopen a saved chat as the live one so the next message continues its thread.
+#[tauri::command(async)]
+pub fn agent_resume_chat(
+    project_id: String,
+    folder: String,
+    task_id: String,
+) -> Result<Value, String> {
+    let ts: i64 = task_id
+        .parse()
+        .map_err(|_| "Invalid task id.".to_string())?;
+    crate::agents::resume_chat(&project_id, &folder, ts)
+}
+
 /// New chat: drop the in-memory task; persisted OpenViking context stays.
 #[tauri::command(async)]
 pub fn agent_new_chat() -> Result<Value, String> {

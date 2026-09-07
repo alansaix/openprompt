@@ -132,6 +132,11 @@ export function AgentChatsPane({
     }
   };
 
+  // A follow-up keeps its thread's id, so the running chat may already have a
+  // saved row. Listing both shows one chat twice.
+  const liveId = live ? String(live.id) : null;
+  const liveIsSaved = liveId !== null && items.some(i => i.id === liveId);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Same height as the agent CLI roster strip (h-11) in Agent Mode */}
@@ -186,7 +191,7 @@ export function AgentChatsPane({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {live && (
+        {live && !liveIsSaved && (
           <div className={cn('border-b px-2 py-2', selectedId === null && 'bg-secondary/70')}>
             <button
               type="button"
@@ -223,13 +228,18 @@ export function AgentChatsPane({
                     className="min-w-0 flex-1 rounded-md px-1.5 py-1 text-left hover:bg-secondary/50"
                     onClick={() => onSelectCapture?.(c.id)}
                   >
-                    <p className="line-clamp-2 text-sm leading-relaxed font-normal">
-                      {c.label || 'Untitled'}
-                    </p>
-                    <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <span className="shrink-0 rounded-sm border px-1 py-px text-[10px] leading-none font-medium tracking-wide uppercase">
+                    {/* Where the chat comes from is the first thing to read, so
+                        it sits on the title line rather than in front of the date. */}
+                    <div className="flex items-start gap-2">
+                      <p className="line-clamp-2 min-w-0 flex-1 text-sm leading-relaxed font-normal">
+                        {c.label || 'Untitled'}
+                      </p>
+                      {/* mt-1 centres the 14px badge on the title's 22.75px first line. */}
+                      <span className="mt-1 shrink-0 rounded-sm border border-primary/30 bg-primary/10 px-1 py-px text-[10px] leading-none font-medium tracking-wide text-primary uppercase">
                         IDE
                       </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
                       {new Date(c.at).toLocaleString()} · {c.count} prompt
                       {c.count === 1 ? '' : 's'}
                     </p>
@@ -250,7 +260,10 @@ export function AgentChatsPane({
               </li>
             ))}
             {items.map(item => {
-              const active = selectedId === item.id;
+              // The live run is this chat's next turn: its row is the way back
+              // to it, not to the transcript it had before this turn started.
+              const isLive = item.id === liveId;
+              const active = isLive ? selectedId === null : selectedId === item.id;
               return (
                 <li key={item.id}>
                   <div
@@ -262,21 +275,28 @@ export function AgentChatsPane({
                     <button
                       type="button"
                       className="min-w-0 flex-1 rounded-md px-1.5 py-1 text-left hover:bg-secondary/50"
-                      onClick={() => onSelect(item.id)}
+                      onClick={() => onSelect(isLive ? null : item.id)}
                     >
                       <p className="line-clamp-2 text-sm font-normal leading-relaxed">
                         {item.goal}
                       </p>
-                      <p className="mt-0.5 text-xs text-muted-foreground">
-                        {new Date(item.at).toLocaleString()}
-                      </p>
+                      {isLive && live ? (
+                        <p className="mt-0.5 flex items-center gap-1.5 text-xs text-primary">
+                          <span className="size-1.5 animate-pulse rounded-full bg-primary" />
+                          {live.phase === 'planning' ? 'Planning…' : 'Running…'}
+                        </p>
+                      ) : (
+                        <p className="mt-0.5 text-xs text-muted-foreground">
+                          {new Date(item.at).toLocaleString()}
+                        </p>
+                      )}
                     </button>
                     <Button
                       variant="ghost"
                       size="icon"
                       className="size-7 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-destructive focus-visible:opacity-100"
-                      title="Delete this saved chat"
-                      disabled={busy}
+                      title={isLive ? 'This chat is running' : 'Delete this saved chat'}
+                      disabled={busy || isLive}
                       onClick={e => {
                         e.stopPropagation();
                         setDeleteTarget(item);

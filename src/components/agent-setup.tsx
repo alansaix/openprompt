@@ -435,16 +435,20 @@ export function FeatureToggle({
   );
 }
 
-function SwitchToggle({
+/** The app's on/off switch. Exported so other surfaces show the same control. */
+export function SwitchToggle({
   id,
   checked,
   onCheckedChange,
   disabled = false,
+  small = false,
 }: {
   id: string;
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
   disabled?: boolean;
+  /** For menu rows, where the settings-page size crowds the line. */
+  small?: boolean;
 }) {
   return (
     <button
@@ -455,14 +459,16 @@ function SwitchToggle({
       disabled={disabled}
       onClick={() => onCheckedChange(!checked)}
       className={cn(
-        'relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50',
+        'relative inline-flex shrink-0 rounded-full border-2 border-transparent transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50',
+        small ? 'h-4 w-7' : 'h-5 w-9',
         checked ? 'bg-primary' : 'bg-input dark:bg-input/80'
       )}
     >
       <span
         className={cn(
-          'pointer-events-none block size-4 rounded-full bg-background shadow-sm ring-1 ring-foreground/10 transition-transform',
-          checked ? 'translate-x-4' : 'translate-x-0'
+          'pointer-events-none block rounded-full bg-background shadow-sm ring-1 ring-foreground/10 transition-transform',
+          small ? 'size-3' : 'size-4',
+          checked ? (small ? 'translate-x-3' : 'translate-x-4') : 'translate-x-0'
         )}
       />
     </button>
@@ -596,14 +602,19 @@ function AgentLine({
         </div>
       ) : (
         <Button
-          className="shrink-0"
+          className="relative shrink-0 overflow-hidden transition-colors"
           size="sm"
           // Nothing to connect to until the CLI is on this machine.
           disabled={!!busy || !agent.command}
           title={agent.command ? undefined : 'Run the install command below first'}
           onClick={onConnect}
         >
-          {working ? 'Connecting…' : 'Connect'}
+          <span className="invisible" aria-hidden>
+            Connecting…
+          </span>
+          <span className="absolute inset-0 grid place-items-center">
+            {working ? 'Connecting…' : 'Connect'}
+          </span>
         </Button>
       )}
     </div>

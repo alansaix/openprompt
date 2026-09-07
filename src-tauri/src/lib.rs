@@ -113,6 +113,7 @@ pub fn run() {
             commands::agent_delete_context_task,
             commands::agent_get_context_task,
             commands::agent_new_chat,
+            commands::agent_resume_chat,
             commands::agent_enhance_draft,
             commands::list_team_agents,
             commands::save_team_agent,

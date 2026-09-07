@@ -103,7 +103,24 @@ fn member_kind(name: &str, role: &str, goal: &str) -> &'static str {
     kind_of(&format!("{role}\n{goal}"))
 }
 
+/// Pipeline settings for the run in flight. They are read per sub-task, so
+/// without this a model picked on the Agent page mid-run moved the sub-tasks
+/// still to come onto it - metered ones included. A change now steers the next
+/// run instead.
+// ponytail: the hosted agent's own per-stage model lives on the account, not
+// here, so switching that mid-run still lands on this one. Snapshot it too if
+// that bites.
+static MODE: Mutex<Option<Value>> = Mutex::new(None);
+
+/// Freeze (`Some`) or release (`None`) the settings a run routes by.
+fn hold_mode(mode: Option<Value>) {
+    *MODE.lock().unwrap_or_else(|e| e.into_inner()) = mode;
+}
+
 fn agent_mode() -> Value {
+    if let Some(held) = MODE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return held;
+    }
     crate::store::read_store()["settings"]["agentMode"].clone()
 }
 
@@ -141,11 +158,7 @@ fn stored_agent_id(raw: &str) -> Option<&str> {
 /// the one you want writing the code. Unset means Automatic - the same
 /// hosted-first rule Build and Test follow - not "whatever Build is set to".
 fn preferred_from(mode: &Value, kind: &str, hosted: bool) -> Option<&'static str> {
-    let key = match kind {
-        "test" => "testAgent",
-        "plan" => "planAgent",
-        _ => "build",
-    };
+    let key = role_key(kind);
     if let Some(raw) = mode[key].as_str().and_then(stored_agent_id) {
         return crate::acp::agent(raw).map(|a| a.id);
     }
@@ -157,6 +170,24 @@ fn preferred_from(mode: &Value, kind: &str, hosted: bool) -> Option<&'static str
 
 fn preferred_agent(kind: &str) -> Option<&'static str> {
     preferred_from(&agent_mode(), kind, crate::openprompt_agent::available())
+}
+
+/// Which Agent-page row answers for this sub-task kind.
+fn role_key(kind: &str) -> &'static str {
+    match kind {
+        "test" => "testAgent",
+        "plan" => "planAgent",
+        _ => "build",
+    }
+}
+
+/// Whether the user named this stage's agent outright, rather than leaving it to
+/// Automatic or to "Prioritize OpenPrompt".
+fn pinned_from(mode: &Value, kind: &str) -> bool {
+    mode[role_key(kind)]
+        .as_str()
+        .and_then(stored_agent_id)
+        .is_some()
 }
 
 /// Cap on one agent's output in the next agent's prompt.
@@ -207,17 +238,50 @@ fn truncate_chars(s: &str, n: usize) -> String {
 }
 
 /// Persist a finished task: full transcript at L2, then rebuild the L0
+/// and L1 summary levels. One file per chat thread, rewritten as turns land.
 fn viking_commit(task: &Value) -> Result<String, String> {
     let project_id = task["projectId"].as_str().unwrap_or("unknown");
     let dir = viking_session_dir(project_id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
-    // L2: everything, one file per task
-    let ts = task["startedAt"]
-        .as_i64()
-        .unwrap_or_else(|| now_ms() as i64);
+    // L2: everything, one file per thread - the id is stable across follow-ups.
+    let ts = task["id"].as_i64().unwrap_or_else(|| now_ms() as i64);
+    let mut l2 = format!("# Task {ts}\n");
+    for (i, turn) in turns(task).iter().enumerate() {
+        l2.push_str(&turn_markdown(turn, i));
+    }
+    std::fs::write(dir.join(format!("task-{ts}.md")), &l2).map_err(|e| e.to_string())?;
+    // What the chat view reads back. The markdown above is what agents read, and
+    // parsing it back cannot carry turns, tokens and phases losslessly.
+    std::fs::write(dir.join(format!("task-{ts}.json")), task.to_string())
+        .map_err(|e| e.to_string())?;
+    viking_rebuild_levels(project_id)?;
+    Ok(viking_uri(project_id))
+}
+
+/// Every turn of a thread, oldest first, each shaped like a standalone task.
+fn turns(task: &Value) -> Vec<Value> {
+    let mut out: Vec<Value> = task["history"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut current = task.clone();
+    if let Some(o) = current.as_object_mut() {
+        o.remove("history");
+    }
+    out.push(current);
+    out
+}
+
+/// One turn as L2 markdown. Turn 0 keeps the bare `Goal:` line, because
+/// [`task_goal`] titles the whole thread from the first one it finds.
+fn turn_markdown(task: &Value, i: usize) -> String {
     let goal = task["goal"].as_str().unwrap_or("");
-    let mut l2 = format!("# Task {ts}\n\nGoal: {goal}\n");
+    let mut l2 = if i == 0 {
+        format!("\nGoal: {goal}\n")
+    } else {
+        format!("\n## Turn {}\n\nGoal: {goal}\n", i + 1)
+    };
     let pin = task["plannerInputTokens"].as_u64().unwrap_or(0);
     let pout = task["plannerOutputTokens"].as_u64().unwrap_or(0);
     if pin + pout > 0 {
@@ -248,9 +312,7 @@ fn viking_commit(task: &Value) -> Result<String, String> {
             m["text"].as_str().unwrap_or("")
         ));
     }
-    std::fs::write(dir.join(format!("task-{ts}.md")), &l2).map_err(|e| e.to_string())?;
-    viking_rebuild_levels(project_id)?;
-    Ok(viking_uri(project_id))
+    l2
 }
 
 /// Every stored task transcript on disk, newest first.
@@ -330,6 +392,7 @@ pub fn delete_context_task(project_id: &str, task_id: i64) -> Result<(), String>
         return Err("That saved task wasn't found.".into());
     }
     std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(dir.join(format!("task-{task_id}.json")));
     viking_rebuild_levels(project_id)?;
     crate::commands::scan::mark_dirty(project_id);
     Ok(())
@@ -338,10 +401,29 @@ pub fn delete_context_task(project_id: &str, task_id: i64) -> Result<(), String>
 /// Load one saved task transcript for the Agent Mode chat view.
 pub fn get_context_task(project_id: &str, task_id: i64) -> Result<Value, String> {
     let dir = viking_session_dir(project_id);
-    let path = dir.join(format!("task-{task_id}.md"));
-    let body =
-        std::fs::read_to_string(&path).map_err(|_| "That saved task wasn't found.".to_string())?;
+    // Chats saved since threads landed round-trip exactly; older ones are parsed.
+    if let Ok(raw) = std::fs::read_to_string(dir.join(format!("task-{task_id}.json"))) {
+        if let Ok(task) = serde_json::from_str::<Value>(&raw) {
+            return Ok(task);
+        }
+    }
+    let body = std::fs::read_to_string(dir.join(format!("task-{task_id}.md")))
+        .map_err(|_| "That saved task wasn't found.".to_string())?;
     Ok(parse_task_transcript(project_id, task_id, &body))
+}
+
+/// Reopen a saved chat as the live one, so the next message continues its thread
+/// instead of starting a new one.
+pub fn resume_chat(project_id: &str, folder: &str, task_id: i64) -> Result<Value, String> {
+    if RUNNING.load(Ordering::SeqCst) {
+        return Err("A task is running - stop it before opening another chat.".into());
+    }
+    let mut task = get_context_task(project_id, task_id)?;
+    // A chat parsed from old markdown has no folder; a follow-up needs one.
+    task["projectId"] = json!(project_id);
+    task["folder"] = json!(folder);
+    *TASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(task.clone());
+    Ok(task)
 }
 
 /// `"800 in / 400 out"` from a saved transcript line.
@@ -558,6 +640,19 @@ pub fn viking_task_files(project_id: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The finished chat a follow-up continues: the live slot, when it still holds
+/// this project's folder and nothing is running in it.
+// ponytail: in-memory, so quitting the app ends the thread. The transcript is
+// still on disk - reopen it and `resume_chat` picks the thread back up.
+fn continuing(project_id: &str, folder: &str) -> Option<Value> {
+    let task = TASK.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    let live = matches!(task["phase"].as_str(), Some("planning") | Some("running"));
+    (!live
+        && task["projectId"].as_str() == Some(project_id)
+        && task["folder"].as_str() == Some(folder))
+    .then_some(task)
+}
+
 /// Drop the in-memory conversation; persisted OpenViking context stays.
 pub fn new_chat() -> Result<(), String> {
     if RUNNING.load(Ordering::SeqCst) {
@@ -605,7 +700,10 @@ pub fn status(project_id: &str) -> Value {
     let tasks_stored = std::fs::read_dir(&dir)
         .map(|d| {
             d.flatten()
-                .filter(|e| e.file_name().to_string_lossy().starts_with("task-"))
+                .filter(|e| {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    n.starts_with("task-") && n.ends_with(".md")
+                })
                 .count()
         })
         .unwrap_or(0);
@@ -667,10 +765,14 @@ pub fn start(
     }
     CANCEL.store(false, Ordering::SeqCst);
     crate::acp::clear_abort();
+    hold_mode(Some(
+        crate::store::read_store()["settings"]["agentMode"].clone(),
+    ));
     std::thread::spawn(move || {
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             run(&app, &project_id, &folder, &goal);
         }));
+        hold_mode(None);
         RUNNING.store(false, Ordering::SeqCst);
         if out.is_err() {
             // The view would otherwise sit on "running" with no way back.
@@ -690,7 +792,10 @@ pub fn start(
 
 /// Run the pipeline on its own thread; every transition is published.
 fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
-    // Store the goal like any IDE prompt.
+    // Store the goal like any IDE prompt. The row id rides on the task so the
+    // chat can show the run's file changes, the way the workspace shows a
+    // captured prompt's.
+    let mut prompt_id = Value::Null;
     if let Ok(conn) = crate::db::open() {
         // edits already on disk belong to the previous prompt of this folder
         let _ = crate::track::scan(&conn, folder);
@@ -705,6 +810,7 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
         )
         .unwrap_or(false)
         {
+            prompt_id = json!(conn.last_insert_rowid().to_string());
             crate::commands::mark_dirty(project_id);
         }
     }
@@ -717,11 +823,20 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
             context.push_str(&truncate_chars(&digest, 4000));
         }
     }
+    // A follow-up joins the chat already on screen; New chat (or another
+    // project) drops it and this becomes turn one of a fresh thread.
+    let prior = continuing(project_id, folder);
+    let thread_id = prior
+        .as_ref()
+        .map_or_else(|| json!(now_ms()), |p| p["id"].clone());
+    let history = prior.map_or_else(|| json!([]), |p| Value::Array(turns(&p)));
     let mut task = json!({
-        "id": now_ms(),
+        "id": thread_id,
+        "history": history,
         "projectId": project_id,
         "folder": folder,
         "goal": goal,
+        "promptId": prompt_id,
         "phase": "planning",
         "planner": Value::Null,
         "plannerInputTokens": 0,
@@ -847,6 +962,19 @@ fn commit_and_finish(app: &tauri::AppHandle, mut task: Value, folder: &str, proj
         }
     }
 
+    // Settle the outcome before writing: the saved JSON is read back as a chat,
+    // so a transcript that still says "running" would reopen as one.
+    let failed = task["subtasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|st| st["status"] == "failed");
+    task["phase"] = json!(if failed { "error" } else { "done" });
+    task["finishedAt"] = json!(now_ms());
+    if failed {
+        task["error"] = json!("Some sub-tasks failed - see the pipeline log.");
+    }
+
     // -- persist to OpenViking so the next session picks this up --
     match viking_commit(&task) {
         Ok(uri) => {
@@ -868,17 +996,7 @@ fn commit_and_finish(app: &tauri::AppHandle, mut task: Value, folder: &str, proj
             &format!("Couldn't persist context: {e}"),
         ),
     }
-    let failed = task["subtasks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|st| st["status"] == "failed");
-    finish(
-        app,
-        task,
-        if failed { "error" } else { "done" },
-        failed.then(|| "Some sub-tasks failed - see the pipeline log.".to_string()),
-    );
+    publish(app, &task);
 }
 
 // ---- @mentions: named team agents running in parallel ----
@@ -1316,6 +1434,7 @@ fn pick_agent(
         exhausted,
         used,
         preferred_agent(kind),
+        pinned_from(&agent_mode(), kind),
         failover_on(),
         test_on(),
     )
@@ -1332,6 +1451,8 @@ fn pick_from_route(
     exhausted: &[String],
     used: &[String],
     preferred: Option<&'static str>,
+    // `preferred` was named by the user, so it is not rotated past.
+    pinned: bool,
     failover: bool,
     tests: bool,
 ) -> Option<&'static str> {
@@ -1371,6 +1492,14 @@ fn pick_from_route(
     } else {
         healthy.as_slice()
     };
+    // Spreading sub-tasks across the roster is what Automatic does. An agent the
+    // user named for this stage is a choice, not a hint, so it runs every
+    // sub-task of that stage instead of being skipped for having run the last.
+    if pinned {
+        if let Some(p) = preferred.filter(|p| pool.contains(p)) {
+            return Some(p);
+        }
+    }
     pool.iter()
         .find(|id| !used.iter().any(|u| u == **id))
         .or_else(|| pool.first())
@@ -1608,7 +1737,7 @@ mod tests {
         used: &[String],
     ) -> Option<&'static str> {
         pick_from_route(
-            kind, available, tried, cooling, exhausted, used, None, true, true,
+            kind, available, tried, cooling, exhausted, used, None, false, true, true,
         )
     }
 
@@ -1725,6 +1854,7 @@ mod tests {
                 none,
                 Some("claude"),
                 true,
+                true,
                 true
             ),
             Some("claude")
@@ -1738,6 +1868,7 @@ mod tests {
                 none,
                 none,
                 Some("claude"),
+                true,
                 false,
                 true
             ),
@@ -1752,19 +1883,122 @@ mod tests {
                 &["claude".into()],
                 none,
                 Some("claude"),
+                true,
                 false,
                 true
             ),
             None
         );
         assert_eq!(
-            pick_from_route("test", &avail, none, none, none, none, None, true, false),
+            pick_from_route("test", &avail, none, none, none, none, None, false, true, false),
             None
         );
     }
 
     /// Automatic mode reads the prompt (and team role) instead of always using `code`.
     #[test]
+    /// The reported bug: every message opened a new chat. A follow-up now joins
+    /// the thread, and the thread keeps its first goal as the title.
+    #[test]
+    fn a_follow_up_becomes_a_second_turn_of_the_same_thread() {
+        let first = json!({
+            "id": 100, "projectId": "p1", "folder": "/code", "goal": "add a button",
+            "phase": "done", "startedAt": 100, "subtasks": [], "messages": [],
+        });
+        // What `run` carries forward when the live slot holds a finished chat.
+        let second = json!({
+            "id": 100, "history": turns(&first), "projectId": "p1", "folder": "/code",
+            "goal": "now make it blue", "phase": "done", "startedAt": 200,
+            "subtasks": [], "messages": [],
+        });
+
+        let all = turns(&second);
+        assert_eq!(all.len(), 2, "both turns are in the thread");
+        assert!(all[1]["history"].is_null(), "a turn does not nest the thread");
+
+        let body: String = all
+            .iter()
+            .enumerate()
+            .map(|(i, t)| turn_markdown(t, i))
+            .collect();
+        assert_eq!(task_goal(&body), "add a button", "the thread keeps its title");
+        assert!(body.contains("now make it blue"), "the follow-up is transcribed");
+    }
+
+    /// The reported bug: Build was set to one agent, and the second sub-task ran
+    /// on another - the roster spread rotated past the agent the user named.
+    #[test]
+    fn a_named_agent_runs_every_sub_task_of_its_stage() {
+        let avail = ["claude", "codex", "cursor"];
+        let none: &[String] = &[];
+        let ran_already = vec!["claude".to_string()];
+        let pick = |used: &[String], pinned: bool| {
+            pick_from_route(
+                "code",
+                &avail,
+                none,
+                none,
+                none,
+                used,
+                Some("claude"),
+                pinned,
+                true,
+                true,
+            )
+        };
+
+        assert_eq!(pick(none, true), Some("claude"), "first sub-task");
+        assert_eq!(pick(&ran_already, true), Some("claude"), "and the next one");
+        // Automatic still spreads: nothing was named, so sharing the work is fine.
+        assert_ne!(pick(&ran_already, false), Some("claude"));
+        assert!(pinned_from(&json!({ "build": "claude" }), "code"));
+        assert!(!pinned_from(&json!({ "preferOpenPrompt": true }), "code"));
+    }
+
+    /// The reported bug: picking a model while a task ran moved the sub-tasks
+    /// still to come onto it, metered ones included.
+    #[test]
+    fn a_running_pipeline_keeps_the_models_it_started_with() {
+        let automatic = json!({});
+        let hosted = json!({ "build": "openprompt:claude-sonnet-4-6" });
+        // Nothing held: whatever the store says, which is the between-runs case.
+        hold_mode(None);
+        assert_eq!(preferred_from(&automatic, "code", false), None);
+
+        hold_mode(Some(automatic));
+        // The Agent page writes the new pick to the store mid-run...
+        let picked_mid_run = preferred_from(&agent_mode(), "code", false);
+        assert_eq!(picked_mid_run, None, "the run still routes by its snapshot");
+
+        hold_mode(Some(hosted));
+        assert_eq!(
+            preferred_from(&agent_mode(), "code", false),
+            Some(crate::openprompt_agent::AGENT_ID),
+            "the next run picks the change up"
+        );
+        hold_mode(None);
+    }
+
+    /// New chat, another project, or a run still going: none of those continue.
+    #[test]
+    fn only_this_projects_finished_chat_is_continued() {
+        let set = |v: Option<Value>| *TASK.lock().unwrap_or_else(|e| e.into_inner()) = v;
+        let task = |project: &str, folder: &str, phase: &str| {
+            json!({ "id": 1, "projectId": project, "folder": folder, "phase": phase })
+        };
+
+        set(Some(task("p1", "/code", "done")));
+        assert!(continuing("p1", "/code").is_some());
+        assert!(continuing("p2", "/code").is_none(), "another project");
+        assert!(continuing("p1", "/other").is_none(), "another folder");
+
+        set(Some(task("p1", "/code", "running")));
+        assert!(continuing("p1", "/code").is_none(), "still running");
+
+        set(None); // what New chat leaves behind
+        assert!(continuing("p1", "/code").is_none());
+    }
+
     fn automatic_kind_follows_the_prompt() {
         assert_eq!(kind_of("add a login form with Tailwind"), "code");
         assert_eq!(kind_of("write tests for the login form"), "test");

@@ -492,6 +492,10 @@ export type AgentTask = {
   projectId: string;
   folder: string;
   goal: string;
+  /** Prompt row this turn was stored as; its file changes are the turn's diff. */
+  promptId?: string | null;
+  /** Earlier turns of this chat, oldest first. The task itself is the last one. */
+  history?: AgentTask[];
   phase: 'planning' | 'running' | 'done' | 'error' | 'cancelled';
   planner: string | null;
   plannerInputTokens?: number;
@@ -585,6 +589,9 @@ export const deleteAgentContextTask = (projectId: string, taskId: string) =>
 /** Load one saved viking task as an AgentTask for the chat detail view. */
 export const getAgentContextTask = (projectId: string, taskId: string) =>
   invoke<AgentTask>('agent_get_context_task', { projectId, taskId });
+/** Reopen a saved chat as the live one, so the next message continues its thread. */
+export const resumeAgentChat = (projectId: string, folder: string, taskId: string) =>
+  invoke<AgentTask>('agent_resume_chat', { projectId, folder, taskId });
 /** Clear the in-memory task. Viking context is kept; fails while a task runs. */
 export const newAgentChat = () => invoke<{ cleared: boolean }>('agent_new_chat');
 /** A named agent ("Frontend Developer") the composer can @mention. Per project. */

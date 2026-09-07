@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { toast } from 'sonner';
-import { ChevronDownIcon, TerminalIcon } from 'lucide-react';
+import { ChevronDownIcon, TerminalIcon, TriangleAlertIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -11,19 +11,41 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { SwitchToggle } from '@/components/agent-setup';
 import { sourceMeta } from '@/components/workspace/shared';
-import { agentStatus, getStore, saveSettings, type AgentRow, type Settings } from '@/store';
+import { PermissionDialog } from '@/components/permission-dialog';
+import { permissionKey } from '@/lib/legal';
+import {
+  agentStatus,
+  getStore,
+  permissionStatus,
+  revokePermission,
+  saveSettings,
+  type AgentRow,
+  type Settings,
+} from '@/store';
 
 /** IDEs OpenPrompt can capture prompts from. Mirrors Settings → Capture sources. */
 const CAPTURE_SOURCES = ['claude', 'cursor', 'antigravity', 'codex'] as const;
 
-const Dot = ({ on }: { on: boolean }) => (
+const Dot = ({ on, warn }: { on: boolean; warn?: boolean }) => (
   <span
     aria-hidden
     className={
-      'size-1.5 shrink-0 rounded-full ' + (on ? 'bg-emerald-500' : 'bg-muted-foreground/40')
+      'size-1.5 shrink-0 rounded-full ' +
+      (warn ? 'bg-amber-500' : on ? 'bg-emerald-500' : 'bg-muted-foreground/40')
     }
   />
+);
+
+/**
+ * The switch shows the state; the menu row around it takes the click, so the two
+ * cannot both fire on one press.
+ */
+const Inert = ({ children }: { children: React.ReactNode }) => (
+  <span className="pointer-events-none shrink-0" aria-hidden>
+    {children}
+  </span>
 );
 
 /**
@@ -33,6 +55,9 @@ const Dot = ({ on }: { on: boolean }) => (
 export function ConnectionsNav({ onOpenSettings }: { onOpenSettings: () => void }) {
   const [agents, setAgents] = React.useState<AgentRow[]>([]);
   const [sources, setSources] = React.useState<Settings['sources']>(undefined);
+  /** Capture reads nothing without this grant, however the per-IDE toggles look. */
+  const [ideGranted, setIdeGranted] = React.useState(true);
+  const [askIde, setAskIde] = React.useState(false);
 
   const load = React.useCallback(() => {
     agentStatus()
@@ -40,6 +65,9 @@ export function ConnectionsNav({ onOpenSettings }: { onOpenSettings: () => void 
       .catch(() => setAgents([]));
     getStore()
       .then(s => setSources(s.settings?.sources))
+      .catch(() => {});
+    permissionStatus()
+      .then(p => setIdeGranted((p.granted?.[permissionKey('ide')]?.grantedAt ?? 0) > 0))
       .catch(() => {});
   }, []);
 
@@ -57,14 +85,32 @@ export function ConnectionsNav({ onOpenSettings }: { onOpenSettings: () => void 
     }
   };
 
-  const trigger = (label: string, count: number, total: number) => (
+  const stopCapture = async () => {
+    try {
+      await revokePermission(permissionKey('ide'));
+      setIdeGranted(false);
+      toast('IDE capture off');
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  const trigger = (label: string, count: number, total: number, warn = false) => (
     <Button
       variant="outline"
       size="sm"
       className="h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
-      title={`${count} of ${total} connected`}
+      title={
+        warn
+          ? 'IDE monitoring is not allowed - nothing is being captured'
+          : `${count} of ${total} connected`
+      }
     >
-      <Dot on={count > 0} />
+      {warn ? (
+        <TriangleAlertIcon className="size-3.5 shrink-0 text-amber-500" />
+      ) : (
+        <Dot on={count > 0} />
+      )}
       {label} ({count})
       <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
     </Button>
@@ -100,8 +146,38 @@ export function ConnectionsNav({ onOpenSettings }: { onOpenSettings: () => void 
       </DropdownMenu>
 
       <DropdownMenu onOpenChange={o => o && load()}>
-        <DropdownMenuTrigger render={trigger('IDEs', captureOn.length, CAPTURE_SOURCES.length)} />
+        <DropdownMenuTrigger
+          render={trigger('IDEs', captureOn.length, CAPTURE_SOURCES.length, !ideGranted)}
+        />
         <DropdownMenuContent align="start" className="w-64">
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>IDE capture</DropdownMenuLabel>
+            {/* The master switch: without this grant the watcher reads nothing,
+                whatever the per-IDE toggles below say. */}
+            <DropdownMenuItem
+              // Revoking leaves the menu up to show the result; asking for the
+              // grant opens a dialog, so the menu gets out of its way.
+              closeOnClick={!ideGranted}
+              onClick={() => (ideGranted ? void stopCapture() : setAskIde(true))}
+            >
+              <Dot on={ideGranted} warn={!ideGranted} />
+              <span className="min-w-0 flex-1 truncate">Monitor my IDEs</span>
+              <Inert>
+                <SwitchToggle
+                  id="ide-capture"
+                  checked={ideGranted}
+                  onCheckedChange={() => {}}
+                  small
+                />
+              </Inert>
+            </DropdownMenuItem>
+            {!ideGranted && (
+              <p className="px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">
+                Prompts you type in your IDEs are not being captured. Allow monitoring to start.
+              </p>
+            )}
+          </DropdownMenuGroup>
+          <DropdownMenuSeparator />
           <DropdownMenuGroup>
             <DropdownMenuLabel>Captured for prompts</DropdownMenuLabel>
             {CAPTURE_SOURCES.map(key => {
@@ -109,22 +185,40 @@ export function ConnectionsNav({ onOpenSettings }: { onOpenSettings: () => void 
               return (
                 <DropdownMenuItem
                   key={key}
-                  onClick={e => {
-                    e.preventDefault();
-                    void toggleSource(key, !on);
-                  }}
+                  disabled={!ideGranted}
+                  closeOnClick={false}
+                  onClick={() => void toggleSource(key, !on)}
                 >
-                  <Dot on={on} />
+                  <Dot on={on && ideGranted} />
                   <span className="min-w-0 flex-1 truncate">{sourceMeta(key).label}</span>
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {on ? 'On' : 'Off'}
-                  </span>
+                  <Inert>
+                    <SwitchToggle
+                      id={`capture-${key}`}
+                      checked={on}
+                      onCheckedChange={() => {}}
+                      disabled={!ideGranted}
+                      small
+                    />
+                  </Inert>
                 </DropdownMenuItem>
               );
             })}
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
+
+      {askIde && (
+        <PermissionDialog
+          open
+          kind="ide"
+          onOpenChange={open => !open && setAskIde(false)}
+          onGranted={() => {
+            setAskIde(false);
+            setIdeGranted(true);
+            toast('IDE capture on - prompts are captured from your next one');
+          }}
+        />
+      )}
     </div>
   );
 }

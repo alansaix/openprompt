@@ -54,6 +54,7 @@ import {
   useToolbarGitSegmentWidths,
   useWorkspaceSidebarWidth,
 } from '@/components/project-picker';
+import { useDraft } from '@/lib/use-draft';
 import type { View } from '@/components/app-sidebar';
 import { AgentModeToolbar } from '@/components/agent-mode-view';
 import { AgentChatsPane } from '@/components/workspace/agent-chats-pane';
@@ -109,6 +110,21 @@ import {
   type Prompt,
   type Store,
 } from '@/store';
+
+/**
+ * Popups that live in a body portal, so a click in one lands outside whatever
+ * opened it. Dialogs and sheets come in on `role="dialog"`.
+ */
+const PORTALED_POPUP = [
+  '[role="dialog"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[data-slot="select-content"]',
+  '[data-slot="dropdown-menu-content"]',
+  '[data-slot="dropdown-menu-sub-content"]',
+  '[data-slot="hover-card-content"]',
+  '[data-slot="tooltip-content"]',
+].join(',');
 
 export type WorkspaceTab = 'changes' | 'history';
 
@@ -213,8 +229,9 @@ export function ProjectWorkspace({
   const [agentToolbarRefreshKey, setAgentToolbarRefreshKey] = React.useState(0);
   const [promptChanges, setPromptChanges] = React.useState<FileChange[]>([]);
   const [promptBusy, setPromptBusy] = React.useState(false);
-  const [summary, setSummary] = React.useState('');
-  const [description, setDescription] = React.useState('');
+  // Kept across tab switches, per project folder - same reason as the composer.
+  const [summary, setSummary] = useDraft(`commit-summary:${project.id}:${folder}`);
+  const [description, setDescription] = useDraft(`commit-body:${project.id}:${folder}`);
   const [busy, setBusy] = React.useState('');
   const [newBranch, setNewBranch] = React.useState<{
     prefix: string;
@@ -320,9 +337,16 @@ export function ProjectWorkspace({
     setOpenCommit(null);
     setDiff(null);
     setUnticked(new Set());
-    setSummary('');
-    setDescription('');
   }, [project.id, folder]);
+
+  // Passed to the Agent Mode pane, which keys effects off them. The 2s store
+  // poll re-renders this component; an inline closure would re-run those effects
+  // on every tick, reloading the open chat behind a spinner each time.
+  const selectAgentChat = React.useCallback((id: string | null) => {
+    setSelectedAgentChatId(id);
+    setCaptureSessionId(null);
+  }, []);
+  const agentContextChanged = React.useCallback(() => setAgentChatsRefresh(n => n + 1), []);
 
   /** Which pane fills the main column. The sidebar buttons switch between them. */
   // The usage and agent-settings panels overlay the chat, so a click anywhere
@@ -336,8 +360,10 @@ export function ProjectWorkspace({
     const onDown = (e: PointerEvent) => {
       const el = e.target as Element | null;
       if (el?.closest('[data-agent-panel],[data-agent-panel-toggle]')) return;
-      // a dialog or menu opened from inside the panel is not "outside"
-      if (el?.closest('[role="dialog"],[role="menu"],[data-slot="dropdown-menu-content"]')) return;
+      // A popup opened from inside the panel is not "outside": it is portaled to
+      // the body, so closing on it unmounts the control before it commits the
+      // pick - which is how choosing a pipeline model saved nothing.
+      if (el?.closest(PORTALED_POPUP)) return;
       close();
     };
     const onKey = (e: KeyboardEvent) => {
@@ -1376,11 +1402,8 @@ export function ProjectWorkspace({
                       projectName={project.name}
                       folder={folder || folders[0] || ''}
                       selectedChatId={selectedAgentChatId}
-                      onSelectChat={id => {
-                        setSelectedAgentChatId(id);
-                        setCaptureSessionId(null);
-                      }}
-                      onContextChanged={() => setAgentChatsRefresh(n => n + 1)}
+                      onSelectChat={selectAgentChat}
+                      onContextChanged={agentContextChanged}
                       liveClearKey={agentLiveClearKey}
                       showUsage={agentShowUsage}
                       showSettings={agentShowSettings}

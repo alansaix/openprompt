@@ -1088,6 +1088,20 @@ mod tests {
         assert_eq!(gc_baselines(&conn, &owned), 0, "idempotent");
     }
 
+    /// Agent Mode names the row it just wrote so the chat can show its diff;
+    /// `insert` only reports *whether* it stored, so the id comes from the conn.
+    #[test]
+    fn last_insert_rowid_names_the_prompt_just_stored() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        assert!(insert(&conn, "p1", "ship the thing", "agent", 1, None, Some("/code")).unwrap());
+        let id = conn.last_insert_rowid();
+        let text: String = conn
+            .query_row("SELECT text FROM prompts WHERE id = ?1", [id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(text, "ship the thing");
+    }
+
     #[test]
     fn insert_dedupe_and_search() {
         let conn = Connection::open_in_memory().unwrap();

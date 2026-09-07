@@ -147,7 +147,8 @@ export function AgentSettingsView({
           <CardTitle className={settingsCardTitleClass}>Pipeline</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
             Automatic picks the best model for the prompt. Quota failover still switches when a
-            limit hits.
+            limit hits. A change here steers the next run - a task already going keeps the models it
+            started with.
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-(--card-spacing)">

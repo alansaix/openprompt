@@ -9,6 +9,7 @@ import {
   CoinsIcon,
   DatabaseIcon,
   EyeIcon,
+  FileDiffIcon,
   FileTextIcon,
   FlaskConicalIcon,
   ListTodoIcon,
@@ -50,7 +51,9 @@ import { Task, TaskContent, TaskTrigger } from '@/components/ai-elements/task';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { useDraft } from '@/lib/use-draft';
 import { AgentSettingsView } from '@/components/agent-settings-view';
+import { FileDiff } from '@/components/diff-sheet';
 import { PaneEmpty } from '@/components/workspace/shared';
 import { PERMISSION_COPY, permissionKey } from '@/lib/legal';
 import { PermissionDialog } from '@/components/permission-dialog';
@@ -62,7 +65,8 @@ import {
   cancelAgentTask,
   enhanceAgentDraft,
   getAgentContextTask,
-  newAgentChat,
+  getChanges,
+  resumeAgentChat,
   rtkDisable,
   rtkEnable,
   rtkStatus,
@@ -73,6 +77,7 @@ import {
   type AgentSubTask,
   type AgentTask,
   type AgentUsage,
+  type FileChange,
   type RtkStatus,
   type TeamAgent,
 } from '@/store';
@@ -261,13 +266,16 @@ export function AgentModeView({
   const [liveTask, setLiveTask] = React.useState<AgentTask | null>(null);
   const [savedTask, setSavedTask] = React.useState<AgentTask | null>(null);
   const [loadingSaved, setLoadingSaved] = React.useState(false);
+  /** Which saved chat `savedTask` holds, so a re-run doesn't refetch it. */
+  const loadedChat = React.useRef<string | null>(null);
   const [starting, setStarting] = React.useState(false);
   const showUsage = showUsageProp ?? false;
   const showSettings = showSettingsProp ?? false;
   const [rtk, setRtk] = React.useState<RtkStatus | null>(null);
   const [rtkBusy, setRtkBusy] = React.useState(false);
   // controlled composer draft, so Smart Enhance can rewrite it in place
-  const [draft, setDraft] = React.useState('');
+  // Kept across tab switches: leaving the pane must not eat what you typed.
+  const [draft, setDraft] = useDraft(`agent:${projectId}`);
   const [enhancing, setEnhancing] = React.useState(false);
   // named team agents for this project, and the open @ autocomplete
   const [team, setTeam] = React.useState<TeamAgent[]>([]);
@@ -382,15 +390,22 @@ export function AgentModeView({
 
   React.useEffect(() => {
     if (!selectedChatId) {
+      loadedChat.current = null;
       setSavedTask(null);
       setLoadingSaved(false);
       return;
     }
+    // Already on screen: re-running this must not blank the chat behind a
+    // spinner, whatever made the effect fire again.
+    if (loadedChat.current === `${projectId}:${selectedChatId}`) return;
     let alive = true;
     setLoadingSaved(true);
     getAgentContextTask(projectId, selectedChatId)
       .then(t => {
-        if (alive) setSavedTask(t);
+        if (alive) {
+          loadedChat.current = `${projectId}:${selectedChatId}`;
+          setSavedTask(t);
+        }
       })
       .catch(e => {
         if (alive) {
@@ -544,22 +559,24 @@ export function AgentModeView({
     await start(pending.goal);
   };
 
-  // Leave a saved transcript and clear the live pane (viking stays).
-  const openNewChat = React.useCallback(async () => {
-    if (liveRunning) {
-      toast.error('Stop the running task before starting a new chat.');
-      return false;
-    }
-    try {
-      await newAgentChat();
-      setLiveTask(null);
-      onSelectChat(null);
-      return true;
-    } catch (e) {
-      toast.error(String(e));
-      return false;
-    }
-  }, [liveRunning, onSelectChat]);
+  /** Reopen a saved transcript as the live chat so a follow-up appends to it. */
+  const resumeChat = React.useCallback(
+    async (taskId: string) => {
+      if (liveRunning) {
+        toast.error('Stop the running task before continuing another chat.');
+        return false;
+      }
+      try {
+        setLiveTask(await resumeAgentChat(projectId, folder, taskId));
+        onSelectChat(null);
+        return true;
+      } catch (e) {
+        toast.error(String(e));
+        return false;
+      }
+    },
+    [liveRunning, projectId, folder, onSelectChat]
+  );
 
   const submit = (message: PromptInputMessage) => {
     const goal = message.text.trim();
@@ -567,10 +584,15 @@ export function AgentModeView({
     // Empty the composer now; `start` restores the text if the run never begins.
     setDraft('');
     void (async () => {
-      if (viewingSaved) {
-        const ok = await openNewChat();
+      // Sending from a saved chat continues that thread, rather than opening a
+      // new one behind the user's back.
+      if (viewingSaved && selectedChatId) {
+        const ok = await resumeChat(selectedChatId);
         if (!ok) return;
       }
+      // The IDE capture thread has no composer of its own; a message here is an
+      // agent run, so leave that thread to show it.
+      if (captureOnly) onSelectChat(null);
       await start(goal);
     })();
   };
@@ -581,10 +603,6 @@ export function AgentModeView({
     const text = (retry ?? draft).trim();
     if (!text || enhancing) return;
     if (retry) setDraft(text);
-    if (viewingSaved) {
-      const ok = await openNewChat();
-      if (!ok) return;
-    }
     const granted = await permissionStatus()
       .then(p => projectIsGranted(p.granted, projectId))
       .catch(() => false);
@@ -653,15 +671,10 @@ export function AgentModeView({
     }
   };
 
-  // Jump to a new chat when typing over a saved transcript.
   // ponytail: @ token is read at the caret on input only.
   const onDraftChange = (value: string, caret: number) => {
     setDraft(value);
     setMention(mentionAt(value, caret));
-    if ((!viewingSaved && !captureOnly) || value.length === 0) return;
-    // Leave the saved transcript immediately so more keystrokes don't re-trigger.
-    onSelectChat(null);
-    void openNewChat();
   };
 
   if (!status) {
@@ -761,16 +774,19 @@ export function AgentModeView({
                 </Message>
               </>
             ) : task ? (
-              <>
-                <Message from="user">
-                  <MessageContent>{task.goal}</MessageContent>
-                </Message>
-                <Message from="assistant">
-                  <div className="w-full min-w-0 space-y-3">
-                    <PipelineTurn task={task} saved={viewingSaved} />
-                  </div>
-                </Message>
-              </>
+              // A chat is its turns: earlier ones first, this run last.
+              [...(task.history ?? []), task].map((turn, i) => (
+                <React.Fragment key={turn.startedAt ?? i}>
+                  <Message from="user">
+                    <MessageContent>{turn.goal}</MessageContent>
+                  </Message>
+                  <Message from="assistant">
+                    <div className="w-full min-w-0 space-y-3">
+                      <PipelineTurn task={turn} saved={viewingSaved} />
+                    </div>
+                  </Message>
+                </React.Fragment>
+              ))
             ) : available.length === 0 ? (
               <div className="mt-11">
                 <PaneEmpty
@@ -861,7 +877,7 @@ export function AgentModeView({
         </div>
       )}
 
-      {/* Composer stays on saved chats too - typing opens a new chat */}
+      {/* Composer stays on saved chats too - sending continues that chat */}
       <div className="shrink-0 border-t bg-card p-3">
         <div className="relative mx-auto w-full max-w-3xl">
           <MentionMenu
@@ -883,11 +899,13 @@ export function AgentModeView({
                     ? 'No agent connected - connect one above to use Agent Mode.'
                     : !folder
                       ? 'Link a folder to this project - the agents run inside it.'
-                      : viewingSaved || captureOnly
-                        ? 'Type to start a new chat…'
-                        : team.length > 0
-                          ? 'Describe a task, or @mention agents to run them in parallel.'
-                          : 'Describe a task - it will be planned, split and routed automatically.'
+                      : viewingSaved
+                        ? 'Reply to continue this chat…'
+                        : captureOnly
+                          ? 'Describe a task - it runs as an agent chat of its own.'
+                          : team.length > 0
+                            ? 'Describe a task, or @mention agents to run them in parallel.'
+                            : 'Describe a task - it will be planned, split and routed automatically.'
                 }
                 disabled={available.length === 0 || !folder || liveRunning || enhancing}
               />
@@ -1146,6 +1164,8 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
         </Task>
       )}
 
+      <TaskChanges promptId={task.promptId} running={running} />
+
       {!running && (
         <p
           className={cn(
@@ -1163,6 +1183,77 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
         </p>
       )}
     </>
+  );
+}
+
+/**
+ * Files this run wrote - the same per-prompt diff the workspace shows for an
+ * IDE-captured prompt, since an Agent Mode goal is stored as a prompt too.
+ */
+// ponytail: loaded once the run stops; `get_changes` rescans the folder itself.
+function TaskChanges({ promptId, running }: { promptId?: string | null; running: boolean }) {
+  const [changes, setChanges] = React.useState<FileChange[] | null>(null);
+  const [open, setOpen] = React.useState(false);
+  const [openId, setOpenId] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!promptId || running) return;
+    let live = true;
+    getChanges(promptId)
+      .then(cs => live && setChanges(cs))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [promptId, running]);
+
+  if (!changes) return null;
+  const reverted = changes.filter(c => c.reverted).length;
+  const shown = changes.find(c => c.id === openId) ?? null;
+  return (
+    <Task open={open} onOpenChange={setOpen}>
+      {/* Stated even at zero, so "no changes" is a fact and not a missing control. */}
+      <TaskTrigger
+        title={`${changes.length} file${changes.length === 1 ? '' : 's'} changed${
+          reverted ? ` · ${reverted} reverted` : ''
+        }`}
+      />
+      <TaskContent>
+        <div className="overflow-hidden rounded-lg border bg-card">
+          {changes.length === 0 && (
+            <p className="px-3 py-2 text-sm text-muted-foreground">
+              No file changes recorded for this run.
+            </p>
+          )}
+          {changes.map(c => (
+            <button
+              key={c.id}
+              type="button"
+              className={cn(
+                'flex w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 hover:bg-muted/80',
+                openId === c.id && 'bg-row-selected'
+              )}
+              onClick={() => setOpenId(id => (id === c.id ? null : c.id))}
+            >
+              <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1 truncate font-normal">{c.path}</span>
+              {c.reverted ? (
+                <span className="shrink-0 text-xs text-muted-foreground">reverted</span>
+              ) : null}
+            </button>
+          ))}
+        </div>
+        {shown ? (
+          <div className="mt-2 overflow-x-auto rounded-lg border">
+            <FileDiff change={shown} />
+          </div>
+        ) : changes.length > 0 ? (
+          <p className="mt-2 text-sm text-muted-foreground">
+            Select a file to see the lines this run changed.
+          </p>
+        ) : null}
+      </TaskContent>
+    </Task>
   );
 }
 

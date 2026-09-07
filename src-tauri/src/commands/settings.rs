@@ -83,56 +83,49 @@ fn merge_settings(
     commit_agent: Option<bool>,
     agent_mode: Option<Value>,
 ) -> Value {
-    let map = |patch: Option<HashMap<String, bool>>, key: &str| match patch {
-        Some(m) => json!(m),
-        // untouched toggles survive a patch that only carries the other group
-        None if current[key].is_object() => current[key].clone(),
-        None => json!({}),
+    // Start from what is stored, so anything this patch does not name survives.
+    // Rebuilding the object and copying a whitelist of keys back lost
+    // `permissions` on every save - which silently revoked IDE capture and every
+    // project and CLI grant the moment a checkbox or model select was touched.
+    let mut out = if current.is_object() {
+        current.clone()
+    } else {
+        json!({})
     };
-    let mut out = json!({
-        "autostart": autostart.unwrap_or_else(|| current["autostart"].as_bool().unwrap_or(false)),
-        "background": background
-            .unwrap_or_else(|| current["background"].as_bool().unwrap_or(true)),
-        // per-IDE capture toggles; a missing key means "on"
-        "sources": map(sources, "sources"),
-        // capture-engine toggles: disk / ax - a missing key means on
-        "engines": map(engines, "engines"),
-    });
+    out["autostart"] =
+        json!(autostart.unwrap_or_else(|| current["autostart"].as_bool().unwrap_or(false)));
+    out["background"] =
+        json!(background.unwrap_or_else(|| current["background"].as_bool().unwrap_or(true)));
+    // per-IDE capture toggles and capture engines; a missing key means "on"
+    for (key, patch) in [("sources", sources), ("engines", engines)] {
+        match patch {
+            // a group that is patched is replaced whole, not merged
+            Some(m) => out[key] = json!(m),
+            None if out[key].is_object() => {}
+            None => out[key] = json!({}),
+        }
+    }
     // Which jobs the connected agent does.
     for (key, patch) in [
         ("enhanceAgent", enhance_agent),
         ("commitAgent", commit_agent),
     ] {
-        if let Some(v) = patch.or_else(|| current[key].as_bool()) {
+        if let Some(v) = patch {
             out[key] = json!(v);
         }
     }
     // Nested agentMode so a Settings checkbox does not wipe Agent-page choices.
-    let mut mode = if current["agentMode"].is_object() {
-        current["agentMode"].clone()
-    } else {
-        json!({})
-    };
     if let Some(Value::Object(patch)) = agent_mode {
+        let mut mode = if current["agentMode"].is_object() {
+            current["agentMode"].clone()
+        } else {
+            json!({})
+        };
         for (k, v) in patch {
             mode[k] = v;
         }
-    }
-    if mode.as_object().is_some_and(|m| !m.is_empty()) {
-        out["agentMode"] = mode;
-    }
-    // Copy the agent roster through; a checkbox must not un-bind CLIs.
-    if current["agents"].is_array() {
-        out["agents"] = current["agents"].clone();
-    }
-    // …same for the rtk token-saver state, written by rtk::enable/disable
-    if let Some(v) = current["rtkOn"].as_bool() {
-        out["rtkOn"] = json!(v);
-    }
-    // `legal` too: dropping the accepted policy re-runs onboarding.
-    for key in ["agent", "claude", "legal"] {
-        if current[key].is_object() {
-            out[key] = current[key].clone();
+        if mode.as_object().is_some_and(|m| !m.is_empty()) {
+            out["agentMode"] = mode;
         }
     }
     out
@@ -371,6 +364,41 @@ mod tests {
     }
 
     /// Defaults for a store that has no settings at all (first run).
+    /// The reported bug: IDE capture stopped after touching Agent Settings.
+    /// Every save rebuilt the object and copied a whitelist back, so
+    /// `permissions` - the `ide` grant capture runs on, and every project and
+    /// CLI grant - was dropped by an unrelated patch.
+    #[test]
+    fn a_patch_keeps_the_permission_grants() {
+        let current = json!({
+            "sources": { "claude": true },
+            "permissions": {
+                "ide": { "grantedAt": 1_700_000_000_000u64 },
+                "project:p1": { "grantedAt": 1_700_000_000_000u64 },
+                "cli:claude": { "grantedAt": 1_700_000_000_000u64 },
+            },
+        });
+        // What picking a Build model sends.
+        let s = merge_settings(
+            &current,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(json!({ "build": "claude" })),
+        );
+        assert!(crate::permissions::granted_in(&s, "ide"), "capture still on");
+        assert!(crate::permissions::granted_in(&s, "project:p1"));
+        assert!(crate::permissions::granted_in(&s, "cli:claude"));
+        assert_eq!(s["agentMode"]["build"], "claude");
+        // An unknown key a future version writes survives too.
+        let odd = json!({ "somethingNew": 7 });
+        let s = merge_settings(&odd, Some(true), None, None, None, None, None, None);
+        assert_eq!(s["somethingNew"], 7);
+    }
+
     #[test]
     fn defaults_match_the_rest_of_the_app() {
         let s = merge_settings(&Value::Null, None, None, None, None, None, None, None);

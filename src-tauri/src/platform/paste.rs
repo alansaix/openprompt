@@ -73,10 +73,13 @@ fn paste_replace_enigo(text: &str) {
     use arboard::Clipboard;
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 
-    let mut saved = String::new();
-    if let Ok(mut cb) = Clipboard::new() {
-        saved = cb.get_text().unwrap_or_default();
-        let _ = cb.set_text(text);
+    // One `Clipboard`, held across the paste. On X11 the selection is served by
+    // the owning process: dropping it hands off to a clipboard manager, and on a
+    // desktop without one the text is simply gone before Ctrl+V reads it.
+    let Ok(mut cb) = Clipboard::new() else { return };
+    let saved = cb.get_text().unwrap_or_default();
+    if cb.set_text(text).is_err() {
+        return; // nothing to paste; leave the field alone rather than clearing it
     }
     std::thread::sleep(std::time::Duration::from_millis(40));
     if let Ok(mut enigo) = Enigo::new(&Settings::default()) {
@@ -89,7 +92,6 @@ fn paste_replace_enigo(text: &str) {
         let _ = enigo.key(Key::Control, Direction::Release);
     }
     std::thread::sleep(std::time::Duration::from_millis(120));
-    if let Ok(mut cb) = Clipboard::new() {
-        let _ = cb.set_text(&saved);
-    }
+    // Put the user's clipboard back before this owner goes away.
+    let _ = cb.set_text(&saved);
 }

@@ -69,6 +69,8 @@ per pane under `components/workspace/`. Settings cards (`settings-view`,
 | [6. Distribution](docs/6-distribution.md)     | Developer ID, notarize, staple               |
 | [7. Updater](docs/7-updater.md)               | In-app updates                               |
 | [8. Mac App Store](docs/8-mac-app-store.md)   | Why a sandboxed MAS build is blocked         |
+| [9. Windows](docs/9-windows-distribution.md)  | Code signing, SmartScreen, NSIS installer    |
+| [10. Linux](docs/10-linux-distribution.md)    | deb / rpm / AppImage, runtime deps, Wayland  |
 
 ```sh
 npm install

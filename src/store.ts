@@ -55,22 +55,48 @@ export type Settings = {
   /** Agent Mode: preferred Build/Test agents and quota failover. */
   agentMode?: AgentModeSettings;
 };
+/**
+ * The stages of a run, in order: Plan reads the repo and writes the plan, Build
+ * implements it, Test verifies. All three run together unless switched off.
+ */
+export type AgentWorkStage = 'plan' | 'build' | 'test';
+/** The brief the agents work under - set by which stages are on. */
+export type AgentWorkMode = AgentWorkStage;
+export const AGENT_WORK_STAGES: { id: AgentWorkStage; label: string; hint: string }[] = [
+  { id: 'plan', label: 'Plan', hint: 'Read the repo and write the plan the next stages follow.' },
+  { id: 'build', label: 'Build', hint: 'Implement the plan: edit the real files.' },
+  { id: 'test', label: 'Test', hint: 'Run and write tests, report pass or fail.' },
+];
+export const ALL_STAGES: AgentWorkStage[] = ['plan', 'build', 'test'];
+/** A new run starts with Plan and Build; Test is off until turned on. */
+export const DEFAULT_STAGES: AgentWorkStage[] = ['plan', 'build'];
+/** The mode a stage combination briefs the agents in (mirrors `Stages::mode`). */
+export const modeOfStages = (stages: readonly AgentWorkStage[]): AgentWorkMode =>
+  stages.includes('build') ? 'build' : stages.includes('test') ? 'test' : 'plan';
 export type AgentModeSettings = {
+  /** Default stages for the composer's next run. Missing = Plan and Build. */
+  stages?: AgentWorkStage[];
+  /** Pre-stages default mode, still honoured when `stages` is missing. */
+  workMode?: AgentWorkMode;
+  /** Rounds a team may take to reach the goal (1–8). Missing = 4. */
+  teamRounds?: number;
   /**
    * Preferred Plan agent — the one that reads the repo and decides what the
-   * sub-tasks are. Empty = follow Build, which is what planning always did.
-   * May be `openprompt:modelKey`.
+   * sub-tasks are. Empty = Automatic. May be `openprompt:modelKey`.
    */
   planAgent?: string | null;
-  /** Preferred Build agent. Empty = auto. May be `openprompt:modelKey`. */
+  /** Preferred Build agent. Empty = Automatic. May be `openprompt:modelKey`. */
   build?: string | null;
-  /** Test sub-tasks. Missing = on. */
+  /** Set per run from the Test stage; kept for older settings files. */
   test?: boolean;
-  /** Preferred Test agent. Empty = auto. May be `openprompt:modelKey`. */
+  /** Preferred Test agent. Empty = Automatic. May be `openprompt:modelKey`. */
   testAgent?: string | null;
   /** Continue on the next connected model when quota runs out. Missing = on. */
   failover?: boolean;
-  /** Automatic Build/Test run OpenPrompt first. Missing = on. */
+  /**
+   * Automatic gives the hosted agent the first step while it has quota, then
+   * spreads to connected CLIs. Missing = on.
+   */
   preferOpenPrompt?: boolean;
 };
 export type AgentBinding = {
@@ -172,10 +198,17 @@ export const accountState = (refresh = false) => invoke<AccountState>('account_s
 
 /** Debounced plan check - same path the app uses on project/git/agent events. */
 export const ACCOUNT_EVENT = 'account';
+/** A background probe changed what is known about an agent's sign-in or health. */
+export const AGENT_HEALTH_EVENT = 'agent-health';
 export const syncAccount = () => invoke<AccountState>('account_sync');
 
 /** Patch app settings. Only the keys passed here change; the backend keeps the rest. */
-export const saveSettings = (patch: Partial<Settings>) => invoke<Store>('set_settings', patch);
+export const SETTINGS_CHANGED = 'openprompt:settings-changed';
+export const saveSettings = (patch: Partial<Settings>) =>
+  invoke<Store>('set_settings', patch).then(s => {
+    window.dispatchEvent(new CustomEvent<Store>(SETTINGS_CHANGED, { detail: s }));
+    return s;
+  });
 
 /** Folders a project owns, tolerating the pre-multi-folder `path` field. */
 export const projectFolders = (p: Project): string[] =>
@@ -356,7 +389,37 @@ export type GitAction =
   | 'stash'
   | 'stash-pop'
   | 'rename-branch'
-  | 'delete-branch';
+  | 'delete-branch'
+  // GitHub Desktop-style item actions
+  | 'stage'
+  | 'unstage'
+  | 'ignore'
+  | 'rebase'
+  | 'revert'
+  | 'cherry-pick'
+  | 'reset'
+  | 'checkout-commit'
+  | 'tag'
+  | 'amend';
+
+/** Commits only on `head` (ahead) vs only on `base` (behind). */
+export type GitCompare = {
+  base: string;
+  head: string;
+  ahead: number;
+  behind: number;
+  commits: { short: string; subject: string }[];
+};
+export const gitCompare = (folder: string, base: string, head: string) =>
+  invoke<GitCompare>('git_compare', { folder, base, head });
+
+/** Show a file or folder in Finder / Explorer. Only paths inside a project folder. */
+export const revealPath = (path: string) => invoke('reveal_path', { path });
+/** Open in the OS default app, or in an installed editor (`editors()` ids). */
+export const openPath = (path: string, editor?: string) =>
+  invoke('open_path', { path, editor: editor ?? null });
+export type EditorRow = { id: string; label: string };
+export const editors = () => invoke<EditorRow[]>('editors');
 
 export const gitProject = (projectId: string) => invoke<GitProject>('git_project', { projectId });
 export const gitInfo = (folder: string) => invoke<GitInfo>('git_info', { folder });
@@ -467,8 +530,15 @@ export type AgentSubTask = {
   instruction: string;
   /** Agent currently assigned (may change on failover), null before routing. */
   agent: string | null;
+  /**
+   * Model this step ran on when Automatic sized one (`model`) or a team agent
+   * named one (`agent:model`); null for the agent's own default.
+   */
+  model?: string | null;
   /** Team-agent role description, set only on @mention runs. */
   role?: string;
+  /** Team runs: the last round this member reported in. */
+  round?: number;
   /** Set when this member is a remote A2A agent, to its base URL. */
   remote?: string | null;
   status: 'pending' | 'running' | 'done' | 'failed';
@@ -482,7 +552,8 @@ export type AgentSubTask = {
 export type AgentPipelineMessage = {
   from: string;
   to: string;
-  kind: 'plan' | 'handoff' | 'failover' | 'context' | 'error';
+  /** `request` = one team member asking another; `review` = the coordinator's verdict. */
+  kind: 'plan' | 'handoff' | 'failover' | 'context' | 'error' | 'request' | 'review';
   text: string;
   at: number;
 };
@@ -492,6 +563,16 @@ export type AgentTask = {
   projectId: string;
   folder: string;
   goal: string;
+  /** The brief this turn ran under. Older saved chats have none (Build). */
+  mode?: AgentWorkMode;
+  /** The stages this turn ran, in order. Older saved chats have none. */
+  stages?: AgentWorkStage[];
+  /** The Plan stage's words, when the planner wrote some ahead of its steps. */
+  plan?: string | null;
+  /** Team runs: rounds worked so far. */
+  rounds?: number;
+  /** Team runs: the coordinator's latest plain-language verdict. */
+  summary?: string;
   /** Prompt row this turn was stored as; its file changes are the turn's diff. */
   promptId?: string | null;
   /** Earlier turns of this chat, oldest first. The task itself is the last one. */
@@ -533,6 +614,8 @@ export type AgentUsage = {
   installed: boolean;
   /** Subscription tier ("Pro", "Pro+", "Plus", "Max"…) or null if not signed in. */
   plan: string | null;
+  /** Why a run on this agent would fail right now (sign-in gone), or null. */
+  problem?: string | null;
   /** What kind of limit this provider meters, e.g. "5-hour + weekly windows". */
   limitKinds: string;
   windows: AgentUsageWindow[];
@@ -566,6 +649,9 @@ export type AgentModeStatus = {
   available: string[];
   /** Sub-task kind → agent preference order (first installed wins). */
   routes: { kind: AgentTaskKind; agents: string[] }[];
+  stages: AgentWorkStage[];
+  /** The stages the next run uses when the composer sends none. */
+  activeStages: AgentWorkStage[];
   /** Per-agent plan, windows, activity and cooldown - the usage panel. */
   usage: AgentUsage[];
   /** Where the persistent context lives (OpenViking file-system paradigm). */
@@ -578,8 +664,18 @@ export type AgentModeStatus = {
 export const agentModeStatus = (projectId: string, refresh = false) =>
   invoke<AgentModeStatus>('agent_mode_status', { projectId, refresh });
 /** Start a pipeline run. Progress streams on the `agent-pipeline` event. */
-export const runAgentTask = (projectId: string, folder: string, goal: string) =>
-  invoke<{ started: boolean }>('agent_run_task', { projectId, folder, goal });
+export const runAgentTask = (
+  projectId: string,
+  folder: string,
+  goal: string,
+  stages?: AgentWorkStage[]
+) =>
+  invoke<{ started: boolean }>('agent_run_task', {
+    projectId,
+    folder,
+    goal,
+    stages: stages ?? null,
+  });
 export const cancelAgentTask = () => invoke<{ cancelled: boolean }>('agent_cancel_task');
 /** Forget the project's persisted viking:// agent context. */
 export const clearAgentContext = (projectId: string) =>
@@ -654,6 +750,15 @@ export const deleteTeamAgent = (id: string) =>
 export const TEAM_AGENTS_CHANGED = 'openprompt:team-agents-changed';
 export const notifyTeamAgentsChanged = () =>
   window.dispatchEvent(new CustomEvent(TEAM_AGENTS_CHANGED));
+
+/** Unmatched `@Name` tokens in the composer, mirrored as chips in the Agents list. */
+export const PENDING_TEAM_AGENTS = 'openprompt:pending-team-agents';
+export type PendingTeamAgentsDetail = { projectId: string; names: string[] };
+export const notifyPendingTeamAgents = (projectId: string, names: string[]) => {
+  window.dispatchEvent(
+    new CustomEvent<PendingTeamAgentsDetail>(PENDING_TEAM_AGENTS, { detail: { projectId, names } })
+  );
+};
 /** Smart Enhance for a role brief - rewritten as a role, not as a task to do. */
 export const enhanceTeamAgent = (
   projectId: string,

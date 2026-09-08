@@ -3,20 +3,21 @@ import { listen } from '@tauri-apps/api/event';
 import {
   BrainIcon,
   ChevronDownIcon,
-  ChevronsDownUpIcon,
-  ChevronsUpDownIcon,
   CodeIcon,
   CoinsIcon,
-  DatabaseIcon,
   EyeIcon,
   FileDiffIcon,
   FileTextIcon,
   FlaskConicalIcon,
+  HammerIcon,
   ListTodoIcon,
+  MapIcon,
+  PlusIcon,
   RefreshCwIcon,
   SearchIcon,
   Settings2Icon,
   TimerIcon,
+  TriangleAlertIcon,
   SparklesIcon,
   WaypointsIcon,
   XCircleIcon,
@@ -48,11 +49,25 @@ import {
 } from '@/components/ai-elements/prompt-input';
 import { Shimmer } from '@/components/ai-elements/shimmer';
 import { Task, TaskContent, TaskTrigger } from '@/components/ai-elements/task';
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { cn } from '@/lib/utils';
 import { useDraft } from '@/lib/use-draft';
-import { AgentSettingsView } from '@/components/agent-settings-view';
+import { foldName, mentionAt, unknownMentions, withMentions } from '@/lib/agent-mentions';
+import {
+  AgentSettingsView,
+  TeamAgentForm,
+  useAgentModelOptions,
+  type TeamDraft,
+} from '@/components/agent-settings-view';
 import { FileDiff } from '@/components/diff-sheet';
 import { PaneEmpty } from '@/components/workspace/shared';
 import { PERMISSION_COPY, permissionKey } from '@/lib/legal';
@@ -62,6 +77,7 @@ import {
   grantPermission,
   permissionStatus,
   ACCOUNT_EVENT,
+  AGENT_HEALTH_EVENT,
   cancelAgentTask,
   enhanceAgentDraft,
   getAgentContextTask,
@@ -71,14 +87,25 @@ import {
   rtkEnable,
   rtkStatus,
   listTeamAgents,
+  saveTeamAgent,
+  saveSettings,
+  SETTINGS_CHANGED,
   TEAM_AGENTS_CHANGED,
+  notifyPendingTeamAgents,
   runAgentTask,
+  AGENT_WORK_STAGES,
+  ALL_STAGES,
+  DEFAULT_STAGES,
+  modeOfStages,
   type AgentModeStatus,
   type AgentSubTask,
   type AgentTask,
   type AgentUsage,
+  type AgentWorkMode,
+  type AgentWorkStage,
   type FileChange,
   type RtkStatus,
+  type Store,
   type TeamAgent,
 } from '@/store';
 
@@ -109,6 +136,7 @@ const AGENT_LABELS: Record<string, string> = {
   codex: 'Codex',
   cursor: 'Cursor',
   antigravity: 'Antigravity',
+  copilot: 'Copilot',
   pipeline: 'Pipeline',
   openviking: 'OpenViking',
 };
@@ -197,6 +225,7 @@ export function AgentModeToolbar({
 
 /** Icon per sub-task kind, for the chain-of-thought steps. */
 const KIND_ICONS = {
+  plan: MapIcon,
   reasoning: BrainIcon,
   code: CodeIcon,
   test: FlaskConicalIcon,
@@ -204,6 +233,26 @@ const KIND_ICONS = {
   docs: FileTextIcon,
   research: SearchIcon,
 } as Record<string, typeof BrainIcon>;
+
+/** Icon per work mode - the same one in the composer and on the turn. */
+const MODE_ICONS: Record<AgentWorkMode, typeof BrainIcon> = {
+  plan: MapIcon,
+  build: HammerIcon,
+  test: FlaskConicalIcon,
+};
+
+/** Short model name for a step: `agent:model` → `model`, and never the id soup. */
+function modelShort(model?: string | null) {
+  if (!model) return null;
+  const m = model.includes(':') ? model.slice(model.indexOf(':') + 1) : model;
+  return m.trim() || null;
+}
+
+/** "Cursor · sonnet" - who ran a step and on what. */
+function ranOn(st: AgentSubTask) {
+  const m = modelShort(st.model);
+  return m ? `${label(st.agent)} · ${m}` : label(st.agent);
+}
 
 type AgentModeViewProps = {
   projectId: string;
@@ -282,6 +331,29 @@ export function AgentModeView({
   const [mention, setMention] = React.useState<{ start: number; query: string } | null>(null);
   const [mentionIndex, setMentionIndex] = React.useState(0);
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
+  // Plan / Build / Test for the next run - Plan and Build on by default. Seeded
+  // from the settings default once, then the composer's own; a change is saved
+  // back as the new default.
+  const [stages, setStagesState] = React.useState<AgentWorkStage[]>(DEFAULT_STAGES);
+  const mode = modeOfStages(stages);
+  // A new team agent defined from the composer (`@name` that matches nobody).
+  const [newAgent, setNewAgent] = React.useState<TeamDraft | null>(null);
+  const [savingAgent, setSavingAgent] = React.useState(false);
+  const modelOptions = useAgentModelOptions();
+
+  const setStages = (next: AgentWorkStage[]) => {
+    setStagesState(next);
+    saveSettings({ agentMode: { stages: next } }).catch(e => toast.error(String(e)));
+  };
+
+  React.useEffect(() => {
+    const on = (e: Event) => {
+      const next = (e as CustomEvent<Store>).detail?.settings?.agentMode?.stages;
+      if (next?.length) setStagesState(next);
+    };
+    window.addEventListener(SETTINGS_CHANGED, on);
+    return () => window.removeEventListener(SETTINGS_CHANGED, on);
+  }, []);
   const viewingSaved = selectedChatId !== null;
   const task = viewingSaved ? savedTask : liveTask;
   // Optimistic send, dropped once a live task exists so the bubble isn't duplicated.
@@ -355,6 +427,7 @@ export function AgentModeView({
         .then(([s, rtkNext]) => {
           setStatus(s);
           setRtk(rtkNext);
+          if (s.activeStages?.length) setStagesState(s.activeStages);
           // adopt the backend's live task unless it belongs to another project
           setLiveTask(t => {
             const next = s.task && s.task.projectId === projectId ? s.task : null;
@@ -410,7 +483,9 @@ export function AgentModeView({
       .catch(e => {
         if (alive) {
           toast.error(String(e));
-          onSelectChat(null);
+          // A chat we already have on screen (deleted from the list, or a
+          // briefly missing file) stays until New chat.
+          if (loadedChat.current !== `${projectId}:${selectedChatId}`) onSelectChat(null);
         }
       })
       .finally(() => {
@@ -463,6 +538,17 @@ export function AgentModeView({
 
   React.useEffect(() => {
     let alive = true;
+    const un = listen(AGENT_HEALTH_EVENT, () => {
+      if (alive) void loadStatus(false);
+    });
+    return () => {
+      alive = false;
+      un.then(f => f());
+    };
+  }, [loadStatus]);
+
+  React.useEffect(() => {
+    let alive = true;
     const un = listen(ACCOUNT_EVENT, () => {
       if (alive) void loadStatus(false);
     });
@@ -502,7 +588,7 @@ export function AgentModeView({
     // Show the prompt immediately so planning delay does not look like a drop.
     setOptimisticGoal(goal);
     try {
-      await runAgentTask(projectId, folder, goal);
+      await runAgentTask(projectId, folder, goal, stages);
     } catch (e) {
       setOptimisticGoal(null);
       const key = permissionDeniedKey(e);
@@ -614,7 +700,13 @@ export function AgentModeView({
     setEnhancing(true);
     try {
       const r = await enhanceAgentDraft(projectId, folder, text);
-      setDraft(r.text);
+      setDraft(
+        withMentions(
+          text,
+          r.text,
+          team.map(a => a.name)
+        )
+      );
     } catch (e) {
       const key = permissionDeniedKey(e);
       if (key === permissionKey('project', projectId)) {
@@ -636,18 +728,46 @@ export function AgentModeView({
   // Which team agents still match the half-typed @name.
   const mentionMatches = React.useMemo(() => {
     if (!mention) return [];
-    const q = mention.query.toLowerCase();
-    return team.filter(a => a.name.toLowerCase().startsWith(q)).slice(0, 8);
+    const q = foldName(mention.query);
+    return team
+      .filter(a => {
+        const n = foldName(a.name);
+        return n === q || n.startsWith(q);
+      })
+      .slice(0, 8);
   }, [mention, team]);
 
   React.useEffect(() => setMentionIndex(0), [mention?.query, mention?.start]);
 
-  const insertMention = (a: TeamAgent) => {
+  const teamNames = React.useMemo(() => team.map(a => a.name), [team]);
+
+  React.useEffect(() => {
+    notifyPendingTeamAgents(projectId, unknownMentions(draft, teamNames));
+    return () => {
+      notifyPendingTeamAgents(projectId, []);
+    };
+  }, [projectId, draft, teamNames]);
+
+  // A typed `@name` nobody has yet can be defined right here, mid-sentence.
+  // A prefix of an existing name (`@Frontend` → "Frontend Developer") is not new.
+  const canCreate =
+    !!mention &&
+    foldName(mention.query).length > 0 &&
+    !team.some(a => {
+      const n = foldName(a.name);
+      const q = foldName(mention.query);
+      return n === q || n.startsWith(q);
+    });
+  const menuRows = mentionMatches.length + (canCreate ? 1 : 0);
+
+  /** Replace the `@query` at the caret with `@Name `. */
+  const insertName = (name: string, at?: { start: number }) => {
     const el = textareaRef.current;
-    if (!mention || !el) return;
+    const m = at ?? mention;
+    if (!m || !el) return;
     const caret = el.selectionStart ?? draft.length;
-    const next = `${draft.slice(0, mention.start)}@${a.name} ${draft.slice(caret)}`;
-    const pos = mention.start + a.name.length + 2;
+    const next = `${draft.slice(0, m.start)}@${name} ${draft.slice(caret)}`;
+    const pos = m.start + name.length + 2;
     setDraft(next);
     setMention(null);
     requestAnimationFrame(() => {
@@ -655,16 +775,66 @@ export function AgentModeView({
       el.setSelectionRange(pos, pos);
     });
   };
+  const insertMention = (a: TeamAgent) => insertName(a.name);
+
+  /** Where the `@` was when the create dialog opened, so the name lands there. */
+  const pendingMentionAt = React.useRef<{ start: number } | null>(null);
+  const openCreateAgent = () => {
+    if (!mention) return;
+    pendingMentionAt.current = { start: mention.start };
+    setNewAgent({ name: mention.query.trim(), description: '', url: '', model: '' });
+    setMention(null);
+  };
+  const saveNewAgent = async () => {
+    const name = newAgent?.name.trim();
+    if (!newAgent || !name || savingAgent) return;
+    setSavingAgent(true);
+    try {
+      await saveTeamAgent(
+        projectId,
+        name,
+        newAgent.description,
+        newAgent.url,
+        undefined,
+        newAgent.model
+      );
+      setNewAgent(null);
+      await loadTeam();
+      // The @ token is still in the draft; complete it with the saved name.
+      const at = pendingMentionAt.current;
+      pendingMentionAt.current = null;
+      if (at) {
+        const el = textareaRef.current;
+        const caret = el?.selectionStart ?? draft.length;
+        const end = Math.max(caret, at.start + 1);
+        const next = `${draft.slice(0, at.start)}@${name} ${draft.slice(end)}`;
+        setDraft(next);
+        const pos = at.start + name.length + 2;
+        requestAnimationFrame(() => {
+          el?.focus();
+          el?.setSelectionRange(pos, pos);
+        });
+      }
+      toast(`@${name} is on the team`);
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setSavingAgent(false);
+    }
+  };
 
   const onComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (mentionMatches.length === 0) return;
+    if (menuRows === 0) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const d = e.key === 'ArrowDown' ? 1 : -1;
-      setMentionIndex(i => (i + d + mentionMatches.length) % mentionMatches.length);
+      setMentionIndex(i => (i + d + menuRows) % menuRows);
     } else if (e.key === 'Enter' || e.key === 'Tab') {
       e.preventDefault();
-      insertMention(mentionMatches[mentionIndex] ?? mentionMatches[0]);
+      const pick = mentionMatches[mentionIndex];
+      if (pick) insertMention(pick);
+      else if (canCreate) openCreateAgent();
+      else if (mentionMatches[0]) insertMention(mentionMatches[0]);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       setMention(null);
@@ -674,7 +844,7 @@ export function AgentModeView({
   // ponytail: @ token is read at the caret on input only.
   const onDraftChange = (value: string, caret: number) => {
     setDraft(value);
-    setMention(mentionAt(value, caret));
+    setMention(mentionAt(value, caret, teamNames));
   };
 
   if (!status) {
@@ -880,10 +1050,13 @@ export function AgentModeView({
       {/* Composer stays on saved chats too - sending continues that chat */}
       <div className="shrink-0 border-t bg-card p-3">
         <div className="relative mx-auto w-full max-w-3xl">
+          <PreflightNotes usage={status.usage} available={available} onRefresh={refresh} />
           <MentionMenu
             matches={mentionMatches}
             index={mentionIndex}
+            createName={canCreate ? mention?.query.trim() : undefined}
             onPick={insertMention}
+            onCreate={openCreateAgent}
             onHover={setMentionIndex}
           />
           <PromptInput onSubmit={submit}>
@@ -903,14 +1076,21 @@ export function AgentModeView({
                         ? 'Reply to continue this chat…'
                         : captureOnly
                           ? 'Describe a task - it runs as an agent chat of its own.'
-                          : team.length > 0
-                            ? 'Describe a task, or @mention agents to run them in parallel.'
-                            : 'Describe a task - it will be planned, split and routed automatically.'
+                          : mode === 'plan'
+                            ? 'What should be planned? Nothing is changed with only Plan on.'
+                            : mode === 'test'
+                              ? 'What should be verified? Tests run, features are not built.'
+                              : team.length > 0
+                                ? 'Describe a task, or @mention agents to work on it as a team.'
+                                : stages.includes('plan')
+                                  ? 'Describe a task - it is planned, built and verified, step by step.'
+                                  : 'Describe a task - it runs as one step, unplanned.'
                 }
                 disabled={available.length === 0 || !folder || liveRunning || enhancing}
               />
             </PromptInputBody>
             <PromptInputFooter>
+              <StageToggles value={stages} onChange={setStages} disabled={liveRunning} />
               <div className="ml-auto flex shrink-0 items-center gap-1">
                 <Button
                   type="button"
@@ -936,35 +1116,113 @@ export function AgentModeView({
           </PromptInput>
         </div>
       </div>
+
+      {/* Define a team agent without leaving the composer: `@Name` → this. */}
+      <AlertDialog
+        open={newAgent !== null}
+        onOpenChange={o => !o && !savingAgent && setNewAgent(null)}
+      >
+        <AlertDialogContent className="data-[size=default]:sm:max-w-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle>New agent</AlertDialogTitle>
+            <AlertDialogDescription>
+              A named role for this project. Its description is the agent's brief; @mention it with
+              others and they work as a team until the goal is reached.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {newAgent && (
+            <TeamAgentForm
+              draft={newAgent}
+              projectId={projectId}
+              folder={folder}
+              agents={modelOptions.agents}
+              includeOpenPrompt={modelOptions.includeOpenPrompt}
+              hostedModels={modelOptions.hostedModels}
+              busy={savingAgent}
+              onChange={setNewAgent}
+              onSave={() => void saveNewAgent()}
+              onCancel={() => setNewAgent(null)}
+            />
+          )}
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
 
-/** `@name` at the caret, or null. Names may contain spaces. */
-function mentionAt(value: string, caret: number): { start: number; query: string } | null {
-  const head = value.slice(0, caret);
-  const at = head.lastIndexOf('@');
-  if (at < 0) return null;
-  const before = at === 0 ? '' : head[at - 1];
-  if (before && /[A-Za-z0-9]/.test(before)) return null; // an email, not a mention
-  const query = head.slice(at + 1);
-  if (query.includes('\n') || query.includes('@')) return null;
-  return { start: at, query };
+/**
+ * Plan / Build / Test in the composer: the stages the next run works through.
+ * Plan and Build start on; Test is off until turned on. Each can be switched
+ * off; the last one on stays on. The pick is saved as the new default.
+ */
+function StageToggles({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: AgentWorkStage[];
+  onChange: (s: AgentWorkStage[]) => void;
+  disabled?: boolean;
+}) {
+  const toggle = (id: AgentWorkStage) => {
+    const on = value.includes(id);
+    if (on && value.length === 1) return; // a run needs one stage
+    onChange(ALL_STAGES.filter(s => (s === id ? !on : value.includes(s))));
+  };
+  return (
+    <div
+      role="group"
+      aria-label="Stages"
+      className="flex shrink-0 items-center gap-0.5 rounded-md border bg-muted/40 p-0.5"
+    >
+      {AGENT_WORK_STAGES.map(m => {
+        const Icon = MODE_ICONS[m.id];
+        const on = value.includes(m.id);
+        const last = on && value.length === 1;
+        return (
+          <button
+            key={m.id}
+            type="button"
+            role="checkbox"
+            aria-checked={on}
+            title={last ? `${m.hint} At least one stage stays on.` : m.hint}
+            disabled={disabled}
+            className={cn(
+              'flex h-6 items-center gap-1 rounded-sm px-2 text-xs font-medium transition-colors',
+              on
+                ? 'bg-background text-foreground shadow-sm'
+                : 'text-muted-foreground line-through decoration-muted-foreground/60 hover:text-foreground',
+              disabled && 'opacity-60'
+            )}
+            onClick={() => toggle(m.id)}
+          >
+            <Icon className="size-3.5" />
+            {m.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
-/** @ autocomplete over the composer: the project's named agents. */
+/** @ autocomplete over the composer: the project's named agents, plus "new agent". */
 function MentionMenu({
   matches,
   index,
+  createName,
   onPick,
+  onCreate,
   onHover,
 }: {
   matches: TeamAgent[];
   index: number;
+  /** The typed name when it matches nobody - offered as a new agent. */
+  createName?: string;
   onPick: (a: TeamAgent) => void;
+  onCreate: () => void;
   onHover: (i: number) => void;
 }) {
-  if (matches.length === 0) return null;
+  if (matches.length === 0 && !createName) return null;
   return (
     <div className="absolute bottom-full left-0 z-30 mb-2 w-full max-w-md overflow-hidden rounded-md border bg-popover shadow-md">
       <ul className="max-h-64 overflow-y-auto py-1">
@@ -990,200 +1248,283 @@ function MentionMenu({
             </button>
           </li>
         ))}
+        {createName && (
+          <li>
+            <button
+              type="button"
+              className={cn(
+                'flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm',
+                index === matches.length && 'bg-accent'
+              )}
+              onMouseEnter={() => onHover(matches.length)}
+              onMouseDown={e => {
+                e.preventDefault();
+                onCreate();
+              }}
+            >
+              <PlusIcon className="size-3.5 text-muted-foreground" />
+              New agent “{createName}”
+            </button>
+          </li>
+        )}
       </ul>
       <p className="border-t px-3 py-1.5 text-xs text-muted-foreground">
-        Mentioned agents run in parallel on the same goal.
+        Mentioned agents work on the goal as a team, in rounds, until it is reached.
       </p>
     </div>
   );
 }
 
-/** Assistant turn: routed sub-tasks, markdown results, then the A2A channel. */
+/**
+ * Assistant turn, easy to scan: one status line (mode, who, how long), the
+ * result the user came for expanded, and everything else - steps, messages,
+ * tokens, file changes - folded under it.
+ */
 function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolean }) {
   const running = task.phase === 'planning' || task.phase === 'running';
+  const mode: AgentWorkMode = task.mode ?? 'build';
+  const team = !!task.team?.length;
   const seconds =
-    !saved && task.finishedAt && task.finishedAt > task.startedAt
+    task.finishedAt && task.finishedAt > task.startedAt
       ? Math.max(1, Math.round((task.finishedAt - task.startedAt) / 1000))
       : null;
   const totalTok = taskTokens(task);
-  const plannerTok = tokenDetail(
-    (task.plannerInputTokens ?? 0) || estimateTokens(task.goal ?? ''),
-    task.plannerOutputTokens
-  );
-
-  const resultIds = task.subtasks.filter(st => st.output).map(st => st.id);
-  const hasMessages = task.messages.length > 0;
-  // Pipeline open by default; result / message sections start collapsed.
-  const [pipelineOpen, setPipelineOpen] = React.useState(true);
-  const [openResults, setOpenResults] = React.useState<ReadonlySet<number>>(() => new Set());
-  const [messagesOpen, setMessagesOpen] = React.useState(false);
-
-  const anyOpen = pipelineOpen || messagesOpen || openResults.size > 0;
-  const setResultOpen = (id: number, open: boolean) => {
-    setOpenResults(prev => {
+  const done = task.subtasks.filter(st => st.status === 'done');
+  const failed = task.subtasks.filter(st => st.status === 'failed');
+  // What the user came for: the plan, the coordinator's verdict, or the last report.
+  const result = done.length ? done[done.length - 1] : null;
+  const showResult = !running && !!result?.output;
+  // Steps stay open while the work happens; afterwards the result leads.
+  const [stepsOpen, setStepsOpen] = React.useState(running);
+  React.useEffect(() => {
+    if (running) setStepsOpen(true);
+  }, [running]);
+  const [openReports, setOpenReports] = React.useState<ReadonlySet<number>>(() => new Set());
+  const [detailsOpen, setDetailsOpen] = React.useState(false);
+  const toggleReport = (id: number, open: boolean) =>
+    setOpenReports(prev => {
       const next = new Set(prev);
       if (open) next.add(id);
       else next.delete(id);
       return next;
     });
-  };
-  const collapseAll = () => {
-    setPipelineOpen(false);
-    setOpenResults(new Set());
-    setMessagesOpen(false);
-  };
-  const expandAll = () => {
-    setPipelineOpen(true);
-    setOpenResults(new Set(resultIds));
-    setMessagesOpen(hasMessages);
-  };
+
+  const channel = task.messages.filter(m => m.kind !== 'context' && m.kind !== 'plan');
+  const ModeIcon = MODE_ICONS[mode];
+  // "Plan · Build · Test" for a run with stages; the mode alone for older chats.
+  const modeLabel = (task.stages?.length ? task.stages : [mode])
+    .map(s => AGENT_WORK_STAGES.find(m => m.id === s)?.label ?? s)
+    .join(' · ');
+  const [planOpen, setPlanOpen] = React.useState(false);
 
   return (
     <>
-      <div className="flex items-center justify-end">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-7 gap-1.5 px-2 text-sm font-normal text-muted-foreground"
-          title={
-            anyOpen ? 'Collapse pipeline and all sections' : 'Expand pipeline and all sections'
-          }
-          onClick={() => (anyOpen ? collapseAll() : expandAll())}
-        >
-          {anyOpen ? (
-            <ChevronsDownUpIcon className="size-3.5" />
-          ) : (
-            <ChevronsUpDownIcon className="size-3.5" />
-          )}
-          {anyOpen ? 'Collapse all' : 'Expand all'}
-        </Button>
+      {/* one line: what kind of run, who did it, where it stands */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+        <Badge variant="outline" className="h-5 gap-1 rounded-sm px-1.5 text-xs font-medium">
+          <ModeIcon className="size-3" />
+          {team ? `${modeLabel} · team` : modeLabel}
+        </Badge>
+        {running ? (
+          <Shimmer>
+            {task.phase === 'planning'
+              ? mode === 'plan'
+                ? 'Reading the repo…'
+                : 'Planning…'
+              : team
+                ? `Round ${task.rounds ?? 1} · ${
+                    task.subtasks
+                      .filter(st => st.status === 'running')
+                      .map(st => st.title)
+                      .join(', ') || 'working'
+                  }`
+                : `Step ${Math.min(done.length + 1, task.subtasks.length)} of ${task.subtasks.length}`}
+          </Shimmer>
+        ) : (
+          <span className={cn(task.phase === 'error' && 'text-destructive')}>
+            {statusLine(task, mode, team, done.length, failed.length, seconds, saved)}
+          </span>
+        )}
       </div>
 
-      <ChainOfThought open={pipelineOpen} onOpenChange={setPipelineOpen}>
-        <ChainOfThoughtHeader>
-          {task.phase === 'planning'
-            ? 'Planning the pipeline…'
-            : task.team?.length
-              ? `Team - ${task.team.join(', ')} working in parallel${totalTok ? ` · ${fmtTokens(totalTok)} tokens` : ''}`
-              : `Pipeline - ${task.subtasks.length} sub-task${task.subtasks.length === 1 ? '' : 's'}, planned by ${label(task.planner)}${totalTok ? ` · ${fmtTokens(totalTok)} tokens` : ''}`}
-        </ChainOfThoughtHeader>
-        <ChainOfThoughtContent>
-          {task.phase === 'planning' && (
-            <ChainOfThoughtStep
-              icon={BrainIcon}
-              label={<Shimmer>Decomposing the task into routed sub-tasks…</Shimmer>}
-              status="active"
+      {/* the Plan stage's words, folded once the next stages ran */}
+      {task.plan && !team && (
+        <Collapsible open={planOpen} onOpenChange={setPlanOpen}>
+          <CollapsibleTrigger className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
+            <MapIcon className="size-3.5" />
+            Plan{task.planner && task.planner !== 'pipeline' ? ` · ${label(task.planner)}` : ''}
+            <ChevronDownIcon
+              className={cn('size-3.5 transition-transform', planOpen && 'rotate-180')}
             />
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <MessageResponse className="mt-1 min-w-0 overflow-x-auto break-words text-sm">
+              {task.plan}
+            </MessageResponse>
+          </CollapsibleContent>
+        </Collapsible>
+      )}
+
+      {/* the answer, in the agent's words */}
+      {showResult && result && (
+        <div className="min-w-0 space-y-1">
+          {team && task.summary ? (
+            <p className="text-sm leading-relaxed">{task.summary}</p>
+          ) : (
+            <MessageResponse className="min-w-0 overflow-x-auto break-words [&_[data-streamdown=code-block]]:my-3">
+              {mode === 'plan' || team ? result.output : lastRoundOf(result.output)}
+            </MessageResponse>
           )}
-          {task.phase !== 'planning' && !task.team?.length && plannerTok && (
-            <ChainOfThoughtStep
-              icon={BrainIcon}
-              label="Planning"
-              description={`${label(task.planner)} · ${plannerTok}`}
-              status="complete"
-            />
+          {!team && task.subtasks.length > 1 && (
+            <p className="text-xs text-muted-foreground">
+              From step {result.id} · {ranOn(result)}
+            </p>
           )}
-          {task.subtasks.map(st => (
-            <SubTaskStep key={st.id} subtask={st} />
-          ))}
-          {task.messages
-            .filter(m => m.kind === 'context')
-            .map((m, i) => (
-              <ChainOfThoughtStep
-                key={`ctx-${i}`}
-                icon={DatabaseIcon}
-                label="Committed to the OpenViking context"
-                description={m.text}
-                status="complete"
-              />
+        </div>
+      )}
+      {!running && task.phase === 'error' && task.error && !showResult && (
+        <p className="text-sm text-destructive">{task.error}</p>
+      )}
+
+      {/* the steps - who did what, on which model, and any switches */}
+      {task.subtasks.length > 0 && (
+        <ChainOfThought open={stepsOpen} onOpenChange={setStepsOpen}>
+          <ChainOfThoughtHeader>
+            {team
+              ? `${task.subtasks.length} agent${task.subtasks.length === 1 ? '' : 's'}${
+                  (task.rounds ?? 0) > 1 ? ` · ${task.rounds} rounds` : ''
+                }`
+              : `${task.subtasks.length} step${task.subtasks.length === 1 ? '' : 's'}${
+                  task.planner && task.planner !== 'pipeline'
+                    ? ` · planned by ${label(task.planner)}`
+                    : ''
+                }`}
+          </ChainOfThoughtHeader>
+          <ChainOfThoughtContent>
+            {task.subtasks.map(st => (
+              <SubTaskStep key={st.id} subtask={st} />
             ))}
-        </ChainOfThoughtContent>
-      </ChainOfThought>
-
-      {totalTok > 0 && (
-        <p className="text-sm text-muted-foreground">
-          {fmtTokens(totalTok)} tokens
-          {task.subtasks.some(st => stepTokens(st) > 0)
-            ? ` · ${task.subtasks
-                .filter(st => stepTokens(st) > 0)
-                .map(st => `${st.id}: ${fmtTokens(stepTokens(st))}`)
-                .join(' · ')}`
-            : ''}
-        </p>
+          </ChainOfThoughtContent>
+        </ChainOfThought>
       )}
 
-      {task.subtasks
-        .filter(st => st.output)
-        .map(st => (
-          <Task
-            key={st.id}
-            open={openResults.has(st.id)}
-            onOpenChange={open => setResultOpen(st.id, open)}
-          >
-            <TaskTrigger
-              title={`${st.id}. ${st.title} - ${label(st.agent)}${
-                stepTokens(st) ? ` · ${fmtTokens(stepTokens(st))} tokens` : ''
-              }`}
-            />
-            <TaskContent>
-              <MessageResponse className="min-w-0 overflow-x-auto break-words [&_[data-streamdown=code-block]]:my-3">
-                {st.output}
-              </MessageResponse>
-            </TaskContent>
-          </Task>
-        ))}
-
-      {hasMessages && (
-        <Task open={messagesOpen} onOpenChange={setMessagesOpen}>
-          <TaskTrigger title={`Agent-to-agent messages (${task.messages.length})`} />
-          <TaskContent>
-            <div className="divide-y rounded-lg border bg-card">
-              {task.messages.map((m, i) => (
-                <div key={i} className="space-y-0.5 px-3 py-2">
-                  <p className="text-sm text-muted-foreground">
-                    <span className="font-medium text-foreground">{label(m.from)}</span>
-                    {' → '}
-                    <span className="font-medium text-foreground">{label(m.to)}</span>
-                    <Badge
-                      variant={
-                        m.kind === 'failover' || m.kind === 'error' ? 'destructive' : 'outline'
-                      }
-                      className="ml-1.5 h-5 rounded-sm px-1.5 text-xs font-normal"
-                    >
-                      {m.kind}
-                    </Badge>
-                  </p>
-                  <p className="line-clamp-4 whitespace-pre-wrap text-sm font-normal leading-relaxed text-muted-foreground">
-                    {m.text}
-                  </p>
-                </div>
-              ))}
-            </div>
-          </TaskContent>
-        </Task>
-      )}
+      {/* team: every member's own report; pipeline: earlier steps' reports */}
+      {!running &&
+        done
+          .filter(st => team || st.id !== result?.id)
+          .map(st => (
+            <Task
+              key={st.id}
+              open={openReports.has(st.id)}
+              onOpenChange={open => toggleReport(st.id, open)}
+            >
+              <TaskTrigger
+                title={team ? `${st.title} · ${label(st.agent)}` : `Step ${st.id} · ${st.title}`}
+              />
+              <TaskContent>
+                <MessageResponse className="min-w-0 overflow-x-auto break-words [&_[data-streamdown=code-block]]:my-3">
+                  {st.output}
+                </MessageResponse>
+              </TaskContent>
+            </Task>
+          ))}
 
       <TaskChanges promptId={task.promptId} running={running} />
 
-      {!running && (
-        <p
-          className={cn(
-            'text-sm',
-            task.phase === 'error' ? 'text-destructive' : 'text-muted-foreground'
-          )}
-        >
-          {task.phase === 'done' &&
-            (saved
-              ? `Saved chat from an earlier Agent Mode run${totalTok ? ` · ${fmtTokens(totalTok)} tokens` : ''}.`
-              : `Done${seconds ? ` in ${seconds}s` : ''}${totalTok ? ` · ${fmtTokens(totalTok)} tokens` : ''} - context saved for the next session.`)}
-          {task.phase === 'cancelled' &&
-            `Cancelled${totalTok ? ` · ${fmtTokens(totalTok)} tokens` : ''} - finished sub-tasks were kept and saved.`}
-          {task.phase === 'error' && (task.error ?? 'The pipeline failed.')}
-        </p>
+      {/* the rest: tokens and the agent-to-agent channel */}
+      {!running && (channel.length > 0 || totalTok > 0) && (
+        <Task open={detailsOpen} onOpenChange={setDetailsOpen}>
+          <TaskTrigger
+            title={`Details${totalTok ? ` · ${fmtTokens(totalTok)} tokens` : ''}${
+              channel.length ? ` · ${channel.length} message${channel.length === 1 ? '' : 's'}` : ''
+            }`}
+          />
+          <TaskContent>
+            {totalTok > 0 && (
+              <p className="mb-2 text-sm text-muted-foreground">
+                {fmtTokens(totalTok)} tokens
+                {task.subtasks.some(st => stepTokens(st) > 0)
+                  ? ` · ${task.subtasks
+                      .filter(st => stepTokens(st) > 0)
+                      .map(st => `${team ? st.title : st.id}: ${fmtTokens(stepTokens(st))}`)
+                      .join(' · ')}`
+                  : ''}
+              </p>
+            )}
+            {channel.length > 0 && (
+              <div className="divide-y rounded-lg border bg-card">
+                {channel.map((m, i) => (
+                  <div key={i} className="space-y-0.5 px-3 py-2">
+                    <p className="text-sm text-muted-foreground">
+                      <span className="font-medium text-foreground">{label(m.from)}</span>
+                      {' → '}
+                      <span className="font-medium text-foreground">{label(m.to)}</span>
+                      <Badge
+                        variant={
+                          m.kind === 'failover' || m.kind === 'error' ? 'destructive' : 'outline'
+                        }
+                        className="ml-1.5 h-5 rounded-sm px-1.5 text-xs font-normal"
+                      >
+                        {m.kind}
+                      </Badge>
+                    </p>
+                    <p className="line-clamp-4 whitespace-pre-wrap text-sm font-normal leading-relaxed text-muted-foreground">
+                      {m.text}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </TaskContent>
+        </Task>
       )}
     </>
   );
+}
+
+/** The one-line outcome under the mode chip. */
+function statusLine(
+  task: AgentTask,
+  mode: AgentWorkMode,
+  team: boolean,
+  doneCount: number,
+  failedCount: number,
+  seconds: number | null,
+  saved: boolean
+) {
+  const time = seconds
+    ? ` · ${seconds >= 90 ? `${Math.round(seconds / 60)}m` : `${seconds}s`}`
+    : '';
+  if (task.phase === 'cancelled') return `Stopped${time} - finished steps were kept.`;
+  if (task.phase === 'error') {
+    if (failedCount) {
+      return `${failedCount} of ${task.subtasks.length} step${task.subtasks.length === 1 ? '' : 's'} failed${time}.`;
+    }
+    return task.error ?? 'The run failed.';
+  }
+  const who = team
+    ? `${task.team?.join(', ')}${(task.rounds ?? 0) > 1 ? ` · ${task.rounds} rounds` : ''}`
+    : Array.from(new Set(task.subtasks.map(st => label(st.agent)))).join(', ');
+  const verb =
+    mode === 'plan'
+      ? 'Planned'
+      : mode === 'test'
+        ? 'Verified'
+        : team
+          ? 'Done'
+          : task.stages?.includes('test')
+            ? 'Built and verified'
+            : 'Built';
+  const steps = team || doneCount <= 1 ? '' : ` · ${doneCount} steps`;
+  const tail = saved ? '' : mode === 'plan' ? ' · switch Build on to run it' : '';
+  return `${verb} by ${who}${steps}${time}${tail}`;
+}
+
+/** A team member's report accumulates rounds; the newest is the one to show. */
+function lastRoundOf(output: string) {
+  const sep = '\n\n---\n\n';
+  const i = output.lastIndexOf(sep);
+  return i < 0 ? output : output.slice(i + sep.length).replace(/^####\s+Round\s+\d+\s*/, '');
 }
 
 /**
@@ -1207,12 +1548,14 @@ function TaskChanges({ promptId, running }: { promptId?: string | null; running:
     };
   }, [promptId, running]);
 
+  // Nothing changed is the common case for Plan and Test - say it in one line.
   if (!changes) return null;
+  if (changes.length === 0) {
+    return <p className="text-xs text-muted-foreground">No files changed.</p>;
+  }
   const reverted = changes.filter(c => c.reverted).length;
-  const shown = changes.find(c => c.id === openId) ?? null;
   return (
     <Task open={open} onOpenChange={setOpen}>
-      {/* Stated even at zero, so "no changes" is a fact and not a missing control. */}
       <TaskTrigger
         title={`${changes.length} file${changes.length === 1 ? '' : 's'} changed${
           reverted ? ` · ${reverted} reverted` : ''
@@ -1220,35 +1563,32 @@ function TaskChanges({ promptId, running }: { promptId?: string | null; running:
       />
       <TaskContent>
         <div className="overflow-hidden rounded-lg border bg-card">
-          {changes.length === 0 && (
-            <p className="px-3 py-2 text-sm text-muted-foreground">
-              No file changes recorded for this run.
-            </p>
-          )}
           {changes.map(c => (
-            <button
-              key={c.id}
-              type="button"
-              className={cn(
-                'flex w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 hover:bg-muted/80',
-                openId === c.id && 'bg-row-selected'
-              )}
-              onClick={() => setOpenId(id => (id === c.id ? null : c.id))}
-            >
-              <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate font-normal">{c.path}</span>
-              {c.reverted ? (
-                <span className="shrink-0 text-xs text-muted-foreground">reverted</span>
+            <div key={c.id} className="border-b last:border-b-0">
+              <button
+                type="button"
+                className={cn(
+                  'flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-muted/80',
+                  openId === c.id && 'bg-row-selected'
+                )}
+                onClick={() => setOpenId(id => (id === c.id ? null : c.id))}
+              >
+                <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate font-normal">{c.path}</span>
+                {c.reverted ? (
+                  <span className="shrink-0 text-xs text-muted-foreground">reverted</span>
+                ) : null}
+              </button>
+              {openId === c.id ? (
+                <div className="overflow-x-auto border-t bg-diff-canvas">
+                  <FileDiff change={c} />
+                </div>
               ) : null}
-            </button>
+            </div>
           ))}
         </div>
-        {shown ? (
-          <div className="mt-2 overflow-x-auto rounded-lg border">
-            <FileDiff change={shown} />
-          </div>
-        ) : changes.length > 0 ? (
-          <p className="mt-2 text-sm text-muted-foreground">
+        {!openId ? (
+          <p className="text-sm text-muted-foreground">
             Select a file to see the lines this run changed.
           </p>
         ) : null}
@@ -1257,39 +1597,32 @@ function TaskChanges({ promptId, running }: { promptId?: string | null; running:
   );
 }
 
-/** One routed sub-task as a chain-of-thought step. */
+/** One step: title, who ran it on what, and any switch along the way. */
 function SubTaskStep({ subtask: st }: { subtask: AgentSubTask }) {
   const failed = st.status === 'failed';
   const Icon = failed ? XCircleIcon : (KIND_ICONS[st.kind] ?? ListTodoIcon);
   const status =
     st.status === 'done' || failed ? 'complete' : st.status === 'running' ? 'active' : 'pending';
-  const limitSwitches = st.attempts.filter(a => a.limit).length;
-  const tokens = tokenDetailFor(st);
   const recovered = st.status === 'done' && st.attempts.length > 0;
+  const limitSwitches = st.attempts.filter(a => a.limit).length;
 
   return (
     <ChainOfThoughtStep
       className={cn(failed && 'text-destructive')}
       icon={Icon}
-      label={
-        st.status === 'running' ? (
-          <Shimmer>{`${st.id}. ${st.title} - running on ${label(st.agent)}`}</Shimmer>
-        ) : (
-          `${st.id}. ${st.title}`
-        )
-      }
+      label={st.status === 'running' ? <Shimmer>{`${st.title} - ${ranOn(st)}`}</Shimmer> : st.title}
       description={
         failed
-          ? `Every routed agent failed - last error: ${
-              st.attempts.at(-1)?.error.slice(0, 200) ?? 'unknown'
-            }`
-          : `${st.kind} · ${label(st.agent)}${tokens ? ` · ${tokens}` : ''}${
-              recovered
-                ? ` · finished here after ${st.attempts.length} ${
-                    limitSwitches === st.attempts.length ? 'usage-limit switch' : 'failover'
-                  }${st.attempts.length === 1 ? '' : 'es'}`
-                : ''
-            }`
+          ? `Failed - ${firstSentence(st.attempts.at(-1)?.error ?? 'unknown error')}`
+          : st.status === 'pending'
+            ? st.kind
+            : `${ranOn(st)}${
+                recovered
+                  ? ` · after ${st.attempts.length} ${
+                      limitSwitches === st.attempts.length ? 'quota switch' : 'failover'
+                    }${st.attempts.length === 1 ? '' : 'es'}`
+                  : ''
+              }`
       }
       status={status}
     >
@@ -1324,6 +1657,72 @@ function untilText(at: number) {
   if (mins >= 24 * 60) return `in ${Math.round(mins / (24 * 60))}d`;
   if (mins >= 60) return `in ${Math.floor(mins / 60)}h ${mins % 60}m`;
   return `in ${mins}m`;
+}
+
+/**
+ * What would fail before the run starts, shown above the composer: an agent
+ * whose sign-in is gone, or one over its quota. Same facts as the usage panel,
+ * surfaced where the user is about to press Send. Fixing it and pressing
+ * Refresh clears the note.
+ */
+function PreflightNotes({
+  usage,
+  available,
+  onRefresh,
+}: {
+  usage: AgentUsage[];
+  available: string[];
+  onRefresh: () => void;
+}) {
+  const now = Date.now();
+  const notes = usage
+    .filter(u => available.includes(u.id))
+    .flatMap(u => {
+      if (u.problem) return [{ id: u.id, text: `${u.label}: ${u.problem}` }];
+      if (u.exhaustedUntil != null && u.exhaustedUntil > now) {
+        return [
+          {
+            id: u.id,
+            text: `${u.label}: quota is over until ${untilText(u.exhaustedUntil)} - steps go to the other agents.`,
+          },
+        ];
+      }
+      return [];
+    });
+  if (notes.length === 0) return null;
+  const allDown = notes.length >= available.length;
+  return (
+    <div
+      role="status"
+      className={cn(
+        'mb-2 flex items-start gap-2 rounded-md border px-3 py-2 text-sm',
+        allDown
+          ? 'border-destructive/40 bg-destructive/5 text-destructive'
+          : 'border-amber-500/40 bg-amber-500/5 text-amber-700 dark:text-amber-400'
+      )}
+    >
+      <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+      <div className="min-w-0 flex-1 space-y-0.5">
+        {notes.map(n => (
+          <p key={n.id} className="break-words">
+            {n.text}
+          </p>
+        ))}
+        {!allDown && (
+          <p className="text-xs opacity-80">The run continues on the agents that work.</p>
+        )}
+      </div>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="h-6 shrink-0 px-2 text-xs"
+        onClick={onRefresh}
+      >
+        Refresh
+      </Button>
+    </div>
+  );
 }
 
 /** Slim rtk row - enable/disable only. */
@@ -1442,18 +1841,6 @@ function firstSentence(err: string) {
   return one.length > 120 ? `${one.slice(0, 117)}…` : one;
 }
 
-function tokenDetail(input?: number, output?: number) {
-  const i = input ?? 0;
-  const o = output ?? 0;
-  if (i + o === 0) return null;
-  return `${fmtTokens(i + o)} tokens (${fmtTokens(i)} in · ${fmtTokens(o)} out)`;
-}
-
-function tokenDetailFor(st: AgentSubTask) {
-  const u = stepUsage(st);
-  return tokenDetail(u.input, u.output);
-}
-
 /** Compact per-agent usage: name, plan, window bars, one status chip. */
 function UsageCard({ usage: u }: { usage: AgentUsage }) {
   const now = Date.now();
@@ -1471,16 +1858,18 @@ function UsageCard({ usage: u }: { usage: AgentUsage }) {
       ? `Cooling · ${untilText(u.cooldownUntil!)}`
       : !u.installed
         ? 'Not installed'
-        : u.windows.length === 0 && !hasMeasured
-          ? 'No live usage'
-          : null;
+        : u.problem
+          ? u.problem
+          : u.windows.length === 0 && !hasMeasured
+            ? 'No live usage'
+            : null;
 
   return (
     <div
       className={cn(
         'flex h-full w-full flex-col gap-3 rounded-xl border bg-card p-4',
         !u.installed && 'opacity-50',
-        exhausted && 'border-destructive/40',
+        (exhausted || !!u.problem) && 'border-destructive/40',
         cooling && 'border-amber-500/40'
       )}
     >
@@ -1516,12 +1905,26 @@ function UsageCard({ usage: u }: { usage: AgentUsage }) {
             <p className="text-xs">From session logs</p>
           </div>
         ) : (
-          <p className="text-sm font-normal text-muted-foreground">{status ?? '-'}</p>
+          <p
+            className={cn(
+              'text-sm font-normal text-muted-foreground',
+              u.problem && 'text-destructive'
+            )}
+          >
+            {status ?? '-'}
+          </p>
         )}
       </div>
 
       {(u.windows.length > 0 || hasMeasured) && status && (
-        <p className="shrink-0 text-sm font-normal text-muted-foreground">{status}</p>
+        <p
+          className={cn(
+            'shrink-0 text-sm font-normal text-muted-foreground',
+            u.problem && 'text-destructive'
+          )}
+        >
+          {status}
+        </p>
       )}
     </div>
   );

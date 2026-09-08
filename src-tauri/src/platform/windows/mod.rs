@@ -323,7 +323,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                     // Arm Enhance once the draft is long enough; skip "/" palettes.
                     let eligible = text.len() >= enhance::MIN_CHARS && !text.starts_with('/');
                     if eligible {
-                        refresh_if(enhance::arm(p, app_name, text), &handle);
+                        refresh_if(enhance::arm(p, WATCHED[front - 1].1, text), &handle);
                     } else {
                         refresh_if(enhance::disarm(), &handle);
                     }

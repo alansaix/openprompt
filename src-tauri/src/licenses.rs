@@ -15,10 +15,19 @@ const FILES: &[(&str, &str)] = &[
     ("agpl-3.0", include_str!("../licenses/agpl-3.0.txt")),
     ("apache-2.0", include_str!("../licenses/apache-2.0.txt")),
     ("artistic-2.0", include_str!("../licenses/artistic-2.0.txt")),
-    ("blueoak-1.0.0", include_str!("../licenses/blueoak-1.0.0.txt")),
-    ("bsd-2-clause-patent", include_str!("../licenses/bsd-2-clause-patent.txt")),
+    (
+        "blueoak-1.0.0",
+        include_str!("../licenses/blueoak-1.0.0.txt"),
+    ),
+    (
+        "bsd-2-clause-patent",
+        include_str!("../licenses/bsd-2-clause-patent.txt"),
+    ),
     ("bsd-2-clause", include_str!("../licenses/bsd-2-clause.txt")),
-    ("bsd-3-clause-clear", include_str!("../licenses/bsd-3-clause-clear.txt")),
+    (
+        "bsd-3-clause-clear",
+        include_str!("../licenses/bsd-3-clause-clear.txt"),
+    ),
     ("bsd-3-clause", include_str!("../licenses/bsd-3-clause.txt")),
     ("bsd-4-clause", include_str!("../licenses/bsd-4-clause.txt")),
     ("bsl-1.0", include_str!("../licenses/bsl-1.0.txt")),
@@ -26,9 +35,18 @@ const FILES: &[(&str, &str)] = &[
     ("cc-by-sa-4.0", include_str!("../licenses/cc-by-sa-4.0.txt")),
     ("cc0-1.0", include_str!("../licenses/cc0-1.0.txt")),
     ("cecill-2.1", include_str!("../licenses/cecill-2.1.txt")),
-    ("cern-ohl-p-2.0", include_str!("../licenses/cern-ohl-p-2.0.txt")),
-    ("cern-ohl-s-2.0", include_str!("../licenses/cern-ohl-s-2.0.txt")),
-    ("cern-ohl-w-2.0", include_str!("../licenses/cern-ohl-w-2.0.txt")),
+    (
+        "cern-ohl-p-2.0",
+        include_str!("../licenses/cern-ohl-p-2.0.txt"),
+    ),
+    (
+        "cern-ohl-s-2.0",
+        include_str!("../licenses/cern-ohl-s-2.0.txt"),
+    ),
+    (
+        "cern-ohl-w-2.0",
+        include_str!("../licenses/cern-ohl-w-2.0.txt"),
+    ),
     ("ecl-2.0", include_str!("../licenses/ecl-2.0.txt")),
     ("epl-1.0", include_str!("../licenses/epl-1.0.txt")),
     ("epl-2.0", include_str!("../licenses/epl-2.0.txt")),
@@ -94,7 +112,9 @@ fn field<'a>(front: &'a str, key: &str) -> Option<&'a str> {
 
 /// Split `---` front matter from the licence text below it.
 fn parse(raw: &'static str) -> Option<License> {
-    let after_open = raw.strip_prefix("---\n").or_else(|| raw.strip_prefix("---\r\n"))?;
+    let after_open = raw
+        .strip_prefix("---\n")
+        .or_else(|| raw.strip_prefix("---\r\n"))?;
     let close = after_open.find("\n---")?;
     let front = &after_open[..close];
     let body = after_open[close + 4..].trim_start_matches(['\r', '\n']);
@@ -214,9 +234,19 @@ mod tests {
     #[test]
     fn body_is_the_license_text_without_front_matter() {
         let mit = body("MIT License").expect("MIT is offered");
-        assert!(mit.starts_with("MIT License\n"), "{}", &mit[..40.min(mit.len())]);
-        assert!(!mit.contains("spdx-id:"), "front matter leaked into the body");
-        assert!(!mit.starts_with('\n'), "body starts at the text, not a blank line");
+        assert!(
+            mit.starts_with("MIT License\n"),
+            "{}",
+            &mit[..40.min(mit.len())]
+        );
+        assert!(
+            !mit.contains("spdx-id:"),
+            "front matter leaked into the body"
+        );
+        assert!(
+            !mit.starts_with('\n'),
+            "body starts at the text, not a blank line"
+        );
         assert!(mit.contains("Copyright (c) [year] [fullname]"));
         for l in all() {
             assert!(!l.body.trim().is_empty(), "{} has no text", l.name);
@@ -241,14 +271,16 @@ mod tests {
             &f,
         );
         assert_eq!(
-            out,
-            "2026 Ada Lovelace <ada@example.com> demo-app: A demo [yyyy] [projecturl]",
+            out, "2026 Ada Lovelace <ada@example.com> demo-app: A demo [yyyy] [projecturl]",
             "the five tokens fill; anything else is left as upstream wrote it"
         );
 
         // The real thing: a filled MIT carries no leftover placeholder.
         let mit = fill(body("MIT License").unwrap(), &f);
         assert!(mit.contains("Copyright (c) 2026 Ada Lovelace"), "{mit}");
-        assert!(!mit.contains("[year]") && !mit.contains("[fullname]"), "{mit}");
+        assert!(
+            !mit.contains("[year]") && !mit.contains("[fullname]"),
+            "{mit}"
+        );
     }
 }

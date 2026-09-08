@@ -6,10 +6,14 @@ use std::sync::Mutex;
 use crate::store::read_store;
 
 /// (frontmost app name, prompt source tag)
-const WATCHED: [(&str, &str); 3] = [
+const WATCHED: [(&str, &str); 5] = [
     ("Claude", "claude"),
     ("Cursor", "cursor"),
     ("Antigravity", "antigravity"),
+    // Codex Desktop / IDE app; the Codex VS Code extension is a "Code" window.
+    ("Codex", "codex"),
+    // VS Code: Copilot Chat and every other chat participant, Codex included.
+    ("Code", "vscode"),
 ];
 /// Cursor/Antigravity: capture only from the chat/composer box.
 const CHAT_HINTS: [&str; 16] = [
@@ -31,13 +35,14 @@ const CHAT_HINTS: [&str; 16] = [
     "textarea",
 ];
 /// Reject these so Antigravity/Cursor code editors never arm Enhance.
-const EDITOR_HINTS: [&str; 6] = [
+const EDITOR_HINTS: [&str; 7] = [
     "monaco",
     "minimap",
     "terminal",
     "codemirror",
     "suggest-widget",
     "code editor",
+    "accessibility options",
 ];
 
 /// Last prompt-box text for Enhance eligibility (not used for capture).
@@ -556,8 +561,12 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                 ax_ready = true;
             }
 
-            // Claude = chat-only app. Cursor/Antigravity = chat-hint filter.
+            // Claude = chat-only app. Cursor/Antigravity/VS Code = chat-hint filter;
+            // VS Code's "Chat Input" is itself a Monaco editor, so it is accepted first.
             let is_prompt_box = |label: &str| -> bool {
+                if label.contains("chat input") || label.contains("chatinput") {
+                    return true;
+                }
                 if EDITOR_HINTS.iter().any(|k| label.contains(k)) {
                     return false;
                 }
@@ -594,7 +603,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                     let eligible =
                         ax_on && text.len() >= crate::enhance::MIN_CHARS && !text.starts_with('/');
                     if eligible {
-                        refresh_if(crate::enhance::arm(p, app_name, text), &handle);
+                        refresh_if(crate::enhance::arm(p, WATCHED[front - 1].1, text), &handle);
                     } else {
                         refresh_if(crate::enhance::disarm(), &handle);
                     }

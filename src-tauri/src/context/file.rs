@@ -18,7 +18,7 @@ pub(super) const CONTEXT_FILE: &str = ".openprompt/OpenPrompt.context.mdc";
 /// Where it used to sit; cleaned up whenever the new one is written.
 pub(super) const LEGACY_CONTEXT_FILE: &str = "OpenPrompt.context.mdc";
 
-    /// Cursor always-on frontmatter; other IDEs read the markdown body.
+/// Cursor always-on frontmatter; other IDEs read the markdown body.
 const MDC_HEADER: &str =
     "---\ndescription: OpenPrompt saved project context\nalwaysApply: true\n---\n\n";
 
@@ -69,21 +69,54 @@ pub fn enhance_context(source: &str, draft: &str, budget: usize) -> Option<(Stri
     let (folder, digest) = context_file_for(source)?;
     let store = read_store();
     let project = crate::store::project_for_folder(&store, &folder)?;
-    let mut out = trim_digest(&digest, DIGEST_BUDGET);
-    if !index_on(&store, &project) {
-        return Some((folder, out)); // indexed files opted out for this project
+    Some((folder, with_files(&store, &project, &digest, draft, budget)))
+}
+
+/// Context for a request made inside a project (Agent Mode drafts, role briefs,
+/// commit messages): the live digest - goal, instructions, stack, work log
+/// across every folder - plus the indexed files that match `draft`. Empty when
+/// the project has context switched off.
+pub fn request_context(project_id: &str, draft: &str, budget: usize) -> String {
+    let store = read_store();
+    if !settings(&store, project_id).1 {
+        return String::new();
+    }
+    let digest = ide_digest(project_id).unwrap_or_default();
+    with_files(&store, project_id, &digest, draft, budget)
+}
+
+/// The project's own instructions for the IDE the user is typing in, or for
+/// the project `folder` belongs to. Cheap enough for Quick Enhance, which
+/// otherwise runs from the draft alone.
+pub fn instructions_for(source: &str, folder: Option<&str>) -> Option<String> {
+    let store = read_store();
+    let folder = match folder {
+        Some(f) if !f.is_empty() => f.to_string(),
+        _ => current_workspace(&store, &crate::db::open().ok()?, source)?,
+    };
+    let project = crate::store::project_for_folder(&store, &folder)?;
+    let (instructions, on) = settings(&store, &project);
+    (on && !instructions.is_empty()).then_some(instructions)
+}
+
+/// `digest`, trimmed, followed by the indexed files that match `draft` while
+/// `budget` allows and the project has its index switched on.
+fn with_files(store: &Value, project: &str, digest: &str, draft: &str, budget: usize) -> String {
+    let mut out = trim_digest(digest, DIGEST_BUDGET);
+    if !index_on(store, project) {
+        return out; // indexed files opted out for this project
     }
     let Ok(conn) = crate::db::open() else {
-        return Some((folder, out));
+        return out;
     };
 
     let mut left = budget.saturating_sub(out.chars().count());
     if left < MIN_FILE_EXCERPT {
-        return Some((folder, out)); // the digest already fills the request
+        return out; // the digest already fills the request
     }
-    let ranked = crate::db::rank_context_files(&conn, &project, draft, MAX_RELEVANT_FILES);
+    let ranked = crate::db::rank_context_files(&conn, project, draft, MAX_RELEVANT_FILES);
     if ranked.is_empty() {
-        return Some((folder, out));
+        return out;
     }
     out.push_str("\n\n## Files relevant to this request\n");
     for (path, content) in ranked {
@@ -100,7 +133,7 @@ pub fn enhance_context(source: &str, draft: &str, budget: usize) -> Option<(Stri
             if cut { "\n… (truncated)" } else { "" }
         ));
     }
-    Some((folder, out))
+    out
 }
 
 /// The digest's share of the enhance payload.
@@ -176,7 +209,7 @@ pub fn sync_ide_files(project_id: &str, write: bool) -> Result<Value, String> {
             continue;
         }
         match write_context_file(root, digest.as_deref()) {
-                // Full path: the filename alone is useless with several watched folders.
+            // Full path: the filename alone is useless with several watched folders.
             Ok(files) => written.extend(files.into_iter().map(|f| format!("{folder}/{f}"))),
             Err(why) => failed.push(json!({ "folder": folder, "why": why })),
         }
@@ -262,7 +295,7 @@ fn ensure_pointer(p: &std::path::Path) -> bool {
     .is_ok()
 }
 
-    /// Remove our block; delete the file if empty. True = something was removed.
+/// Remove our block; delete the file if empty. True = something was removed.
 fn strip_pointer(p: &std::path::Path) -> bool {
     let Ok(cur) = std::fs::read_to_string(p) else {
         return false;

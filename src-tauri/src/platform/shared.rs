@@ -2,10 +2,14 @@
 #![cfg_attr(target_os = "macos", allow(dead_code))]
 
 /// (frontmost process / window name match, source tag)
-pub const WATCHED: [(&str, &str); 3] = [
+pub const WATCHED: [(&str, &str); 5] = [
     ("Claude", "claude"),
     ("Cursor", "cursor"),
     ("Antigravity", "antigravity"),
+    // Codex Desktop / IDE app; the Codex VS Code extension is a "Code" window.
+    ("Codex", "codex"),
+    // VS Code: Copilot Chat and every other chat participant, Codex included.
+    ("Code", "vscode"),
 ];
 
 pub const CHAT_HINTS: [&str; 16] = [
@@ -27,30 +31,55 @@ pub const CHAT_HINTS: [&str; 16] = [
     "textarea",
 ];
 
-pub const EDITOR_HINTS: [&str; 6] = [
+pub const EDITOR_HINTS: [&str; 7] = [
     "monaco",
     "minimap",
     "terminal",
     "codemirror",
     "suggest-widget",
     "code editor",
+    // VS Code's code editor announces "Press Alt+F1 for Accessibility Options"
+    "accessibility options",
 ];
 
-/// Claude = chat-only app. Cursor/Antigravity = chat-hint filter.
+/// Labels that are a chat box beyond doubt, even where the box is itself a
+/// Monaco editor (VS Code's "Chat Input") and would trip [`EDITOR_HINTS`].
+const CHAT_SURE: [&str; 2] = ["chat input", "chatinput"];
+
+/// Claude = chat-only app. Cursor/Antigravity/VS Code = chat-hint filter.
 pub fn is_prompt_box(app_name: &str, label: &str) -> bool {
     let label = label.to_lowercase();
+    if CHAT_SURE.iter().any(|k| label.contains(k)) {
+        return true;
+    }
     if EDITOR_HINTS.iter().any(|k| label.contains(k)) {
         return false;
     }
     app_name.eq_ignore_ascii_case("Claude") || CHAT_HINTS.iter().any(|k| label.contains(k))
 }
 
+/// The watched app a frontmost process / window name belongs to. Matched on
+/// whole words, so "Code - Insiders" and "code.exe" are VS Code while "Xcode"
+/// and "Codex" are not.
 pub fn match_watched(front_name: &str) -> Option<&'static str> {
     let lower = front_name.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
     WATCHED
         .iter()
-        .find(|(n, _)| lower.contains(&n.to_lowercase()))
+        .find(|(n, _)| words.iter().any(|w| *w == n.to_lowercase()))
         .map(|(n, _)| *n)
+}
+
+/// The prompt-source tag for a watched app name.
+pub fn source_of(app_name: &str) -> &'static str {
+    WATCHED
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(app_name))
+        .map(|(_, s)| *s)
+        .unwrap_or("")
 }
 
 /// One line from the Linux AT-SPI helper: `pid \t app \t role+name \t text`,
@@ -90,5 +119,30 @@ mod tests {
         // Someone else's text box, and the helper's idle line.
         assert!(parse_atspi_line("1\tFirefox\tentry\thello").is_none());
         assert!(parse_atspi_line("").is_none());
+    }
+
+    #[test]
+    fn watched_names_match_whole_words() {
+        assert_eq!(match_watched("Code"), Some("Code"));
+        assert_eq!(match_watched("Code - Insiders"), Some("Code"));
+        assert_eq!(match_watched("code.exe"), Some("Code"));
+        assert_eq!(match_watched("Codex"), Some("Codex"));
+        assert_eq!(match_watched("Cursor Helper (Renderer)"), Some("Cursor"));
+        assert_eq!(match_watched("Xcode"), None);
+        assert_eq!(match_watched("Firefox"), None);
+        assert_eq!(source_of("Code"), "vscode");
+        assert_eq!(source_of("Codex"), "codex");
+        assert_eq!(source_of("Nope"), "");
+    }
+
+    #[test]
+    fn vscode_chat_input_is_a_prompt_box_and_its_editor_is_not() {
+        assert!(is_prompt_box("Code", "Chat Input monaco-editor"));
+        assert!(!is_prompt_box(
+            "Code",
+            "Editor content;Press Alt+F1 for Accessibility Options."
+        ));
+        assert!(is_prompt_box("Codex", "message input"));
+        assert!(!is_prompt_box("Cursor", "monaco editor"));
     }
 }

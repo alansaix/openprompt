@@ -410,7 +410,7 @@ pub fn log(folder: &str, limit: usize) -> Result<Vec<Value>, String> {
     Ok(commits)
 }
 
-    /// Local and remote branches via `for-each-ref` (aliases cannot create refs).
+/// Local and remote branches via `for-each-ref` (aliases cannot create refs).
 pub fn branches(folder: &str) -> Result<Value, String> {
     if root(folder).is_none() {
         return Err(format!("Not a git repository: {folder}"));
@@ -620,7 +620,7 @@ pub fn repository_options() -> Value {
 
 /// The year a licence is granted in, without pulling in a date crate.
 fn current_year() -> i64 {
-        // ponytail: epoch seconds / 365.2425; exact enough for a copyright year.
+    // ponytail: epoch seconds / 365.2425; exact enough for a copyright year.
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as f64)
@@ -876,7 +876,7 @@ pub fn clone_github(repo: &str, dest_dir: &str) -> Result<Value, String> {
     Ok(json!({ "path": path, "name": name }))
 }
 
-    /// Repo panel writes: branch, checkout, commit, pull, push, fetch, discard.
+/// Repo panel writes: branch, checkout, commit, pull, push, fetch, discard.
 pub fn action(
     folder: &str,
     action: &str,
@@ -960,7 +960,7 @@ pub fn action(
             let name = named()?;
             match git(folder, &["merge", "--no-edit", name]) {
                 Ok(out) => Ok(json!({ "output": out.trim() })),
-                    // MERGE_HEAD after a failed merge is a conflict to resolve.
+                // MERGE_HEAD after a failed merge is a conflict to resolve.
                 Err(e) => {
                     if line(folder, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_some() {
                         Err(format!(
@@ -1026,8 +1026,235 @@ pub fn action(
             git(folder, &clean)?;
             Ok(json!({ "discarded": rels.len() }))
         }
+        // -- GitHub Desktop-style item actions: files --
+        "stage" => {
+            if rels.is_empty() {
+                return Err("Select the files to stage".into());
+            }
+            let mut args = vec!["add", "-A", "--"];
+            args.extend(rels.iter().map(String::as_str));
+            git(folder, &args)?;
+            Ok(json!({ "staged": rels.len() }))
+        }
+        "unstage" => {
+            if rels.is_empty() {
+                return Err("Select the files to unstage".into());
+            }
+            let mut args = vec!["restore", "--staged", "--"];
+            args.extend(rels.iter().map(String::as_str));
+            git(folder, &args)?;
+            Ok(json!({ "unstaged": rels.len() }))
+        }
+        // `paths` are .gitignore patterns here: a file path, a folder, or `*.ext`.
+        // Only the root .gitignore is edited, like GitHub Desktop does.
+        "ignore" => {
+            if paths.is_empty() {
+                return Err("Nothing to ignore".into());
+            }
+            let root = root(folder).ok_or("Not a git repository")?;
+            let file = Path::new(&root).join(".gitignore");
+            let existing = std::fs::read_to_string(&file).unwrap_or_default();
+            let have: std::collections::HashSet<&str> = existing.lines().map(str::trim).collect();
+            let mut add: Vec<String> = vec![];
+            for p in paths {
+                let pat = ignore_pattern(p)?;
+                if !have.contains(pat.as_str()) && !add.contains(&pat) {
+                    add.push(pat);
+                }
+            }
+            if add.is_empty() {
+                return Ok(json!({ "ignored": 0 }));
+            }
+            let mut out = existing;
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            for pat in &add {
+                out.push_str(pat);
+                out.push('\n');
+            }
+            std::fs::write(&file, out).map_err(|e| format!("Couldn't write .gitignore: {e}"))?;
+            // A pattern only hides what git isn't tracking yet; drop tracked matches
+            // from the index so the rule takes effect (the files stay on disk).
+            let mut rm = vec!["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--"];
+            let specs: Vec<String> = add
+                .iter()
+                .map(|p| pathspec(p.trim_start_matches('/')))
+                .collect();
+            rm.extend(specs.iter().map(String::as_str));
+            let _ = git(folder, &rm);
+            Ok(json!({ "ignored": add.len() }))
+        }
+        // -- branches --
+        // Rebase the current branch onto `name`; a conflicted rebase is aborted
+        // rather than left half-done, since the Changes tab can't drive one.
+        "rebase" => {
+            let name = named()?;
+            match git(folder, &["rebase", name]) {
+                Ok(out) => Ok(json!({ "output": out.trim() })),
+                Err(e) => {
+                    if rebase_in_progress(folder) {
+                        let _ = git(folder, &["rebase", "--abort"]);
+                        Err(format!(
+                            "Rebasing onto {name} hit conflicts and was aborted - merge {name} instead to resolve them in the Changes tab"
+                        ))
+                    } else {
+                        Err(e)
+                    }
+                }
+            }
+        }
+        // -- commits --
+        "revert" => {
+            let sha = named()?;
+            match git(folder, &["revert", "--no-edit", sha]) {
+                Ok(_) => Ok(json!({ "reverted": sha })),
+                Err(e) => {
+                    if sequencer_in_progress(folder, "REVERT_HEAD") {
+                        let _ = git(folder, &["revert", "--abort"]);
+                        Err(format!(
+                            "Reverting {} conflicts with later changes - it was aborted",
+                            &sha[..sha.len().min(7)]
+                        ))
+                    } else {
+                        Err(e)
+                    }
+                }
+            }
+        }
+        // `from` is the branch to apply onto; omitted = the current branch.
+        "cherry-pick" => {
+            let sha = named()?;
+            if let Some(branch) = from.map(str::trim).filter(|s| !s.is_empty()) {
+                if line(folder, &["symbolic-ref", "--short", "HEAD"]).as_deref() != Some(branch) {
+                    git(folder, &["checkout", branch])?;
+                }
+            }
+            match git(folder, &["cherry-pick", sha]) {
+                Ok(_) => Ok(json!({ "picked": sha })),
+                Err(e) => {
+                    if sequencer_in_progress(folder, "CHERRY_PICK_HEAD") {
+                        let _ = git(folder, &["cherry-pick", "--abort"]);
+                        Err(format!(
+                            "Cherry-picking {} hit conflicts - it was aborted",
+                            &sha[..sha.len().min(7)]
+                        ))
+                    } else {
+                        Err(e)
+                    }
+                }
+            }
+        }
+        // `from` is the mode. Hard is destructive; the UI confirms it first.
+        "reset" => {
+            let sha = named()?;
+            let mode = match from.map(str::trim) {
+                Some("soft") => "--soft",
+                Some("hard") => "--hard",
+                None | Some("") | Some("mixed") => "--mixed",
+                Some(other) => return Err(format!("Unknown reset mode: {other}")),
+            };
+            git(folder, &["reset", mode, sha])?;
+            Ok(json!({ "reset": sha, "mode": mode.trim_start_matches("--") }))
+        }
+        "checkout-commit" => {
+            let sha = named()?;
+            git(folder, &["checkout", "--detach", sha])?;
+            Ok(json!({ "detached": sha }))
+        }
+        // `name` is the tag, `from` the commit (HEAD when omitted), `message` makes it annotated.
+        "tag" => {
+            let tag = named()?;
+            git(folder, &["check-ref-format", "--allow-onelevel", tag])
+                .map_err(|_| format!("\"{tag}\" is not a valid tag name"))?;
+            let target = from
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("HEAD");
+            match message.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(msg) => git(folder, &["tag", "-a", tag, target, "-m", msg])?,
+                None => git(folder, &["tag", tag, target])?,
+            };
+            Ok(json!({ "tag": tag }))
+        }
+        // Rewrite the last commit: new message and, when files are named, their content too.
+        "amend" => {
+            let msg = message
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or("A commit needs a summary")?;
+            if line(folder, &["rev-parse", "-q", "--verify", "HEAD"]).is_none() {
+                return Err("There is no commit to amend yet".into());
+            }
+            if !rels.is_empty() {
+                let mut args = vec!["add", "-A", "--"];
+                args.extend(rels.iter().map(String::as_str));
+                git(folder, &args)?;
+            }
+            git(folder, &["commit", "--amend", "-m", msg])?;
+            Ok(json!({ "commit": line(folder, &["rev-parse", "--short", "HEAD"]) }))
+        }
         other => Err(format!("Unknown git action: {other}")),
     }
+}
+
+/// A .gitignore line from what the UI sent: a repo path, a folder, or `*.ext`.
+fn ignore_pattern(p: &str) -> Result<String, String> {
+    let p = p.trim().replace('\\', "/");
+    if p.is_empty() || p.contains('\n') {
+        return Err("Empty ignore pattern".into());
+    }
+    if let Some(ext) = p.strip_prefix("*.") {
+        if ext.is_empty() || ext.contains('/') {
+            return Err(format!("\"{p}\" is not an extension pattern"));
+        }
+        return Ok(p);
+    }
+    // a path: anchor it to the root so `src/log` doesn't also hide `a/src/log`
+    let rel = safe_rel(&p)?;
+    Ok(format!("/{}", rel.trim_start_matches('/')))
+}
+
+fn rebase_in_progress(folder: &str) -> bool {
+    let Some(dir) = line(folder, &["rev-parse", "--git-dir"]) else {
+        return false;
+    };
+    let dir = Path::new(folder).join(dir);
+    dir.join("rebase-merge").exists() || dir.join("rebase-apply").exists()
+}
+
+fn sequencer_in_progress(folder: &str, head: &str) -> bool {
+    line(folder, &["rev-parse", "-q", "--verify", head]).is_some()
+}
+
+/// How two refs relate: commits only on `head` (ahead) and only on `base` (behind).
+pub fn compare(folder: &str, base: &str, head: &str) -> Result<Value, String> {
+    if root(folder).is_none() {
+        return Err(format!("Not a git repository: {folder}"));
+    }
+    for r in [base, head] {
+        if r.trim().is_empty() || r.starts_with('-') {
+            return Err(format!("\"{r}\" is not a branch"));
+        }
+    }
+    let range = format!("{base}...{head}");
+    let counts = git(folder, &["rev-list", "--left-right", "--count", &range])?;
+    let mut it = counts.split_whitespace();
+    let behind: i64 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let ahead: i64 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let only_head = format!("{base}..{head}");
+    let subjects = git(
+        folder,
+        &["log", "-n", "30", "--pretty=%h%x1f%s", &only_head],
+    )?;
+    let commits: Vec<Value> = subjects
+        .lines()
+        .filter_map(|l| {
+            let (short, subject) = l.split_once('\u{1f}')?;
+            Some(json!({ "short": short, "subject": subject }))
+        })
+        .collect();
+    Ok(json!({ "base": base, "head": head, "ahead": ahead, "behind": behind, "commits": commits }))
 }
 
 #[cfg(test)]
@@ -1233,7 +1460,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-        /// One pass: a real repo, an edit, a feature branch, a commit, and a discard.
+    /// One pass: a real repo, an edit, a feature branch, a commit, and a discard.
     #[test]
     fn repo_info_branch_commit_discard() {
         let dir = std::env::temp_dir().join(format!("git-test-{}", std::process::id()));
@@ -1414,11 +1641,18 @@ mod tests {
         // Three states the UI has to tell apart.
         let live = at(&repo);
         assert_eq!(live["isRepo"], true);
-        assert_eq!(live["missing"], Value::Null, "a live repo says nothing here");
+        assert_eq!(
+            live["missing"],
+            Value::Null,
+            "a live repo says nothing here"
+        );
 
         let not_a_repo = at(&plain);
         assert_eq!(not_a_repo["isRepo"], false);
-        assert_eq!(not_a_repo["missing"], false, "it exists, it just isn't a repo");
+        assert_eq!(
+            not_a_repo["missing"], false,
+            "it exists, it just isn't a repo"
+        );
 
         std::fs::remove_dir_all(&repo).unwrap();
         let gone = at(&repo);
@@ -1540,6 +1774,143 @@ mod tests {
             friendly_error(raw),
             "pathspec 'nope' did not match any file(s) known to git"
         );
+    }
+
+    /// The GitHub Desktop-style item actions: stage/unstage/ignore on files,
+    /// rebase/compare on branches, revert/reset/tag/cherry-pick/amend on commits.
+    #[test]
+    fn item_actions_on_files_branches_and_commits() {
+        let dir = std::env::temp_dir().join(format!("git-test-items-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.to_string_lossy().into_owned();
+        run(&dir, &["init", "-b", "main"]);
+        run(&dir, &["config", "user.email", "t@example.com"]);
+        run(&dir, &["config", "user.name", "Test"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        run(&dir, &["add", "-A"]);
+        run(&dir, &["commit", "-m", "first"]);
+
+        // -- files: stage / unstage flip the index, nothing else --
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("new.log"), "log\n").unwrap();
+        action(&f, "stage", None, None, None, &["a.txt".into()]).unwrap();
+        assert_eq!(info(&f)["staged"], 1);
+        action(&f, "unstage", None, None, None, &["a.txt".into()]).unwrap();
+        assert_eq!(info(&f)["staged"], 0);
+        assert!(action(&f, "stage", None, None, None, &[]).is_err());
+
+        // -- ignore: a pattern lands in the root .gitignore once, anchored paths, and
+        //    the file disappears from status --
+        action(&f, "ignore", None, None, None, &["*.log".into()]).unwrap();
+        action(&f, "ignore", None, None, None, &["*.log".into()]).unwrap();
+        let gi = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert_eq!(gi.matches("*.log").count(), 1);
+        assert!(!info(&f)["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["path"] == "new.log"));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/x.txt"), "x\n").unwrap();
+        action(&f, "ignore", None, None, None, &["sub/".into()]).unwrap();
+        let gi = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert!(gi.lines().any(|l| l == "/sub/"), "{gi}");
+        assert!(action(&f, "ignore", None, None, None, &["../etc".into()]).is_err());
+        std::fs::remove_dir_all(dir.join("sub")).unwrap();
+        std::fs::remove_file(dir.join("new.log")).unwrap();
+
+        // -- commits: revert adds an inverse commit, reset walks back --
+        action(
+            &f,
+            "commit",
+            None,
+            None,
+            Some("second"),
+            &["a.txt".into(), ".gitignore".into()],
+        )
+        .unwrap();
+        let second = line(&f, &["rev-parse", "HEAD"]).unwrap();
+        action(&f, "revert", Some(&second), None, None, &[]).unwrap();
+        assert_eq!(restored(&dir.join("a.txt")), "one\n");
+        assert_eq!(log(&f, 10).unwrap().len(), 3);
+        action(&f, "reset", Some(&second), Some("hard"), None, &[]).unwrap();
+        assert_eq!(restored(&dir.join("a.txt")), "two\n");
+        assert_eq!(log(&f, 10).unwrap().len(), 2);
+        assert!(action(&f, "reset", Some(&second), Some("sideways"), None, &[]).is_err());
+
+        // amend rewrites HEAD's message (and takes named files with it)
+        std::fs::write(dir.join("a.txt"), "three\n").unwrap();
+        action(
+            &f,
+            "amend",
+            None,
+            None,
+            Some("second, amended"),
+            &["a.txt".into()],
+        )
+        .unwrap();
+        let top = &log(&f, 1).unwrap()[0];
+        assert_eq!(top["subject"], "second, amended");
+        assert_eq!(log(&f, 10).unwrap().len(), 2);
+        assert_eq!(info(&f)["changed"], 0);
+
+        // tags: lightweight and annotated, bad names refused
+        action(&f, "tag", Some("v1"), None, None, &[]).unwrap();
+        action(&f, "tag", Some("v1.1"), Some("HEAD"), Some("release"), &[]).unwrap();
+        assert!(action(&f, "tag", Some("bad name"), None, None, &[]).is_err());
+        assert_eq!(
+            line(&f, &["tag", "--list", "v1*"]).unwrap().lines().count(),
+            2
+        );
+
+        // -- branches: compare counts both directions, rebase replays cleanly --
+        action(&f, "branch", Some("feature"), Some("main"), None, &[]).unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        action(&f, "commit", None, None, Some("on feature"), &[]).unwrap();
+        action(&f, "checkout", Some("main"), None, None, &[]).unwrap();
+        std::fs::write(dir.join("c.txt"), "c\n").unwrap();
+        action(&f, "commit", None, None, Some("on main"), &[]).unwrap();
+        let cmp = compare(&f, "main", "feature").unwrap();
+        assert_eq!(cmp["ahead"], 1);
+        assert_eq!(cmp["behind"], 1);
+        assert_eq!(cmp["commits"][0]["subject"], "on feature");
+        assert!(compare(&f, "--exec=x", "feature").is_err());
+
+        action(&f, "checkout", Some("feature"), None, None, &[]).unwrap();
+        action(&f, "rebase", Some("main"), None, None, &[]).unwrap();
+        assert!(dir.join("c.txt").exists());
+        assert_eq!(compare(&f, "main", "feature").unwrap()["behind"], 0);
+
+        // cherry-pick onto another branch switches there and applies the commit
+        let feat = line(&f, &["rev-parse", "HEAD"]).unwrap();
+        action(&f, "cherry-pick", Some(&feat), Some("main"), None, &[]).unwrap();
+        assert_eq!(branches(&f).unwrap()["current"], "main");
+        assert!(dir.join("b.txt").exists());
+
+        // a conflicting revert is aborted, not left half-done
+        std::fs::write(dir.join("a.txt"), "four\n").unwrap();
+        action(&f, "commit", None, None, Some("four"), &[]).unwrap();
+        let err = action(&f, "revert", Some(&second), None, None, &[]).unwrap_err();
+        assert!(err.contains("aborted"), "{err}");
+        assert!(!sequencer_in_progress(&f, "REVERT_HEAD"));
+        assert_eq!(info(&f)["changed"], 0);
+
+        // checkout-commit detaches HEAD
+        action(&f, "checkout-commit", Some(&second), None, None, &[]).unwrap();
+        assert!(line(&f, &["symbolic-ref", "-q", "--short", "HEAD"]).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ignore_patterns_are_anchored_or_extensions() {
+        assert_eq!(ignore_pattern("*.log").unwrap(), "*.log");
+        assert_eq!(ignore_pattern("src/gen").unwrap(), "/src/gen");
+        assert_eq!(ignore_pattern("build/").unwrap(), "/build/");
+        assert!(ignore_pattern("../x").is_err());
+        assert!(ignore_pattern("*.a/b").is_err());
+        assert!(ignore_pattern("").is_err());
     }
 
     /// rename, merge, stash/pop, delete - and the guard rails on each.

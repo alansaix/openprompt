@@ -85,7 +85,8 @@ Two ways in, one storage:
   `GET api.github.com/user` and persists it only on success.
 
 Either way the result lands in `~/.openprompt/github.json` (`token`, `login`,
-`name`, `avatar`, `method: "oauth" | "token"`), written `0o600`. On every app
+`name`, `avatar`, `method: "oauth" | "token"`), sealed by `secrets.rs` (see
+Git Mode → Storage) and written `0o600`. On every app
 start a background thread runs `github::revalidate`: an HTTP 401/403 clears
 the stored token (revoked while the app was closed reads as disconnected);
 plain network errors leave it alone. `github_clone` clones `owner/repo` or any
@@ -97,13 +98,19 @@ a project folder.
 The Sparkles button in the commit form. The diff is built by `git::diff`:
 `git diff HEAD` for tracked files (or `--cached` on an unborn branch) plus
 synthetic patches for untracked files, truncated at 48 k chars total / 4 k per
-new file. Then three sources, in order:
+new file. The project's context comes along: `context::request_context` gives
+the instructions, the digest and the indexed files the diff touches, from every
+folder of the project. Then `acp::oneshot` runs the providers in the order
+"Prioritize OpenPrompt" and quota headroom decide, continuing past one that is
+out of quota when "Continue when quota runs out" is on:
 
 1. **Agent** - when `commitAgent` is on: `acp::commit_message` sends the diff
-   to the connected CLI (the diff is unpublished source; it never leaves the
-   machine). Reply is split into summary + description (`split_message`
-   strips fences, quotes and lead-ins).
-2. **Hosted API** - `POST openprompt.tech/api/desktop/commit` with the base64 diff.
+   and the context to a connected CLI (the diff is unpublished source; it never
+   leaves the machine). Reply is split into summary + description
+   (`split_message` strips fences, quotes and lead-ins).
+2. **Hosted API** - `POST openprompt.tech/api/desktop/commit` with the base64
+   diff, led by the project's instructions as diff comments
+   (`acp::diff_with_conventions`) so commit-message rules in them are honoured.
 3. **Prompt history** - `suggest_from_prompts` joins the `prompts` and
    `changes` tables for the selected paths: the newest matching prompt becomes
    the summary (≤ 72 chars), others become bullets; with no matching prompts

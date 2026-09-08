@@ -57,7 +57,7 @@ pub(super) fn upsert(
         params![project_id, path, text, now_ms() as i64],
     )
     .map_err(err)?;
-        // ~50-line chunks so ranking can hit the matching part of a big file.
+    // ~50-line chunks so ranking can hit the matching part of a big file.
     crate::db::replace_chunks(conn, project_id, path, text)
 }
 
@@ -89,19 +89,10 @@ fn write_user_paths(project_id: &str, paths: &[String]) -> Result<(), String> {
     })
 }
 
-/// Absolute paths of files changed by this project's prompts (deduped).
+/// Absolute paths of prompt-attributed files still on disk (newest row per file
+/// decides; undone changes are excluded).
 pub(super) fn prompt_change_paths(conn: &Connection, project_id: &str) -> Vec<String> {
-    conn.prepare(
-        "SELECT DISTINCT c.path FROM changes c
-         JOIN prompts p ON p.id = c.prompt_id
-         WHERE p.project_id = ?1
-         ORDER BY c.path",
-    )
-    .and_then(|mut st| {
-        let rows = st.query_map([project_id], |r| r.get::<_, String>(0))?;
-        rows.collect()
-    })
-    .unwrap_or_default()
+    crate::track::active_change_paths(conn, project_id)
 }
 
 pub(super) fn prompt_count(conn: &Connection, project_id: &str) -> usize {

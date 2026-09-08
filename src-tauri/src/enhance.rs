@@ -12,7 +12,7 @@ static DRAFT: Mutex<String> = Mutex::new(String::new());
 static SOURCE: Mutex<String> = Mutex::new(String::new());
 static BUSY: AtomicBool = AtomicBool::new(false);
 
-    /// Remember an enhanceable draft and its IDE. True if availability flipped.
+/// Remember an enhanceable draft and its IDE. True if availability flipped.
 pub fn arm(pid: i32, source: &str, draft: &str) -> bool {
     let was = ENHANCE_PID.swap(pid, Ordering::Relaxed) == 0;
     if let Ok(mut d) = DRAFT.lock() {
@@ -63,6 +63,8 @@ pub fn source_name() -> String {
         "cursor" => "Cursor".into(),
         "claude" => "Claude".into(),
         "antigravity" => "Antigravity".into(),
+        "codex" => "Codex".into(),
+        "vscode" => "VS Code".into(),
         "" => String::new(),
         other => {
             let mut c = other.chars();
@@ -154,8 +156,12 @@ pub enum Mode {
 
 fn call_agent(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
     if mode == Mode::Wording {
-        // no context and no workspace needed - the draft is the whole input
-        let ask = quick_ask(prompt);
+        // no files and no workspace needed - the draft plus the project's own
+        // instructions are the whole input
+        let ask = quick_ask_with(
+            prompt,
+            crate::context::instructions_for(source, None).as_deref(),
+        );
         let cwd = crate::paths::home_dir().to_string_lossy().into_owned();
         let out = strip_fences(&crate::acp::prompt(&cwd, &ask)?);
         if out.is_empty() {
@@ -179,8 +185,29 @@ fn call_agent(prompt: &str, source: &str, mode: Mode) -> Result<String, String> 
     Ok(out)
 }
 
-/// Quick Enhance ask: no project context, the draft is the whole input.
-fn quick_ask(prompt: &str) -> String {
+/// Quick Enhance ask: no project files - the draft plus the project's standing
+/// instructions, when it has any (conventions to honour, never new work).
+fn quick_ask_with(prompt: &str, instructions: Option<&str>) -> String {
+    let base = quick_ask_body(prompt);
+    let Some(rules) = instructions.map(str::trim).filter(|s| !s.is_empty()) else {
+        return base;
+    };
+    let rules: String = rules.chars().take(INSTRUCTIONS_BUDGET).collect();
+    base.replacen(
+        "Prompt:\n---",
+        &format!(
+            "Project instructions (follow their conventions and wording; they add no new \
+             work):\n---\n{rules}\n---\n\nPrompt:\n---"
+        ),
+        1,
+    )
+}
+
+/// How much of the project's instructions rides along with a Quick Enhance.
+const INSTRUCTIONS_BUDGET: usize = 2_000;
+
+/// The Quick Enhance rules and the draft, before any instructions are added.
+fn quick_ask_body(prompt: &str) -> String {
     let target = quick_target_words(prompt);
     let questions = question_rule(prompt);
     format!(
@@ -216,6 +243,8 @@ fn full_ask(prompt: &str, context: &str) -> String {
          essential detail to hit it).\n\
          - Preserve the original intent and every concrete detail (file names, symbols, \
          constraints, formats). Do NOT invent requirements they did not imply.\n\
+         - Keep every @Name mention from the draft, spelled the same way. Those names are \
+         the agents that will run the task.\n\
          - The rewrite must ask for exactly what the draft asks - the same task, the same \
          scope. If the draft and the project context seem to pull different ways, the \
          draft wins: context supplies names and conventions, never new direction.\n\
@@ -338,7 +367,7 @@ pub fn enhance_chat_draft(project_id: &str, folder: &str, draft: &str) -> Result
     )
 }
 
-    /// Connected CLI first; hosted API as fallback. `hosted_prompt` is the API mode.
+/// Connected CLI first; hosted API as fallback. `hosted_prompt` is the API mode.
 fn enhance_draft_with(
     project_id: &str,
     folder: &str,
@@ -346,29 +375,21 @@ fn enhance_draft_with(
     ask: &dyn Fn(&str) -> String,
     hosted_prompt: &str,
 ) -> Result<String, String> {
-    let context: String = crate::context::ide_digest(project_id)
-        .unwrap_or_default()
-        .chars()
-        .take(CONTEXT_BUDGET)
-        .collect();
+    // Digest across every folder of the project plus the indexed files that
+    // match the draft - the same context the tray Enhance gets.
+    let context = crate::context::request_context(project_id, draft, CONTEXT_BUDGET);
     // Only the hosted path is metered.
     let api = || {
         crate::account::check(crate::account::Op::Enhance)?;
         crate::hosted::enhance(hosted_prompt, &context, target_words(draft), "full")
     };
-    let out = if crate::acp::enhance_on() {
-        let cwd = if std::path::Path::new(folder).is_dir() {
-            folder.to_string()
-        } else {
-            crate::paths::home_dir().to_string_lossy().into_owned()
-        };
-        crate::acp::prompt(&cwd, &ask(&context)).or_else(|e| {
-            log_err(&format!("agent enhance failed, using the API: {e}"));
-            api()
-        })
+    let cwd = if std::path::Path::new(folder).is_dir() {
+        folder.to_string()
     } else {
-        api()
-    }?;
+        crate::paths::home_dir().to_string_lossy().into_owned()
+    };
+    let cli = || crate::acp::prompt(&cwd, &ask(&context));
+    let out = crate::acp::oneshot(crate::acp::enhance_on(), &cli, &api)?;
     let out = strip_fences(&out);
     if out.is_empty() {
         return Err("The rewrite came back empty.".into());
@@ -399,8 +420,10 @@ fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
         Mode::Full => crate::account::Op::Enhance,
     })?;
     if mode == Mode::Wording {
-        // No context: the hosted side applies the Quick Enhance rules from `mode`.
-        return crate::hosted::enhance(prompt, "", quick_target_words(prompt), "wording");
+        // No files: the hosted side applies the Quick Enhance rules from `mode`;
+        // the project's own instructions still ride along.
+        let rules = crate::context::instructions_for(source, None).unwrap_or_default();
+        return crate::hosted::enhance(prompt, &rules, quick_target_words(prompt), "wording");
     }
     let found = crate::context::enhance_context(source, prompt, CONTEXT_BUDGET);
     if let Some((folder, ctx)) = &found {
@@ -449,9 +472,14 @@ mod tests {
         let long = "word ".repeat(40);
         assert!(question_rule(&long).contains("NEVER ask"));
         // both asks carry the rule that matches the draft
-        assert!(quick_ask(&long).contains("NEVER ask"));
+        assert!(quick_ask_with(&long, None).contains("NEVER ask"));
         assert!(full_ask(&long, "").contains("NEVER ask"));
-        assert!(quick_ask("fix login").contains("ONE short question"));
+        assert!(quick_ask_with("fix login", None).contains("ONE short question"));
+        // instructions ride along ahead of the draft, and only when there are any
+        let with = quick_ask_with("fix login", Some("Use British spelling."));
+        assert!(with.contains("Project instructions"));
+        assert!(with.find("British").unwrap() < with.find("Prompt:\n---").unwrap());
+        assert!(!quick_ask_with("fix login", Some("  ")).contains("Project instructions"));
     }
 
     /// Quick Enhance rewrites rather than mirrors the draft, but stays bounded.
@@ -518,14 +546,14 @@ pub fn run(handle: tauri::AppHandle, mode: Mode) {
         let source = SOURCE.lock().ok().map(|s| s.clone()).unwrap_or_default();
         let result = if pid == 0 || draft.len() < MIN_CHARS {
             Err("The draft is no longer available.".to_string())
-        } else if crate::acp::enhance_on() {
-            // Fall back to the API if the connected agent fails.
-            call_agent(&draft, &source, mode).or_else(|e| {
-                log_err(&format!("agent enhance failed, using the API: {e}"));
-                call_api(&draft, &source, mode)
-            })
         } else {
-            call_api(&draft, &source, mode)
+            // Every activated provider in turn - connected CLIs and the hosted
+            // route - continuing past the ones that are out of quota.
+            crate::acp::oneshot(
+                crate::acp::enhance_on(),
+                &|| call_agent(&draft, &source, mode),
+                &|| call_api(&draft, &source, mode),
+            )
         };
 
         match result {

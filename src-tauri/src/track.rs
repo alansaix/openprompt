@@ -103,7 +103,7 @@ pub fn scan(conn: &Connection, folder: &str) -> Result<usize, String> {
         }
         // whatever is left in the baseline no longer exists on disk = deleted
         for (path, before) in baseline {
-                // Transcript edits include dotfiles; don't treat those as deletions.
+            // Transcript edits include dotfiles; don't treat those as deletions.
             if root.join(&path).exists() {
                 continue;
             }
@@ -269,7 +269,7 @@ pub fn record_edit(
                 };
                 (Some(b), Some(after))
             }
-                // Cursor sends the substitution; undo it on disk for pre-edit content.
+            // Cursor sends the substitution; undo it on disk for pre-edit content.
             None => {
                 let disk = std::fs::read_to_string(&edit.path).map_err(err)?;
                 let before = disk.replacen(new, old, 1);
@@ -343,6 +343,106 @@ fn record(
         }
     }
     Ok(())
+}
+
+fn resolve_change_path(folder: Option<&str>, path: &str) -> Option<String> {
+    let p = Path::new(path);
+    if p.is_absolute() {
+        return Some(path.to_string());
+    }
+    folder.map(|f| Path::new(f).join(path).to_string_lossy().into_owned())
+}
+
+/// Whether the file is back at the row's `before`: the edit was undone (git
+/// checkout / reset, a manual undo) rather than built on. A later edit by the
+/// next prompt or by hand leaves the file matching neither side - that is
+/// "superseded", which is not reverted and is left alone.
+fn change_undone(folder: &str, path: &str, before: Option<&str>) -> bool {
+    if path.contains("..") {
+        return false;
+    }
+    let file = Path::new(folder).join(path);
+    match before {
+        // a created file, gone again
+        None => !file.exists(),
+        Some(text) => std::fs::read_to_string(&file).ok().as_deref() == Some(text),
+    }
+}
+
+/// Mark a change reverted when the working tree is back at its `before` (git
+/// reset, checkout, a manual undo outside OpenPrompt). This is the same meaning
+/// `reverted` has when the user presses Revert; the Changes pane hides the
+/// button on these rows, so a row must not be marked merely because a later
+/// edit moved the file on.
+pub fn reconcile_project_changes(conn: &Connection, project_id: &str) -> Result<usize, String> {
+    // (id, folder, path, before, after)
+    type Row = (i64, Option<String>, String, Option<String>, Option<String>);
+    let rows: Vec<Row> = conn
+        .prepare(
+            "SELECT c.id, c.folder, c.path, c.before, c.after FROM changes c
+             JOIN prompts p ON p.id = c.prompt_id
+             WHERE p.project_id = ?1 AND c.reverted = 0",
+        )
+        .map_err(err)?
+        .query_map([project_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .map_err(err)?
+        .filter_map(Result::ok)
+        .collect();
+    let mut n = 0;
+    for (id, folder, path, before, after) in rows {
+        let Some(folder) = folder else { continue };
+        // A no-op row (same text both sides) cannot tell undone from applied.
+        if before == after || !change_undone(&folder, &path, before.as_deref()) {
+            continue;
+        }
+        conn.execute("UPDATE changes SET reverted = 1 WHERE id = ?1", [id])
+            .map_err(err)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Absolute paths of prompt-attributed files still on disk, newest change
+/// first. A file edited again since - by the next prompt or by hand - is still
+/// the project's own work and keeps its place; only deleted files and undone
+/// rows drop out. One disk check per file, not per row.
+pub fn active_change_paths(conn: &Connection, project_id: &str) -> Vec<String> {
+    let rows: Vec<(Option<String>, String, Option<String>)> = conn
+        .prepare(
+            "SELECT c.folder, c.path, c.after FROM changes c
+             JOIN prompts p ON p.id = c.prompt_id
+             WHERE p.project_id = ?1 AND c.reverted = 0
+             ORDER BY c.id DESC",
+        )
+        .and_then(|mut st| {
+            let rows = st.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect()
+        })
+        .unwrap_or_default();
+    let mut out = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for (folder, path, after) in rows {
+        let Some(folder) = folder else { continue };
+        if path.contains("..") {
+            continue;
+        }
+        let Some(abs) = resolve_change_path(Some(&folder), &path) else {
+            continue;
+        };
+        // the newest row per file decides; older rows for it are superseded
+        if !seen.insert(abs.clone()) {
+            continue;
+        }
+        // a deletion has nothing to index, and neither does a file gone since
+        if after.is_none() || !Path::new(&abs).is_file() {
+            continue;
+        }
+        out.push(abs);
+    }
+    out.sort();
+    out
 }
 
 /// One prompt's diffs. `before`/`after` null = created/deleted.
@@ -538,7 +638,7 @@ mod tests {
         std::fs::write(dir.join("sub/b.md"), "new").unwrap();
         let e = edit(at(&dir.join("sub/b.md")), None, Change::Write("new".into()));
         record_edit(&conn, &folder, "p1", "claude", &e).unwrap();
-            // Cursor omits pre-edit content; recover from disk (scan skips dotfiles).
+        // Cursor omits pre-edit content; recover from disk (scan skips dotfiles).
         std::fs::write(dir.join(".env"), "KEY=new").unwrap();
         let e = edit(
             at(&dir.join(".env")),
@@ -556,7 +656,7 @@ mod tests {
         let nm = at(&dir.join("node_modules/pkg/x.js"));
         let e = edit(nm.clone(), Some("orig"), Change::Write("patched".into()));
         record_edit(&conn, &folder, "p1", "claude", &e).unwrap();
-            // Drop a Touch with no prior content; don't guess a baseline.
+        // Drop a Touch with no prior content; don't guess a baseline.
         std::fs::write(&nm, "patched twice").unwrap();
         record_edit(
             &conn,
@@ -576,7 +676,7 @@ mod tests {
             &edit(unknown, None, Change::Touch),
         )
         .unwrap();
-            // Folder from the file path vs watched folders, not prompts.
+        // Folder from the file path vs watched folders, not prompts.
         let store = json!({ "projects": [{ "id": "p1", "folders": [&folder] }] });
         assert_eq!(
             folder_for_path(&store, &at(&dir.join("a.md"))).as_deref(),
@@ -833,7 +933,7 @@ mod tests {
             "later edit"
         );
 
-            // Same-prompt edit then edit-back drops the change row.
+        // Same-prompt edit then edit-back drops the change row.
         assert_eq!(scan(&conn, &folder).unwrap(), 1); // "later edit" attributed
         std::fs::write(dir.join("file01.md"), "file 04").unwrap();
         scan(&conn, &folder).unwrap();
@@ -853,6 +953,49 @@ mod tests {
             std::fs::read_to_string(dir.join("file03.md")).unwrap(),
             "file 03"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Git reset / manual undo: stale change rows drop out of the active index set.
+    /// Reconcile marks a change reverted only when the file is back at its
+    /// `before` (git reset, manual undo). A later edit on top is superseded, not
+    /// reverted: the row keeps its Revert button and the file stays indexed.
+    #[test]
+    fn reconcile_tells_undone_from_superseded() {
+        let (conn, dir) = setup("reconcile");
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("a.md"), "v1").unwrap();
+        scan(&conn, &folder).unwrap();
+        crate::db::insert(&conn, "p1", "edit a", "cursor", 1, None, Some(&folder)).unwrap();
+        std::fs::write(dir.join("a.md"), "v2").unwrap();
+        assert_eq!(scan(&conn, &folder).unwrap(), 1);
+        assert_eq!(active_change_paths(&conn, "p1").len(), 1);
+
+        // edited again by hand: superseded - still the project's file, not reverted
+        std::fs::write(dir.join("a.md"), "v3").unwrap();
+        assert_eq!(reconcile_project_changes(&conn, "p1").unwrap(), 0);
+        assert_eq!(active_change_paths(&conn, "p1").len(), 1);
+
+        // git reset - disk back to v1: undone, so reverted, and out of the index
+        std::fs::write(dir.join("a.md"), "v1").unwrap();
+        assert_eq!(reconcile_project_changes(&conn, "p1").unwrap(), 1);
+        assert!(active_change_paths(&conn, "p1").is_empty());
+        // idempotent
+        assert_eq!(reconcile_project_changes(&conn, "p1").unwrap(), 0);
+
+        // a created file that was deleted again is undone too; a file that is
+        // gone drops out of the index either way
+        scan(&conn, &folder).unwrap(); // absorb the hand edits above
+        crate::db::insert(&conn, "p1", "add b", "cursor", 2, None, Some(&folder)).unwrap();
+        std::fs::write(dir.join("b.md"), "new").unwrap();
+        scan(&conn, &folder).unwrap();
+        let b = dir.join("b.md").to_string_lossy().into_owned();
+        assert!(active_change_paths(&conn, "p1").contains(&b));
+        std::fs::remove_file(dir.join("b.md")).unwrap();
+        assert!(!active_change_paths(&conn, "p1").contains(&b));
+        assert!(reconcile_project_changes(&conn, "p1").unwrap() >= 1);
+        assert_eq!(reconcile_project_changes(&conn, "p1").unwrap(), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

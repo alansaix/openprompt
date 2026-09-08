@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { createPortal } from 'react-dom';
 import { toast } from 'sonner';
 import {
   ArrowDownToLineIcon,
@@ -15,6 +14,7 @@ import {
   FilterIcon,
   WaypointsIcon,
   LockIcon,
+  MoreHorizontalIcon,
   PlusIcon,
   RefreshCwIcon,
   UploadIcon,
@@ -68,6 +68,18 @@ import {
   PromptDiffPane,
 } from '@/components/workspace/detail-panes';
 import { HistoryPane } from '@/components/workspace/history-pane';
+import {
+  ActionMenu,
+  branchEntries,
+  commitEntries,
+  fileEntries,
+  githubRepoUrl,
+  menuAtElement,
+  projectFolderEntries,
+  useEditors,
+  type MenuAt,
+  type MenuEntry,
+} from '@/components/workspace/git-actions';
 import { NoteEditor } from '@/components/workspace/note-editor';
 import { NotesPane } from '@/components/workspace/notes-pane';
 import {
@@ -87,6 +99,7 @@ import {
   getChanges,
   gitAction,
   gitBranches,
+  gitCompare,
   gitCommitFileDiff,
   gitFileDiff,
   gitInitExisting,
@@ -103,6 +116,8 @@ import {
   type FileChange,
   type GitBranches,
   type GitCommit,
+  type GitCompare,
+  type GitFile,
   type GitFileDiffResult,
   type GitHubStatus,
   type GitInfo,
@@ -261,27 +276,29 @@ export function ProjectWorkspace({
   const [rename, setRename] = React.useState<{ from: string; to: string } | null>(null);
   const [mergeFrom, setMergeFrom] = React.useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<string | null>(null);
-  const [branchCtx, setBranchCtx] = React.useState<{
-    name: string;
-    x: number;
-    y: number;
+  // The one item-actions menu (file / folder / branch / commit) that can be open.
+  const [menu, setMenu] = React.useState<{ at: MenuAt; entries: MenuEntry[] } | null>(null);
+  const openMenu = (at: MenuAt, entries: MenuEntry[]) => setMenu({ at, entries });
+  const closeMenu = React.useCallback(() => setMenu(null), []);
+  const editorRows = useEditors();
+  // Commit-menu dialogs.
+  const [resetTarget, setResetTarget] = React.useState<{
+    sha: string;
+    mode: 'soft' | 'mixed' | 'hard';
   } | null>(null);
+  const [tagTarget, setTagTarget] = React.useState<{
+    sha: string;
+    name: string;
+    message: string;
+  } | null>(null);
+  const [cherry, setCherry] = React.useState<{ sha: string; branch: string } | null>(null);
+  const [rebaseOnto, setRebaseOnto] = React.useState<string | null>(null);
+  const [compare, setCompare] = React.useState<GitCompare | 'loading' | null>(null);
+  /** The commit form rewrites HEAD instead of adding a commit. */
+  const [amend, setAmend] = React.useState(false);
   const [gh, setGh] = React.useState<GitHubStatus | null>(null);
   const [projectPickerOpen, setProjectPickerOpen] = React.useState(false);
 
-  React.useEffect(() => {
-    if (!branchCtx) return;
-    const close = () => setBranchCtx(null);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
-    };
-    window.addEventListener('pointerdown', close);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('pointerdown', close);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [branchCtx]);
   const { width: sidebarWidth, onResizePointerDown } = useWorkspaceSidebarWidth();
   const { fetchWidth, folderWidth, actionWidth, onFetchResize, onFolderResize, onActionResize } =
     useToolbarGitSegmentWidths();
@@ -345,6 +362,7 @@ export function ProjectWorkspace({
   const selectAgentChat = React.useCallback((id: string | null) => {
     setSelectedAgentChatId(id);
     setCaptureSessionId(null);
+    setPane('chat');
   }, []);
   const agentContextChanged = React.useCallback(() => setAgentChatsRefresh(n => n + 1), []);
 
@@ -529,13 +547,18 @@ export function ProjectWorkspace({
         const message = description.trim()
           ? `${summary.trim()}\n\n${description.trim()}`
           : summary.trim();
-        await gitAction(folder, 'commit', { message, paths: selected });
+        if (amend) {
+          await gitAction(folder, 'amend', { message, paths: selected });
+          setAmend(false);
+        } else {
+          await gitAction(folder, 'commit', { message, paths: selected });
+        }
         setSummary('');
         setDescription('');
         setUnticked(new Set());
         setOpenPath('');
       },
-      'Committed'
+      amend ? 'Last commit amended' : 'Committed'
     );
 
   const generateMessage = () =>
@@ -618,6 +641,111 @@ export function ProjectWorkspace({
     }
     openUrl(githubPrUrl).catch(e => toast.error(String(e)));
   };
+
+  // A folder or branch switch is a different repo state - drop the amend intent.
+  React.useEffect(() => setAmend(false), [folder, branch]);
+
+  // -- GitHub Desktop-style item actions --
+  const githubUrl = githubRepoUrl(info?.remote);
+  const repoRoot = info?.root ?? folder;
+  const ignore = (patterns: string[], what: string) =>
+    run('ignore', () => gitAction(folder, 'ignore', { paths: patterns }), `Ignoring ${what}`);
+  const fileCtx = {
+    root: repoRoot,
+    editors: editorRows,
+    busy: !!busy,
+    onDiscard: (paths: string[]) => setConfirmDiscard(paths),
+    onStage: (paths: string[]) =>
+      run('stage', () => gitAction(folder, 'stage', { paths }), 'Staged'),
+    onUnstage: (paths: string[]) =>
+      run('unstage', () => gitAction(folder, 'unstage', { paths }), 'Unstaged'),
+    onIgnore: ignore,
+    onOpenDiff: (path: string) => setOpenPath(path),
+  };
+  const openFileMenu = (f: GitFile, at: MenuAt) => openMenu(at, fileEntries(f, fileCtx));
+  const openFolderMenu = (f: string, at: MenuAt) =>
+    openMenu(
+      at,
+      projectFolderEntries(f, editorRows, {
+        isRepo: f === folder ? isRepo : true,
+        onInitRepo: () => run('init', () => gitInitExisting(f), 'Repository initialized'),
+        onManage: () => onOpenContext(project.id),
+      })
+    );
+  const branchCtx = (remote: boolean) => ({
+    current: branch,
+    defaultBranch: branches?.default ?? null,
+    remote,
+    busy: !!busy,
+    githubUrl,
+    upstream: !!info?.upstream,
+    behind: info?.behind ?? 0,
+    ahead: info?.ahead ?? 0,
+    prUrl: githubPrUrl,
+    onCheckout: (name: string) =>
+      run('checkout', () => gitAction(folder, 'checkout', { name }), `On ${name}`),
+    onNewBranchFrom: (from: string) => setNewBranch({ prefix: 'feature', name: '', from }),
+    onMerge: (name: string) => setMergeFrom(name),
+    onRebase: (name: string) => setRebaseOnto(name),
+    onCompare: (name: string) => {
+      if (!branch) return;
+      setCompare('loading');
+      gitCompare(folder, branch, name)
+        .then(setCompare)
+        .catch(e => {
+          setCompare(null);
+          toast.error(String(e));
+        });
+    },
+    onRename: (name: string) => setRename({ from: name, to: name }),
+    onDelete: (name: string) => setDeleteTarget(name),
+    onPush: () =>
+      run('push', () => gitAction(folder, 'push'), info?.upstream ? 'Pushed' : 'Branch published'),
+    onPull: () => run('pull', () => gitAction(folder, 'pull'), 'Pulled'),
+    onFetch: () => run('fetch', () => gitAction(folder, 'fetch'), 'Fetched'),
+    onPullRequest: createPullRequest,
+  });
+  const openBranchMenu = (name: string, remote: boolean, at: MenuAt) =>
+    openMenu(at, branchEntries(name, branchCtx(remote)));
+  const openCommitMenu = (c: GitCommit, at: MenuAt) =>
+    openMenu(
+      at,
+      commitEntries(c, {
+        isHead: commits[0]?.hash === c.hash,
+        onBranch: !!branch,
+        hasOtherBranches: (branches?.local ?? []).some(b => b.name !== branch),
+        busy: !!busy,
+        githubUrl,
+        onRevert: sha =>
+          run(
+            'revert',
+            () => gitAction(folder, 'revert', { name: sha }),
+            'Reverted in a new commit'
+          ),
+        onReset: sha => setResetTarget({ sha, mode: 'mixed' }),
+        onCheckout: sha =>
+          run(
+            'checkout',
+            () => gitAction(folder, 'checkout-commit', { name: sha }),
+            `Detached at ${sha.slice(0, 7)}`
+          ),
+        onCherryPick: sha =>
+          setCherry({
+            sha,
+            branch: (branches?.local ?? []).find(b => b.name !== branch)?.name ?? '',
+          }),
+        onBranchFrom: sha => setNewBranch({ prefix: 'feature', name: '', from: sha }),
+        onTag: sha => setTagTarget({ sha, name: '', message: '' }),
+        onAmend: () => {
+          setAmend(true);
+          onTab('changes');
+          if (!summary.trim()) {
+            setSummary(c.subject);
+            setDescription(c.body ?? '');
+          }
+        },
+      })
+    );
 
   /** A filter that is doing something should look like it is. */
   const captureFilterOn =
@@ -813,7 +941,12 @@ export function ProjectWorkspace({
                   onResizePointerDown={onFolderResize}
                   className="hidden sm:block"
                 >
-                  <FolderPicker folders={folders} folder={folder} onFolder={setFolder} />
+                  <FolderPicker
+                    folders={folders}
+                    folder={folder}
+                    onFolder={setFolder}
+                    onMenu={openFolderMenu}
+                  />
                 </ResizableToolbarSegment>
               )}
 
@@ -889,7 +1022,7 @@ export function ProjectWorkspace({
                               onContextMenu={e => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                setBranchCtx({ name: b.name, x: e.clientX, y: e.clientY });
+                                openBranchMenu(b.name, false, { x: e.clientX, y: e.clientY });
                               }}
                             >
                               <GitBranchIcon
@@ -899,6 +1032,9 @@ export function ProjectWorkspace({
                               <span className="ml-auto shrink-0 text-xs text-muted-foreground">
                                 {b.at}
                               </span>
+                              <BranchRowMenuButton
+                                onOpen={at => openBranchMenu(b.name, false, at)}
+                              />
                             </DropdownMenuItem>
                           ))}
                         </DropdownMenuGroup>
@@ -920,9 +1056,20 @@ export function ProjectWorkspace({
                                       'Branch checked out'
                                     )
                                   }
+                                  onPointerDown={e => {
+                                    if (e.button === 2) e.stopPropagation();
+                                  }}
+                                  onContextMenu={e => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    openBranchMenu(b.name, true, { x: e.clientX, y: e.clientY });
+                                  }}
                                 >
                                   <GitBranchIcon className="opacity-30" />
                                   <span className="truncate">{b.name}</span>
+                                  <BranchRowMenuButton
+                                    onOpen={at => openBranchMenu(b.name, true, at)}
+                                  />
                                 </DropdownMenuItem>
                               ))}
                             </DropdownMenuGroup>
@@ -1188,10 +1335,7 @@ export function ProjectWorkspace({
                 }
                 projectId={project.id}
                 selectedId={selectedAgentChatId}
-                onSelect={id => {
-                  setSelectedAgentChatId(id);
-                  setCaptureSessionId(null);
-                }}
+                onSelect={selectAgentChat}
                 refreshKey={agentChatsRefresh}
                 onLiveCleared={() => setAgentLiveClearKey(n => n + 1)}
               />
@@ -1319,12 +1463,16 @@ export function ProjectWorkspace({
                         missing={folderMissing}
                         folder={folder}
                         onManageFolders={() => onOpenContext(project.id)}
+                        onFileMenu={openFileMenu}
+                        amend={amend}
+                        onCancelAmend={() => setAmend(false)}
                       />
                     ) : (
                       <HistoryPane
                         commits={commits}
                         openHash={openCommit?.hash ?? ''}
                         onSelect={setOpenCommit}
+                        onMenu={openCommitMenu}
                       />
                     )}
                   </div>
@@ -1736,61 +1884,256 @@ export function ProjectWorkspace({
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-        {branchCtx
-          ? createPortal(
-              <div
-                role="menu"
-                className="fixed z-[100] min-w-44 rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10"
-                style={{
-                  left: Math.min(branchCtx.x, window.innerWidth - 180),
-                  top: Math.min(branchCtx.y, window.innerHeight - 140),
+        {menu ? <ActionMenu at={menu.at} entries={menu.entries} onClose={closeMenu} /> : null}
+
+        <AlertDialog open={rebaseOnto !== null} onOpenChange={o => !o && setRebaseOnto(null)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                Rebase {branch} onto {rebaseOnto}?
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                Replays {branch}&apos;s commits on top of {rebaseOnto}, rewriting their history. If
+                the branch is already published you will need to force-push it. A rebase that hits
+                conflicts is aborted and nothing changes.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                className="h-9"
+                onClick={() => {
+                  const onto = rebaseOnto;
+                  setRebaseOnto(null);
+                  if (!onto) return;
+                  run(
+                    'rebase',
+                    () => gitAction(folder, 'rebase', { name: onto }),
+                    `Rebased onto ${onto}`
+                  );
                 }}
-                onPointerDown={e => e.stopPropagation()}
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="flex w-full cursor-default items-center rounded-md px-1.5 py-1 text-left text-sm outline-hidden hover:bg-accent hover:text-accent-foreground"
+                Rebase
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        <AlertDialog open={compare !== null} onOpenChange={o => !o && setCompare(null)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {compare && compare !== 'loading'
+                  ? `${compare.head} compared with ${compare.base}`
+                  : 'Comparing…'}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {compare && compare !== 'loading'
+                  ? `${compare.head} is ${compare.ahead} commit${compare.ahead === 1 ? '' : 's'} ahead and ${compare.behind} behind ${compare.base}.`
+                  : 'Counting the commits each branch has that the other does not.'}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            {compare && compare !== 'loading' && compare.commits.length > 0 ? (
+              <div className="max-h-64 overflow-y-auto rounded-md border bg-card text-sm">
+                {compare.commits.map(c => (
+                  <div key={c.short} className="flex gap-2 border-b px-3 py-1.5 last:border-b-0">
+                    <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                      {c.short}
+                    </span>
+                    <span className="min-w-0 truncate">{c.subject}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            <AlertDialogFooter>
+              <AlertDialogCancel className="h-9">Close</AlertDialogCancel>
+              {compare && compare !== 'loading' && compare.ahead > 0 ? (
+                <AlertDialogAction
+                  className="h-9"
                   onClick={() => {
-                    const name = branchCtx.name;
-                    setBranchCtx(null);
-                    setRename({ from: name, to: name });
+                    const name = compare.head;
+                    setCompare(null);
+                    setMergeFrom(name);
                   }}
                 >
-                  Rename…
-                </button>
+                  <GitMergeIcon />
+                  Merge into {branch}…
+                </AlertDialogAction>
+              ) : null}
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        <AlertDialog open={resetTarget !== null} onOpenChange={o => !o && setResetTarget(null)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                Reset {branch} to {resetTarget?.sha.slice(0, 7)}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                Moves the branch back to this commit. Later commits leave the branch history; what
+                happens to their changes depends on the mode.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <div className="space-y-1.5" role="radiogroup" aria-label="Reset mode">
+              {(
+                [
+                  ['soft', 'Soft', 'Keep the changes staged, ready to commit again.'],
+                  ['mixed', 'Mixed', 'Keep the changes in the working tree, unstaged.'],
+                  ['hard', 'Hard', 'Throw the changes away. This cannot be undone.'],
+                ] as const
+              ).map(([mode, label, hint]) => (
                 <button
+                  key={mode}
                   type="button"
-                  role="menuitem"
-                  className="flex w-full cursor-default items-center rounded-md px-1.5 py-1 text-left text-sm outline-hidden hover:bg-accent hover:text-accent-foreground"
-                  onClick={() => {
-                    const name = branchCtx.name;
-                    setBranchCtx(null);
-                    navigator.clipboard
-                      .writeText(name)
-                      .then(() => toast('Copied to clipboard'))
-                      .catch(() => toast.error('Could not copy'));
-                  }}
+                  role="radio"
+                  aria-checked={resetTarget?.mode === mode}
+                  className={`flex w-full items-start gap-2 rounded-md border px-3 py-2 text-left text-sm ${
+                    resetTarget?.mode === mode ? 'border-ring bg-muted/60' : 'hover:bg-muted/40'
+                  }`}
+                  onClick={() => setResetTarget(r => r && { ...r, mode })}
                 >
-                  Copy Branch Name
+                  <span className={`w-14 shrink-0 ${mode === 'hard' ? 'text-destructive' : ''}`}>
+                    {label}
+                  </span>
+                  <span className="text-muted-foreground">{hint}</span>
                 </button>
-                <div className="-mx-1 my-1 h-px bg-border" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="flex w-full cursor-default items-center rounded-md px-1.5 py-1 text-left text-sm text-destructive outline-hidden hover:bg-destructive/10 hover:text-destructive"
-                  onClick={() => {
-                    const name = branchCtx.name;
-                    setBranchCtx(null);
-                    setDeleteTarget(name);
-                  }}
-                >
-                  Delete…
-                </button>
-              </div>,
-              document.body
-            )
-          : null}
+              ))}
+            </div>
+            <AlertDialogFooter>
+              <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                className="h-9"
+                variant={resetTarget?.mode === 'hard' ? 'destructive' : undefined}
+                onClick={() => {
+                  const t = resetTarget;
+                  setResetTarget(null);
+                  if (!t) return;
+                  run(
+                    'reset',
+                    () => gitAction(folder, 'reset', { name: t.sha, from: t.mode }),
+                    `Reset to ${t.sha.slice(0, 7)} (${t.mode})`
+                  );
+                }}
+              >
+                Reset
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        <AlertDialog open={tagTarget !== null} onOpenChange={o => !o && setTagTarget(null)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Tag {tagTarget?.sha.slice(0, 7)}</AlertDialogTitle>
+              <AlertDialogDescription>
+                A name for this commit, like <span className="font-mono">v1.2.0</span>. With a
+                message it becomes an annotated tag. Tags are pushed with{' '}
+                <span className="font-mono">git push --tags</span>.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <div className="space-y-2">
+              <Input
+                autoFocus
+                className="h-9"
+                placeholder="v1.0.0"
+                value={tagTarget?.name ?? ''}
+                onChange={e => setTagTarget(t => t && { ...t, name: e.target.value })}
+              />
+              <Input
+                className="h-9"
+                placeholder="Message (optional)"
+                value={tagTarget?.message ?? ''}
+                onChange={e => setTagTarget(t => t && { ...t, message: e.target.value })}
+              />
+            </div>
+            <AlertDialogFooter>
+              <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                className="h-9"
+                disabled={!tagTarget?.name.trim()}
+                onClick={() => {
+                  const t = tagTarget;
+                  setTagTarget(null);
+                  if (!t?.name.trim()) return;
+                  run(
+                    'tag',
+                    () =>
+                      gitAction(folder, 'tag', {
+                        name: t.name.trim(),
+                        from: t.sha,
+                        message: t.message.trim() || undefined,
+                      }),
+                    `Tagged ${t.name.trim()}`
+                  );
+                }}
+              >
+                Create tag
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        <AlertDialog open={cherry !== null} onOpenChange={o => !o && setCherry(null)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Cherry-pick {cherry?.sha.slice(0, 7)}</AlertDialogTitle>
+              <AlertDialogDescription>
+                Copies this commit onto another branch and switches to it. Uncommitted changes come
+                along; a pick that conflicts is aborted.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    className="h-9 w-full justify-between gap-1.5 px-2.5 text-sm font-normal"
+                    aria-label="Target branch"
+                  />
+                }
+              >
+                <span className="truncate">{cherry?.branch || 'Select a branch…'}</span>
+                <ChevronDownIcon className="size-3.5 shrink-0 opacity-50" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
+                {(branches?.local ?? [])
+                  .filter(b => b.name !== branch)
+                  .map(b => (
+                    <DropdownMenuItem
+                      key={b.name}
+                      className="flex items-center justify-between"
+                      onClick={() => setCherry(c => c && { ...c, branch: b.name })}
+                    >
+                      <span className="truncate">{b.name}</span>
+                      {cherry?.branch === b.name ? (
+                        <CheckIcon className="size-3.5 shrink-0" />
+                      ) : null}
+                    </DropdownMenuItem>
+                  ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <AlertDialogFooter>
+              <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                className="h-9"
+                disabled={!cherry?.branch}
+                onClick={() => {
+                  const c = cherry;
+                  setCherry(null);
+                  if (!c?.branch) return;
+                  run(
+                    'cherry-pick',
+                    () => gitAction(folder, 'cherry-pick', { name: c.sha, from: c.branch }),
+                    `Picked ${c.sha.slice(0, 7)} onto ${c.branch}`
+                  );
+                }}
+              >
+                Cherry-pick
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
     </div>
   );
@@ -1811,6 +2154,25 @@ function SourceMark({ source }: { source: SourceFilter }) {
   );
 }
 
+/** The "…" at the end of a branch row - the same menu right-click opens. */
+function BranchRowMenuButton({ onOpen }: { onOpen: (at: MenuAt) => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="Branch actions"
+      className="ml-1 flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+      onPointerDown={e => e.stopPropagation()}
+      onClick={e => {
+        e.stopPropagation();
+        e.preventDefault();
+        onOpen(menuAtElement(e.currentTarget));
+      }}
+    >
+      <MoreHorizontalIcon className="size-3.5" />
+    </button>
+  );
+}
+
 function folderBasename(path: string) {
   return path.split(/[/\\]/).pop() || path;
 }
@@ -1819,10 +2181,13 @@ function FolderPicker({
   folders,
   folder,
   onFolder,
+  onMenu,
 }: {
   folders: string[];
   folder: string;
   onFolder: (f: string) => void;
+  /** Right-click or "…" on a folder: reveal, open in an editor, copy path. */
+  onMenu?: (folder: string, at: MenuAt) => void;
 }) {
   if (folders.length === 0) {
     return (
@@ -1856,7 +2221,19 @@ function FolderPicker({
         <DropdownMenuGroup>
           <DropdownMenuLabel>Project folders</DropdownMenuLabel>
           {folders.map(f => (
-            <DropdownMenuItem key={f} onClick={() => f !== folder && onFolder(f)}>
+            <DropdownMenuItem
+              key={f}
+              onClick={() => f !== folder && onFolder(f)}
+              onPointerDown={e => {
+                if (e.button === 2) e.stopPropagation();
+              }}
+              onContextMenu={e => {
+                if (!onMenu) return;
+                e.preventDefault();
+                e.stopPropagation();
+                onMenu(f, { x: e.clientX, y: e.clientY });
+              }}
+            >
               <FolderIcon className={f === folder ? 'opacity-100' : 'opacity-30'} />
               <span className="truncate">{folderBasename(f)}</span>
               {folderBasename(f) !== f ? (
@@ -1867,6 +2244,7 @@ function FolderPicker({
                   {f}
                 </span>
               ) : null}
+              {onMenu ? <BranchRowMenuButton onOpen={at => onMenu(f, at)} /> : null}
             </DropdownMenuItem>
           ))}
         </DropdownMenuGroup>

@@ -193,6 +193,11 @@ pub fn detect_ides() -> Value {
             || home.join(".antigravity").is_dir()
             || app("/Applications/Antigravity.app")
             || win("Programs/Antigravity"),
+        "codex": home.join(".codex").is_dir() || app("/Applications/Codex.app"),
+        "vscode": home.join(".vscode").is_dir()
+            || app("/Applications/Visual Studio Code.app")
+            || win("Programs/Microsoft VS Code")
+            || std::path::Path::new("/usr/share/code").exists(),
     })
 }
 
@@ -389,7 +394,10 @@ mod tests {
             None,
             Some(json!({ "build": "claude" })),
         );
-        assert!(crate::permissions::granted_in(&s, "ide"), "capture still on");
+        assert!(
+            crate::permissions::granted_in(&s, "ide"),
+            "capture still on"
+        );
         assert!(crate::permissions::granted_in(&s, "project:p1"));
         assert!(crate::permissions::granted_in(&s, "cli:claude"));
         assert_eq!(s["agentMode"]["build"], "claude");

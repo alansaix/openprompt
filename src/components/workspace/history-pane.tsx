@@ -1,6 +1,7 @@
 // Commit history and the branch graph drawn beside it.
 
 import * as React from 'react';
+import { MoreHorizontalIcon } from 'lucide-react';
 import { laneColor, layoutCommits, type GraphRow } from '@/lib/commit-graph';
 import { type GitCommit } from '@/store';
 import { PaneEmpty } from '@/components/workspace/shared';
@@ -86,10 +87,13 @@ export function HistoryPane({
   commits,
   openHash,
   onSelect,
+  onMenu,
 }: {
   commits: GitCommit[];
   openHash: string;
   onSelect: (c: GitCommit) => void;
+  /** Right-click or the row's "…": the commit's actions, at that point. */
+  onMenu?: (c: GitCommit, at: { x: number; y: number }) => void;
 }) {
   const graph = React.useMemo(() => layoutCommits(commits), [commits]);
 
@@ -106,15 +110,28 @@ export function HistoryPane({
       {commits.map((c, i) => {
         const row = graph.rows[i];
         return (
-          <button
+          <div
             key={c.hash}
-            type="button"
+            role="button"
+            tabIndex={0}
             style={{ minHeight: ROW_H }}
             className={
-              'flex w-full min-w-0 items-stretch text-left text-sm ' +
+              'group/commit relative flex w-full min-w-0 cursor-default items-stretch text-left text-sm outline-none ' +
               (openHash === c.hash ? 'bg-row-selected' : 'hover:bg-muted/80')
             }
             onClick={() => onSelect(c)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onSelect(c);
+              }
+            }}
+            onContextMenu={e => {
+              if (!onMenu) return;
+              e.preventDefault();
+              onSelect(c);
+              onMenu(c, { x: e.clientX, y: e.clientY });
+            }}
           >
             {row ? (
               <CommitRail row={row} lanes={graph.lanes} selected={openHash === c.hash} />
@@ -133,7 +150,22 @@ export function HistoryPane({
                 </span>
               ) : null}
             </span>
-          </button>
+            {onMenu && (
+              <button
+                type="button"
+                aria-label={`Actions for ${c.short}`}
+                className="absolute top-2 right-2 hidden size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground group-hover/commit:flex"
+                onClick={e => {
+                  e.stopPropagation();
+                  onSelect(c);
+                  const r = e.currentTarget.getBoundingClientRect();
+                  onMenu(c, { x: r.left, y: r.bottom + 2 });
+                }}
+              >
+                <MoreHorizontalIcon className="size-4" />
+              </button>
+            )}
+          </div>
         );
       })}
     </div>

@@ -502,8 +502,8 @@ export function ContextView({
               <CardHeader className="border-b">
                 <CardTitle className={settingsCardTitleClass}>Project index</CardTitle>
                 <CardDescription className={settingsCardDescriptionClass}>
-                  Indexes saved prompts, project folders, and paths you add. Sync picks up new
-                  prompts and refreshes files.
+                  Indexes saved prompts, project code, prompt-attributed changes, agent chat
+                  transcripts, and paths you add. Sync picks up new prompts and refreshes files.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3 pt-(--card-spacing)">

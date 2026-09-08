@@ -26,6 +26,9 @@ pub fn source_for(path: &std::path::Path) -> Option<&'static str> {
     if super::codex::matches(&s) {
         return Some("codex");
     }
+    if super::vscode::matches(&s) {
+        return Some("vscode");
+    }
     None
 }
 
@@ -80,6 +83,7 @@ pub fn extract_folder(source: &str, path: &std::path::Path, line: &Value) -> Opt
         "claude" => super::claude::folder(line),
         "cursor" => super::cursor::folder(path),
         "codex" => super::codex::folder(path),
+        "vscode" => super::vscode::folder(path),
         _ => None,
     }
 }
@@ -92,6 +96,7 @@ pub fn extract_edits(source: &str, line: &Value) -> Vec<Edit> {
         "cursor" => super::cursor::edits(line),
         "antigravity" => super::antigravity::edits(line),
         "codex" => super::codex::edits(line),
+        "vscode" => super::vscode::edits(line),
         _ => vec![],
     }
 }
@@ -109,6 +114,7 @@ fn is_generated(t: &str) -> bool {
         // Agent Mode pipeline asks land in the CLI transcript as user turns.
         || t.contains(crate::agents::PLAN_ASK_HEAD)
         || t.contains(crate::agents::SUBTASK_ASK_MARK)
+        || t.contains(crate::agents::COORDINATOR_ASK_HEAD)
 }
 
 /// Pull the user-visible prompt out of a parsed JSONL object.
@@ -118,6 +124,7 @@ pub fn extract_prompt(source: &str, line: &Value) -> Option<String> {
         "claude" => super::claude::prompt(line)?,
         "antigravity" => super::antigravity::prompt(line)?,
         "codex" => super::codex::prompt(line)?,
+        "vscode" => super::vscode::prompt(line)?,
         _ => return None,
     };
     let t = raw.trim();
@@ -173,6 +180,20 @@ mod tests {
         );
         // other files under sessions (state dbs, exports) are not transcripts
         assert_eq!(s("/h/.codex/sessions/2026/08/05/notes.jsonl"), None);
+        // VS Code (Copilot Chat and other participants): one store per workspace hash
+        assert_eq!(
+            s("/h/Library/Application Support/Code/User/workspaceStorage/ab12/chatSessions/s.jsonl"),
+            Some("vscode")
+        );
+        assert_eq!(
+            s("/h/.config/Code - Insiders/User/workspaceStorage/ab12/chatSessions/s.jsonl"),
+            Some("vscode")
+        );
+        // the older whole-file .json sessions are not a log we can tail
+        assert_eq!(
+            s("/h/Library/Application Support/Code/User/workspaceStorage/ab12/chatSessions/s.json"),
+            None
+        );
         // sub-transcripts and non-jsonl never match
         assert_eq!(s("/h/.claude/projects/x/subagents/a.jsonl"), None);
         assert_eq!(s("/h/.claude/projects/x/notes.txt"), None);
@@ -387,7 +408,7 @@ mod tests {
         });
         let e = extract_edits("antigravity", &line);
         assert_eq!(e[0].path, "/w/data/index.ts");
-            // Treat the hunk as a substitution so pre-edit content can be reversed from disk.
+        // Treat the hunk as a substitution so pre-edit content can be reversed from disk.
         let Change::Replace { old, new, .. } = &e[0].change else {
             panic!("expected a Replace, got Touch");
         };
@@ -484,7 +505,7 @@ mod tests {
             "{} before it works. It describes a standing ROLE.\n\nRole description:\n---\nUI\n---",
             crate::enhance::ROLE_ASK_HEAD
         )));
-            // …and still dropped when the CLI prefixes a reminder ahead of our text.
+        // …and still dropped when the CLI prefixes a reminder ahead of our text.
         assert!(dropped(&format!(
             "<system-reminder>be careful</system-reminder>\n{}",
             crate::acp::COMMIT_ASK_HEAD
@@ -497,6 +518,12 @@ mod tests {
         assert!(dropped(&format!(
             "You are Cursor, {} (Claude, Codex, Cursor, Antigravity).\n\n## Overall goal\nship it",
             crate::agents::SUBTASK_ASK_MARK
+        )));
+        // the team coordinator's round review, as agents::coordinate builds it
+        assert!(dropped(&format!(
+            "{} Each member just reported on its round; the reports and the requests they \
+             addressed to each other are below.\n\n## Reports",
+            crate::agents::COORDINATOR_ASK_HEAD
         )));
         // transcript control markers, both spellings
         assert!(dropped("[Request interrupted by user]"));

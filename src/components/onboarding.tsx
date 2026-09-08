@@ -20,6 +20,7 @@ const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[]
   { key: 'cursor', label: 'Cursor', logo: '/sources/cursor.svg', invertDark: true },
   { key: 'antigravity', label: 'Antigravity', logo: '/sources/antigravity.svg' },
   { key: 'codex', label: 'Codex', logo: '/sources/codex.svg', invertDark: true },
+  { key: 'vscode', label: 'VS Code', logo: '/sources/vscode.svg' },
 ];
 
 type Step = SetupStep | 'done';

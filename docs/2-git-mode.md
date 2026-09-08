@@ -3,7 +3,7 @@
 Git Mode is the workspace's default view (the `Git / Agents` switcher in the
 top toolbar). It is everything around the user's own coding activity: OpenPrompt
 **scans the IDE, the agent window, and the CLI** of Cursor, Antigravity,
-Claude and Codex, captures every prompt typed there, **indexes** the prompts and the
+Claude, Codex and VS Code (Copilot Chat), captures every prompt typed there, **indexes** the prompts and the
 files they touched, **enhances** drafts with that context, and shows
 **prompt-based file changes** next to the repository state. The git operations
 themselves (branch, commit, push, pull…) are documented separately in
@@ -11,7 +11,7 @@ themselves (branch, commit, push, pull…) are documented separately in
 
 ```
 IDE / agent window / CLI transcripts                           AX chat draft
- (Cursor · Claude · Antigravity · Codex)                       (macOS/Win/Linux)
+ (Cursor · Claude · Antigravity · Codex · VS Code)             (macOS/Win/Linux)
         │  notify watcher + 750ms reconcile                           │ arm
         ▼                                                             ▼
   capture/watch.rs ──parse.rs──► store::capture_prompt_deduped  tray Enhance
@@ -50,15 +50,16 @@ Every prompt an IDE or CLI handles ends up in a transcript file on disk;
 OpenPrompt watches those instead of the apps themselves. Watched roots
 (`paths.rs::transcript_roots()`):
 
-| Root                                                             | Tool                                                       |
-| ---------------------------------------------------------------- | ---------------------------------------------------------- |
-| `~/.cursor/projects`                                             | Cursor (IDE + agent window + `cursor-agent` CLI)           |
-| `~/.claude/projects`                                             | Claude Code CLI / Claude Desktop                           |
-| `~/.gemini/antigravity/brain`                                    | Antigravity agent manager                                  |
-| `~/.gemini/antigravity-cli/brain`                                | Antigravity CLI                                            |
-| `~/.gemini/antigravity-ide/brain`                                | Antigravity IDE                                            |
-| `~/.codex/sessions`                                              | Codex CLI + IDE extension + Desktop (shared rollout store) |
-| `~/Library/Application Support/Claude/local-agent-mode-sessions` | Claude Cowork sandboxes                                    |
+| Root                                                             | Tool                                                                                                                                                          |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `~/.cursor/projects`                                             | Cursor (IDE + agent window + `cursor-agent` CLI)                                                                                                              |
+| `~/.claude/projects`                                             | Claude Code CLI / Claude Desktop                                                                                                                              |
+| `~/.gemini/antigravity/brain`                                    | Antigravity agent manager                                                                                                                                     |
+| `~/.gemini/antigravity-cli/brain`                                | Antigravity CLI                                                                                                                                               |
+| `~/.gemini/antigravity-ide/brain`                                | Antigravity IDE                                                                                                                                               |
+| `~/.codex/sessions`                                              | Codex CLI + IDE extension + Desktop (shared rollout store)                                                                                                    |
+| `<Code user dir>/User/workspaceStorage/*/chatSessions`           | VS Code chat (Copilot Chat and other participants), `Code` and `Code - Insiders` - `capture/vscode.rs`; the workspace comes from the sibling `workspace.json` |
+| `~/Library/Application Support/Claude/local-agent-mode-sessions` | Claude Cowork sandboxes                                                                                                                                       |
 
 `watch.rs` combines a `notify` watcher (2 s poll fallback) with a 750 ms
 reconcile walk over all `*.jsonl`. Per-file byte offsets (plus any incomplete
@@ -104,7 +105,10 @@ claims them when the same source reveals its folder within 10 minutes, and a
 ### AX engine (agent-window scanning for Enhance) - `src-tauri/src/platform/`
 
 The accessibility engine never stores prompts; it reads the **live chat draft**
-in the frontmost Claude / Cursor / Antigravity window (macOS AX every 200 ms,
+in the frontmost Claude / Cursor / Antigravity / Codex / VS Code window
+(`platform/shared.rs::WATCHED`, matched on whole words so `Code - Insiders` is
+VS Code and `Xcode` is not; VS Code's "Chat Input" is accepted before the
+Monaco-editor filter because the chat box _is_ a Monaco editor) (macOS AX every 200 ms,
 Windows UI Automation, Linux AT-SPI) and arms the tray Enhance action when the
 draft is ≥ 15 chars. After enhancing, `platform::apply_enhanced` writes the
 rewritten text back into the chat box (AX set-value, paste fallback via
@@ -115,6 +119,11 @@ polls `ax_trusted` and shows the red banner until granted.
 
 - **`~/.openprompt/store.json`** - projects (`id`, `name`, `folders`,
   `active`, `instructions`, `contextOn`, `indexOn`, `indexPaths`) and settings.
+- **`~/.openprompt/auth.json`, `github.json`** - credentials, sealed at rest
+  (`secrets.rs`: ChaCha20-Poly1305 under a per-install key kept in the macOS
+  Keychain, a Windows DPAPI blob or libsecret on Linux; owner-only key file
+  where no secret service runs). Plaintext files from older builds are sealed
+  on first read. The whole dir is `0700`.
 - **`~/.openprompt/prompts.db`** (SQLite, WAL) - tables:
 
 | Table                           | Purpose                                                                           |
@@ -164,15 +173,19 @@ End to end (`enhance.rs`):
 2. Left-clicking the tray opens the `enhance-popup` webview
    (`src/enhance-popup.tsx`), which polls `enhance_status` every 350 ms and
    offers **Full** (with context) or **Wording** (grammar only).
-3. `enhance_trigger` → `enhance::run`: if an agent is connected and
-   `settings.enhanceAgent` allows it, the ask goes to the local CLI over ACP;
-   on failure (or when off) it falls back to the hosted API
-   (`hosted.rs` → `POST https://openprompt.tech/api/desktop/enhance`, base64
-   payload, 56 kB body cap).
+3. `enhance_trigger` → `enhance::run` → `acp::oneshot`: every activated
+   provider in turn. With `settings.enhanceAgent` on, the connected CLIs and
+   the hosted API (`hosted.rs` → `POST https://openprompt.tech/api/desktop/enhance`,
+   base64 payload, 56 kB body cap) are ordered by "Prioritize OpenPrompt" and
+   quota headroom, and a provider that is out of quota hands over to the next
+   while "Continue when quota runs out" is on.
 4. Full mode attaches `enhance_context`: the project's
    `OpenPrompt.context.mdc` digest (≤ 12 000 chars) plus up to 8 ranked file
    excerpts when `indexOn` (total budget 30 000 chars). Target length scales
-   with the draft (40–400 words).
+   with the draft (40–400 words). Wording mode carries the project's
+   instructions only. Agent Mode drafts, team role briefs and commit messages
+   use `context::request_context`, the same digest-plus-files across every
+   folder of the project.
 5. The result is written back into the IDE's chat box and the tray flashes
    "Enhanced".
 

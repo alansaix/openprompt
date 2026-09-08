@@ -108,12 +108,7 @@ fn position_popup(win: &WebviewWindow, rect: &Rect) {
             )
         });
 
-    let (px, py) = popup_origin(
-        (x, y, w, h),
-        (popup_w_phys, popup_h_phys),
-        gap,
-        work_area,
-    );
+    let (px, py) = popup_origin((x, y, w, h), (popup_w_phys, popup_h_phys), gap, work_area);
     let _ = win.set_size(LogicalSize::new(POPUP_W, POPUP_H));
     let _ = win.set_position(PhysicalPosition::new(px, py));
 }

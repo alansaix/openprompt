@@ -5,6 +5,7 @@ mod claude;
 mod codex;
 mod cursor;
 pub mod parse;
+mod vscode;
 mod watch;
 
 pub use watch::{seed_offsets_to_eof, spawn};

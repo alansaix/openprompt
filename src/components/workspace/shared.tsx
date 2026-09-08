@@ -21,7 +21,8 @@ export function PaneEmpty({
   );
 }
 
-export type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity' | 'codex' | 'agent';
+export type SourceFilter =
+  'all' | 'claude' | 'cursor' | 'antigravity' | 'codex' | 'vscode' | 'agent';
 export type DateSort = 'newest' | 'oldest';
 
 export const selectClass =
@@ -51,6 +52,7 @@ export const SOURCE_META: Record<string, { label: string; logo: string; invertDa
   cursor: { label: 'Cursor', logo: '/sources/cursor.svg', invertDark: true },
   antigravity: { label: 'Antigravity', logo: '/sources/antigravity.svg' },
   codex: { label: 'Codex', logo: '/sources/codex.svg', invertDark: true },
+  vscode: { label: 'VS Code', logo: '/sources/vscode.svg' },
   agent: { label: 'Agent Mode', logo: '' },
 };
 

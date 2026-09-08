@@ -20,7 +20,7 @@ pub use scan::*;
 pub use settings::*;
 pub use system::*;
 
-pub(super) fn log_line(msg: &str) {
+pub(crate) fn log_line(msg: &str) {
     use crate::store::now_ms;
     use std::io::Write;
     let p = crate::paths::app_data_dir().join("openprompt.log");

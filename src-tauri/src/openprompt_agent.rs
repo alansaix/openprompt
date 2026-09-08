@@ -1,7 +1,8 @@
 //! Hosted OpenPrompt agent: local tool loop, Bedrock via `/api/desktop/agent/turn`.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -25,10 +26,20 @@ pub const AGENT_ID: &str = "openprompt";
 
 // ---- tools ----
 
-/// Tools handed to the model (four verbs).
+/// Tools handed to the model (four verbs). A read-only turn drops `write_file`.
 // ponytail: no dedicated edit/patch tool - read + write round-trips the whole
 // file. Add `str_replace` if large files dominate the bill.
-fn tool_specs() -> Value {
+fn tool_specs(read_only: bool) -> Value {
+    let mut specs = all_tool_specs();
+    if read_only {
+        if let Some(arr) = specs.as_array_mut() {
+            arr.retain(|t| t["toolSpec"]["name"] != "write_file");
+        }
+    }
+    specs
+}
+
+fn all_tool_specs() -> Value {
     json!([
         { "toolSpec": {
             "name": "read_file",
@@ -83,7 +94,7 @@ fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     }
     let root = std::fs::canonicalize(root).map_err(|e| format!("Workspace not found: {e}"))?;
     let joined = root.join(candidate);
-        // Canonicalize an ancestor so `..`/symlink escapes are caught before the leaf exists.
+    // Canonicalize an ancestor so `..`/symlink escapes are caught before the leaf exists.
     let mut probe = joined.as_path();
     let anchor = loop {
         if let Ok(real) = std::fs::canonicalize(probe) {
@@ -260,17 +271,22 @@ fn post_turn(
     system: &str,
     messages: &Value,
     max_tokens: usize,
+    read_only: bool,
+    model: Option<&str>,
 ) -> Result<Value, String> {
     let token = crate::auth::id_token().ok_or(
         "Sign in to OpenPrompt to use the OpenPrompt agent - it runs on your account's hosted models.",
     )?;
-    let payload = json!({
+    let mut payload = json!({
         "mode": mode,
         "system": system,
         "messages": messages,
-        "tools": tool_specs(),
+        "tools": tool_specs(read_only),
         "maxTokens": max_tokens,
     });
+    if let Some(m) = model {
+        payload["model"] = json!(m);
+    }
     let body = payload.to_string();
     if body.len() > MAX_PAYLOAD_BYTES {
         return Err("This conversation outgrew one turn - start a new chat.".into());
@@ -293,7 +309,7 @@ fn post_turn(
             )
             .send_json(&wrapped)
     };
-        // Closed idle connections fail on write; one retry gets a fresh socket.
+    // Closed idle connections fail on write; one retry gets a fresh socket.
     let resp = match send() {
         Err(first) if is_transport_error(&first) => {
             log_err(&format!(
@@ -327,8 +343,20 @@ fn post_turn(
             raw.chars().take(200).collect::<String>()
         )
     })?;
+    // 402 / 429 are the pool running dry, not a broken service: say so in words
+    // the failover classifier (`acp::is_limit_error`) recognises.
+    let limit = matches!(status, 402 | 429);
     if let Some(e) = v["error"].as_str().filter(|s| !s.is_empty()) {
-        return Err(e.to_string());
+        return Err(if limit {
+            format!("Usage limit reached on the OpenPrompt agent (HTTP {status}): {e}")
+        } else {
+            e.to_string()
+        });
+    }
+    if limit {
+        return Err(format!(
+            "Usage limit reached on the OpenPrompt agent (HTTP {status}) - it continues when the pool resets."
+        ));
     }
     if status >= 400 {
         return Err(format!("HTTP {status} from the OpenPrompt agent service."));
@@ -358,22 +386,46 @@ fn usage_of(turn: &Value) -> Usage {
 }
 
 /// Run one sub-task: model turns and local tools until the model stops.
-pub fn run(cwd: &str, kind: &str, prompt: &str) -> Result<(String, Usage), String> {
+/// `read_only` turns (Plan mode, coordination) get no write tool and are told
+/// to leave the tree alone.
+pub fn run(
+    cwd: &str,
+    kind: &str,
+    prompt: &str,
+    read_only: bool,
+    model: Option<&str>,
+) -> Result<(String, Usage), String> {
     let root = Path::new(cwd);
     if !root.is_dir() {
         return Err(format!("Workspace not found: {cwd}"));
     }
-    let system = format!(
-        "You are the OpenPrompt agent, working directly in the user's repository at {cwd}.\n\
-         Use the tools to inspect and change real files - do not describe edits you have not made, \
-         and do not ask for permission; you already have it.\n\
-         Read before you write: `write_file` replaces the whole file, so read it first unless you \
-         are creating it.\n\
-         Verify your work with `run_command` (tests, build, git diff) before reporting success, and \
-         report failures with the actual output.\n\
-         When the task is done, reply with a short, concrete account of what you changed - the next \
-         agent in the pipeline sees your reply verbatim and cannot see your tool calls."
-    );
+    // The route bills whatever the account slot for this mode says, so a
+    // per-task pick has to land there too, not only in the payload.
+    if let Some(m) = model {
+        ensure_slot(slot_for(kind), m);
+    }
+    let system = if read_only {
+        format!(
+            "You are the OpenPrompt agent, reading the user's repository at {cwd}.\n\
+             This turn is read-only: inspect files with `read_file`, `list_files` and read-only \
+             commands (`git status`, `git log`, `ls`, running tests). Do not create, edit or delete \
+             anything, and do not run commands that change the tree.\n\
+             Reply with exactly what was asked for - a plan, an assessment or a verdict - concrete \
+             and self-contained. The reader sees your reply verbatim and cannot see your tool calls."
+        )
+    } else {
+        format!(
+            "You are the OpenPrompt agent, working directly in the user's repository at {cwd}.\n\
+             Use the tools to inspect and change real files - do not describe edits you have not made, \
+             and do not ask for permission; you already have it.\n\
+             Read before you write: `write_file` replaces the whole file, so read it first unless you \
+             are creating it.\n\
+             Verify your work with `run_command` (tests, build, git diff) before reporting success, and \
+             report failures with the actual output.\n\
+             When the task is done, reply with a short, concrete account of what you changed - the next \
+             agent in the pipeline sees your reply verbatim and cannot see your tool calls."
+        )
+    };
 
     let mut messages = json!([{ "role": "user", "content": [{ "text": prompt }] }]);
     let mut said = String::new();
@@ -384,7 +436,7 @@ pub fn run(cwd: &str, kind: &str, prompt: &str) -> Result<(String, Usage), Strin
         if crate::acp::aborted() {
             return Err(crate::acp::CANCELLED.into());
         }
-        let answer = post_turn(kind, &system, &messages, 4_096)?;
+        let answer = post_turn(kind, &system, &messages, 4_096, read_only, model)?;
         let billed = usage_of(&answer);
         usage.input += billed.input;
         usage.output += billed.output;
@@ -412,7 +464,7 @@ pub fn run(cwd: &str, kind: &str, prompt: &str) -> Result<(String, Usage), Strin
             };
         }
 
-            // Echo the assistant turn; Converse rejects a tool result with no matching use.
+        // Echo the assistant turn; Converse rejects a tool result with no matching use.
         if let Some(arr) = messages.as_array_mut() {
             arr.push(json!({ "role": "assistant", "content": content }));
         }
@@ -422,7 +474,15 @@ pub fn run(cwd: &str, kind: &str, prompt: &str) -> Result<(String, Usage), Strin
             .map(|b| {
                 let use_ = &b["toolUse"];
                 let name = use_["name"].as_str().unwrap_or("");
-                let (text, is_error) = run_tool(root, name, &use_["input"]);
+                // Belt and braces: a model that writes anyway on a read-only turn is refused.
+                let (text, is_error) = if read_only && name == "write_file" {
+                    (
+                        "This turn is read-only - write_file is not available.".to_string(),
+                        true,
+                    )
+                } else {
+                    run_tool(root, name, &use_["input"])
+                };
                 json!({ "toolResult": {
                     "toolUseId": use_["toolUseId"],
                     "content": [{ "text": text }],
@@ -447,12 +507,79 @@ pub fn available() -> bool {
 
 /// The account's per-mode model choice plus the catalog, straight from the API.
 pub fn config() -> Result<Value, String> {
-    request_config("GET", None)
+    let v = request_config("GET", None)?;
+    remember(&v);
+    Ok(v)
 }
 
 /// Change the model behind one or more modes: `{"code":"nova-pro"}`.
 pub fn set_config(patch: &Value) -> Result<Value, String> {
-    request_config("PUT", Some(patch))
+    let v = request_config("PUT", Some(patch))?;
+    remember(&v);
+    Ok(v)
+}
+
+// ---- catalog cache: which Bedrock models the account may use, and which slot
+// each mode currently points at. Refreshed on demand, at most every few minutes.
+
+static CATALOG: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
+
+const CATALOG_TTL: Duration = Duration::from_secs(10 * 60);
+
+fn remember(v: &Value) {
+    if v["models"].is_array() {
+        *CATALOG.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), v.clone()));
+    }
+}
+
+/// The cached agent config, fetched when missing or stale. `None` offline.
+fn catalog() -> Option<Value> {
+    if let Some((at, v)) = CATALOG.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if at.elapsed() < CATALOG_TTL {
+            return Some(v);
+        }
+    }
+    config().ok()
+}
+
+/// Bedrock models the account may run, as `(key, label)` for the router.
+/// Empty when signed out or the service is unreachable - the slot's own
+/// model then answers, exactly as before.
+pub fn models() -> Vec<(String, String)> {
+    if !available() {
+        return vec![];
+    }
+    catalog()
+        .and_then(|c| c["models"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|m| {
+            let key = m["key"].as_str()?.to_string();
+            let label = m["label"].as_str().unwrap_or(&key).to_string();
+            Some((key, label))
+        })
+        .collect()
+}
+
+/// The account slot a sub-task kind bills against.
+pub fn slot_for(kind: &str) -> &'static str {
+    match kind {
+        "plan" | "reasoning" | "review" | "research" => "plan",
+        "test" => "test",
+        _ => "code",
+    }
+}
+
+/// Point `slot` at `model` on the account unless it already does. One PUT per
+/// change, never per turn; a failure is logged and the slot's model answers.
+fn ensure_slot(slot: &str, model: &str) {
+    let current = catalog().map(|c| c["config"][slot].as_str().unwrap_or("").to_string());
+    if current.as_deref() == Some(model) {
+        return;
+    }
+    if let Err(e) = set_config(&json!({ slot: model })) {
+        log_err(&format!("couldn't point the {slot} slot at {model}: {e}"));
+    }
 }
 
 fn request_config(method: &str, body: Option<&Value>) -> Result<Value, String> {
@@ -533,8 +660,20 @@ mod tests {
     }
 
     #[test]
+    fn read_only_turns_offer_no_write_tool() {
+        let names: Vec<String> = tool_specs(true)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["toolSpec"]["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(names, vec!["read_file", "list_files", "run_command"]);
+        assert_eq!(tool_specs(false).as_array().unwrap().len(), 4);
+    }
+
+    #[test]
     fn declared_tools_match_dispatch() {
-        let specs = tool_specs();
+        let specs = tool_specs(false);
         let names: Vec<&str> = specs
             .as_array()
             .unwrap()

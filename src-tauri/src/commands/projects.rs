@@ -257,6 +257,16 @@ pub fn delete_prompts(ids: Vec<String>) -> Result<Value, String> {
         return Err("No prompts to delete".into());
     }
     let conn = crate::db::open()?;
+    let mut projects = std::collections::BTreeSet::new();
+    for id in &parsed {
+        if let Ok(pid) = conn.query_row(
+            "SELECT project_id FROM prompts WHERE id = ?1",
+            [id],
+            |r| r.get::<_, String>(0),
+        ) {
+            projects.insert(pid);
+        }
+    }
     crate::db::delete_prompts(&conn, &parsed)?;
     // The store keeps a recent copy of each project's prompts; drop them there too.
     crate::store::update(|store| {
@@ -267,6 +277,10 @@ pub fn delete_prompts(ids: Vec<String>) -> Result<Value, String> {
         }
         Ok(())
     })?;
+    for project_id in projects {
+        mark_dirty(&project_id);
+        let _ = crate::context::autosync(&conn, &project_id);
+    }
     Ok(get_store())
 }
 

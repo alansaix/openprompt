@@ -12,8 +12,8 @@ mod db;
 mod enhance;
 mod gateway;
 mod git;
-mod gitignore;
 mod github;
+mod gitignore;
 mod hosted;
 mod licenses;
 mod openprompt_agent;
@@ -21,7 +21,9 @@ mod paths;
 mod permissions;
 mod platform;
 mod proc;
+mod router;
 mod rtk;
+mod secrets;
 mod store;
 mod track;
 mod tray;
@@ -92,6 +94,10 @@ pub fn run() {
             commands::git_file_diff,
             commands::git_commit_file_diff,
             commands::git_action,
+            commands::git_compare,
+            commands::reveal_path,
+            commands::open_path,
+            commands::editors,
             commands::github_status,
             commands::github_connect,
             commands::github_disconnect,

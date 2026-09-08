@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdout, Command, Stdio};
 
 use crate::enhance;
-use crate::platform::shared::{is_prompt_box, parse_atspi_line};
+use crate::platform::shared::{is_prompt_box, parse_atspi_line, source_of};
 use crate::store::read_store;
 
 /// How often the helper reports, matching the macOS and Windows watchers.
@@ -100,7 +100,11 @@ fn log_once(warned: &mut bool, msg: &str) {
     *warned = true;
     use std::io::Write;
     let p = crate::paths::app_data_dir().join("openprompt.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+    {
         let _ = writeln!(f, "{} enhance linux: {msg}", crate::store::now_ms());
     }
 }
@@ -130,7 +134,10 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                 match start_helper() {
                     Some(h) => helper = Some(h),
                     None => {
-                        log_once(&mut warned, "python3 not found - Enhance needs it for AT-SPI");
+                        log_once(
+                            &mut warned,
+                            "python3 not found - Enhance needs it for AT-SPI",
+                        );
                         std::thread::sleep(std::time::Duration::from_secs(RETRY_SECS));
                     }
                 }
@@ -167,7 +174,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                 String::new()
             };
             if text.len() >= enhance::MIN_CHARS && !text.starts_with('/') {
-                refresh_if(enhance::arm(pid, app, &text), &handle);
+                refresh_if(enhance::arm(pid, source_of(app), &text), &handle);
             } else {
                 refresh_if(enhance::disarm(), &handle);
             }

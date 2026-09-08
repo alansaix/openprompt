@@ -96,6 +96,7 @@ const KNOWN_CLIS: { id: string; label: string; cli: string }[] = [
   { id: 'codex', label: 'Codex', cli: 'codex' },
   { id: 'cursor', label: 'Cursor', cli: 'cursor-agent' },
   { id: 'antigravity', label: 'Antigravity', cli: 'agy' },
+  { id: 'copilot', label: 'Copilot', cli: 'copilot' },
 ];
 
 function placeholderRow(k: (typeof KNOWN_CLIS)[number]): AgentRow {

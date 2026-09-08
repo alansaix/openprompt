@@ -145,8 +145,9 @@ pub fn reindex(
     mut on_progress: Option<&mut dyn FnMut(Value)>,
 ) -> Result<Value, String> {
     let store = read_store();
+    let _ = crate::track::reconcile_project_changes(conn, project_id);
     let changes = prompt_change_paths(conn, project_id);
-    // Index the project's own folders; user-added roots stay on top.
+    // Project folders (source code) plus any extra paths the user added.
     let mut roots = crate::store::project_folders(&store, project_id);
     for p in user_paths(&store, project_id) {
         if !roots.contains(&p) {

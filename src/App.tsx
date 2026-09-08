@@ -32,7 +32,7 @@ import {
 } from './store';
 import './App.css';
 
-type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity' | 'codex' | 'agent';
+type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity' | 'codex' | 'vscode' | 'agent';
 type DateSort = 'newest' | 'oldest';
 
 function App() {

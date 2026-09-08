@@ -35,6 +35,7 @@ export const SOURCE_LABELS: Record<SourceFilter, string> = {
   cursor: 'Cursor',
   antigravity: 'Antigravity',
   codex: 'Codex',
+  vscode: 'VS Code',
   agent: 'Agent Mode',
 };
 
@@ -44,6 +45,7 @@ export const SOURCE_OPTIONS: SourceFilter[] = [
   'cursor',
   'antigravity',
   'codex',
+  'vscode',
   'agent',
 ];
 

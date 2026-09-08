@@ -23,11 +23,16 @@ import {
   getStore,
   openpromptAgentConfig,
   saveSettings,
+  SETTINGS_CHANGED,
   setAgentModel,
   setOpenpromptAgentModels,
   a2aEndpoints,
   enhanceTeamAgent,
   listTeamAgents,
+  AGENT_WORK_STAGES,
+  ALL_STAGES,
+  DEFAULT_STAGES,
+  type AgentWorkStage,
   type AccountState,
   type AgentRow,
   type AgentStatus,
@@ -56,6 +61,15 @@ export function AgentSettingsView({
 }) {
   const [settings, setSettings] = useState<Settings | undefined>(settingsProp);
   const mode = settings?.agentMode ?? {};
+  // Stages a run starts with: the saved list, else the pre-stages default mode,
+  // else Plan and Build (mirrors `stages_in` on the backend).
+  const defaultStages: AgentWorkStage[] = mode.stages?.length
+    ? mode.stages
+    : mode.workMode === 'plan'
+      ? ['plan']
+      : mode.workMode === 'test'
+        ? ['plan', 'test']
+        : DEFAULT_STAGES;
   const [account, setAccount] = useState<AccountState | null>(null);
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [hostedModels, setHostedModels] = useState<BedrockModelRow[]>([]);
@@ -69,6 +83,15 @@ export function AgentSettingsView({
       .then(s => setSettings(s.settings))
       .catch(() => {});
   }, [settingsProp]);
+
+  useEffect(() => {
+    const on = (e: Event) => {
+      const next = (e as CustomEvent<Store>).detail?.settings;
+      if (next) setSettings(next);
+    };
+    window.addEventListener(SETTINGS_CHANGED, on);
+    return () => window.removeEventListener(SETTINGS_CHANGED, on);
+  }, []);
 
   useEffect(() => {
     accountState(true)
@@ -131,7 +154,7 @@ export function AgentSettingsView({
               <FeatureToggle
                 id="prefer-openprompt"
                 label="Prioritize OpenPrompt"
-                description="Try the hosted agent first, falling back to a connected CLI."
+                description="Lean towards the hosted agent while it has quota. Off, connected CLIs and the hosted agent compete on fit and cost alone."
                 on={allowed && mode.preferOpenPrompt !== false}
                 disabled={!allowed}
                 onChange={v => void save({ preferOpenPrompt: v })}
@@ -144,20 +167,49 @@ export function AgentSettingsView({
 
       <Card>
         <CardHeader className="-mt-(--card-spacing) border-b bg-muted pt-(--card-spacing)">
-          <CardTitle className={settingsCardTitleClass}>Pipeline</CardTitle>
+          <CardTitle className={settingsCardTitleClass}>Modes and models</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            Automatic picks the best model for the prompt. Quota failover still switches when a
-            limit hits. A change here steers the next run - a task already going keeps the models it
-            started with.
+            A run works through Plan, Build and Test in order: Plan reads and proposes, Build
+            changes code, Test verifies. On Automatic each step goes to the connected agent and
+            model that fit it best - cheaper models for small steps, stronger ones for hard steps,
+            and whichever provider has quota left. A change here steers the next run.
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-(--card-spacing)">
           <div className="min-w-0 divide-y">
+            {/* The stages every run starts with. Plan and Build on; Test off
+                until turned on here or in the composer. The composer's pick is
+                saved back here. */}
+            {AGENT_WORK_STAGES.map(s => {
+              const on = defaultStages.includes(s.id);
+              const last = on && defaultStages.length === 1;
+              return (
+                <FeatureToggle
+                  key={s.id}
+                  id={`agent-stage-${s.id}`}
+                  label={`${s.label} stage`}
+                  description={
+                    last
+                      ? `${s.hint} At least one stage stays on.`
+                      : DEFAULT_STAGES.includes(s.id)
+                        ? `${s.hint} On by default.`
+                        : s.hint
+                  }
+                  on={on}
+                  disabled={last}
+                  onChange={v =>
+                    void save({
+                      stages: ALL_STAGES.filter(x => (x === s.id ? v : defaultStages.includes(x))),
+                    })
+                  }
+                />
+              );
+            })}
             {/* Plan is its own stage: it reads the repo and decides what the
                 sub-tasks are, which is a different job from writing them. */}
             <RoleRow
               title="Plan"
-              detail="Read the repo and break the task into sub-tasks."
+              detail="Reads the repo, writes the plan and splits Build runs into steps. Never edits."
               agents={connected}
               includeOpenPrompt={allowed}
               hostedModels={hostedModels}
@@ -166,38 +218,51 @@ export function AgentSettingsView({
             />
             <RoleRow
               title="Build"
-              detail="Write the code for each sub-task."
+              detail="Writes the code for each step. Pin a model to skip the automatic pick."
               agents={connected}
               includeOpenPrompt={allowed}
               hostedModels={hostedModels}
               value={mode.build ?? ''}
               onChange={v => void pickRole(v, 'build', save)}
             />
-            <FeatureToggle
-              id="agent-test"
-              label="Test"
-              description="Run after Build."
-              on={mode.test !== false}
-              onChange={v => void save({ test: v })}
+            <RoleRow
+              title="Test"
+              detail="Runs the checks and reports pass or fail, after Build or on its own."
+              agents={connected}
+              includeOpenPrompt={allowed}
+              hostedModels={hostedModels}
+              value={mode.testAgent ?? ''}
+              onChange={v => void pickRole(v, 'testAgent', save)}
             />
-            {mode.test !== false && (
-              <RoleRow
-                title="Test model"
-                detail="Who verifies."
-                agents={connected}
-                includeOpenPrompt={allowed}
-                hostedModels={hostedModels}
-                value={mode.testAgent ?? ''}
-                onChange={v => void pickRole(v, 'testAgent', save)}
-              />
-            )}
             <FeatureToggle
               id="agent-failover"
               label="Continue when quota runs out"
-              description="Switch models when quota runs out."
+              description="Hand the step to the next best connected agent instead of stopping."
               on={mode.failover !== false}
               onChange={v => void save({ failover: v })}
             />
+            <div className="flex items-center justify-between gap-4 py-3">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="text-sm leading-none font-normal">Team rounds</p>
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  How many times @mentioned agents can go back and forth before the run stops. A
+                  coordinator ends it earlier once the goal is reached.
+                </p>
+              </div>
+              <Input
+                type="number"
+                min={1}
+                max={8}
+                aria-label="Team rounds"
+                className="h-8 w-20 shrink-0"
+                defaultValue={mode.teamRounds ?? 3}
+                key={mode.teamRounds ?? 3}
+                onBlur={e => {
+                  const n = Math.max(1, Math.min(8, Math.round(Number(e.target.value) || 3)));
+                  if (n !== (mode.teamRounds ?? 3)) void save({ teamRounds: n });
+                }}
+              />
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -283,8 +348,10 @@ function TeamAgentsCard({ projectId }: { projectId: string }) {
     <div className="min-w-0 space-y-1 border-t pt-4">
       <p className={settingsSectionTitleClass}>Team</p>
       <p className={settingsCardDescriptionClass}>
-        Name roles like Frontend or Reviewer, then <code className="text-xs">@</code> mention them
-        in the composer. Mentioned agents run together.
+        Name roles like Frontend, Backend, QA or Security, then <code className="text-xs">@</code>{' '}
+        mention them in the composer - or type a new name after <code className="text-xs">@</code>{' '}
+        to create one there. Mentioned agents work the goal in rounds, asking each other with{' '}
+        <code className="text-xs">@Name: …</code>, until a coordinator confirms it is reached.
       </p>
       <div className="min-w-0 pt-1">
         <div className="min-w-0 divide-y">

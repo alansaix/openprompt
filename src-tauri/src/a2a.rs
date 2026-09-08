@@ -52,23 +52,49 @@ pub struct Member {
     pub remote_url: Option<String>,
 }
 
-/// CLI, folder, and this agent's own model backing each local agent. Failover
-/// is a map write. The model is empty unless the agent definition named one.
-type Backing = (String, String, String);
+/// What runs a local team agent's next turn. Failover is a map write. The
+/// model is empty unless the agent definition (or automatic routing) named one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Backing {
+    pub backend: String,
+    pub folder: String,
+    pub model: String,
+    /// Sub-task kind the pipeline classified this member as (`code`, `test`…).
+    pub kind: String,
+    /// Plan mode: the member may read and report, never edit.
+    pub read_only: bool,
+}
 
 static ASSIGN: Mutex<Option<std::collections::HashMap<String, Backing>>> = Mutex::new(None);
 
 /// Point one agent at the CLI that should run its next turn, on `model` when
 /// its definition names one rather than the CLI's own binding.
+#[cfg(test)]
 pub fn assign(name: &str, backend: &str, folder: &str, model: Option<&str>) {
+    assign_with(name, backend, folder, model, "code", false);
+}
+
+/// Point one agent at the CLI that should run its next turn: on `model` when
+/// its definition (or Automatic) names one, as work of `kind`, and read-only
+/// for a Plan-mode run.
+pub fn assign_with(
+    name: &str,
+    backend: &str,
+    folder: &str,
+    model: Option<&str>,
+    kind: &str,
+    read_only: bool,
+) {
     let mut g = ASSIGN.lock().unwrap_or_else(|e| e.into_inner());
     g.get_or_insert_with(Default::default).insert(
         name.to_string(),
-        (
-            backend.to_string(),
-            folder.to_string(),
-            model.unwrap_or("").to_string(),
-        ),
+        Backing {
+            backend: backend.to_string(),
+            folder: folder.to_string(),
+            model: model.unwrap_or("").to_string(),
+            kind: kind.to_string(),
+            read_only,
+        },
     );
 }
 
@@ -205,7 +231,14 @@ impl AgentExecutor for TeamExecutor {
         let (task_id, context_id) = ctx.task_info();
         let ask = self.ask(&text_of(&ctx.message), &peer_digest(&context_id, &task_id));
         let working = status_event(&task_id, &context_id, TaskState::Working);
-        let Some((backend, folder, model)) = backing(&self.0.name) else {
+        let Some(Backing {
+            backend,
+            folder,
+            model,
+            kind,
+            read_only,
+        }) = backing(&self.0.name)
+        else {
             let name = self.0.name.clone();
             return Box::pin(stream::once(async move {
                 Ok(done_event(
@@ -219,7 +252,17 @@ impl AgentExecutor for TeamExecutor {
         let finished = async move {
             // The ACP call is blocking and can run for minutes - off the reactor.
             let out = tokio::task::spawn_blocking(move || {
-                crate::acp::prompt_agent_task_on(&backend, &folder, &ask, "code", Some(&model))
+                if read_only {
+                    crate::acp::prompt_agent_task_readonly(
+                        &backend,
+                        &folder,
+                        &ask,
+                        &kind,
+                        Some(&model),
+                    )
+                } else {
+                    crate::acp::prompt_agent_task_on(&backend, &folder, &ask, &kind, Some(&model))
+                }
             })
             .await
             .map_err(|e| A2AError::internal(format!("agent panicked: {e}")));
@@ -578,21 +621,17 @@ mod tests {
 
         // the backend lives in ASSIGN, entirely outside the fingerprint
         assign("A", "claude", "/tmp", None);
-        assert_eq!(
-            backing("A"),
-            Some(("claude".into(), "/tmp".into(), String::new()))
-        );
+        let b = backing("A").unwrap();
+        assert_eq!((b.backend.as_str(), b.model.as_str()), ("claude", ""));
         assign("A", "cursor", "/tmp", None);
-        assert_eq!(
-            backing("A"),
-            Some(("cursor".into(), "/tmp".into(), String::new()))
-        );
+        assert_eq!(backing("A").unwrap().backend, "cursor");
         // …and so does the agent's own model, which failover must not drop.
         assign("A", "cursor", "/tmp", Some("opus"));
-        assert_eq!(
-            backing("A"),
-            Some(("cursor".into(), "/tmp".into(), "opus".into()))
-        );
+        assert_eq!(backing("A").unwrap().model, "opus");
+        // the work kind and read-only flag ride along for Plan-mode team runs
+        assign_with("A", "cursor", "/tmp", None, "test", true);
+        let b = backing("A").unwrap();
+        assert!(b.read_only && b.kind == "test");
         assert_eq!(roster_key(&a), roster_key(&vec![m("A", "p")]));
     }
 }

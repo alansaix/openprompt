@@ -2,7 +2,7 @@
 
 Agent Mode is the workspace's second view (the `Git / Agents` switcher in the top
 toolbar). It runs one task through **the agents connected in Settings**
-(Claude / Codex / Cursor / Antigravity - any combination): the task is planned,
+(Claude / Codex / Cursor / Antigravity / Copilot - any combination): the task is planned,
 split into sub-tasks, routed to the best model per kind, relayed agent-to-agent,
 failed over automatically on usage limits, and the outcome is persisted so future
 sessions start from what was learned. That same connected roster is what
@@ -56,86 +56,200 @@ tokio), and each pipeline run lives on one `std::thread`.
 
 ## The files
 
-| File                                        | Role                                                                                                                                                                          |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src-tauri/src/agents.rs`                   | The orchestrator: plan → route → execute → failover → persist. Owns the routing table and the OpenViking store.                                                               |
-| `src-tauri/src/acp.rs`                      | Agent transport. The `AGENTS` table (Claude/Codex/Cursor/Antigravity), discovery on PATH, the ACP handshake, print-mode prompting, `prompt_agent()`, `is_limit_error()`.      |
-| `src-tauri/src/gateway.rs`                  | The usage gateway: records every pipeline call, reads each provider's local plan/limit files, and keeps the limit-cooldown list `pick_agent()` routes around.                 |
-| `src-tauri/src/rtk.rs`                      | The token saver: detects the `rtk` binary, installs/removes its rewrite hooks per connected agent, reads `rtk gain` for the savings card.                                     |
-| `src-tauri/src/commands/agent.rs`           | Tauri commands: `agent_mode_status`, `agent_run_task`, `agent_cancel_task`, `agent_clear_context` (plus the older `acp_status`/`acp_bind`/`acp_unbind` used by Settings).     |
-| `src/store.ts`                              | Typed IPC surface: `AgentTask`, `AgentSubTask`, `AgentPipelineMessage`, `AgentModeStatus`, `runAgentTask()`, `cancelAgentTask()`, `agentModeStatus()`, `clearAgentContext()`. |
-| `src/components/agent-mode-view.tsx`        | The whole Agents view, a pure render of emitted backend state.                                                                                                                |
-| `src/components/workspace/detail-panes.tsx` | `AgentModePane` - mounts the view in the right-hand detail area.                                                                                                              |
-| `src/components/project-workspace.tsx`      | `ModeSwitcher` (the `Git / Agents` top button) and the right-pane swap. The left sidebar never moves.                                                                         |
-| `src/App.tsx`                               | Holds `workspaceMode` so the choice survives project switches.                                                                                                                |
-| `src/components/agent-setup.tsx`            | Settings: connect/disconnect any combination of CLIs (independent per row); that list is the shared roster.                                                                   |
+| File                                        | Role                                                                                                                                                                                                                                                                                 |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src-tauri/src/agents.rs`                   | The orchestrator: mode → plan → route → execute → failover → persist, plus `run_team()` (rounds, peer requests, coordinator). Owns the routing table and the OpenViking store.                                                                                                       |
+| `src-tauri/src/router.rs`                   | Pure scoring for Automatic: `complexity()` of an ask, `model_tier()` from a model name, `pick_model()` / `pick_model_thrifty()`, and `score()` over fit / quota / cost / preference / spread.                                                                                        |
+| `src-tauri/src/a2a.rs`                      | Serves each team agent over Agent2Agent; `assign_with()` binds a member's next turn to a backend, model, kind and read-only flag.                                                                                                                                                    |
+| `src-tauri/src/acp.rs`                      | Agent transport. The `AGENTS` table (Claude/Codex/Cursor/Antigravity/Copilot), discovery on PATH, the ACP handshake, print-mode prompting, `prompt_agent_task_on()` / `_readonly()`, `is_limit_error()`, and `oneshot()` - the Enhance/commit hop between CLIs and the hosted route. |
+| `src-tauri/src/gateway.rs`                  | The usage gateway: records every pipeline call, reads each provider's local plan/limit files, and keeps the limit-cooldown list `pick_agent()` routes around.                                                                                                                        |
+| `src-tauri/src/rtk.rs`                      | The token saver: detects the `rtk` binary, installs/removes its rewrite hooks per connected agent, reads `rtk gain` for the savings card.                                                                                                                                            |
+| `src-tauri/src/commands/agent.rs`           | Tauri commands: `agent_mode_status`, `agent_run_task`, `agent_cancel_task`, `agent_clear_context` (plus the older `acp_status`/`acp_bind`/`acp_unbind` used by Settings).                                                                                                            |
+| `src/store.ts`                              | Typed IPC surface: `AgentTask`, `AgentSubTask`, `AgentPipelineMessage`, `AgentModeStatus`, `runAgentTask()`, `cancelAgentTask()`, `agentModeStatus()`, `clearAgentContext()`.                                                                                                        |
+| `src/components/agent-mode-view.tsx`        | The whole Agents view, a pure render of emitted backend state.                                                                                                                                                                                                                       |
+| `src/components/workspace/detail-panes.tsx` | `AgentModePane` - mounts the view in the right-hand detail area.                                                                                                                                                                                                                     |
+| `src/components/project-workspace.tsx`      | `ModeSwitcher` (the `Git / Agents` top button) and the right-pane swap. The left sidebar never moves.                                                                                                                                                                                |
+| `src/App.tsx`                               | Holds `workspaceMode` so the choice survives project switches.                                                                                                                                                                                                                       |
+| `src/components/agent-setup.tsx`            | Settings: connect/disconnect any combination of CLIs (independent per row); that list is the shared roster.                                                                                                                                                                          |
 
 ## How one task runs
 
 ### 1. Start
 
 `agent-mode-view.tsx` submits the goal through the AI Elements `PromptInput` →
-`runAgentTask(projectId, folder, goal)` → command `agent_run_task` →
+`runAgentTask(projectId, folder, goal, stages)` → command `agent_run_task` →
 `agents::start()`. Guards: non-empty goal, at least one installed CLI, only one
-pipeline at a time (`RUNNING: AtomicBool`). The run is spawned on a thread and
+pipeline at a time (`RUNNING: AtomicBool`).
+
+Before that, above the composer, `PreflightNotes` lists what would already fail
+(`usage[].problem`, from the binding's `authError` / `problem`): an agent whose
+sign-in is gone, a CLI that stopped answering, or one over its quota. The facts
+come from `acp::refresh_probes()`, kicked off-thread (once a minute) by every
+status load and Settings visit, then announced on the `agent-health` event so
+the view reloads: Cursor and Antigravity answer `--list-models` / `models` (a
+signed-out CLI says so), Codex answers `codex login status`, Claude is the
+`/api/oauth/usage` call that draws its bars (401 → note, 200 → cleared).
+Copilot has no offline check; its own sign-in error from a run is kept
+(`record_failure()`), as is any agent's. Agents with a problem sit the run out
+(`healthy_agents()`) - a signed-out Antigravity used to cost five minutes of
+timeout per step before failover moved on - and when every connected agent has
+one, Send refuses with the reasons. The run is spawned on a thread and
 the command returns `{ started: true }` immediately - from here on the UI is
 driven entirely by the `agent-pipeline` event, which carries the **whole task
 JSON** on every transition (`publish()` in `agents.rs`).
 
-### 2. Plan
+### 2. Stages - Plan, Build and Test, together by default
 
-`plan()` asks the best available _reasoning_ agent (Claude first) to decompose
-the goal into 1–5 ordered sub-tasks, each tagged with a kind, replying with a
-strict JSON array. `parse_plan()` is lenient - it takes everything between the
-first `[` and the last `]`, so prose or code fences around the JSON don't
-matter. If the planner answers something that isn't a plan, the goal runs as a
-single `code` sub-task; if the planner hits a usage limit, planning itself
-fails over along the `plan` route.
+The composer's three toggles (persisted as `agentMode.stages`, default all
+three) are the run's stages, in order. Each can be switched off; the last one
+on stays on. `Stages::mode()` turns the combination into the brief the agents
+work under - Build when anything is written, Test when only verifying, Plan when
+only reading - carried on `task.mode` next to `task.stages`:
 
-### 3. Route
+| Stage | Off                                                                                                       | On                                                                                                                                                                                                  |
+| ----- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plan  | No planner call: the goal runs as one step (`kind_of(goal)`).                                             | The planner reads the repo, writes a short plan (`task.plan`, shown folded on the turn) and splits the work into 1–5 steps. Alone, it is one read-only `plan` step that writes the plan.            |
+| Build | Nothing is written: `prompt_agent_task_readonly()` drops the edit flags and the hosted `write_file` tool. | Full edit rights on the `code` steps.                                                                                                                                                               |
+| Test  | No verification step.                                                                                     | A `test` step runs after Build - appended if the planner left it out - or, without Build, the run only verifies: `coerce_kinds()` turns any `code` step into `test` and the brief forbids features. |
 
-Each sub-task kind maps to an agent preference order (`ROUTES` in `agents.rs`).
-The first _installed_ agent wins; the rest are that sub-task's failover chain:
+The mode the combination sets is enforced at every layer, not just mentioned
+in a prompt: Plan alone runs read-only (CLIs _without_ `--force`, `--yolo`,
+`--trust`; the hosted agent refuses a stray `write_file`), Test alone keeps
+edit rights (tests may need to build) but the brief forbids building features.
 
-| Kind                          | 1st choice  | then   | then   | then        |
-| ----------------------------- | ----------- | ------ | ------ | ----------- |
-| `plan`, `reasoning`, `review` | Claude      | Codex  | Cursor | Antigravity |
-| `code`, `test`                | Cursor      | Codex  | Claude | Antigravity |
-| `docs`                        | Antigravity | Claude | Codex  | Cursor      |
-| `research`                    | Antigravity | Codex  | Claude | Cursor      |
+`mode_brief()` prepends the same contract to every executor prompt, so the
+agent's own words match what the transport allows. `thread_digest()` adds the
+previous turns of the conversation (goals + results, trimmed), so "now build
+it" after a Plan turn knows which plan.
 
-`pick_agent()` also consults the gateway's **cooldown list**: an agent that
-recently answered with a limit error is routed _around_ while alternatives
-exist, and still used when it's the only one left - a cooldown steers, it
-never blocks.
+### 3. Plan
+
+`plan()` asks the best available _reasoning_ agent to decompose the goal into
+1–5 ordered sub-tasks, each tagged with a kind, replying with a strict JSON
+array. `parse_plan()` is lenient - it takes everything between the first `[`
+and the last `]`, so prose or code fences around the JSON don't matter;
+`plan_prose()` keeps the words ahead of the array as the Plan stage's output.
+If the planner answers something that isn't a plan, the goal runs as a single
+`code` sub-task; if the planner hits a usage limit, planning itself fails over.
+
+### 4. Route - Automatic means scored, not hard-coded
+
+`ROUTES` in `agents.rs` still names a fitness order per kind (Claude-first for
+reasoning/review, Cursor-first for code/test, Antigravity-first for docs and
+research), but on **Automatic** it is one input to a score, not the answer.
+`pick_ranked()` builds a `router::Candidate` for every connected agent and
+picks the highest `router::score()`:
+
+| Signal     | Where it comes from                                                                    | Effect                                                                                                                                                                   |
+| ---------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Fit        | position on the kind's route (hosted agent: neutral)                                   | up to +40                                                                                                                                                                |
+| Quota      | `gateway::headroom()` - % left on the tightest non-soft provider window                | −10 … +30; ≥ 95 % used means exhausted, skipped while anyone else can take it                                                                                            |
+| Cost       | `router::model_tier()` of the model the agent would run (economy / standard / premium) | light steps prefer cheap tiers, heavy steps prefer premium - `router::complexity()` reads the ask (length, words like "refactor", "architecture", "migrate", "fix typo") |
+| Preference | "Prioritize OpenPrompt" (only while the hosted agent has ≥ 20 % headroom)              | +40                                                                                                                                                                      |
+| Spread     | steps this agent already carried in this run                                           | −15 per step (to −45), so a five-step run rotates through the connected agents rather than queueing on the first in the table                                            |
+| Balance    | `gateway::recent_share()` - this agent's share of the last day's pipeline calls        | −80 × (share − 1/connected) when above its fair share: one provider that took every recent call yields to the next until the others have carried their part              |
+
+A pinned agent (Build/Test model set in settings) skips the score, and is only
+left when it has failed and failover is on. Then, per agent, `auto_model()`
+picks _which_ model to run when no model is pinned: `router::pick_model()`
+matches the step's complexity to the tiers the CLI offers (Haiku/Flash-class
+for light steps, Opus/GPT-5-class for heavy ones, the CLI's default in
+between). Every step records the model on `subtask.model`, and the UI shows
+"Cursor · sonnet" so the pick is visible. A CLI can list a model its account
+cannot run ("Cannot use this model"): `acp::is_model_error()` spots that reply,
+the step is retried on the CLI's default, and the model is kept on the
+binding's `unusableModels` so `offered_models()` never offers it again. On
+print-mode CLIs `--model` goes _before_ the print flags - `agy --print` reads
+the next argument as the prompt.
+
+**The hosted agent (OpenPrompt → Bedrock) is metered per token, so its pick is
+the cheapest fit.** `openprompt_agent::models()` reads the account's Bedrock
+catalog (`GET /api/desktop/agent`, cached ten minutes) and
+`router::pick_model_thrifty()` chooses the economy tier for light steps (Nova
+Micro/Lite, Haiku), standard for normal ones (Sonnet, Nova Pro-class), premium
+only for heavy ones (Opus, Nova Premier) - stepping _down_ a tier before ever
+stepping up. `openprompt_agent::run()` sends the pick as `model` on the turn
+and, because the route bills whatever the account slot says, points the slot
+for that kind (`plan` / `code` / `test`) at it first - one `PUT` per change,
+never per turn. A model pinned as `openprompt:<model>` on the Plan/Build/Test
+row is sent as-is.
+
+The gateway's **cooldown list** still steers: an agent that recently answered
+with a limit error is routed _around_ while alternatives exist, and still used
+when it's the only one left - a cooldown steers, it never blocks.
 
 Installed = `acp::available_agent_ids()`, a PATH scan against the `AGENTS`
 table (with the login shell's PATH, because a GUI app doesn't inherit it -
 see `login_path()` in `acp.rs`).
 
-### 4. Execute + relay (agent-to-agent communication)
+### 5. Execute + relay (agent-to-agent communication)
 
 Sub-tasks run in order. `subtask_prompt()` builds each executor's prompt from:
 
-1. the persistent OpenViking context (L0 abstract + L1 overview) **plus the
+1. the mode brief (what this run may and may not do),
+2. the persistent OpenViking context (L0 abstract + L1 overview) **plus the
    project index digest** Git Mode maintains (tech stack, evolution, work log,
    truncated to 4 000 chars) - one universal context across both modes,
-2. the overall goal,
-3. **every handoff/failover message earlier agents produced** - this message
+3. the overall goal,
+4. **every handoff/failover message earlier agents produced** - this message
    log _is_ the agent-to-agent channel; each agent sees the previous agents'
    results verbatim (capped at `HANDOFF_CHARS` = 4000 chars per message so the
    pipeline can't blow its own context windows),
-4. its own sub-task instruction.
+5. its own sub-task instruction.
 
 A finished sub-task's output becomes a `handoff` message addressed to the next
 sub-task's agent and is appended to `task.messages`.
 
-### 5. Failover (uninterrupted switching on usage limits)
+### 5b. Teams - named agents working a goal together
+
+A project can define **team agents** (Settings → Team, the project sidebar, or
+by typing `@NewName` in the composer and picking "New agent"): a name, a brief
+("Frontend: owns `src/components`, React 19…"), and optionally a pinned agent
+or model (`cursor:sonnet`) or a remote A2A URL. `@mention` two or more of them
+and the goal runs as a team instead of a pipeline (`run_team()`):
+
+1. **Round 1** - every mentioned agent gets the goal, its own brief, the
+   roster (who else is on the team and what they own), and the mode brief. They
+   run in parallel, each as its own step, and each is served over the A2A
+   server too (`a2a.rs` - `assign_with()` carries the round's `kind`,
+   `read_only` and model).
+2. **Peer requests** - a member ends its report with `@QA: run the e2e suite
+against the new endpoint` and `peer_requests()` turns each such line into a
+   `request` message that becomes part of that peer's ask next round.
+3. **Coordinator** - after a round, `coordinate()` asks a `review`-kind agent
+   (routed like any other step) for a verdict: is the goal reached, a one-line
+   summary, and what each member should do next. Its answer is a `review`
+   message and `task.summary`.
+4. **Next round** - members with work run again with the coordinator's ask,
+   their peers' requests and `team_progress()` (everyone's latest output,
+   trimmed). Idle members sit out. This repeats until the coordinator says done
+   or `agentMode.teamRounds` (default 3, 1 in Plan mode) is spent; the last
+   round's verdict is taken as final.
+
+Each member's step accumulates its rounds (`#### Round N` sections); the UI
+shows the coordinator's summary first and each member's report folded under it.
+Plan mode makes every member read-only, Test mode gives every member a `test`
+kind.
+
+### 6. Failover (uninterrupted switching on usage limits)
 
 Every agent error is classified by `acp::is_limit_error()` - a deliberately
-broad phrase list (`rate limit`, `quota`, `usage limit`, `token limit`,
-`context window`, `429`, `overloaded`, `exhausted`, `weekly limit`, `5-hour`,
+broad phrase list covering how each provider says it (`rate limit`, `quota`,
+`usage limit`, Claude's `hit your limit`, Codex's `usage_limit_reached`,
+Cursor's `usage limit`, Antigravity's `RESOURCE_EXHAUSTED`, throttling, the
+hosted agent's `HTTP 402/429` and the free plan's `used all of … allowance`,
 …). A false positive is cheap: it just hands the sub-task to the next agent.
+The hosted agent reports 402/429 as "Usage limit reached on the OpenPrompt
+agent" for exactly this reason, so it is one more provider the run continues
+past, not a special case.
+
+"Continue when quota runs out" applies to **every activated provider** -
+OpenPrompt, Claude, Codex, Cursor, Antigravity, Copilot - and not only in Agent
+Mode: Enhance and commit messages go through `acp::oneshot()`, which orders the
+connected CLIs and the hosted route ("Prioritize OpenPrompt" with headroom left
+puts the hosted route first), records each outcome in the gateway, and on a
+limit continues to the other side. With the toggle off only the first side
+runs.
 
 On a limit error, `execute()` picks the next agent on the sub-task's route
 (`pick_agent()` skips everything already tried), records the attempt in
@@ -150,7 +264,7 @@ Cancellation (`agent_cancel_task`) sets `CANCEL: AtomicBool`; it's checked at
 every sub-task boundary and before every attempt, and finished results are
 kept.
 
-### 6. Commit to OpenViking
+### 7. Commit to OpenViking
 
 `viking_commit()` persists the finished task following OpenViking's
 file-system paradigm - a `viking://` tree of plain files with three levels per
@@ -178,7 +292,8 @@ and search in Git Mode see what the agents did too.
 
 Two routes, one shape - a prompt in, a text answer out:
 
-- **ACP** (Claude, Codex): spawn the adapter, `initialize` (protocol v1 and v2
+- **ACP** (Claude, Codex, Copilot - `copilot --acp --stdio` needs no adapter):
+  spawn the adapter, `initialize` (protocol v1 and v2
   spellings sent together), `session/new` with an absolute `cwd`,
   `session/prompt`, then pump `session/update` notifications
   (`agent_message_chunk` / `agent_message`) until v1's `stopReason` or v2's
@@ -217,15 +332,26 @@ Built on Vercel AI Elements, rendered as a chat:
   the windows above fill slower. The card shows `rtk gain`'s savings dashboard
   while enabled; Disable runs `rtk init -g --uninstall`.
 - **`Conversation`** - the goal as the user `Message`; the run as the
-  assistant turn: a `ChainOfThought` with one step per sub-task (kind icon,
-  pending/active/complete status, shimmer while running, amber/red
-  `ChainOfThoughtSearchResult` chips per failover attempt), each result in a
-  collapsible `Task` rendered as markdown via `MessageResponse` (streamdown +
-  shiki), the raw agent-to-agent message log in a last collapsible, and an
-  outcome line.
-- **`PromptInput`** - Enter-to-send, self-clearing, status-aware submit
-  (spinner while starting, stop square that cancels while running), disabled
-  with explanatory placeholders when no CLI or no folder is available.
+  assistant turn, built to be scanned top-down:
+  1. one status line - a mode chip (`Plan` / `Build · team`), then either the
+     live state (`Planning…`, `Step 2 of 4`, `Round 2 · Frontend, QA`) or the
+     outcome (`Built by Cursor, Claude · 3 steps · 48s`, `Planned by Claude ·
+switch to Build to run it`, `2 of 4 steps failed`);
+  2. the result - the plan as markdown, the coordinator's summary for a team,
+     or the last step's report - expanded;
+  3. the steps `ChainOfThought` (kind icon, `Cursor · sonnet`, failover chips),
+     open while running, folded once done;
+  4. earlier steps' / each member's reports as collapsed `Task`s;
+  5. `N files changed` with the per-file diff, or `No files changed.`;
+  6. `Details · 12.4k tokens · 5 messages` - token split per step and the
+     agent-to-agent channel (handoffs, requests, reviews, failovers).
+- **`PromptInput`** - the Plan / Build / Test stage toggles in the footer (all
+  on by default; the pick is the run's stages and becomes the default), the
+  pre-run notes above it (`PreflightNotes`), `@` autocomplete over the team
+  roster with "New agent …" when the typed name matches nobody, Enter-to-send,
+  status-aware submit (spinner while starting, stop square that cancels while
+  running), disabled with explanatory placeholders when no CLI or no folder is
+  available.
 
 The component holds no pipeline logic: state = last `agent-pipeline` payload
 (filtered by `projectId`), plus one `agent_mode_status` fetch on mount/refresh.
@@ -264,9 +390,11 @@ along in `agent_mode_status`.
 
 ## Testing
 
-`cargo test --lib agents` / `cargo test --lib acp` cover the pure logic:
-routing and failover order, lenient plan parsing, the relay prompt carrying
-goal + context + handoffs, limit-error classification, command resolution, and
-"disconnected means no command". Two `#[ignore]`d tests in `acp.rs` run the
+`cargo test --lib agents` / `cargo test --lib router` / `cargo test --lib acp`
+cover the pure logic: mode resolution and kind coercion, scored routing (fit,
+quota, cost tier, preference, spread) and failover order, complexity and model
+tier heuristics, peer-request and verdict parsing, lenient plan parsing, the
+relay prompt carrying mode brief + goal + context + handoffs, limit-error
+classification, command resolution, and "disconnected means no command". Two `#[ignore]`d tests in `acp.rs` run the
 real handshake and a real commit-message ask against a signed-in CLI:
 `cargo test -- --ignored real_agent --nocapture`.

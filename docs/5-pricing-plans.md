@@ -11,18 +11,18 @@ below are what the product actually enforces today
 
 ## At a glance
 
-|                                                     | Free                           | Pro               |
-| --------------------------------------------------- | ------------------------------ | ----------------- |
-| Price                                               | $0                             | $4.90 / month     |
-| Hosted model calls                                  | Metered per window (see below) | Unlimited         |
-| Projects                                            | Up to **5**                    | Unlimited         |
-| Project indexing                                    | Yes                            | Yes               |
-| Prompt capture (Claude, Cursor, Codex, Antigravity) | Yes                            | Yes               |
-| Context file (`.openprompt/OpenPrompt.context.mdc`) | Yes                            | Yes               |
-| Git mode                                            | Yes                            | Yes               |
-| Agent Mode (connected CLIs)                         | Yes                            | Yes               |
-| Local agent Enhance / commit                        | Yes (not metered)              | Yes (not metered) |
-| Hosted Enhance / Fix Wording / commit messages      | Metered                        | Unlimited         |
+|                                                              | Free                           | Pro               |
+| ------------------------------------------------------------ | ------------------------------ | ----------------- |
+| Price                                                        | $0                             | $4.90 / month     |
+| Hosted model calls                                           | Metered per window (see below) | Unlimited         |
+| Projects                                                     | Up to **5**                    | Unlimited         |
+| Project indexing                                             | Yes                            | Yes               |
+| Prompt capture (Claude, Cursor, Codex, Antigravity, VS Code) | Yes                            | Yes               |
+| Context file (`.openprompt/OpenPrompt.context.mdc`)          | Yes                            | Yes               |
+| Git mode                                                     | Yes                            | Yes               |
+| Agent Mode (connected CLIs)                                  | Yes                            | Yes               |
+| Local agent Enhance / commit                                 | Yes (not metered)              | Yes (not metered) |
+| Hosted Enhance / Fix Wording / commit messages               | Metered                        | Unlimited         |
 
 ## What counts against the Free allowance
 

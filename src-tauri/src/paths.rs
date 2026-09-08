@@ -71,6 +71,14 @@ pub fn app_data_dir() -> PathBuf {
         if !new.exists() && old.exists() {
             let _ = std::fs::rename(&old, &new);
         }
+        // Owner-only: the dir holds the sealed credentials, the prompt index
+        // and the settings. Windows profile dirs are already per-user ACL'd.
+        let _ = std::fs::create_dir_all(&new);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o700));
+        }
         new
     })
     .clone()
@@ -99,7 +107,7 @@ pub fn plain(path: &str) -> String {
     path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
 }
 
-/// Transcript roots shared by Cursor / Claude / Antigravity / Codex on every OS.
+/// Transcript roots shared by Cursor / Claude / Antigravity / Codex / VS Code on every OS.
 pub fn transcript_roots() -> Vec<PathBuf> {
     let h = home_dir();
     let mut roots = vec![
@@ -113,7 +121,26 @@ pub fn transcript_roots() -> Vec<PathBuf> {
         roots.push(h.join(".gemini").join(v).join("brain"));
     }
     roots.push(cowork_sessions_dir());
+    // VS Code: chat sessions live in the per-workspace storage of each install.
+    for code in ["Code", "Code - Insiders"] {
+        roots.push(code_user_dir(code).join("User").join("workspaceStorage"));
+    }
     roots
+}
+
+/// VS Code's user-data dir for one install (`Code`, `Code - Insiders`).
+fn code_user_dir(name: &str) -> PathBuf {
+    let h = home_dir();
+    if cfg!(target_os = "macos") {
+        h.join("Library").join("Application Support").join(name)
+    } else if cfg!(windows) {
+        std::env::var("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| h.join("AppData").join("Roaming"))
+            .join(name)
+    } else {
+        h.join(".config").join(name)
+    }
 }
 
 /// Claude Desktop / Cowork local agent session transcripts.

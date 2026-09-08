@@ -7,6 +7,7 @@ import {
   FolderIcon,
   GitCommitVerticalIcon,
   MoreHorizontalIcon,
+  PencilIcon,
   SparklesIcon,
   Trash2Icon,
 } from 'lucide-react';
@@ -160,20 +161,28 @@ export function FileRow({
   active,
   onToggle,
   onOpen,
+  onMenu,
 }: {
   file: GitFile;
   checked: boolean;
   active: boolean;
   onToggle: (v: boolean) => void;
   onOpen: () => void;
+  /** Right-click or the row's "…" - the file's actions, at that point. */
+  onMenu?: (at: { x: number; y: number }) => void;
 }) {
   const s = STATUS_MARK[file.status];
   return (
     <div
       className={
-        'flex items-center gap-2 py-2 pr-3 pl-3 text-sm ' +
+        'group/file flex items-center gap-2 py-2 pr-3 pl-3 text-sm ' +
         (active ? 'bg-row-selected' : 'hover:bg-muted/80')
       }
+      onContextMenu={e => {
+        if (!onMenu) return;
+        e.preventDefault();
+        onMenu({ x: e.clientX, y: e.clientY });
+      }}
     >
       <Checkbox
         checked={checked}
@@ -192,6 +201,20 @@ export function FileRow({
         <span className="shrink-0 text-sm text-destructive" title="Conflicted">
           !
         </span>
+      )}
+      {onMenu && (
+        <button
+          type="button"
+          aria-label={`Actions for ${file.path}`}
+          className="hidden size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground group-hover/file:flex"
+          onClick={e => {
+            e.stopPropagation();
+            const r = e.currentTarget.getBoundingClientRect();
+            onMenu({ x: r.left, y: r.bottom + 2 });
+          }}
+        >
+          <MoreHorizontalIcon className="size-3.5" />
+        </button>
       )}
       <span
         className={`shrink-0 font-mono text-[10px] font-semibold ${s.className}`}
@@ -230,6 +253,9 @@ export function ChangesPane({
   missing,
   folder,
   onManageFolders,
+  onFileMenu,
+  amend,
+  onCancelAmend,
 }: {
   files: GitFile[];
   staged: GitFile[];
@@ -261,6 +287,11 @@ export function ChangesPane({
   folder: string;
   /** Open project settings, where a folder can be removed or replaced. */
   onManageFolders: () => void;
+  /** A file's GitHub Desktop-style actions, opened at a point on screen. */
+  onFileMenu?: (file: GitFile, at: { x: number; y: number }) => void;
+  /** The commit form is rewriting the last commit instead of adding one. */
+  amend?: boolean;
+  onCancelAmend?: () => void;
 }) {
   const togglePath = (path: string, include: boolean) =>
     setUnticked(prev => {
@@ -392,6 +423,7 @@ export function ChangesPane({
                     active={openPath === f.path}
                     onToggle={v => togglePath(f.path, v)}
                     onOpen={() => onOpenPath(f.path)}
+                    onMenu={onFileMenu ? at => onFileMenu(f, at) : undefined}
                   />
                 ))}
               </div>
@@ -418,6 +450,7 @@ export function ChangesPane({
                     active={openPath === f.path}
                     onToggle={v => togglePath(f.path, v)}
                     onOpen={() => onOpenPath(f.path)}
+                    onMenu={onFileMenu ? at => onFileMenu(f, at) : undefined}
                   />
                 ))}
               </div>
@@ -427,6 +460,21 @@ export function ChangesPane({
       </div>
 
       <div ref={commitFormRef} className="relative z-10 shrink-0 space-y-2 border-t bg-card p-3">
+        {amend && (
+          <div className="flex items-center gap-2 rounded-md bg-muted/60 px-2.5 py-1.5 text-xs text-muted-foreground">
+            <PencilIcon className="size-3.5 shrink-0" />
+            <span className="min-w-0 flex-1 truncate">
+              Amending the last commit - selected files are added to it.
+            </span>
+            <button
+              type="button"
+              className="shrink-0 font-medium text-foreground hover:underline"
+              onClick={onCancelAmend}
+            >
+              Cancel
+            </button>
+          </div>
+        )}
         <ScrollableTextarea
           value={summary}
           onChange={onSummary}
@@ -456,13 +504,17 @@ export function ChangesPane({
           </Button>
           <Button
             className="h-9 min-w-0 flex-1 text-sm font-normal"
-            disabled={!summary.trim() || selected.length === 0 || !!busy}
+            disabled={!summary.trim() || (!amend && selected.length === 0) || !!busy}
             onClick={onCommit}
           >
-            <GitCommitVerticalIcon />
+            {amend ? <PencilIcon /> : <GitCommitVerticalIcon />}
             {busy === 'commit'
-              ? 'Committing…'
-              : `Commit ${selected.length} file${selected.length === 1 ? '' : 's'} to ${branch ?? 'HEAD'}`}
+              ? amend
+                ? 'Amending…'
+                : 'Committing…'
+              : amend
+                ? `Amend last commit${selected.length ? ` with ${selected.length} file${selected.length === 1 ? '' : 's'}` : ''}`
+                : `Commit ${selected.length} file${selected.length === 1 ? '' : 's'} to ${branch ?? 'HEAD'}`}
           </Button>
         </div>
       </div>

@@ -184,7 +184,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         conn.pragma_update(None, "user_version", 1).map_err(err)?;
     }
     if version < 2 {
-            // Backfill chunks for pre-chunk indexes; fresh DBs no-op.
+        // Backfill chunks for pre-chunk indexes; fresh DBs no-op.
         let rows: Vec<(String, String, String)> = conn
             .prepare("SELECT project_id, path, content FROM context_files")
             .and_then(|mut st| {
@@ -234,6 +234,18 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
             let _ = conn.execute("DELETE FROM prompts WHERE text LIKE ?1", [&pat]);
         }
         conn.pragma_update(None, "user_version", 4).map_err(err)?;
+    }
+    if version < 5 {
+        // The team coordinator's round review landed in Claude's transcript as a
+        // user turn before it had a marker the capture knew.
+        let pat = format!("%{}%", crate::agents::COORDINATOR_ASK_HEAD);
+        let _ = conn.execute(
+            "DELETE FROM changes WHERE prompt_id IN
+                 (SELECT id FROM prompts WHERE text LIKE ?1)",
+            [&pat],
+        );
+        let _ = conn.execute("DELETE FROM prompts WHERE text LIKE ?1", [&pat]);
+        conn.pragma_update(None, "user_version", 5).map_err(err)?;
     }
     // older DBs: add columns; errors mean they already exist
     let _ = conn.execute(
@@ -788,7 +800,7 @@ pub fn save_team_agent(
     if name.is_empty() {
         return Err("Give the agent a name.".into());
     }
-        // Names are typed after `@`; spaces or `@` in a name cannot match back.
+    // Names are typed after `@`; spaces or `@` in a name cannot match back.
     if name.contains('@') || name.contains('\n') {
         return Err("Agent names can't contain @ or line breaks.".into());
     }
@@ -1094,7 +1106,16 @@ mod tests {
     fn last_insert_rowid_names_the_prompt_just_stored() {
         let conn = Connection::open_in_memory().unwrap();
         init_schema(&conn).unwrap();
-        assert!(insert(&conn, "p1", "ship the thing", "agent", 1, None, Some("/code")).unwrap());
+        assert!(insert(
+            &conn,
+            "p1",
+            "ship the thing",
+            "agent",
+            1,
+            None,
+            Some("/code")
+        )
+        .unwrap());
         let id = conn.last_insert_rowid();
         let text: String = conn
             .query_row("SELECT text FROM prompts WHERE id = ?1", [id], |r| r.get(0))

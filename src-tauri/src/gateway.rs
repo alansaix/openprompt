@@ -142,6 +142,21 @@ pub fn cooling() -> Vec<String> {
     out
 }
 
+/// Quota left on the agent's tightest hard window, 0–100. `None` when the
+/// provider reports nothing - routing then treats it as neither full nor empty.
+pub fn headroom(agent_id: &str) -> Option<f64> {
+    headroom_of(&provider_windows(agent_id))
+}
+
+fn headroom_of(windows: &[Value]) -> Option<f64> {
+    windows
+        .iter()
+        .filter(|w| w["soft"] != true)
+        .filter_map(|w| w["usedPercent"].as_f64())
+        .map(|used| (100.0 - used).clamp(0.0, 100.0))
+        .reduce(f64::min)
+}
+
 /// When provider windows say quota over, until the latest reset.
 fn windows_exhausted_until(windows: &[Value]) -> Option<u64> {
     windows
@@ -256,7 +271,7 @@ fn window_label(minutes: u64) -> String {
     }
 }
 
-    /// Codex `rate_limits` windows as the gauge rows the UI renders.
+/// Codex `rate_limits` windows as the gauge rows the UI renders.
 fn codex_windows(rl: &Value) -> Vec<Value> {
     ["primary", "secondary"]
         .iter()
@@ -339,16 +354,23 @@ fn live_cached(key: &'static str, fetch: fn() -> Option<Value>) -> Option<Value>
     v
 }
 
-fn http_get(url: &str, headers: &[(&str, &str)]) -> Option<Value> {
+/// The status is what tells a signed-out account (401) from an outage.
+fn http_get_status(url: &str, headers: &[(&str, &str)]) -> (Option<u16>, Option<Value>) {
     let mut req = ureq::get(url)
         .config()
         .timeout_global(Some(std::time::Duration::from_secs(6)))
+        .http_status_as_error(false)
         .build()
         .header("User-Agent", "OpenPrompt");
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
-    req.call().ok()?.body_mut().read_json::<Value>().ok()
+    let Ok(mut resp) = req.call() else {
+        return (None, None);
+    };
+    let status = resp.status().as_u16();
+    let body = resp.body_mut().read_json::<Value>().ok();
+    (Some(status), body.filter(|_| status < 400))
 }
 
 // -- Claude: the endpoint behind the /usage screen --
@@ -363,23 +385,34 @@ fn oauth_token_from_credentials(raw: &str) -> Option<String> {
 }
 
 /// Claude Code's OAuth credentials: login keychain on macOS (item
-fn claude_oauth_token() -> Option<String> {
+/// `Claude Code-credentials`), else `~/.claude/.credentials.json`.
+/// `Ok(Some)` a token, `Ok(None)` nobody is signed in (no keychain item and no
+/// credentials file), `Err` the stores could not be read - a keychain that
+/// denied the app, say - which is *not* evidence of being signed out.
+fn claude_credentials() -> Result<Option<String>, ()> {
     #[cfg(target_os = "macos")]
-    if let Some(raw) = keychain_credentials() {
-        if let Some(token) = oauth_token_from_credentials(&raw) {
-            return Some(token);
+    let keychain = keychain_credentials();
+    #[cfg(not(target_os = "macos"))]
+    let keychain: Result<Option<String>, ()> = Ok(None);
+    if let Ok(Some(raw)) = &keychain {
+        if let Some(token) = oauth_token_from_credentials(raw) {
+            return Ok(Some(token));
         }
     }
     let path = crate::paths::home_dir()
         .join(".claude")
         .join(".credentials.json");
-    std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| oauth_token_from_credentials(&raw))
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => Ok(oauth_token_from_credentials(&raw)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => keychain.map(|_| None),
+        Err(_) => Err(()),
+    }
 }
 
+/// Claude Code's login-keychain item. `Ok(None)` only when the item is absent;
+/// a denied or failed `security` call is `Err`.
 #[cfg(target_os = "macos")]
-fn keychain_credentials() -> Option<String> {
+fn keychain_credentials() -> Result<Option<String>, ()> {
     let out = std::process::Command::new("security")
         .args([
             "find-generic-password",
@@ -388,25 +421,60 @@ fn keychain_credentials() -> Option<String> {
             "-w",
         ])
         .output()
-        .ok()?;
+        .map_err(|_| ())?;
     if !out.status.success() {
-        return None;
+        let err = String::from_utf8_lossy(&out.stderr);
+        return if err.contains("could not be found") {
+            Ok(None)
+        } else {
+            Err(())
+        };
     }
-    let s = String::from_utf8(out.stdout).ok()?;
+    let s = String::from_utf8(out.stdout).map_err(|_| ())?;
     let s = s.trim();
-    (!s.is_empty()).then(|| s.to_string())
+    Ok((!s.is_empty()).then(|| s.to_string()))
 }
 
-/// Endpoint behind Claude Code's `/usage` screen.
+/// What to tell the user when Claude Code has no usable sign-in. Claude Code
+/// itself says "OAuth session expired and could not be refreshed" at run time;
+/// this is found *before* the run, from the same token the usage screen uses.
+pub const CLAUDE_SIGN_IN: &str =
+    "Claude Code's sign-in has expired. Run `claude` in a terminal and `/login`, then Refresh.";
+
+/// Endpoint behind Claude Code's `/usage` screen. A 401 means the stored
+/// OAuth token is dead - the same reason every Claude prompt would fail - so it
+/// is recorded on the binding and shown before anyone starts a run. A good
+/// answer clears that note.
 fn claude_live_fetch() -> Option<Value> {
-    let token = claude_oauth_token()?;
-    http_get(
+    let token = match claude_credentials() {
+        Ok(Some(token)) => token,
+        Ok(None) => {
+            crate::acp::note_auth_error(
+                "claude",
+                Some("Claude Code isn't signed in. Run `claude` in a terminal and `/login`, then Refresh."),
+            );
+            return None;
+        }
+        // unreadable is unknown, not signed out: say nothing
+        Err(()) => return None,
+    };
+    let (status, body) = http_get_status(
         "https://api.anthropic.com/api/oauth/usage",
         &[
             ("Authorization", &format!("Bearer {token}")),
             ("anthropic-beta", "oauth-2025-04-20"),
         ],
-    )
+    );
+    match status {
+        Some(401 | 403) => {
+            crate::acp::note_auth_error("claude", Some(CLAUDE_SIGN_IN));
+        }
+        Some(s) if s < 400 => {
+            crate::acp::note_auth_error("claude", None);
+        }
+        _ => {}
+    }
+    body
 }
 
 /// The gauge rows out of a Claude usage response.
@@ -463,24 +531,48 @@ fn cursor_cookie_from_token(token: &str) -> Option<String> {
     Some(format!("WorkosCursorSessionToken={id}%3A%3A{token}"))
 }
 
+/// What to tell the user when cursor-agent has no usable sign-in.
+pub const CURSOR_SIGN_IN: &str =
+    "Cursor isn't signed in. Run `cursor-agent login` in a terminal, then Refresh.";
+
+/// Cursor's usage summary, read the way [`claude_live_fetch`] reads Claude's: a
+/// 401 here is the same reason every Cursor prompt would fail, so it is recorded
+/// on the binding and shown before anyone starts a run. A good answer clears it.
 fn cursor_live_fetch() -> Option<Value> {
-    let conn = rusqlite::Connection::open_with_flags(
+    let db = rusqlite::Connection::open_with_flags(
         cursor_state_db(),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .ok()?;
-    let token: String = conn
+    );
+    // No state db at all means Cursor was never installed here, which is not
+    // the same as being signed out - say nothing.
+    let conn = db.ok()?;
+    let token: Option<String> = conn
         .query_row(
             "SELECT value FROM ItemTable WHERE key = 'cursorAuth/accessToken'",
             [],
             |r| r.get(0),
         )
-        .ok()?;
-    let cookie = cursor_cookie_from_token(&token)?;
-    http_get(
+        .ok();
+    let Some(cookie) = token.as_deref().and_then(cursor_cookie_from_token) else {
+        // The db is there and the token is not: signed out.
+        crate::acp::note_auth_error("cursor", Some(CURSOR_SIGN_IN));
+        return None;
+    };
+    let (status, body) = http_get_status(
         "https://cursor.com/api/usage-summary",
         &[("Cookie", &cookie)],
-    )
+    );
+    match status {
+        Some(401 | 403) => {
+            crate::acp::note_auth_error("cursor", Some(CURSOR_SIGN_IN));
+        }
+        Some(s) if s < 400 => {
+            crate::acp::note_auth_error("cursor", None);
+        }
+        // Offline or a 5xx is unknown, not signed out.
+        _ => {}
+    }
+    body
 }
 
 /// "pro_plus" → "Pro+", "free_trial" → "Free trial", "ultra" → "Ultra".
@@ -664,7 +756,7 @@ fn antigravity_windows(v: &Value) -> Vec<Value> {
     for (gi, g) in v["groups"].as_array().into_iter().flatten().enumerate() {
         let group = antigravity_group(g["displayName"].as_str().unwrap_or(""));
         let mut buckets: Vec<&Value> = g["buckets"].as_array().into_iter().flatten().collect();
-            // Weekly first from the provider; show the short window on top.
+        // Weekly first from the provider; show the short window on top.
         buckets.sort_by_key(|b| b["window"].as_str() == Some("weekly"));
         for b in buckets {
             let remaining = b["remainingFraction"].as_f64().unwrap_or(1.0);
@@ -716,7 +808,7 @@ fn claude_file_hours(path: &PathBuf) -> Vec<(u64, u64, u64)> {
     };
     let mut hours: HashMap<u64, (u64, u64)> = HashMap::new();
     for line in text.lines() {
-            // Skip the JSON parse unless the turn actually has a usage record.
+        // Skip the JSON parse unless the turn actually has a usage record.
         if !line.contains("\"usage\"") {
             continue;
         }
@@ -836,6 +928,29 @@ fn limit_kinds(agent_id: &str) -> &'static str {
     }
 }
 
+/// This agent's share of the last day's pipeline calls across every connected
+/// agent, 0–1. `None` until there are enough calls to mean anything, so a
+/// fresh install routes on fit alone.
+pub fn recent_share(agent_id: &str) -> Option<f64> {
+    const MIN_CALLS: usize = 3;
+    let now = now_ms();
+    let connected = crate::acp::available_agent_ids();
+    with_log(|log| {
+        let count = |id: &str| {
+            log[id]["calls"]
+                .as_array()
+                .map(|c| {
+                    c.iter()
+                        .filter(|c| c[0].as_u64().unwrap_or(0) > now.saturating_sub(DAY_MS))
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        let total: usize = connected.iter().map(|id| count(id)).sum();
+        (total >= MIN_CALLS).then(|| count(agent_id) as f64 / total as f64)
+    })
+}
+
 /// Hosted agent's pool from the account snapshot.
 fn openprompt_usage(snap: &Value) -> (Option<String>, Vec<Value>) {
     let plan = snap["tier"].as_str().map(|t| match t {
@@ -909,7 +1024,7 @@ pub fn usage() -> Value {
                     let windows = live_cached("claude", claude_live_fetch)
                         .map(|v| claude_windows(&v))
                         .unwrap_or_default();
-                        // Unreachable endpoint → fall back to tokens from session logs.
+                    // Unreachable endpoint → fall back to tokens from session logs.
                     let measured = if windows.is_empty() {
                         claude_measured().unwrap_or(Value::Null)
                     } else {
@@ -942,9 +1057,19 @@ pub fn usage() -> Value {
             };
             // provider-reported "quota over" - the proactive switch signal
             let exhausted = windows_exhausted_until(&windows);
+            // What would make a run on this agent fail before it starts: a
+            // sign-in the agent itself reported as gone, or a hosted account
+            // that is signed out. Shown ahead of the run, not after it.
+            let problem = if crate::acp::is_hosted(a.id) {
+                (!crate::openprompt_agent::available())
+                    .then(|| "Sign in to OpenPrompt to use the OpenPrompt agent.".to_string())
+            } else {
+                crate::acp::problem_of(a.id)
+            };
             json!({
                 "id": a.id,
                 "label": a.label,
+                "problem": problem,
                 "installed": crate::acp::is_hosted(a.id) || installed.contains(&a.id),
                 // subscription tier as the provider (or its local files) names it
                 "plan": plan,
@@ -970,7 +1095,7 @@ pub fn usage() -> Value {
 mod tests {
     use super::*;
 
-        /// Cool an agent after errors so an unreachable one is not always first.
+    /// Cool an agent after errors so an unreachable one is not always first.
     #[test]
     fn a_streak_of_errors_cools_an_agent_down() {
         let calls = |outcomes: &[&str]| json!({ "calls": outcomes.iter().map(|o| json!([1, o])).collect::<Vec<_>>() });
@@ -1076,6 +1201,18 @@ mod tests {
         assert_eq!(windows_exhausted_until(&soft), None);
     }
 
+    /// Routing reads what is left on the tightest hard window; soft pools don't count.
+    #[test]
+    fn headroom_is_the_tightest_hard_window() {
+        assert_eq!(headroom_of(&[]), None);
+        let w = vec![
+            json!({ "usedPercent": 30.0 }),
+            json!({ "usedPercent": 80.0 }),
+            json!({ "usedPercent": 100.0, "soft": true }),
+        ];
+        assert_eq!(headroom_of(&w), Some(20.0));
+    }
+
     /// OAuth blob parsing skips empty tokens.
     #[test]
     fn oauth_token_from_credentials_skips_empty() {
@@ -1106,7 +1243,7 @@ mod tests {
         assert!(w[0]["resetsAt"].as_u64().unwrap() > 1_700_000_000_000);
         assert_eq!(w[1]["label"], "weekly · all models");
 
-            // Per-model buckets are soft: a dry Sonnet does not exhaust the agent.
+        // Per-model buckets are soft: a dry Sonnet does not exhaust the agent.
         let v = json!({
             "five_hour": { "utilization": 50.0 },
             "seven_day_sonnet": { "utilization": 97.0, "resets_at": "2026-08-11T00:00:00Z" },
@@ -1180,7 +1317,7 @@ mod tests {
         assert_eq!(w[1]["label"], "Gemini · weekly");
         assert_eq!(w[2]["label"], "Claude/GPT · weekly");
         assert_eq!(w[2]["soft"], true);
-            // A 99% third-party pool does not exhaust the agent; Gemini still has budget.
+        // A 99% third-party pool does not exhaust the agent; Gemini still has budget.
         assert_eq!(windows_exhausted_until(&w), None);
     }
 

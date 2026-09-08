@@ -11,7 +11,7 @@ use crate::store::now_ms;
 /// How long a cached snapshot is trusted.
 const FRESH_MS: u64 = 30_000;
 
-    /// How often background sync may mint a token. Cached IDs can lag a plan change.
+/// How often background sync may mint a token. Cached IDs can lag a plan change.
 const SYNC_MS: u64 = 60_000;
 
 /// Event the UI listens on when the plan actually changed (or was re-fetched).
@@ -148,8 +148,13 @@ pub fn snapshot(force: bool) -> Value {
 }
 
 fn publish(snap: &Value) {
+    emit(ACCOUNT_EVENT, snap.clone());
+}
+
+/// Emit a window event from anywhere in the backend (no-op before the app is up).
+pub fn emit(event: &str, payload: Value) {
     if let Some(app) = APP.get() {
-        let _ = app.emit(ACCOUNT_EVENT, snap.clone());
+        let _ = app.emit(event, payload);
     }
 }
 
@@ -368,7 +373,7 @@ pub fn report_projects(count: usize) {
             concat!("OpenPrompt/", env!("CARGO_PKG_VERSION"), " (desktop)"),
         )
         .send_json(json!({ "projectCount": count }));
-        // Use the updated snapshot instead of making the next reader fetch again.
+    // Use the updated snapshot instead of making the next reader fetch again.
     if let Ok(resp) = sent {
         if resp.status().as_u16() < 400 {
             if let Ok(body) = resp.into_body().read_to_string() {

@@ -23,15 +23,40 @@ import {
   listTeamAgents,
   saveTeamAgent,
   TEAM_AGENTS_CHANGED,
+  PENDING_TEAM_AGENTS,
+  type PendingTeamAgentsDetail,
   type TeamAgent,
 } from '@/store';
+
+const AGENTS_LIST_MIN = 48;
+const AGENTS_LIST_DEFAULT = 80;
+const AGENTS_LIST_MAX = 280;
+const AGENTS_LIST_HEIGHT_KEY = 'openprompt.teamAgentsListHeight';
+/** Header + handle + chats header + a usable chats list, subtracted from the sidebar. */
+const AGENTS_LIST_RESERVE = 44 + 36 + 6 + 36 + 80;
+
+function readAgentsListHeight(): number {
+  try {
+    const raw = localStorage.getItem(AGENTS_LIST_HEIGHT_KEY);
+    if (raw) {
+      const n = parseInt(raw, 10);
+      if (!Number.isNaN(n)) return Math.min(AGENTS_LIST_MAX, Math.max(AGENTS_LIST_MIN, n));
+    }
+  } catch {
+    /* ignore */
+  }
+  return AGENTS_LIST_DEFAULT;
+}
 
 /**
  * The project's named agents, above the chat history. Same form and same model
  * options as Settings - one agent, one place it is defined.
  */
 export function TeamAgentsPane({ projectId, folder }: { projectId: string; folder: string }) {
+  const rootRef = React.useRef<HTMLDivElement>(null);
+  const [listHeight, setListHeight] = React.useState(readAgentsListHeight);
   const [team, setTeam] = React.useState<TeamAgent[]>([]);
+  const [pending, setPending] = React.useState<string[]>([]);
   const [open, setOpen] = React.useState(true);
   const [draft, setDraft] = React.useState<TeamDraft | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -63,6 +88,55 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
     return () => window.removeEventListener(TEAM_AGENTS_CHANGED, on);
   }, [reload]);
 
+  React.useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<PendingTeamAgentsDetail>).detail;
+      if (!d || d.projectId !== projectId) return;
+      setPending(d.names ?? []);
+    };
+    window.addEventListener(PENDING_TEAM_AGENTS, on);
+    return () => {
+      window.removeEventListener(PENDING_TEAM_AGENTS, on);
+      setPending([]);
+    };
+  }, [projectId]);
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(AGENTS_LIST_HEIGHT_KEY, String(listHeight));
+    } catch {
+      /* ignore */
+    }
+  }, [listHeight]);
+
+  const onResizePointerDown = React.useCallback(
+    (e: React.PointerEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const startY = e.clientY;
+      const startH = listHeight;
+      const parentH = rootRef.current?.parentElement?.clientHeight ?? 600;
+      const max = Math.min(
+        AGENTS_LIST_MAX,
+        Math.max(AGENTS_LIST_MIN, parentH - AGENTS_LIST_RESERVE)
+      );
+      const onMove = (ev: PointerEvent) => {
+        setListHeight(Math.min(max, Math.max(AGENTS_LIST_MIN, startH + ev.clientY - startY)));
+      };
+      const onUp = () => {
+        document.removeEventListener('pointermove', onMove);
+        document.removeEventListener('pointerup', onUp);
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+      };
+      document.body.style.cursor = 'row-resize';
+      document.body.style.userSelect = 'none';
+      document.addEventListener('pointermove', onMove);
+      document.addEventListener('pointerup', onUp);
+    },
+    [listHeight]
+  );
+
   const save = async () => {
     const name = draft?.name.trim();
     if (!draft || !name || busy) return;
@@ -90,7 +164,7 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
   };
 
   return (
-    <div className="shrink-0 border-b bg-card">
+    <div ref={rootRef} className="shrink-0 border-b bg-card">
       <div className="flex h-9 items-center gap-2 pr-1.5 pl-3">
         <button
           type="button"
@@ -127,42 +201,74 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
         </p>
       )}
       {open && (
-        <div className="max-h-48 overflow-y-auto pb-1">
-          {team.length === 0 ? (
-            <p className="px-3 pb-2 text-xs text-muted-foreground">
+        <div className="overflow-y-auto px-2.5 pb-2" style={{ height: listHeight }}>
+          {team.length === 0 && pending.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
               No agents yet. Create one to @mention it in a task.
             </p>
           ) : (
-            team.map(a => (
-              <div key={a.id} className="group flex items-center gap-1 px-1.5">
+            <div className="flex flex-wrap gap-1.5">
+              {team.map(a => (
+                <div
+                  key={a.id}
+                  className="group inline-flex max-w-full items-center rounded-sm border bg-secondary"
+                >
+                  <button
+                    type="button"
+                    className="min-w-0 truncate rounded-sm px-2 py-0.5 text-left text-sm font-normal hover:bg-secondary/80"
+                    title={a.description || a.name}
+                    onClick={() =>
+                      setDraft({
+                        id: a.id,
+                        name: a.name,
+                        description: a.description,
+                        url: a.url,
+                        model: a.model,
+                      })
+                    }
+                  >
+                    @{a.name}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${a.name}`}
+                    className="mr-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
+                    onClick={() => setConfirmDelete(a)}
+                  >
+                    <XIcon className="size-3.5" />
+                  </button>
+                </div>
+              ))}
+              {pending.map(name => (
                 <button
+                  key={`pending-${name}`}
                   type="button"
-                  className="min-w-0 flex-1 truncate rounded-md px-1.5 py-1 text-left text-sm hover:bg-secondary/50"
-                  title={a.description || a.name}
-                  onClick={() =>
-                    setDraft({
-                      id: a.id,
-                      name: a.name,
-                      description: a.description,
-                      url: a.url,
-                      model: a.model,
-                    })
+                  disabled={atLimit}
+                  title={
+                    atLimit
+                      ? `Your plan keeps up to ${limit} agents per project`
+                      : `Create @${name}`
                   }
+                  className="max-w-full truncate rounded-sm border border-dashed bg-secondary/60 px-2 py-0.5 text-left text-sm font-normal text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50"
+                  onClick={() => setDraft({ name, description: '', url: '', model: '' })}
                 >
-                  @{a.name}
+                  @{name}
                 </button>
-                <button
-                  type="button"
-                  aria-label={`Delete ${a.name}`}
-                  className="shrink-0 rounded-md p-1 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-destructive focus-visible:opacity-100"
-                  onClick={() => setConfirmDelete(a)}
-                >
-                  <XIcon className="size-3.5" />
-                </button>
-              </div>
-            ))
+              ))}
+            </div>
           )}
         </div>
+      )}
+
+      {open && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize agents and chats"
+          title="Drag to resize agents and chats"
+          className="h-1.5 cursor-row-resize touch-none hover:bg-primary/25 active:bg-primary/40"
+          onPointerDown={onResizePointerDown}
+        />
       )}
 
       <AlertDialog open={draft !== null} onOpenChange={o => !o && !busy && setDraft(null)}>

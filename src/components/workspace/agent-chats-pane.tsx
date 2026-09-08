@@ -91,10 +91,12 @@ export function AgentChatsPane({
     let alive = true;
     const un = listen<AgentTask>('agent-pipeline', e => {
       if (!alive || e.payload.projectId !== projectId) return;
-      const done = ['done', 'error', 'cancelled'].includes(e.payload.phase);
-      setLive(done ? null : e.payload);
-      // A finished run has a transcript now - pick it up.
-      if (done) void load();
+      const phase = e.payload.phase;
+      const saved = phase === 'done' || phase === 'error';
+      // Stopped runs stay on the live row until they are in the list (and in
+      // the window until New chat). Finished ones move to the saved list.
+      setLive(saved ? null : e.payload);
+      if (saved || phase === 'cancelled') void load();
     });
     return () => {
       alive = false;
@@ -122,7 +124,7 @@ export function AgentChatsPane({
     try {
       await deleteAgentContextTask(projectId, item.id);
       toast('Removed saved chat');
-      if (selectedId === item.id) onSelect(null);
+      // Keep the transcript in the chat window until New chat.
       setDeleteTarget(null);
       await load();
     } catch (e) {
@@ -190,7 +192,7 @@ export function AgentChatsPane({
         </Button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-20 flex-1 overflow-y-auto">
         {live && !liveIsSaved && (
           <div className={cn('border-b px-2 py-2', selectedId === null && 'bg-secondary/70')}>
             <button
@@ -200,8 +202,19 @@ export function AgentChatsPane({
             >
               <p className="line-clamp-2 text-sm font-normal leading-relaxed">{live.goal}</p>
               <p className="mt-0.5 flex items-center gap-1.5 text-xs text-primary">
-                <span className="size-1.5 animate-pulse rounded-full bg-primary" />
-                {live.phase === 'planning' ? 'Planning…' : 'Running…'}
+                <span
+                  className={
+                    'size-1.5 rounded-full ' +
+                    (live.phase === 'cancelled'
+                      ? 'bg-muted-foreground'
+                      : 'animate-pulse bg-primary')
+                  }
+                />
+                {live.phase === 'planning'
+                  ? 'Planning…'
+                  : live.phase === 'cancelled'
+                    ? 'Stopped'
+                    : 'Running…'}
               </p>
             </button>
           </div>
@@ -280,11 +293,13 @@ export function AgentChatsPane({
                       <p className="line-clamp-2 text-sm font-normal leading-relaxed">
                         {item.goal}
                       </p>
-                      {isLive && live ? (
+                      {isLive && live && (live.phase === 'planning' || live.phase === 'running') ? (
                         <p className="mt-0.5 flex items-center gap-1.5 text-xs text-primary">
                           <span className="size-1.5 animate-pulse rounded-full bg-primary" />
                           {live.phase === 'planning' ? 'Planning…' : 'Running…'}
                         </p>
+                      ) : isLive && live?.phase === 'cancelled' ? (
+                        <p className="mt-0.5 text-xs text-muted-foreground">Stopped</p>
                       ) : (
                         <p className="mt-0.5 text-xs text-muted-foreground">
                           {new Date(item.at).toLocaleString()}
@@ -343,13 +358,11 @@ export function AgentChatsPane({
         open={deleteTarget !== null}
         onOpenChange={open => !busy && !open && setDeleteTarget(null)}
       >
-        <AlertDialogContent>
+        <AlertDialogContent className="data-[size=default]:sm:max-w-md">
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this saved chat?</AlertDialogTitle>
             <AlertDialogDescription>
-              {deleteTarget
-                ? `Remove "${deleteTarget.goal}" from remembered context. Other chats stay.`
-                : ''}
+              This removes it from remembered context. Other chats stay.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -57,6 +57,7 @@ const CAPTURE_SOURCES = [
   ['cursor', 'Cursor'],
   ['antigravity', 'Antigravity'],
   ['codex', 'Codex'],
+  ['vscode', 'VS Code'],
 ] as const;
 
 type SettingsNavId =

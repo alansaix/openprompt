@@ -8,28 +8,13 @@ fn path() -> std::path::PathBuf {
     app_data_dir().join("github.json")
 }
 
+/// Sealed at rest - see `crate::secrets`; a plaintext file is upgraded on first read.
 fn read() -> Value {
-    std::fs::read_to_string(path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(json!({}))
+    crate::secrets::read_json(&path())
 }
 
 fn write(v: &Value) -> Result<(), String> {
-    let p = path();
-    if let Some(dir) = p.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let body = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
-    let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, &body).map_err(|e| e.to_string())?;
-        // Owner-only before rename so the token is never world-readable.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    crate::secrets::write_json(&path(), v)
 }
 
 /// Token for git HTTPS auth, if the user connected GitHub.
@@ -95,7 +80,7 @@ fn client_id(from_ui: Option<&str>) -> Result<String, String> {
         })
 }
 
-    /// Step 1: GitHub returns a user code; poll [`device_poll`] after they approve.
+/// Step 1: GitHub returns a user code; poll [`device_poll`] after they approve.
 pub fn device_authorize(ui_client_id: Option<&str>) -> Result<Value, String> {
     let id = client_id(ui_client_id)?;
     let v = post_json(
@@ -120,7 +105,7 @@ pub fn device_authorize(ui_client_id: Option<&str>) -> Result<Value, String> {
     }))
 }
 
-    /// Step 2: `pending` until the user approves, then `connected`.
+/// Step 2: `pending` until the user approves, then `connected`.
 pub fn device_poll(ui_client_id: Option<&str>, device_code: &str) -> Result<Value, String> {
     let id = client_id(ui_client_id)?;
     let v = post_json(
@@ -162,7 +147,7 @@ fn device_error(code: &str, v: &Value) -> String {
 fn post_json(url: &str, body: &Value) -> Result<Value, String> {
     ureq::post(url)
         .config()
-            // Device-flow errors are JSON, even on 4xx — don't hide them as transport errors.
+        // Device-flow errors are JSON, even on 4xx — don't hide them as transport errors.
         .http_status_as_error(false)
         .build()
         .header("Accept", "application/json")

@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use crate::store::read_store;
 
-use super::log_line;
+use super::{log_line, scan::mark_dirty};
 
 /// Repository state of every folder a project watches.
 #[tauri::command(async)]
@@ -36,7 +36,7 @@ pub fn git_log(folder: String, limit: Option<usize>) -> Result<Vec<Value>, Strin
     crate::git::log(&folder, limit.unwrap_or(50))
 }
 
-    /// Local + remote branches, current branch, and the default for new feature branches.
+/// Local + remote branches, current branch, and the default for new feature branches.
 #[tauri::command(async)]
 pub fn git_branches(folder: String) -> Result<Value, String> {
     crate::git::branches(&folder)
@@ -66,14 +66,36 @@ pub fn git_action(
 ) -> Result<Value, String> {
     crate::account::sync();
     let paths = paths.unwrap_or_default();
-    crate::git::action(
+    let out = crate::git::action(
         &folder,
         &action,
         name.as_deref(),
         from.as_deref(),
         message.as_deref(),
         &paths,
-    )
+    )?;
+    touch_project_index(&folder);
+    Ok(out)
+}
+
+/// Prompt-attributed changes and the materialized index go stale after git
+/// rewrites the working tree; reconcile and queue a rebuild.
+fn touch_project_index(folder: &str) {
+    let store = read_store();
+    let Some(project_id) = crate::store::project_for_folder(&store, folder) else {
+        return;
+    };
+    let Ok(conn) = crate::db::open() else {
+        return;
+    };
+    let _ = crate::track::reconcile_project_changes(&conn, &project_id);
+    mark_dirty(&project_id);
+}
+
+/// Commits only on `head` vs only on `base` - the "Compare" view for two branches.
+#[tauri::command(async)]
+pub fn git_compare(folder: String, base: String, head: String) -> Result<Value, String> {
+    crate::git::compare(&folder, &base, &head)
 }
 
 /// Whether GitHub is connected (Settings). Never returns the token itself.
@@ -157,34 +179,66 @@ pub fn suggest_commit(folder: String, paths: Vec<String>) -> Result<Value, Strin
         Err(e) => return from_prompts(&folder, &paths, &e),
     };
 
-    let agent_err = if !crate::acp::commit_on() {
-        // connected but switched off for this job - go straight to the API
-        "Switched off for commit messages in Settings.".to_string()
-    } else {
-        match crate::acp::commit_message(&folder, &diff) {
-            Ok((summary, description)) if !summary.is_empty() => {
-                return Ok(reply(summary, description, "agent", ""))
-            }
-            Ok(_) => "The agent returned no summary.".to_string(),
-            Err(e) => e,
+    // Project instructions, digest and the indexed files the diff touches - from
+    // every folder of the project, not just this repo.
+    let store = crate::store::read_store();
+    let project = crate::store::project_for_folder(&store, &folder);
+    let context = project
+        .as_deref()
+        .map(|p| {
+            let probe: String =
+                paths.join("\n") + "\n" + &diff.chars().take(2_000).collect::<String>();
+            crate::context::request_context(p, &probe, COMMIT_CONTEXT_BUDGET)
+        })
+        .unwrap_or_default();
+    let instructions = crate::context::instructions_for("", Some(&folder)).unwrap_or_default();
+
+    let cli = || {
+        let (summary, description) = crate::acp::commit_message(&folder, &diff, &context)?;
+        if summary.is_empty() {
+            return Err("The agent returned no summary.".to_string());
         }
+        Ok(format!("{summary}\n\n{description}"))
     };
-    log_line(&format!(
-        "commit: agent path failed ({agent_err}), trying the hosted API"
-    ));
-
     // Only the hosted commit-message step is metered.
-    let hosted = crate::account::check(crate::account::Op::Commit)
-        .and_then(|()| crate::hosted::commit_message(&diff));
-
-    match hosted {
-        Ok((summary, description)) => Ok(reply(summary, description, "api", &agent_err)),
-        Err(api_err) => {
-            log_line(&format!("commit: hosted API failed too ({api_err})"));
-            from_prompts(&folder, &paths, &format!("{agent_err} / {api_err}"))
+    let api = || {
+        crate::account::check(crate::account::Op::Commit)?;
+        let (summary, description) = crate::hosted::commit_message(
+            &crate::acp::diff_with_conventions(&diff, &instructions),
+        )?;
+        Ok(format!("{summary}\n\n{description}"))
+    };
+    let mut via = "agent";
+    let api_tagged = || api().map(|m| format!("{API_TAG}{m}"));
+    match crate::acp::oneshot(crate::acp::commit_on(), &cli, &api_tagged) {
+        Ok(message) => {
+            let message = match message.strip_prefix(API_TAG) {
+                Some(rest) => {
+                    via = "api";
+                    rest.to_string()
+                }
+                None => message,
+            };
+            let (summary, description) = message
+                .split_once("\n\n")
+                .map(|(s, d)| (s.to_string(), d.trim().to_string()))
+                .unwrap_or((message.trim().to_string(), String::new()));
+            Ok(reply(summary, description, via, ""))
+        }
+        Err(why) => {
+            log_line(&format!(
+                "commit: every provider failed ({why}), using the prompt index"
+            ));
+            from_prompts(&folder, &paths, &why)
         }
     }
 }
+
+/// Marks a hosted answer inside [`crate::acp::oneshot`]'s single string result.
+const API_TAG: &str = "\u{1}api\u{1}";
+
+/// Room for project context in the commit ask; the diff comes on top.
+const COMMIT_CONTEXT_BUDGET: usize = 6_000;
 
 /// Last resort: the local prompt index, tagged with why the model paths didn't answer.
 fn from_prompts(folder: &str, paths: &[String], why: &str) -> Result<Value, String> {
@@ -194,7 +248,7 @@ fn from_prompts(folder: &str, paths: &[String], why: &str) -> Result<Value, Stri
     Ok(out)
 }
 
-    /// Offline fallback: newest prompt that touched these files.
+/// Offline fallback: newest prompt that touched these files.
 fn suggest_from_prompts(folder: &str, paths: &[String]) -> Result<Value, String> {
     let (folder, paths) = (folder.to_string(), paths.to_vec());
     let conn = crate::db::open()?;

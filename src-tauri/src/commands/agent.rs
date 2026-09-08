@@ -93,7 +93,7 @@ pub fn acp_set_model(agent: String, model: String) -> Result<Value, String> {
     Ok(crate::acp::detect_fresh())
 }
 
-    /// Connected agents, or a 1-vec migrated from `settings.agent` / `settings.claude`.
+/// Connected agents, or a 1-vec migrated from `settings.agent` / `settings.claude`.
 fn current_agents(store: &Value) -> Vec<Value> {
     let raw = if let Some(arr) = store["settings"]["agents"].as_array() {
         arr.clone()
@@ -128,15 +128,18 @@ pub fn agent_mode_status(project_id: String, refresh: Option<bool>) -> Value {
 }
 
 /// Start a pipeline run; progress streams on `agent-pipeline`.
+/// `stages` is the composer's Plan / Build / Test pick (default from settings:
+/// Plan and Build).
 #[tauri::command(async)]
 pub fn agent_run_task(
     app: tauri::AppHandle,
     project_id: String,
     folder: String,
     goal: String,
+    stages: Option<Vec<String>>,
 ) -> Result<Value, String> {
     crate::account::sync();
-    crate::agents::start(app, project_id, folder, goal)?;
+    crate::agents::start(app, project_id, folder, goal, stages)?;
     Ok(json!({ "started": true }))
 }
 

@@ -26,7 +26,7 @@ import {
 } from '@/store';
 
 /** IDEs OpenPrompt can capture prompts from. Mirrors Settings → Capture sources. */
-const CAPTURE_SOURCES = ['claude', 'cursor', 'antigravity', 'codex'] as const;
+const CAPTURE_SOURCES = ['claude', 'cursor', 'antigravity', 'codex', 'vscode'] as const;
 
 const Dot = ({ on, warn }: { on: boolean; warn?: boolean }) => (
   <span

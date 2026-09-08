@@ -31,8 +31,10 @@ saved. File changes follow the same rule.
 | Prompts | The captured list and per-prompt diffs.                                                                    |
 | Notes   | Per-project notes.                                                                                         |
 
-Capture sources: Cursor, Claude Code, Codex, and Antigravity (on-disk
-transcripts); Claude Desktop on macOS (Accessibility). Enhance rewrites the
+Capture sources: Cursor, Claude Code, Codex, Antigravity and VS Code (Copilot
+Chat) (on-disk transcripts); Claude Desktop on macOS (Accessibility). Agent Mode
+CLIs: Claude, Codex, Cursor, Antigravity, GitHub Copilot and the hosted OpenPrompt
+agent. Enhance rewrites the
 current draft using the matching project's context file.
 
 ## Code layout

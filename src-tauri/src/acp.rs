@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 #[cfg(any(unix, windows))]
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -127,7 +127,10 @@ pub(crate) fn login_path() -> Option<&'static str> {
                 windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
                 r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
             ),
-            (windows::Win32::System::Registry::HKEY_CURRENT_USER, "Environment"),
+            (
+                windows::Win32::System::Registry::HKEY_CURRENT_USER,
+                "Environment",
+            ),
         ]
         .into_iter()
         .filter_map(|(root, subkey)| registry_path(root, subkey))
@@ -144,8 +147,10 @@ pub(crate) fn login_path() -> Option<&'static str> {
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         let seen = |list: &[String], dir: &str| {
-            list.iter()
-                .any(|d| d.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(dir.trim_end_matches(['\\', '/'])))
+            list.iter().any(|d| {
+                d.trim_end_matches(['\\', '/'])
+                    .eq_ignore_ascii_case(dir.trim_end_matches(['\\', '/']))
+            })
         };
         for dir in std::env::split_paths(&persisted) {
             let dir = dir.to_string_lossy().into_owned();
@@ -352,6 +357,21 @@ pub const AGENTS: &[Agent] = &[
             "curl -fsSL https://antigravity.google/cli/install.sh | bash",
             "irm https://antigravity.google/cli/install.ps1 | iex",
         ),
+    },
+    // GitHub Copilot CLI speaks ACP itself (`copilot --acp --stdio`), so it is
+    // driven like Claude and Codex, without an adapter. Permission requests
+    // arrive over ACP and are approved for Agent Mode tasks only.
+    Agent {
+        id: "copilot",
+        label: "Copilot",
+        cli: "copilot",
+        bin: "copilot",
+        bin_args: &["--acp", "--stdio"],
+        npx: None,
+        print: None,
+        print_task: None,
+        list_models: None,
+        install: Install::every("npm install -g @github/copilot"),
     },
 ];
 
@@ -565,7 +585,7 @@ fn not_on_path(a: &Agent) -> String {
 }
 
 /// Find an executable on the same `PATH` the agent will be spawned with.
-fn locate(bin: &str) -> Option<String> {
+pub(crate) fn locate(bin: &str) -> Option<String> {
     let path = login_path()
         .map(str::to_string)
         .or_else(|| std::env::var("PATH").ok())?;
@@ -597,10 +617,19 @@ fn locate(bin: &str) -> Option<String> {
 fn cli_models(bin: &str, args: &[&str]) -> (Vec<Value>, Option<String>) {
     match print_prompt(bin, args, "", "", "models", MODELS_TIMEOUT) {
         Ok(out) => (parse_models(&out), None),
-        Err(e) => {
-            let auth = is_auth_error(&e).then_some(e);
-            (vec![], auth)
-        }
+        // Any failure here is worth keeping, not only the phrases we recognise.
+        // A signed-out `agy` does not say "not logged in" - it stops answering,
+        // and dropping that left the roster claiming Connected until a run
+        // eventually timed out on it.
+        Err(e) if is_auth_error(&e) => (vec![], Some(e)),
+        Err(e) => (
+            vec![],
+            Some(format!(
+                "This CLI could not list its models ({}). It may not be signed in - \
+                 run it in a terminal, sign in, then press Refresh.",
+                e.trim()
+            )),
+        ),
     }
 }
 
@@ -706,6 +735,7 @@ pub fn detect() -> Value {
 
 /// [`detect`] plus `--version` per installed CLI (Settings page only).
 pub fn detect_fresh() -> Value {
+    refresh_probes();
     let mut out = detect();
     for a in out["agents"].as_array_mut().into_iter().flatten() {
         if let Some(path) = a["cliPath"].as_str().map(str::to_string) {
@@ -713,6 +743,110 @@ pub fn detect_fresh() -> Value {
         }
     }
     out
+}
+
+/// Event the Agents view reloads on when a probe changed what it knows.
+pub const HEALTH_EVENT: &str = "agent-health";
+
+/// Re-run the health probe for every connected CLI, at most once a minute and
+/// never on the caller's thread. When anything changed, [`HEALTH_EVENT`] tells
+/// the view to reload, so the note is on screen before the user presses Send.
+///
+/// The answer at Connect goes stale the moment a session expires: Cursor and
+/// Antigravity kept saying Connected until a run eventually failed on them,
+/// which for Antigravity is a timeout minutes into a task. Per agent:
+/// - Cursor, Antigravity: `--list-models` / `models` - a signed-out CLI says so.
+/// - Codex: `codex login status`.
+/// - Claude: the usage endpoint, in `gateway.rs` (its token is in the keychain).
+/// - Copilot: no offline check; a run's own sign-in error is kept from the run.
+///
+/// A CLI that fails for another reason (network, timeout) is a `problem` too:
+/// a run would only fail on it later, after its whole budget.
+pub fn refresh_probes() {
+    const EVERY_MS: u64 = 60_000;
+    static LAST: Mutex<u64> = Mutex::new(0);
+    let now = crate::store::now_ms();
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if now < *last + EVERY_MS {
+            return;
+        }
+        *last = now;
+    }
+    std::thread::spawn(move || {
+        let mut changed = false;
+        for a in AGENTS.iter() {
+            // Only what the user connected: probing the rest starts CLIs they
+            // never asked us to run.
+            if binding_for(a.id).is_none() || is_hosted(a.id) {
+                continue;
+            }
+            let Some(path) = locate(a.cli) else { continue };
+            let verdict = if let Some(args) = a.list_models {
+                match print_prompt(&path, args, "", "", a.label, MODELS_TIMEOUT) {
+                    Ok(_) => Ok(()),
+                    Err(e) => Err(e),
+                }
+            } else if a.id == "codex" {
+                codex_login_status(&path)
+            } else {
+                continue;
+            };
+            changed |= note_probe(a, verdict);
+        }
+        if changed {
+            crate::account::emit(HEALTH_EVENT, json!({}));
+        }
+    });
+}
+
+/// `codex login status` exits non-zero and says "Not logged in" when it is.
+fn codex_login_status(path: &str) -> Result<(), String> {
+    let out = spawnable(path, &["login".into(), "status".into()])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Couldn't start Codex: {e}"))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if out.status.success() && !text.to_ascii_lowercase().contains("not logged in") {
+        Ok(())
+    } else {
+        Err(format!(
+            "Not logged in. {}",
+            text.trim().lines().next().unwrap_or("")
+        ))
+    }
+}
+
+/// File a probe's verdict on the binding: a sign-in error under `authError`,
+/// any other failure under `problem`, success clears both. True when it changed.
+fn note_probe(a: &Agent, verdict: Result<(), String>) -> bool {
+    match verdict {
+        Ok(()) => note_auth_error(a.id, None) | note_problem(a.id, None),
+        Err(e) if is_auth_error(&e) => {
+            let msg = format!(
+                "{} isn't signed in. Run `{}` in a terminal and sign in, then Refresh.",
+                a.label, a.cli
+            );
+            note_problem(a.id, None) | note_auth_error(a.id, Some(&msg))
+        }
+        Err(e) => {
+            let first = e
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim();
+            let msg = format!(
+                "{} isn't answering: {}",
+                a.label,
+                crate::agents::truncate_chars(first, 160)
+            );
+            note_auth_error(a.id, None) | note_problem(a.id, Some(&msg))
+        }
+    }
 }
 
 fn try_spawn(argv: &[String]) -> Result<Conn, String> {
@@ -1074,12 +1208,40 @@ pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, Str
     Ok(meta)
 }
 
+/// The sign-in problem recorded on this agent's binding, if any.
+pub fn auth_error_of(agent_id: &str) -> Option<String> {
+    binding_field(agent_id, "authError")
+}
+
+/// Why a run on this agent would fail right now: a sign-in that is gone, or a
+/// CLI the last probe could not get an answer from. `None` is "no known reason".
+pub fn problem_of(agent_id: &str) -> Option<String> {
+    auth_error_of(agent_id).or_else(|| binding_field(agent_id, "problem"))
+}
+
+fn binding_field(agent_id: &str, key: &str) -> Option<String> {
+    binding_for(agent_id)
+        .and_then(|b| b[key].as_str().map(str::to_string))
+        .filter(|e| !e.is_empty())
+}
+
+/// Remember (or clear) a non-sign-in reason the agent cannot run right now.
+pub fn note_problem(agent_id: &str, problem: Option<&str>) -> bool {
+    set_binding_field(agent_id, "problem", problem)
+}
+
 /// Remember (or clear) "this agent has nobody signed in to it".
 ///
 /// The probe at Connect only reaches print-mode CLIs. Everything else finds out
 /// the first time it is actually used, and that answer is worth keeping: without
 /// it the agent sits in Settings looking connected while every prompt fails.
-pub fn note_auth_error(agent_id: &str, error: Option<&str>) {
+pub fn note_auth_error(agent_id: &str, error: Option<&str>) -> bool {
+    set_binding_field(agent_id, "authError", error)
+}
+
+/// Write one field on the agent's binding; true when the value changed.
+fn set_binding_field(agent_id: &str, key: &str, value: Option<&str>) -> bool {
+    let mut changed = false;
     let _ = crate::store::update(|store| {
         let Some(list) = store["settings"]["agents"].as_array_mut() else {
             return Ok(());
@@ -1088,14 +1250,16 @@ pub fn note_auth_error(agent_id: &str, error: Option<&str>) {
             if b["agentId"].as_str() != Some(agent_id) {
                 continue;
             }
-            let next = error.map_or(Value::Null, |e| json!(e));
+            let next = value.map_or(Value::Null, |e| json!(e));
             // Only write when it changes; this runs on every prompt.
-            if b["authError"] != next {
-                b["authError"] = next;
+            if b[key] != next {
+                b[key] = next;
+                changed = true;
             }
         }
         Ok(())
     });
+    changed
 }
 
 /// Send one prompt in `cwd` and return everything the agent said.
@@ -1148,6 +1312,65 @@ pub fn prompt(cwd: &str, text: &str) -> Result<String, String> {
                     note_auth_error(id, Some(&e));
                 }
                 last = e;
+            }
+        }
+    }
+    Err(last)
+}
+
+/// One-shot answer (Enhance, commit message) from whichever provider should
+/// take it, continuing to the next when one is out of quota.
+///
+/// `cli` is the connected-CLI walk ([`prompt`], every activated CLI in turn) and
+/// `api` the hosted OpenPrompt route. Both are activated providers, so "continue
+/// when quota runs out" covers the hop between them in either direction:
+/// "Prioritize OpenPrompt" (with headroom left) puts the hosted route first,
+/// otherwise the CLIs go first. With failover off, only the first side runs.
+/// `use_cli` is the per-feature toggle (Enhance / commit with the agent).
+pub fn oneshot(
+    use_cli: bool,
+    cli: &dyn Fn() -> Result<String, String>,
+    api: &dyn Fn() -> Result<String, String>,
+) -> Result<String, String> {
+    let hosted_id = crate::openprompt_agent::AGENT_ID;
+    let hosted_ok = crate::openprompt_agent::available();
+    let settings = crate::store::read_store()["settings"].clone();
+    let mode = &settings["agentMode"];
+    let failover = mode["failover"].as_bool().unwrap_or(true);
+    let prefer_hosted = hosted_ok
+        && mode["preferOpenPrompt"].as_bool().unwrap_or(true)
+        && crate::gateway::headroom(hosted_id).is_none_or(|h| h >= 25.0)
+        && !crate::gateway::cooling().iter().any(|c| c == hosted_id);
+    let api_recorded = || {
+        let out = api();
+        match &out {
+            Ok(_) => crate::gateway::record(hosted_id, "ok"),
+            Err(e) => {
+                crate::gateway::record(hosted_id, if is_limit_error(e) { "limit" } else { "error" })
+            }
+        }
+        out
+    };
+    if !use_cli {
+        return api_recorded();
+    }
+    let order: [&dyn Fn() -> Result<String, String>; 2] = if prefer_hosted {
+        [&api_recorded, cli]
+    } else {
+        [cli, &api_recorded]
+    };
+    let mut last = String::new();
+    for (i, run) in order.iter().enumerate() {
+        match run() {
+            Ok(out) => return Ok(out),
+            Err(e) => {
+                if i == 0 && !failover {
+                    return Err(e);
+                }
+                if !last.is_empty() {
+                    last.push_str(" / ");
+                }
+                last.push_str(&e);
             }
         }
     }
@@ -1231,21 +1454,12 @@ pub fn prompt_agent_plan(agent_id: &str, cwd: &str, text: &str) -> Result<Prompt
     prompt_agent_within(agent_id, cwd, text, TIMEOUT, false, true, "plan", None)
 }
 
-/// Agent Mode sub-task: long budget, and print-mode flags that allow edits.
-pub fn prompt_agent_task(
-    agent_id: &str,
-    cwd: &str,
-    text: &str,
-    kind: &str,
-) -> Result<PromptOut, String> {
-    prompt_agent_within(agent_id, cwd, text, TASK_TIMEOUT, true, true, kind, None)
-}
-
-/// The same, on a named model rather than the one the agent is bound to.
-///
-/// A team agent carries its own model the way an agent definition names one in
-/// front matter, and that has to win for this call only - the binding is shared
-/// by every other use of the same CLI.
+/// Agent Mode sub-task: long budget, print-mode flags that allow edits, and
+/// optionally a model for this call only rather than the one the agent is
+/// bound to. A team agent carries its own model the way an agent definition
+/// names one in front matter, and Automatic sizes one to the step; either has
+/// to win for this call only - the binding is shared by every other use of the
+/// same CLI. `None` keeps the binding's model.
 pub fn prompt_agent_task_on(
     agent_id: &str,
     cwd: &str,
@@ -1256,7 +1470,47 @@ pub fn prompt_agent_task_on(
     prompt_agent_within(agent_id, cwd, text, TASK_TIMEOUT, true, true, kind, model)
 }
 
+/// Agent Mode sub-task that must not change files: Plan mode, and the team
+/// coordinator. Long budget, the agent may read the repo and run read-only
+/// commands, but edits are neither permitted nor offered as a tool.
+pub fn prompt_agent_task_readonly(
+    agent_id: &str,
+    cwd: &str,
+    text: &str,
+    kind: &str,
+    model: Option<&str>,
+) -> Result<PromptOut, String> {
+    prompt_agent_within(agent_id, cwd, text, TASK_TIMEOUT, true, false, kind, model)
+}
+
+/// Model ids this connected agent listed at connect time (`(id, label)`),
+/// in the order the CLI offered them. Empty when it offers no choice.
+pub fn offered_models(agent_id: &str) -> Vec<(String, String)> {
+    let bad = unusable_models(agent_id);
+    binding_for(agent_id)
+        .and_then(|b| b["models"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|m| {
+            let id = m["id"].as_str()?.trim();
+            (!id.is_empty() && !bad.iter().any(|u| u == id)).then(|| {
+                (
+                    id.to_string(),
+                    m["label"].as_str().unwrap_or(id).to_string(),
+                )
+            })
+        })
+        .collect()
+}
+
+/// The model the user pinned on this agent's binding in Settings, if any.
+/// Automatic routing never overrides an explicit pick.
+pub fn bound_model(agent_id: &str) -> Option<String> {
+    model_for(agent_id)
+}
+
 /// The Agent Mode building block behind both fronts above.
+#[allow(clippy::too_many_arguments)]
 fn prompt_agent_within(
     agent_id: &str,
     cwd: &str,
@@ -1278,23 +1532,56 @@ fn prompt_agent_within(
     }
     let b = binding_for(a.id)
         .ok_or_else(|| format!("{} isn't connected - connect it in Settings.", a.label))?;
-    // Hosted agent: in-process loop, no subprocess or ACP.
+    // Hosted agent: in-process loop, no subprocess or ACP. Without edit
+    // permission it gets no write tool either - a plan is read, not written.
     if is_hosted(a.id) {
-        let _ = (&budget, task, allow);
-        let (text, u) = crate::openprompt_agent::run(cwd, kind, text)?;
+        let _ = &budget;
+        let read_only = !(task && allow);
+        let (text, u) = crate::openprompt_agent::run(cwd, kind, text, read_only, on_model)?;
         return Ok(PromptOut {
             text,
             input_tokens: u.input,
             output_tokens: u.output,
         });
     }
-    // A caller-named model wins over the binding for this call only.
+    // A caller-named model wins over the binding for this call only. A model
+    // this agent already refused is not tried again.
     let model = on_model
         .map(str::trim)
         .filter(|m| !m.is_empty())
         .map(str::to_string)
-        .or_else(|| model_for(a.id));
-    let print_args = if task {
+        .or_else(|| model_for(a.id))
+        .filter(|m| !unusable_models(a.id).iter().any(|u| u == m));
+    let out = prompt_agent_on_model(a, &b, cwd, text, budget, task, allow, model.as_deref());
+    match (out, model) {
+        // The CLI lists the model but the account cannot run it ("Cannot use this
+        // model"): remember that and answer on the CLI's default instead of failing
+        // the step. The failing model is skipped by Automatic from now on.
+        (Err(e), Some(m)) if is_model_error(&e) => {
+            note_unusable_model(a.id, &m);
+            crate::commands::log_line(&format!(
+                "{}: model {m} refused ({e}); retrying on the default",
+                a.label
+            ));
+            prompt_agent_on_model(a, &b, cwd, text, budget, task, allow, None)
+        }
+        (out, _) => out,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prompt_agent_on_model(
+    a: &Agent,
+    b: &Value,
+    cwd: &str,
+    text: &str,
+    budget: Duration,
+    task: bool,
+    allow: bool,
+    model: Option<&str>,
+) -> Result<PromptOut, String> {
+    // Edit-enabling flags (`--force`) only for a task that is allowed to edit.
+    let print_args = if task && allow {
         a.print_task.or(a.print)
     } else {
         a.print
@@ -1305,12 +1592,15 @@ fn prompt_agent_within(
             .map(str::to_string)
             .or_else(|| locate(a.cli))
             .ok_or_else(|| format!("{} isn't connected - connect it in Settings.", a.label))?;
-        // Print-mode CLIs take `--model`; omit it to keep the CLI default.
-        let mut args = args.to_vec();
-        if let Some(m) = model.as_deref() {
-            args.extend_from_slice(&["--model", m]);
+        // Print-mode CLIs take `--model`; omit it to keep the CLI default. It goes
+        // *first*: `agy --print` reads the next argument as the prompt, so a flag
+        // appended after it would become the prompt.
+        let mut argv: Vec<&str> = Vec::with_capacity(args.len() + 2);
+        if let Some(m) = model {
+            argv.extend_from_slice(&["--model", m]);
         }
-        return print_prompt(&bin, &args, cwd, text, a.label, budget)
+        argv.extend_from_slice(args);
+        return print_prompt(&bin, &argv, cwd, text, a.label, budget)
             .map(|t| estimated_out(text, t));
     }
     let command = b["command"]
@@ -1321,7 +1611,59 @@ fn prompt_agent_within(
         .map(str::to_string)
         .or_else(|| command_for(a).map(|(_, c)| c))
         .ok_or_else(|| format!("{} isn't connected - connect it in Settings.", a.label))?;
-    acp_prompt(&command, cwd, text, budget, allow, model.as_deref())
+    acp_prompt(&command, cwd, text, budget, allow, model)
+}
+
+/// True if the agent refused the *model*, not the task: the CLI listed it but
+/// the account behind it cannot run it, or the name is unknown to this version.
+pub fn is_model_error(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    [
+        "cannot use this model",
+        "can't use this model",
+        "model not available",
+        "model is not available",
+        "unknown model",
+        "invalid model",
+        "unsupported model",
+        "no such model",
+        "not have access to the model",
+        "does not have access to model",
+        "model not found",
+    ]
+    .iter()
+    .any(|k| e.contains(k))
+}
+
+/// Models this agent has refused; kept on its binding so Automatic skips them
+/// across restarts. Connect clears the list along with the rest of the binding.
+pub fn unusable_models(agent_id: &str) -> Vec<String> {
+    binding_for(agent_id)
+        .and_then(|b| b["unusableModels"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|m| m.as_str().map(str::to_string))
+        .collect()
+}
+
+fn note_unusable_model(agent_id: &str, model: &str) {
+    let _ = crate::store::update(|store| {
+        let Some(list) = store["settings"]["agents"].as_array_mut() else {
+            return Ok(());
+        };
+        for b in list.iter_mut() {
+            if b["agentId"].as_str() != Some(agent_id) {
+                continue;
+            }
+            let bad = b["unusableModels"].as_array().cloned().unwrap_or_default();
+            if !bad.iter().any(|m| m.as_str() == Some(model)) {
+                let mut bad = bad;
+                bad.push(json!(model));
+                b["unusableModels"] = Value::Array(bad);
+            }
+        }
+        Ok(())
+    });
 }
 
 /// True if the error means out of quota rather than a broken CLI.
@@ -1336,9 +1678,29 @@ pub fn is_auth_error(err: &str) -> bool {
     let e = err.to_ascii_lowercase();
     [
         "authentication required",
+        "failed to authenticate",
         "not authenticated",
         "unauthenticated",
+        "oauth session expired",
+        "session expired",
+        "could not be refreshed",
+        "sign-in expired",
+        "sign in expired",
         "not logged in",
+        "not signed in",
+        "please sign in",
+        "sign in to view",
+        "sign in to continue",
+        "signed out",
+        "login required",
+        "sign-in required",
+        "sign in required",
+        "token expired",
+        "token has expired",
+        "expired token",
+        "no active session",
+        "codex login",
+        "copilot login",
         "please log in",
         "please login",
         "run 'agent login'",
@@ -1361,7 +1723,24 @@ pub fn is_limit_error(err: &str) -> bool {
         "rate-limit",
         "ratelimit",
         "usage limit",
+        "usage_limit",
+        "usage cap",
+        "hit your limit",
+        "spend limit",
+        "plan limit",
+        "out of requests",
+        "resource_exhausted",
+        "resource exhausted",
         "quota",
+        // the hosted service and the free-plan allowance
+        "402",
+        "used all of",
+        "allowance",
+        "insufficient_quota",
+        "credit balance",
+        "throttl",
+        "too many concurrent",
+        "server busy",
         "token limit",
         "context length",
         "context window",
@@ -1555,7 +1934,20 @@ fn print_prompt(
         ));
     }
     if stdout.is_empty() {
-        return Err(format!("{label} returned nothing."));
+        // A CLI that exits 0 with nothing on stdout has usually said why on
+        // stderr ("Please sign in to view available models"): carry that, so the
+        // failure can be told apart from a silent one.
+        let stderr = String::from_utf8_lossy(&err_h.join().unwrap_or_default())
+            .trim()
+            .to_string();
+        return Err(if stderr.is_empty() {
+            format!("{label} returned nothing.")
+        } else {
+            format!(
+                "{label} returned nothing: {}",
+                stderr.chars().take(300).collect::<String>()
+            )
+        });
     }
     Ok(stdout)
 }
@@ -1564,18 +1956,47 @@ fn print_prompt(
 pub const COMMIT_ASK_HEAD: &str = "Write a git commit message for the changes below.";
 
 /// Ask the agent for a commit message covering `diff`.
-pub fn commit_message(cwd: &str, diff: &str) -> Result<(String, String), String> {
-    let ask = format!(
+pub fn commit_message(cwd: &str, diff: &str, context: &str) -> Result<(String, String), String> {
+    let rules = format!(
         "{COMMIT_ASK_HEAD}\n\n\
          Rules:\n\
          - First line: imperative summary, under 72 characters, no trailing period.\n\
          - Then a blank line, then 1-4 bullet points starting with \"- \", each one \
            a concrete change. Omit the bullets entirely if the change is trivial.\n\
          - Describe only what the diff shows. Do not invent motivation.\n\
-         - Output the commit message itself and nothing else: no preamble, no code fences.\n\n\
-         {diff}"
+         - Output the commit message itself and nothing else: no preamble, no code fences."
     );
+    let ask = if context.trim().is_empty() {
+        format!("{rules}\n\n{diff}")
+    } else {
+        format!(
+            "{rules}\n\
+             - The project context below is background: use its names, conventions and any \
+             commit-message rules it states. Never describe the context itself.\n\n\
+             Project context:\n---\n{context}\n---\n\nDiff:\n{diff}"
+        )
+    };
     Ok(split_message(&prompt(cwd, &ask)?))
+}
+
+/// The diff for the hosted commit route, led by the project's own commit
+/// conventions when it has any. The route takes a diff and nothing else, so the
+/// rules ride along as diff comments the model reads and `git` would ignore.
+pub fn diff_with_conventions(diff: &str, instructions: &str) -> String {
+    let rules = instructions.trim();
+    if rules.is_empty() {
+        return diff.to_string();
+    }
+    let mut out =
+        String::from("# Project instructions (follow their conventions; not part of the diff):\n");
+    for line in rules.lines().take(40) {
+        out.push_str("# ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push('\n');
+    out.push_str(diff);
+    out
 }
 
 /// First line is the summary; the rest is the description.
@@ -1613,7 +2034,41 @@ fn split_message(reply: &str) -> (String, String) {
 mod tests {
     use super::*;
 
-        /// Keep the model's reply intact in both form fields, however it was dressed.
+    /// The three errors one team run produced, each told apart: a refused
+    /// model is retried on the default, a dead sign-in is a sign-in problem,
+    /// and neither is mistaken for a quota limit.
+    #[test]
+    fn run_errors_are_classified() {
+        let model = "Cursor failed: Cannot use this model: claude-opus-4-6-thinking.";
+        assert!(is_model_error(model));
+        assert!(!is_limit_error(model));
+        assert!(!is_auth_error(model));
+        let auth = "Internal error: Failed to authenticate: OAuth session expired and could not be refreshed";
+        assert!(is_auth_error(auth));
+        assert!(!is_model_error(auth));
+        assert!(!is_limit_error(auth));
+        assert!(!is_model_error("Rate limit reached for gpt-5"));
+    }
+
+    /// `--model` must precede `--print`: agy reads the argument after `--print`
+    /// as the prompt, so a trailing flag would become the prompt.
+    #[test]
+    fn model_flag_goes_before_print_args() {
+        let a = agent("antigravity").unwrap();
+        let args = a.print.unwrap();
+        let mut argv: Vec<&str> = vec!["--model", "gemini"];
+        argv.extend_from_slice(args);
+        let print_at = argv.iter().position(|s| *s == "--print").unwrap();
+        let model_at = argv.iter().position(|s| *s == "--model").unwrap();
+        assert!(model_at < print_at);
+        assert_eq!(
+            argv.last(),
+            Some(&"--print"),
+            "the prompt follows --print directly"
+        );
+    }
+
+    /// Keep the model's reply intact in both form fields, however it was dressed.
     #[test]
     fn model_lists_from_both_cli_shapes() {
         // Cursor: `id - Label`, with a header line and a blank one to ignore.
@@ -1717,7 +2172,7 @@ mod tests {
         );
     }
 
-        /// Resolve each agent to its registry command; refuse unknown ids.
+    /// Resolve each agent to its registry command; refuse unknown ids.
     #[test]
     fn setup_resolves_each_agent() {
         assert_eq!(
@@ -1781,6 +2236,28 @@ mod tests {
         // The two classifiers must not both claim the same error.
         let quota = "You have exhausted your quota";
         assert!(is_limit_error(quota) && !is_auth_error(quota));
+
+        // Every provider's own way of saying "out of quota" continues the run.
+        for limit in [
+            "Usage limit reached on the OpenPrompt agent (HTTP 429)",
+            "HTTP 402: allowance spent",
+            "You've used all of this period's hosted model calls on the free plan.",
+            "Claude: You've hit your limit · resets 3pm",
+            "Codex: usage_limit_reached",
+            "Cursor: You've hit your usage limit. Upgrade or wait.",
+            "Antigravity: RESOURCE_EXHAUSTED: Quota exceeded for model pool",
+            "Copilot: request throttled, too many concurrent requests",
+        ] {
+            assert!(is_limit_error(limit), "should be a limit: {limit}");
+            assert!(!is_auth_error(limit), "not a sign-in problem: {limit}");
+        }
+        for not_limit in [
+            "Couldn't start Cursor: program not found",
+            "The agent returned nothing.",
+            "Workspace not found: /x",
+        ] {
+            assert!(!is_limit_error(not_limit), "false positive: {not_limit}");
+        }
     }
 
     /// Every agent has an install command for every platform, and none of them
@@ -1841,7 +2318,10 @@ mod tests {
         // The case that matters: an installed adapter under a path with a space.
         let path = r"C:\Program Files\nodejs\claude-agent-acp.cmd";
         let line = format!("{} --acp", quoted(path));
-        assert_eq!(line, r#""C:\Program Files\nodejs\claude-agent-acp.cmd" --acp"#);
+        assert_eq!(
+            line,
+            r#""C:\Program Files\nodejs\claude-agent-acp.cmd" --acp"#
+        );
         assert_eq!(argv(&line), [path, "--acp"]);
 
         // Nothing to quote, nothing quoted - the common case stays readable.
@@ -1909,7 +2389,7 @@ mod tests {
                     -  return api.post('/login', {u, p});\n\
                     +  if (!u || !p) throw new Error('missing credentials');\n\
                     +  return api.post('/login', { u, p, retry: 3 });\n";
-        let (summary, description) = commit_message(".", diff).expect("agent");
+        let (summary, description) = commit_message(".", diff, "").expect("agent");
         println!("summary: {summary}\ndescription:\n{description}");
         assert!(!summary.is_empty() && summary.chars().count() < 100);
         assert!(!summary.contains('\n'));
@@ -1917,7 +2397,6 @@ mod tests {
 
     /// Settings Connect, end to end. Needs a signed-in CLI.
     #[test]
-    #[ignore]
     #[ignore = "needs the real CLIs installed and signed in"]
     fn real_print_clis_list_their_models() {
         for id in ["cursor", "antigravity"] {
@@ -1980,7 +2459,10 @@ mod windows_path_tests {
         // hold duplicates of its own - Windows PATHs usually do - so this checks
         // presence, not counts.)
         for dir in &inherited {
-            assert!(merged.contains(dir), "dropped an inherited PATH entry: {dir}");
+            assert!(
+                merged.contains(dir),
+                "dropped an inherited PATH entry: {dir}"
+            );
         }
 
         // Whatever the merge appended must be genuinely new, and appended once:

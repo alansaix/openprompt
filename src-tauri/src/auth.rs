@@ -1,4 +1,4 @@
-//! OpenPrompt account: Cognito hosted-UI + PKCE. Tokens in `~/.openprompt/auth.json`.
+//! OpenPrompt account: Cognito hosted-UI + PKCE. Tokens sealed in `~/.openprompt/auth.json`.
 
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -22,28 +22,14 @@ fn path() -> std::path::PathBuf {
     app_data_dir().join("auth.json")
 }
 
+/// Sealed at rest - see `crate::secrets`. A plaintext file from an older
+/// build is upgraded on first read.
 fn read() -> Value {
-    std::fs::read_to_string(path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(json!({}))
+    crate::secrets::read_json(&path())
 }
 
 fn write(v: &Value) -> Result<(), String> {
-    let p = path();
-    if let Some(dir) = p.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let body = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
-    let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, &body).map_err(|e| e.to_string())?;
-    // Owner-only before rename so the refresh token is never briefly world-readable.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    crate::secrets::write_json(&path(), v)
 }
 
 fn now_secs() -> u64 {
@@ -60,7 +46,7 @@ fn b64url(data: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)
 }
 
-    /// 32 CSPRNG bytes, base64url'd — PKCE verifier and CSRF `state`.
+/// 32 CSPRNG bytes, base64url'd — PKCE verifier and CSRF `state`.
 fn random_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::getrandom(&mut bytes).map_err(|e| format!("No secure randomness available: {e}"))?;

@@ -1,9 +1,18 @@
 # Shipping OpenPrompt outside the App Store
 
-Yes - you can hand people a `.dmg` they download, drag and run, with no warning
-and no right-click-Open trick. It takes three things: a **Developer ID
-certificate**, **notarization**, and **stapling**. This is the same route
-Docker, Figma and every other non-App-Store Mac app uses.
+You can hand people a `.dmg` they download, drag and run, with no warning and no
+right-click-Open trick, on **any** Mac — Apple Silicon or Intel, macOS 13 or
+later. It takes three things: a **Developer ID certificate**, **notarization**,
+and **stapling**. This is the same route Docker, Figma and every other
+non-App-Store Mac app uses.
+
+New to this? **[RELEASING.md](../RELEASING.md)** is the step-by-step
+walkthrough — Apple account, keys, then either route. This doc is the reference
+behind it.
+
+For the App Store instead, read [8. Mac App Store](./8-mac-app-store.md) first —
+it is a different certificate, a different build, and a genuinely reduced
+product.
 
 ## What the user sees, with and without
 
@@ -17,53 +26,118 @@ Only the third is worth shipping. The stapling matters: without it the check
 needs a network round-trip to Apple, so a user on a bad connection is back to a
 warning.
 
-## One-time setup
+## What "works on every Mac" actually requires
 
-### 1. Apple Developer Program — $99/year
+Four separate things, and missing any one of them breaks a subset of machines:
+
+| Requirement                                      | Machines it covers                     | Where it is set                                            |
+| ------------------------------------------------ | -------------------------------------- | ---------------------------------------------------------- |
+| Developer ID signature + notarization + stapling | every Mac that did not build the app   | steps 1–4 below                                            |
+| `--target universal-apple-darwin`                | Intel Macs as well as Apple Silicon    | step 5                                                     |
+| `minimumSystemVersion: 13.0`                     | Ventura and later; older Macs are out  | `src-tauri/tauri.conf.json` → `bundle.macOS` (already set) |
+| Hardened runtime entitlements                    | notarization refuses the build without | `src-tauri/Entitlements.plist` (already set)               |
+
+The last two are already correct in the repo. The first two are what you are
+setting up now.
+
+---
+
+# One-time setup
+
+## 0. Prerequisites on the build machine
+
+```bash
+xcode-select -p                 # must print a path; if not: xcode-select --install
+xcrun --find notarytool         # must print a path
+node -v && rustc -vV            # Tauri needs both
+```
+
+Command Line Tools are enough — full Xcode is not required for a Developer ID
+build. (Xcode only makes step 2 easier; there is a no-Xcode route below.)
+
+## 1. Apple Developer Program — $99/year
 
 <https://developer.apple.com/programs/>. An individual account is fine; you do
 not need an organisation. Note your **Team ID** (10 characters, on the
 membership page) — you will need it twice below.
 
-### 2. Create the Developer ID Application certificate
+## 2. Create the Developer ID Application certificate
 
-Certificates → Identifiers → Profiles → **+** → **Developer ID Application**.
+> **Not** "Apple Development", "Apple Distribution" or "Mac Installer" —
+> Gatekeeper accepts only **Developer ID Application** for direct downloads.
+> Picking the wrong one is the single most common way to lose an afternoon.
 
-Do it from Xcode (Settings → Accounts → Manage Certificates → **+**) if you have
-it; it handles the CSR for you. Otherwise generate a CSR in Keychain Access
-(Certificate Assistant → Request a Certificate From a Certificate Authority),
-upload it, download the `.cer`, double-click to install.
+**With Xcode:** Settings → Accounts → your Apple ID → Manage Certificates → **+**
+→ **Developer ID Application**. It generates the key and CSR for you.
 
-Check it landed:
+**Without Xcode** (this machine has only Command Line Tools):
+
+1. Keychain Access → menu **Keychain Access → Certificate Assistant → Request a
+   Certificate From a Certificate Authority**
+2. Enter your email and name, choose **Saved to disk**, and tick **Let me
+   specify key pair information**. Key size 2048, algorithm RSA. Save the
+   `.certSigningRequest`.
+3. <https://developer.apple.com/account/resources/certificates/add> →
+   **Developer ID Application** → upload the CSR → download the `.cer`
+4. Double-click the `.cer` to install it into the **login** keychain
+
+Either way, confirm it landed:
 
 ```bash
 security find-identity -v -p codesigning
 ```
 
 You want a line reading `Developer ID Application: Your Name (TEAMID)`. That
-whole string is your `APPLE_SIGNING_IDENTITY`.
+whole string — without the leading hash and without the quotes — is your
+`APPLE_SIGNING_IDENTITY`.
 
-> **Not** "Apple Development" or "Apple Distribution" — those are for Xcode
-> testing and the App Store. Gatekeeper only accepts Developer ID for direct
-> downloads.
+If it prints `0 valid identities found`, the certificate is not in this
+keychain: either the `.cer` was never double-clicked, or it was installed
+against a private key that lives on a different Mac (see
+[Moving to a second machine](#moving-to-a-second-machine)).
 
-### 3. Credentials for notarization
+## 3. Credentials for notarization
 
-Notarization uploads the app to Apple, which scans it and signs a ticket. Two
+Notarization uploads the app to Apple, which scans it and issues a ticket. Two
 ways to authenticate — pick one.
 
-**App-specific password** (simplest):
+**App-specific password** (simplest, fine for a personal build machine):
 
 1. <https://account.apple.com> → Sign-In and Security → App-Specific Passwords
 2. Generate one, call it `notarytool`, copy the `xxxx-xxxx-xxxx-xxxx` value
 
-**App Store Connect API key** (better for CI — no personal Apple ID in secrets):
+**App Store Connect API key** (better for CI or a shared machine — no personal
+Apple ID in secrets, and revocable on its own):
 
 1. <https://appstoreconnect.apple.com/access/integrations/api> → **+**
-2. Access: **Developer**. Download the `.p8` — you get one chance
-3. Note the Key ID and Issuer ID
+2. Access: **Developer**. Download the `.p8` — you get exactly one chance
+3. Note the Key ID and the Issuer ID
+4. Keep the `.p8` outside the repo, e.g.
+   `~/.appstoreconnect/private_keys/AuthKey_KEYID.p8`
 
-### 4. Build targets for Intel Macs
+## 4. Put the keys where the build finds them
+
+The keys are build-machine secrets: they must not go in the repo, and they must
+not go in `.env` (which Vite inlines into the shipped bundle — see
+[1. Setup](./1-setup.md)). `scripts/release.sh` reads them from a file outside
+the working tree:
+
+```bash
+mkdir -p ~/.openprompt
+cp .env.signing.example ~/.openprompt/signing.env
+chmod 600 ~/.openprompt/signing.env
+$EDITOR ~/.openprompt/signing.env
+```
+
+Fill in `APPLE_SIGNING_IDENTITY` plus **one** of the two credential blocks. Use
+a different path with `SIGNING_ENV=/some/other/file ./scripts/release.sh`.
+
+`.env.signing`, `*.p8` and `*.p12` are gitignored, so a stray copy in the repo
+will not be committed by accident. Put the same values in your password manager
+now — a lost app-specific password is regenerated in a minute, but a lost
+certificate private key is not (step 2 again, and old builds keep working).
+
+## 5. Build targets for Intel Macs
 
 The app must run on Apple Silicon _and_ Intel or half your downloads break:
 
@@ -71,10 +145,30 @@ The app must run on Apple Silicon _and_ Intel or half your downloads break:
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 ```
 
-## Building a release
+`release.sh` refuses a universal build if either is missing.
 
-Set the environment, then build. Tauri signs, notarizes and staples in one pass
-when these are present:
+---
+
+# Building a release
+
+```bash
+TARGET=universal-apple-darwin ./scripts/release.sh
+```
+
+That script is the supported path. It loads `~/.openprompt/signing.env`, checks
+the certificate is actually in the keychain and that notarization credentials
+are complete, builds, verifies the result, and merges the build into
+`latest.json` for the in-app updater ([7. Updater](./7-updater.md)).
+
+It **fails before building** rather than quietly producing an unsigned artifact.
+For a local unsigned build — testing only, never for distribution:
+
+```bash
+ALLOW_UNSIGNED=1 TARGET=universal-apple-darwin ./scripts/release.sh
+```
+
+Doing it by hand is the same thing without the checks. Tauri signs, notarizes
+and staples in one pass when these are in the environment:
 
 ```bash
 export APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)"
@@ -95,8 +189,9 @@ export APPLE_API_KEY_PATH="/absolute/path/AuthKey_KEYID.p8"
 The DMG lands in
 `src-tauri/target/universal-apple-darwin/release/bundle/dmg/`.
 
-Notarization takes 2–15 minutes and the build blocks on it. A failure prints a
-submission id; get the reason with:
+Notarization takes 2–15 minutes and the build blocks on it — the first build
+after a `cargo clean` is 20 minutes of compiling on top of that. A failure
+prints a submission id; get the reason with:
 
 ```bash
 xcrun notarytool log <submission-id> --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_PASSWORD"
@@ -104,25 +199,23 @@ xcrun notarytool log <submission-id> --apple-id "$APPLE_ID" --team-id "$APPLE_TE
 
 ## Verify before you publish
 
-Run all three against the built DMG. If any fails, users will see a warning:
+`release.sh` runs these four for you and stops if any fails. To check a build by
+hand (substitute the real version):
 
 ```bash
-spctl -a -vvv -t install "src-tauri/target/universal-apple-darwin/release/bundle/macos/OpenPrompt.app"
+APP=src-tauri/target/universal-apple-darwin/release/bundle/macos/OpenPrompt.app
+DMG=src-tauri/target/universal-apple-darwin/release/bundle/dmg/OpenPrompt_0.1.4_universal.dmg
+
+codesign --verify --deep --strict --verbose=2 "$APP"   # "satisfies its Designated Requirement"
+spctl -a -vvv -t exec "$APP"                           # "source=Notarized Developer ID"
+xcrun stapler validate "$APP"                          # "The validate action worked!"
+xcrun stapler validate "$DMG"                          # same
+lipo -archs "$APP/Contents/MacOS/OpenPrompt"           # "x86_64 arm64"
 ```
 
-Expect `source=Notarized Developer ID`.
-
-```bash
-codesign --verify --deep --strict --verbose=2 "src-tauri/target/universal-apple-darwin/release/bundle/macos/OpenPrompt.app"
-```
-
-Expect `satisfies its Designated Requirement`.
-
-```bash
-xcrun stapler validate "src-tauri/target/universal-apple-darwin/release/bundle/dmg/OpenPrompt_0.1.0_universal.dmg"
-```
-
-Expect `The validate action worked!`.
+That last one is the Intel half: a `universal` filename does not prove a
+universal binary, and a build that skipped `x86_64-apple-darwin` fails on every
+Intel Mac with no warning beforehand.
 
 The real test: copy the DMG to a Mac that has never seen the app, download it
 **through a browser** (so it carries the quarantine flag — AirDrop and `scp` do
@@ -133,23 +226,132 @@ not, and will pass even when something is wrong), and open it.
 Anywhere that serves a file over HTTPS works — the notarization ticket travels
 inside the app, so the host is not part of the trust.
 
-- **GitHub Releases** — free, versioned, and what `.github/workflows/release.yml`
-  in this repo publishes to when you push a `v*` tag. It needs the secrets
-  listed at the top of that file before it will do anything.
+- **GitHub Releases** — free and versioned. Artifacts go to the public
+  `alansaix/openprompt-releases` repo, not this one; the updater fetches release
+  assets anonymously and a private repo 404s it. See
+  [7. Updater](./7-updater.md).
 - **S3 + CloudFront** — if you would rather keep downloads on your own domain.
 
 Whichever you choose, link the DMG from the website next to the privacy policy,
 and say which macOS versions it supports: this build sets
 `minimumSystemVersion` to **13.0**, so Ventura and later.
 
-## Updating
+---
 
-Users who downloaded a DMG have no update path unless you give them one.
-`tauri-plugin-updater` is the usual answer: the app checks a JSON manifest you
-publish alongside the DMG and updates itself. See [7. Updater](./7-updater.md).
+# Keeping it working
+
+## Moving to a second machine
+
+The certificate is useless without the private key that made the CSR, and that
+key only exists in the keychain of the Mac from step 2. Downloading the `.cer`
+again on a new Mac gives you a certificate that cannot sign anything.
+
+To move it: **Keychain Access → My Certificates**, right-click the
+`Developer ID Application` entry → **Export** → `.p12`, set a strong password.
+On the other Mac, double-click the `.p12` and enter that password. Store the
+`.p12` and its password in your password manager — it is the one piece of this
+setup that is genuinely hard to replace.
+
+Never commit the `.p12` (it is gitignored) and never put it in the app bundle.
+
+## Building every platform in CI
+
+`.github/workflows/release.yml` builds macOS (universal), Linux x64 and Windows
+(x64 + arm64) on GitHub-hosted runners and publishes them to the public releases
+repo. Tauri cannot cross-compile, so each platform runs on its own runner — CI
+is the only way to produce all of them from one command:
+
+```bash
+# bump version in tauri.conf.json AND package.json first
+git tag v0.1.5 && git push origin v0.1.5
+```
+
+The run is three jobs: create a **draft** release, fill it from the build
+matrix, then publish it. Draft matters — the updater endpoint resolves to the
+latest _published_ release, so a release that is still being built must not be
+visible. If any platform fails, the draft stays a draft and nobody is offered a
+half-finished update.
+
+The matrix is `max-parallel: 1` deliberately. `tauri-action` builds
+`latest.json` by reading the copy already on the release and merging its own
+platform in; two jobs finishing at once both read the pre-merge copy, and the
+second overwrites the first — dropping a platform from the updater manifest with
+no error anywhere. Serial builds cost about an hour per release, which is the
+cheaper problem.
+
+### Secrets it needs
+
+Repository → Settings → Secrets and variables → Actions.
+
+| Secret                                                            | From                                                                |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `RELEASES_TOKEN`                                                  | Fine-grained PAT, **Contents: read and write** on the releases repo |
+| `APPLE_CERTIFICATE`                                               | `base64 -i cert.p12 \| pbcopy` — the `.p12` exported in step 2      |
+| `APPLE_CERTIFICATE_PASSWORD`                                      | the password you set on export                                      |
+| `APPLE_SIGNING_IDENTITY`                                          | step 2                                                              |
+| `APPLE_API_KEY`, `APPLE_API_ISSUER`                               | step 3 — the Key ID and Issuer ID                                   |
+| `APPLE_API_KEY_BASE64`                                            | `base64 -i AuthKey_KEYID.p8 \| pbcopy`                              |
+| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | the updater key, [7. Updater](./7-updater.md)                       |
+
+Use the App Store Connect API key rather than an Apple ID here: it carries no
+personal account and can be revoked on its own. The workflow decodes the `.p8`
+to disk before building, because `APPLE_API_KEY_PATH` is a path, not a value.
+To use an app-specific password instead, swap those three secrets for
+`APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` in the `tauri-action` env block.
+
+`APPLE_CERTIFICATE` + `APPLE_CERTIFICATE_PASSWORD` replace having a keychain:
+Tauri imports the `.p12` into a temporary one itself, so there is no keychain
+step in the workflow.
+
+### Before the first run
+
+- The **releases repo must have at least one commit** (a README is enough).
+  Creating a release makes a tag, and a tag needs a commit to point at — an
+  empty repo fails with a bare `Not Found`.
+- `RELEASES_TOKEN` has to be a PAT, not the built-in `GITHUB_TOKEN`: that one is
+  scoped to this repo and cannot write to another.
+- The tag must equal `version` in `tauri.conf.json`. The first job checks and
+  fails fast, because a mismatch there is invisible until the updater silently
+  offers nothing.
+
+### What CI does not cover
+
+- **Windows builds come out unsigned.** SmartScreen still warns. That needs an
+  Authenticode certificate — [9. Windows](./9-windows-distribution.md).
+- **Linux arm64** needs `ubuntu-22.04-arm`, which is free only on public repos;
+  this repo is private, so it is a paid larger runner. The matrix entry is
+  commented out.
+- **Nothing here has been run yet.** The Linux and Windows targets have never
+  been built from this tree — `src-tauri/src/platform/{linux,windows}` compiles
+  under different `cfg` gates than the macOS path that is exercised daily.
+  Expect the first run to surface missing system libraries, and read the failure
+  rather than assuming the workflow is wrong.
+
+`scripts/release.sh` is still the right tool for a one-off macOS build, for
+testing signing changes without pushing a tag, and for any platform you would
+rather build on hardware you control.
+
+## Troubleshooting
+
+| Symptom                                                                    | Cause                                                                                                    |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `0 valid identities found`                                                 | Certificate not installed, or its private key is on another Mac. Step 2 / export a `.p12`.               |
+| `errSecInternalComponent` during signing                                   | Keychain locked, or the key's access control is prompting. Unlock the login keychain.                    |
+| Build signs, then `spctl` says `source=Unnotarized Developer ID`           | Notarization credentials were missing, so Tauri skipped it. `release.sh` now refuses this.               |
+| `xcrun stapler validate` → `does not have a ticket stapled`                | Notarization failed or was skipped; read the `notarytool log`.                                           |
+| Notarization rejected: `The signature does not include a secure timestamp` | Signed without hardened runtime. Check `bundle.macOS.entitlements` still points at `Entitlements.plist`. |
+| Users on Intel Macs report it will not open                                | Built for one arch. `lipo -archs` on the binary; rebuild with `universal-apple-darwin`.                  |
+| `"OpenPrompt" is damaged` on the downloader's Mac only                     | Unsigned or corrupted download. Verify with the four commands above on a fresh copy.                     |
 
 ## When the certificate expires
 
 Developer ID certificates last 5 years; membership is yearly. If membership
 lapses, **already-notarized builds keep working** — the ticket does not expire.
 You just cannot sign new ones until you renew.
+
+## Updating installed copies
+
+Users who downloaded a DMG have no update path unless you give them one.
+`tauri-plugin-updater` is already wired into the app: it checks a JSON manifest
+you publish alongside the DMG and updates itself. See
+[7. Updater](./7-updater.md).

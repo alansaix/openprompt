@@ -61,6 +61,10 @@ per pane under `components/workspace/`. Settings cards (`settings-view`,
 
 ## Docs
 
+Shipping a build — Apple account, keys, GitHub Actions, manual releases — is one
+walkthrough: **[RELEASING.md](RELEASING.md)**. The numbered docs below explain
+the parts in more depth.
+
 |                                               | Covers                                       |
 | --------------------------------------------- | -------------------------------------------- |
 | [1. Setup](docs/1-setup.md)                   | Install, run, env, GitHub OAuth, permissions |
@@ -68,7 +72,7 @@ per pane under `components/workspace/`. Settings cards (`settings-view`,
 | [3. Git operations](docs/3-git-operations.md) | Branch, commit, push, GitHub                 |
 | [4. Agent Mode](docs/4-agent-mode.md)         | Connected CLIs, pipeline, ACP                |
 | [5. Pricing](docs/5-pricing-plans.md)         | Free vs Pro, hosted-API meters               |
-| [6. Distribution](docs/6-distribution.md)     | Developer ID, notarize, staple               |
+| [6. Distribution](docs/6-distribution.md)     | Developer ID, notarize, staple, CI           |
 | [7. Updater](docs/7-updater.md)               | In-app updates                               |
 | [8. Mac App Store](docs/8-mac-app-store.md)   | Why a sandboxed MAS build is blocked         |
 | [9. Windows](docs/9-windows-distribution.md)  | Code signing, SmartScreen, NSIS installer    |

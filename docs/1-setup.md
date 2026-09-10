@@ -48,6 +48,11 @@ Anything that bills you, signs something, or grants server-side access does not
 belong in the desktop bundle — put it behind the hosted API
 (`src-tauri/src/hosted.rs` → openprompt.tech).
 
+Release-signing secrets are the other half of that rule. The Apple Developer ID
+keys are **build-machine** credentials, never bundle contents: they live in
+`~/.openprompt/signing.env` (template: `.env.signing.example`), outside the repo
+and outside `.env`. See [6. Distribution](./6-distribution.md).
+
 ## App settings
 
 - **GitHub** — sign in so fetch/push can authenticate (GitHub no longer accepts

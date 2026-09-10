@@ -14,8 +14,15 @@ spends a day on entitlements before finding the real problem.
 | `tauri.conf.json` → `bundle.macOS` | Points at the entitlements, sets `minimumSystemVersion` to 13.0.                                                                                                                                    |
 
 That set is complete and correct for **direct distribution**: sign with a
-Developer ID, notarize, staple. It is also the content App Review wants to see -
-the privacy manifest and purpose strings are needed either way.
+Developer ID, notarize, staple - which is what
+[6. Distribution](./6-distribution.md) now walks through end to end, and what
+`scripts/release.sh` does. It is also the content App Review wants to see - the
+privacy manifest and purpose strings are needed either way.
+
+Note the certificates are not interchangeable. A direct download is signed with
+**Developer ID Application**; the App Store wants **Apple Distribution** plus
+**Mac Installer Distribution** and a provisioning profile, and it re-signs the
+upload on its own end. Having one says nothing about having the other.
 
 ## Why this is not yet a Mac App Store build
 
@@ -64,9 +71,13 @@ not just the plists.
 
 ## Checklist for the notarized build
 
+`TARGET=universal-apple-darwin ./scripts/release.sh` does the first three and
+verifies them; the list is here so you know what it is doing.
+
 - [ ] `codesign` with a Developer ID Application certificate, `--options runtime`
 - [ ] `xcrun notarytool submit --wait`
 - [ ] `xcrun stapler staple`
+- [ ] Universal binary, so Intel Macs work: `lipo -archs` prints `x86_64 arm64`
 - [ ] Confirm the privacy policy URL on the listing matches
       <https://openprompt.tech/privacy>
 - [ ] Keep `PrivacyInfo.xcprivacy`, `src/lib/legal.ts` and

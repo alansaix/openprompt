@@ -1,5 +1,7 @@
 # Shipping updates to installed copies
 
+> Doing a release right now? Follow **[RELEASING.md](../RELEASING.md)**.
+
 A user who downloaded the DMG has no way to get the next version unless the app
 fetches it. This is how to give it one, with `tauri-plugin-updater`.
 
@@ -18,20 +20,26 @@ Wired up in the repo already:
 - `updater:default` and `process:allow-restart` in
   `src-tauri/capabilities/default.json`
 - a **Check for updates** button in Settings (`src/components/settings-view.tsx`)
-- `scripts/release.sh` - builds locally and merges the result into
-  `latest.json` for you to upload by hand (no CI; `.github/workflows/release.yml`
-  is left as it was and will now fail on a tag push unless you add the
-  `TAURI_SIGNING_*` secrets or delete it)
+- `scripts/release.sh` - builds one platform locally, signs and notarizes the
+  macOS build, and merges the result into `latest.json` for you to upload by
+  hand
+- `.github/workflows/release.yml` - the same thing for every platform at once,
+  on a tag push, publishing straight to the releases repo. Tauri cannot
+  cross-compile, so each platform gets its own runner
 
 The keypair lives at `~/.tauri/openprompt.key` (**no password** - it was
 generated non-interactively; regenerate with `-p` if you want one). Back it up
 before shipping anything: lose it and installed copies can never be updated.
 
-Not done: code signing. No Apple Developer account, so macOS builds are
-unsigned and un-notarized (Gatekeeper warning), and Windows builds are unsigned
-too (SmartScreen warning). The updater works without either - it verifies its
-own signature - the warnings are only about how the OS greets a new binary. Do
-`docs/6-distribution.md` when the accounts exist. Linux needs no such thing.
+**macOS code signing is now set up** - the Apple Developer account exists, and
+`release.sh` loads the Developer ID keys from `~/.openprompt/signing.env` and
+refuses to build an unsigned macOS artifact. Do
+[6. Distribution](./6-distribution.md) first if that file is not filled in yet.
+
+Windows builds are still unsigned (SmartScreen warning) - that needs a separate
+Authenticode certificate, see [9. Windows](./9-windows-distribution.md). Linux
+needs no such thing. The updater works without any of it - it verifies its own
+signature - the OS warnings are only about how the OS greets a new binary.
 
 ## Releasing by hand, on all three platforms
 
@@ -171,6 +179,10 @@ export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="your-key-password"
 npm run tauri build -- --target universal-apple-darwin
 ```
 
+`./scripts/release.sh` does both halves for you: it exports the updater key from
+`~/.tauri/openprompt.key` and loads the Apple keys from
+`~/.openprompt/signing.env`.
+
 Then publish a `latest.json` alongside the artifacts:
 
 ```json
@@ -187,11 +199,14 @@ Then publish a `latest.json` alongside the artifacts:
 }
 ```
 
-Hand-writing that per release is a mistake waiting to happen. The workflow in
-`.github/workflows/release.yml` already uses `tauri-action`; add
-`includeUpdaterJson: true` to its `with:` block and it generates and uploads
-this file itself. Add the two `TAURI_SIGNING_*` values to the repository secrets
-at the same time.
+Hand-writing that per release is a mistake waiting to happen, which is why
+`scripts/release.sh` generates and merges it. `tauri-action` does the same thing
+in CI (`uploadUpdaterJson` is on by default), reading the `latest.json` already
+attached to the release and merging its own platform in - which is exactly why
+the build matrix in `release.yml` is `max-parallel: 1`. Two jobs finishing
+together both read the pre-merge copy, and the loser's platform vanishes from
+the manifest with no error. The secrets are listed in
+[6. Distribution](./6-distribution.md#building-every-platform-in-ci).
 
 ## 5. Check for updates from the app
 

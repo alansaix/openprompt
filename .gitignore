@@ -74,6 +74,10 @@ web_modules/
 
 # dotenv environment variable files
 .env
+# Apple signing secrets - see .env.signing.example
+.env.signing
+*.p8
+*.p12
 .env.development.local
 .env.test.local
 .env.production.local

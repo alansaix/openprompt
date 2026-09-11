@@ -396,6 +396,36 @@ ALLOW_UNSIGNED=1 TARGET=universal-apple-darwin ./scripts/release.sh
 Without that flag the script refuses to build when the Apple keys are missing,
 rather than quietly producing a DMG that tells its downloader the app is damaged.
 
+### If the build fails at `bundle_dmg.sh`
+
+If the output shows `Notarizing Finished with status Accepted` and then
+`failed to run … bundle_dmg.sh`, signing and notarization **worked**. Only the
+last step failed: an AppleScript that tells Finder how to lay out the DMG
+window, which your terminal app is not allowed to run.
+
+Fix it once, and keep the nicely laid-out DMG:
+
+1. System Settings → **Privacy & Security** → **Automation**
+2. Find your terminal app (Terminal, iTerm, or your editor) → turn on **Finder**
+3. Run `./scripts/release.sh` again
+
+If your terminal is not in that list, trigger the prompt and click **OK**:
+
+```bash
+osascript -e 'tell application "Finder" to get name of startup disk'
+```
+
+Or skip the Finder step entirely. Same app, same Applications shortcut in the
+DMG, just no custom window layout:
+
+```bash
+PLAIN_DMG=1 TARGET=universal-apple-darwin ./scripts/release.sh
+```
+
+Either way the whole build reruns, including a fresh notarization — the failed
+run's app is not reused. GitHub Actions never hits this, because Tauri skips the
+Finder step automatically when `CI` is set.
+
 ---
 
 ## Part 6 — Check the release actually works
@@ -409,8 +439,13 @@ APP=src-tauri/target/universal-apple-darwin/release/bundle/macos/OpenPrompt.app
 codesign --verify --deep --strict --verbose=2 "$APP"  # "satisfies its Designated Requirement"
 spctl -a -vvv -t exec "$APP"                          # "source=Notarized Developer ID"
 xcrun stapler validate "$APP"                         # "The validate action worked!"
-lipo -archs "$APP/Contents/MacOS/OpenPrompt"          # "x86_64 arm64"
+lipo -archs "$APP/Contents/MacOS/openprompt"          # "x86_64 arm64"
 ```
+
+Check the **app**, not the DMG. Tauri notarizes and staples the app, then builds
+the DMG around it without submitting the DMG to Apple. `stapler validate` on the
+`.dmg` therefore says _does not have a ticket stapled_ — expected, and harmless:
+Gatekeeper checks the app when it opens, and its ticket works offline.
 
 That last one is the Intel half. A file named `universal` does not prove a
 universal binary, and a build that quietly skipped `x86_64-apple-darwin` fails
@@ -433,18 +468,19 @@ something is wrong. Only a browser download tests what your users experience.
 
 ## Part 7 — Troubleshooting
 
-| Symptom                                                       | Cause and fix                                                                                      |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `0 valid identities found`                                    | The `.cer` was never double-clicked, or its private key is on another Mac. See below.              |
-| `errSecInternalComponent` while signing                       | Login keychain is locked, or prompting for access. Unlock it and retry.                            |
-| `spctl` says `source=Unnotarized Developer ID`                | Signed but not notarized — the credentials in step 2.3 were missing.                               |
-| `stapler validate` → `does not have a ticket stapled`         | Notarization failed or was skipped. Read the log (below).                                          |
-| Notarization rejected: `does not include a secure timestamp`  | Hardened runtime missing. Check `bundle.macOS.entitlements` still points at `Entitlements.plist`.  |
-| Users on Intel Macs say it will not open                      | Not a universal build. Run `lipo -archs`; rebuild with `--target universal-apple-darwin`.          |
-| Workflow fails at "Create the draft release" with `Not Found` | The releases repo has no commits, or `RELEASES_TOKEN` lacks Contents:write on it.                  |
-| Workflow fails on the tag check                               | `tauri.conf.json` version and the git tag disagree. Bump the file, delete and re-push the tag.     |
-| `Check for updates` in the app finds nothing after a release  | The release is still a draft, or `latest.json` is missing that platform. `curl` the URL in Part 6. |
-| `npm run tauri build` says "private key not set"              | Use `./scripts/release.sh`, which exports the updater key for you.                                 |
+| Symptom                                                              | Cause and fix                                                                                                             |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `0 valid identities found`                                           | The `.cer` was never double-clicked, or its private key is on another Mac. See below.                                     |
+| `errSecInternalComponent` while signing                              | Login keychain is locked, or prompting for access. Unlock it and retry.                                                   |
+| `spctl` says `source=Unnotarized Developer ID`                       | Signed but not notarized — the credentials in step 2.3 were missing.                                                      |
+| `stapler validate` on the **app** → `does not have a ticket stapled` | Notarization failed or was skipped. Read the log (below). On the `.dmg` this message is normal.                           |
+| `failed to run … bundle_dmg.sh` after `status Accepted`              | Terminal not allowed to control Finder. See [If the build fails at `bundle_dmg.sh`](#if-the-build-fails-at-bundle_dmgsh). |
+| Notarization rejected: `does not include a secure timestamp`         | Hardened runtime missing. Check `bundle.macOS.entitlements` still points at `Entitlements.plist`.                         |
+| Users on Intel Macs say it will not open                             | Not a universal build. Run `lipo -archs`; rebuild with `--target universal-apple-darwin`.                                 |
+| Workflow fails at "Create the draft release" with `Not Found`        | The releases repo has no commits, or `RELEASES_TOKEN` lacks Contents:write on it.                                         |
+| Workflow fails on the tag check                                      | `tauri.conf.json` version and the git tag disagree. Bump the file, delete and re-push the tag.                            |
+| `Check for updates` in the app finds nothing after a release         | The release is still a draft, or `latest.json` is missing that platform. `curl` the URL in Part 6.                        |
+| `npm run tauri build` says "private key not set"                     | Use `./scripts/release.sh`, which exports the updater key for you.                                                        |
 
 Read a notarization failure in full:
 

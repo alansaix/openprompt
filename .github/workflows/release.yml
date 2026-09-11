@@ -214,7 +214,7 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$APP"
           spctl -a -vvv -t exec "$APP"        # expect: source=Notarized Developer ID
           xcrun stapler validate "$APP"
-          lipo -archs "$APP/Contents/MacOS/OpenPrompt"   # expect: x86_64 arm64
+          lipo -archs "$APP/Contents/MacOS/openprompt"   # expect: x86_64 arm64
 
   # ---------------------------------------------------------------------------
   # Only now does the release become visible - and only now does the updater

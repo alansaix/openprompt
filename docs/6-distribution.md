@@ -199,19 +199,23 @@ xcrun notarytool log <submission-id> --apple-id "$APPLE_ID" --team-id "$APPLE_TE
 
 ## Verify before you publish
 
-`release.sh` runs these four for you and stops if any fails. To check a build by
-hand (substitute the real version):
+`release.sh` runs these for you and stops if any fails. To check a build by
+hand:
 
 ```bash
 APP=src-tauri/target/universal-apple-darwin/release/bundle/macos/OpenPrompt.app
-DMG=src-tauri/target/universal-apple-darwin/release/bundle/dmg/OpenPrompt_0.1.4_universal.dmg
 
 codesign --verify --deep --strict --verbose=2 "$APP"   # "satisfies its Designated Requirement"
 spctl -a -vvv -t exec "$APP"                           # "source=Notarized Developer ID"
 xcrun stapler validate "$APP"                          # "The validate action worked!"
-xcrun stapler validate "$DMG"                          # same
-lipo -archs "$APP/Contents/MacOS/OpenPrompt"           # "x86_64 arm64"
+lipo -archs "$APP/Contents/MacOS/openprompt"           # "x86_64 arm64"
 ```
+
+Only the **app** carries a notarization ticket. Tauri builds the DMG around the
+already-stapled app and never submits the DMG itself, so
+`xcrun stapler validate` on the `.dmg` reports _does not have a ticket stapled_.
+That is expected, not a failure: Gatekeeper assesses the app when it is opened,
+and the ticket stapled inside it works offline.
 
 That last one is the Intel half: a `universal` filename does not prove a
 universal binary, and a build that skipped `x86_64-apple-darwin` fails on every
@@ -333,15 +337,16 @@ rather build on hardware you control.
 
 ## Troubleshooting
 
-| Symptom                                                                    | Cause                                                                                                    |
-| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `0 valid identities found`                                                 | Certificate not installed, or its private key is on another Mac. Step 2 / export a `.p12`.               |
-| `errSecInternalComponent` during signing                                   | Keychain locked, or the key's access control is prompting. Unlock the login keychain.                    |
-| Build signs, then `spctl` says `source=Unnotarized Developer ID`           | Notarization credentials were missing, so Tauri skipped it. `release.sh` now refuses this.               |
-| `xcrun stapler validate` → `does not have a ticket stapled`                | Notarization failed or was skipped; read the `notarytool log`.                                           |
-| Notarization rejected: `The signature does not include a secure timestamp` | Signed without hardened runtime. Check `bundle.macOS.entitlements` still points at `Entitlements.plist`. |
-| Users on Intel Macs report it will not open                                | Built for one arch. `lipo -archs` on the binary; rebuild with `universal-apple-darwin`.                  |
-| `"OpenPrompt" is damaged` on the downloader's Mac only                     | Unsigned or corrupted download. Verify with the four commands above on a fresh copy.                     |
+| Symptom                                                                    | Cause                                                                                                                                                                                    |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0 valid identities found`                                                 | Certificate not installed, or its private key is on another Mac. Step 2 / export a `.p12`.                                                                                               |
+| `errSecInternalComponent` during signing                                   | Keychain locked, or the key's access control is prompting. Unlock the login keychain.                                                                                                    |
+| Build signs, then `spctl` says `source=Unnotarized Developer ID`           | Notarization credentials were missing, so Tauri skipped it. `release.sh` now refuses this.                                                                                               |
+| `xcrun stapler validate` → `does not have a ticket stapled`                | Notarization failed or was skipped; read the `notarytool log`.                                                                                                                           |
+| `bundle_dmg.sh` fails _after_ notarization succeeded                       | The Finder AppleScript that lays out the DMG window was refused. Allow your terminal to control Finder (System Settings → Privacy & Security → Automation), or rerun with `PLAIN_DMG=1`. |
+| Notarization rejected: `The signature does not include a secure timestamp` | Signed without hardened runtime. Check `bundle.macOS.entitlements` still points at `Entitlements.plist`.                                                                                 |
+| Users on Intel Macs report it will not open                                | Built for one arch. `lipo -archs` on the binary; rebuild with `universal-apple-darwin`.                                                                                                  |
+| `"OpenPrompt" is damaged` on the downloader's Mac only                     | Unsigned or corrupted download. Verify with the four commands above on a fresh copy.                                                                                                     |
 
 ## When the certificate expires
 

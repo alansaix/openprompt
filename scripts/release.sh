@@ -59,6 +59,10 @@ esac
 SIGN_MAC=0
 case "$TARGET" in
 *apple-darwin)
+  if [ "$TARGET" != universal-apple-darwin ]; then
+    case "$TARGET" in aarch64-*) ONLY="Apple Silicon" ;; *) ONLY="Intel" ;; esac
+    echo "note: $TARGET runs on $ONLY Macs only - ship TARGET=universal-apple-darwin for every Mac"
+  fi
   if [ "$TARGET" = universal-apple-darwin ] && command -v rustup >/dev/null; then
     for t in aarch64-apple-darwin x86_64-apple-darwin; do
       rustup target list --installed | grep -qx "$t" ||
@@ -113,7 +117,35 @@ MSG
 esac
 
 VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
-npm run tauri build -- --target "$TARGET"
+
+# The last step of a macOS build runs an AppleScript that tells Finder how to
+# lay out the DMG window. That needs this terminal to be allowed to control
+# Finder, and when it is not, the build dies AFTER notarization, leaving an
+# rw.<pid>.*.dmg behind. PLAIN_DMG=1 skips the AppleScript (Tauri does this
+# whenever CI is set): same app, same Applications link, no window layout.
+[ "${PLAIN_DMG:-0}" = 1 ] && export CI=true
+rm -f "src-tauri/target/$TARGET/release/bundle/macos/"rw.*.dmg
+
+if ! npm run tauri build -- --target "$TARGET"; then
+  case "$TARGET" in
+  *apple-darwin)
+    # Already skipping the Finder step, so the hint below cannot be the cause.
+    [ "${PLAIN_DMG:-0}" = 1 ] && exit 1
+    cat >&2 <<'MSG'
+
+Build failed. If the last lines above mention bundle_dmg.sh, signing and
+notarization already succeeded - only the DMG window layout failed, because
+this terminal is not allowed to control Finder. Either:
+
+  - System Settings -> Privacy & Security -> Automation -> your terminal app
+    -> turn on Finder, then run this again, or
+  - PLAIN_DMG=1 ./scripts/release.sh   (skips the Finder step entirely)
+
+MSG
+    ;;
+  esac
+  exit 1
+fi
 
 OUT=src-tauri/target/$TARGET/release/bundle
 ART=$(ls $OUT/$UPDATER)   # on Windows the installer IS the update artifact
@@ -129,10 +161,17 @@ if [ "$SIGN_MAC" = 1 ]; then
     codesign --verify --deep --strict --verbose=2 "$APP"
     spctl -a -vvv -t exec "$APP"          # expect: source=Notarized Developer ID
     xcrun stapler validate "$APP"
-    for d in $OUT/dmg/*.dmg; do
-      [ -f "$d" ] || continue
-      xcrun stapler validate "$d"
-    done
+    # Only the app carries a ticket. Tauri builds the DMG around the already
+    # stapled app and never submits the DMG, so stapler-validating the DMG
+    # always fails - and needs not pass: Gatekeeper assesses the app on open.
+    if [ "$TARGET" = universal-apple-darwin ]; then
+      ARCHS=$(lipo -archs "$APP/Contents/MacOS/openprompt")
+      echo "architectures: $ARCHS"
+      case "$ARCHS" in *x86_64*arm64*|*arm64*x86_64*) ;; *)
+        echo "universal build is missing an architecture - Intel or Apple Silicon Macs will not run it" >&2
+        exit 1 ;;
+      esac
+    fi
     echo "verified: signed, notarized and stapled"
   fi
 fi

@@ -369,6 +369,10 @@ export function ToolbarSegmentCell({
   );
 }
 
+/** Full-height top-bar cell - same chrome as the project picker and git segments. */
+export const topBarCellClass =
+  'h-full shrink-0 border-r bg-card text-left outline-none transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-50';
+
 export function ToolbarSegment({
   label,
   children,

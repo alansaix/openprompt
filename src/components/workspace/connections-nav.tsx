@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { toast } from 'sonner';
 import { ChevronDownIcon, TerminalIcon, TriangleAlertIcon } from 'lucide-react';
-import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -12,6 +11,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { SwitchToggle } from '@/components/agent-setup';
+import { ToolbarSegment, topBarCellClass } from '@/components/project-picker';
 import { sourceMeta } from '@/components/workspace/shared';
 import { PermissionDialog } from '@/components/permission-dialog';
 import { permissionKey } from '@/lib/legal';
@@ -95,31 +95,34 @@ export function ConnectionsNav({ onOpenSettings }: { onOpenSettings: () => void 
     }
   };
 
-  const trigger = (label: string, count: number, total: number, warn = false) => (
-    <Button
-      variant="outline"
-      size="sm"
-      className="h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
+  const cell = (label: string, count: number, total: number, warn = false) => (
+    <button
+      type="button"
+      className={topBarCellClass}
       title={
         warn
           ? 'IDE monitoring is not allowed - nothing is being captured'
           : `${count} of ${total} connected`
       }
     >
-      {warn ? (
-        <TriangleAlertIcon className="size-4 shrink-0 text-amber-500" />
-      ) : (
-        <Dot on={count > 0} />
-      )}
-      {label} ({count})
-      <ChevronDownIcon className="size-4 shrink-0 opacity-60" />
-    </Button>
+      <ToolbarSegment compact label={label} className="pointer-events-none">
+        {warn ? (
+          <TriangleAlertIcon className="size-4 shrink-0 text-amber-500" />
+        ) : (
+          <Dot on={count > 0} />
+        )}
+        <span className="min-w-0 truncate">
+          {label} ({count})
+        </span>
+        <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
+      </ToolbarSegment>
+    </button>
   );
 
   return (
     <div className="contents">
       <DropdownMenu onOpenChange={o => o && load()}>
-        <DropdownMenuTrigger render={trigger('Agents', connected.length, agents.length)} />
+        <DropdownMenuTrigger render={cell('Agents', connected.length, agents.length)} />
         <DropdownMenuContent align="start" className="w-64">
           <DropdownMenuGroup>
             <DropdownMenuLabel>Agent CLIs</DropdownMenuLabel>
@@ -147,7 +150,7 @@ export function ConnectionsNav({ onOpenSettings }: { onOpenSettings: () => void 
 
       <DropdownMenu onOpenChange={o => o && load()}>
         <DropdownMenuTrigger
-          render={trigger('IDEs', captureOn.length, CAPTURE_SOURCES.length, !ideGranted)}
+          render={cell('IDEs', captureOn.length, CAPTURE_SOURCES.length, !ideGranted)}
         />
         <DropdownMenuContent align="start" className="w-64">
           <DropdownMenuGroup>

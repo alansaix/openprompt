@@ -44,6 +44,7 @@ import { LockedProject } from '@/components/locked-project';
 import { UpdateCard } from '@/components/update-card';
 import { SetupProgressRing } from '@/components/setup-progress';
 import { AppUserMenu, type AppUser } from '@/components/app-user-menu';
+import { GetProButton } from '@/components/get-pro-button';
 import {
   ProjectListPanel,
   ProjectPickerTrigger,
@@ -1221,7 +1222,7 @@ export function ProjectWorkspace({
               ) : null}
             </div>
             {pane === 'chat' && !locked && (
-              <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overscroll-x-contain px-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 <ConnectionsNav onOpenSettings={onOpenAgentSettings} />
                 <AgentModeToolbar
                   projectId={project.id}
@@ -1242,6 +1243,7 @@ export function ProjectWorkspace({
             {/* ml-auto: the roster and git chrome come and go, this cluster never moves. */}
             <div className="ml-auto flex shrink-0 items-center gap-2 px-2">
               <SetupProgressRing store={store} onResume={onResumeOnboarding} />
+              <GetProButton />
               <AppUserMenu user={user} onView={onView} onSignOut={onSignOut} align="end" />
             </div>
           </div>

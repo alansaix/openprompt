@@ -84,6 +84,7 @@ import {
   type TeamDraft,
 } from '@/components/agent-settings-view';
 import { FileDiff } from '@/components/diff-sheet';
+import { ToolbarSegment, topBarCellClass } from '@/components/project-picker';
 import { PaneEmpty } from '@/components/workspace/shared';
 import { PERMISSION_COPY, permissionKey } from '@/lib/legal';
 import { PermissionDialog } from '@/components/permission-dialog';
@@ -211,46 +212,55 @@ export function AgentModeToolbar({
 
   return (
     <div className="contents">
-      <Button
-        variant={showUsage ? 'default' : 'outline'}
+      <button
+        type="button"
         data-agent-panel-toggle
-        className="h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
+        className={cn(topBarCellClass, showUsage && 'bg-row-selected hover:bg-row-selected')}
         title={showUsage ? 'Hide usage panel' : 'Show usage: plan, limits and rtk'}
         aria-expanded={showUsage}
         aria-pressed={showUsage}
         onClick={onToggleUsage}
       >
-        Usage
-        <ChevronDownIcon
-          className={cn(
-            'size-4 shrink-0 transition-transform',
-            showUsage ? 'rotate-180 opacity-90' : 'opacity-50'
-          )}
-        />
-      </Button>
-      <Button
-        variant={showSettings ? 'default' : 'outline'}
-        size="icon"
+        <ToolbarSegment compact label="Usage" active={showUsage} className="pointer-events-none">
+          Usage
+          <ChevronDownIcon
+            className={cn(
+              'size-4 shrink-0 transition-transform',
+              showUsage ? 'rotate-180 opacity-90' : 'opacity-50'
+            )}
+          />
+        </ToolbarSegment>
+      </button>
+      <button
+        type="button"
         data-agent-panel-toggle
-        className="size-7 shrink-0 rounded-sm"
+        className={cn(topBarCellClass, showSettings && 'bg-row-selected hover:bg-row-selected')}
         title={showSettings ? 'Hide agent settings' : 'Agent settings'}
         aria-expanded={showSettings}
         aria-pressed={showSettings}
         onClick={onToggleSettings}
       >
-        <Settings2Icon className="size-4" />
-      </Button>
-      <Button
-        variant="outline"
-        size="icon"
+        <ToolbarSegment
+          compact
+          label="Agent settings"
+          active={showSettings}
+          className="pointer-events-none"
+        >
+          <Settings2Icon className="size-4 shrink-0 opacity-70" />
+        </ToolbarSegment>
+      </button>
+      <button
+        type="button"
         data-agent-panel-toggle
-        className="size-7 shrink-0 rounded-sm"
+        className={topBarCellClass}
         title="Refresh agents, usage quotas and rtk"
         disabled={refreshing}
         onClick={refresh}
       >
-        <RefreshCwIcon className={cn('size-4', refreshing && 'animate-spin')} />
-      </Button>
+        <ToolbarSegment compact label="Refresh" className="pointer-events-none">
+          <RefreshCwIcon className={cn('size-4 opacity-70', refreshing && 'animate-spin')} />
+        </ToolbarSegment>
+      </button>
     </div>
   );
 }

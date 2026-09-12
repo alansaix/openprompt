@@ -5,6 +5,7 @@ import { type View } from '@/components/app-sidebar';
 import { LockedProject } from '@/components/locked-project';
 import { AuthPage } from '@/components/auth-page';
 import { AppUserMenu } from '@/components/app-user-menu';
+import { GetProButton } from '@/components/get-pro-button';
 import { CreateProjectDialog } from '@/components/create-project-dialog';
 import { ProfileView } from '@/components/profile-view';
 import { SettingsView } from '@/components/settings-view';
@@ -283,6 +284,7 @@ function App() {
   const headerActions = (
     <>
       <SetupProgressRing store={store} onResume={() => setOnboarding(true)} />
+      <GetProButton />
       <AppUserMenu user={appUser} onView={openView} onSignOut={signOut} />
     </>
   );

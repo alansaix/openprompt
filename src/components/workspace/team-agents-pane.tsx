@@ -146,9 +146,7 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
       {open && (
         <div className="max-h-40 overflow-y-auto">
           {team.length === 0 && pending.length === 0 ? (
-            <p className="px-2 py-1.5 text-xs text-muted-foreground">
-              No agents yet. Create one to @mention it in a task.
-            </p>
+            <p className="px-2 py-1.5 text-xs text-muted-foreground">No agents yet</p>
           ) : (
             <ul>
               {team.map(a => (

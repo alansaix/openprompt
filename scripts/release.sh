@@ -21,6 +21,13 @@ cd "$(dirname "$0")/.."
 # in tauri.conf.json.
 REPO=${RELEASES_REPO:-alansaix/openprompt-releases}
 
+# A fresh clone or a new worktree has no node_modules, and the build would only
+# fail after the signing checks with "tauri: command not found".
+[ -x node_modules/.bin/tauri ] || {
+  echo "Tauri CLI not installed in this checkout - run: npm ci" >&2
+  exit 1
+}
+
 # Apple Developer ID signing + notarization. Those values are build-machine
 # secrets, so they live outside the repo: copy .env.signing.example to
 # ~/.openprompt/signing.env (override the path with SIGNING_ENV=...).
@@ -39,11 +46,14 @@ export TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY")"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
 
 TARGET=${TARGET:-$(rustc -vV | sed -n 's/^host: //p')}
-# The key in latest.json has to match the target or check() silently finds
-# nothing: universal-apple-darwin is darwin-universal, not darwin-aarch64.
+# The keys in latest.json are what an installed app looks up, and it only asks
+# for its own darwin-aarch64 / darwin-x86_64 - tauri-plugin-updater has no
+# darwin-universal fallback (see get_urls), so a manifest keyed only
+# darwin-universal updates no Mac at all. A universal build is therefore
+# published under both keys, which is what tauri-action does too.
 # UPDATER is the archive the app installs; INSTALLER is the first-time download.
 case "$TARGET" in
-  universal-apple-darwin) PLATFORM=darwin-universal; UPDATER=macos/*.app.tar.gz; INSTALLER=dmg/*.dmg ;;
+  universal-apple-darwin) PLATFORM=darwin-aarch64,darwin-x86_64; UPDATER=macos/*.app.tar.gz; INSTALLER=dmg/*.dmg ;;
   aarch64-apple-darwin)   PLATFORM=darwin-aarch64;   UPDATER=macos/*.app.tar.gz; INSTALLER=dmg/*.dmg ;;
   x86_64-apple-darwin)    PLATFORM=darwin-x86_64;    UPDATER=macos/*.app.tar.gz; INSTALLER=dmg/*.dmg ;;
   x86_64-pc-windows-msvc) PLATFORM=windows-x86_64;   UPDATER=nsis/*-setup.exe;   INSTALLER= ;;
@@ -110,7 +120,11 @@ MSG
       exit 1
     fi
     echo "signing as: ${APPLE_SIGNING_IDENTITY:-<APPLE_CERTIFICATE>}"
-    echo "notarizing via: ${APPLE_API_KEY:+App Store Connect API key}${APPLE_API_KEY:-Apple ID ${APPLE_ID:-}}"
+    if [ -n "${APPLE_API_KEY:-}" ]; then
+      echo "notarizing via: App Store Connect API key $APPLE_API_KEY"
+    else
+      echo "notarizing via: Apple ID ${APPLE_ID:-}"
+    fi
     echo "(notarization uploads to Apple and blocks the build for 2-15 min)"
   fi
   ;;
@@ -126,16 +140,21 @@ VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
 [ "${PLAIN_DMG:-0}" = 1 ] && export CI=true
 rm -f "src-tauri/target/$TARGET/release/bundle/macos/"rw.*.dmg
 
-if ! npm run tauri build -- --target "$TARGET"; then
+BUILD_LOG=$(mktemp -t openprompt-build)
+if ! npm run tauri build -- --target "$TARGET" 2>&1 | tee "$BUILD_LOG"; then
   case "$TARGET" in
   *apple-darwin)
-    # Already skipping the Finder step, so the hint below cannot be the cause.
-    [ "${PLAIN_DMG:-0}" = 1 ] && exit 1
+    # Only a bundle_dmg.sh failure is the Finder problem, and never when the
+    # Finder step was already skipped.
+    if [ "${PLAIN_DMG:-0}" = 1 ] || ! grep -q "bundle_dmg.sh" "$BUILD_LOG"; then
+      rm -f "$BUILD_LOG"
+      exit 1
+    fi
+    rm -f "$BUILD_LOG"
     cat >&2 <<'MSG'
 
-Build failed. If the last lines above mention bundle_dmg.sh, signing and
-notarization already succeeded - only the DMG window layout failed, because
-this terminal is not allowed to control Finder. Either:
+Signing and notarization succeeded - only the DMG window layout failed,
+because this terminal is not allowed to control Finder. Either:
 
   - System Settings -> Privacy & Security -> Automation -> your terminal app
     -> turn on Finder, then run this again, or
@@ -144,8 +163,10 @@ this terminal is not allowed to control Finder. Either:
 MSG
     ;;
   esac
+  rm -f "$BUILD_LOG"
   exit 1
 fi
+rm -f "$BUILD_LOG"
 
 OUT=src-tauri/target/$TARGET/release/bundle
 ART=$(ls $OUT/$UPDATER)   # on Windows the installer IS the update artifact
@@ -184,7 +205,7 @@ let json = { version: "", platforms: {} };
 if (fs.existsSync("latest.json")) json = JSON.parse(fs.readFileSync("latest.json", "utf8"));
 if (json.version !== version) json = { version, platforms: {} };
 json.pub_date = new Date().toISOString();
-json.platforms[platform] = {
+for (const p of platform.split(",")) json.platforms[p] = {
   signature: fs.readFileSync(sig, "utf8").trim(),
   url: `https://github.com/${repo}/releases/download/v${version}/${art.split(/[\\\\/]/).pop()}`,
 };

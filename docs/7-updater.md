@@ -191,9 +191,13 @@ Then publish a `latest.json` alongside the artifacts:
   "notes": "What changed in this release",
   "pub_date": "2026-08-17T00:00:00Z",
   "platforms": {
-    "darwin-universal": {
+    "darwin-aarch64": {
       "signature": "CONTENTS_OF_THE_.sig_FILE",
-      "url": "https://github.com/YOUR_ORG/openprompt/releases/download/v0.2.0/OpenPrompt_0.2.0_universal.app.tar.gz"
+      "url": "https://github.com/YOUR_ORG/openprompt/releases/download/v0.2.0/OpenPrompt.app.tar.gz"
+    },
+    "darwin-x86_64": {
+      "signature": "CONTENTS_OF_THE_.sig_FILE",
+      "url": "https://github.com/YOUR_ORG/openprompt/releases/download/v0.2.0/OpenPrompt.app.tar.gz"
     }
   }
 }
@@ -233,9 +237,13 @@ variables are set. Notarize separately afterwards and the archive holds an
 un-notarized app - the DMG is fine, and everyone who updates gets a Gatekeeper
 warning instead.
 
-**The platform key must match the target.** (`release.sh` derives it for you.) `--target universal-apple-darwin`
-produces `darwin-universal`, not `darwin-aarch64`. Get it wrong and `check()`
-returns nothing at all, with no error - the update simply never appears.
+**The platform key must be one the installed app asks for.** (`release.sh`
+derives it for you.) An installed app looks up only its own
+`darwin-aarch64` or `darwin-x86_64` (after `…-app`); `tauri-plugin-updater` has
+no `darwin-universal` fallback. So a `--target universal-apple-darwin` build is
+published under **both** keys, pointing at the same archive. A manifest keyed
+only `darwin-universal` updates no Mac at all - `check()` returns nothing, with
+no error, and the update simply never appears. v0.1.5 shipped exactly that.
 
 **Bump the version in `tauri.conf.json`.** That is what the updater compares
 against, not `package.json`. `npm version` only touches the latter, so they

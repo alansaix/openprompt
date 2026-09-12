@@ -61,6 +61,13 @@ export function sourceMeta(source: string) {
   return SOURCE_META[key] ?? { label: source || 'Unknown', logo: '' };
 }
 
+/**
+ * Sidebar row box. A transparent border is always on so hover fill and the
+ * selected outline swap in place instead of changing the item's size.
+ */
+export const sidebarItemClass =
+  'flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-left text-sm hover:bg-sidebar-accent/60';
+
 export const STATUS_MARK: Record<
   GitFile['status'],
   { mark: string; className: string; label: string }

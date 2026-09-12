@@ -117,7 +117,7 @@ export function ConnectionsNav({ onOpenSettings }: { onOpenSettings: () => void 
   );
 
   return (
-    <div className="flex min-w-0 items-center gap-2 overflow-x-auto overscroll-x-contain px-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div className="contents">
       <DropdownMenu onOpenChange={o => o && load()}>
         <DropdownMenuTrigger render={trigger('Agents', connected.length, agents.length)} />
         <DropdownMenuContent align="start" className="w-64">

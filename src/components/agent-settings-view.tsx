@@ -29,10 +29,6 @@ import {
   a2aEndpoints,
   enhanceTeamAgent,
   listTeamAgents,
-  AGENT_WORK_STAGES,
-  ALL_STAGES,
-  DEFAULT_STAGES,
-  type AgentWorkStage,
   type AccountState,
   type AgentRow,
   type AgentStatus,
@@ -61,15 +57,6 @@ export function AgentSettingsView({
 }) {
   const [settings, setSettings] = useState<Settings | undefined>(settingsProp);
   const mode = settings?.agentMode ?? {};
-  // Stages a run starts with: the saved list, else the pre-stages default mode,
-  // else Plan and Build (mirrors `stages_in` on the backend).
-  const defaultStages: AgentWorkStage[] = mode.stages?.length
-    ? mode.stages
-    : mode.workMode === 'plan'
-      ? ['plan']
-      : mode.workMode === 'test'
-        ? ['plan', 'test']
-        : DEFAULT_STAGES;
   const [account, setAccount] = useState<AccountState | null>(null);
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [hostedModels, setHostedModels] = useState<BedrockModelRow[]>([]);
@@ -170,41 +157,15 @@ export function AgentSettingsView({
           <CardTitle className={settingsCardTitleClass}>Modes and models</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
             A run works through Plan, Build and Test in order: Plan reads and proposes, Build
-            changes code, Test verifies. On Automatic each step goes to the connected agent and
-            model that fit it best - cheaper models for small steps, stronger ones for hard steps,
-            and whichever provider has quota left. A change here steers the next run.
+            changes code, Test verifies. Which stages a message runs is read from the message - a
+            request for a plan is only planned, a one-line fix is only built, a request to check is
+            only tested. On Automatic each step goes to the connected agent and model that fit it
+            best - cheaper models for small steps, stronger ones for hard steps, and whichever
+            provider has quota left. A change here steers the next run.
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-(--card-spacing)">
           <div className="min-w-0 divide-y">
-            {/* The stages every run starts with. Plan and Build on; Test off
-                until turned on here or in the composer. The composer's pick is
-                saved back here. */}
-            {AGENT_WORK_STAGES.map(s => {
-              const on = defaultStages.includes(s.id);
-              const last = on && defaultStages.length === 1;
-              return (
-                <FeatureToggle
-                  key={s.id}
-                  id={`agent-stage-${s.id}`}
-                  label={`${s.label} stage`}
-                  description={
-                    last
-                      ? `${s.hint} At least one stage stays on.`
-                      : DEFAULT_STAGES.includes(s.id)
-                        ? `${s.hint} On by default.`
-                        : s.hint
-                  }
-                  on={on}
-                  disabled={last}
-                  onChange={v =>
-                    void save({
-                      stages: ALL_STAGES.filter(x => (x === s.id ? v : defaultStages.includes(x))),
-                    })
-                  }
-                />
-              );
-            })}
             {/* Plan is its own stage: it reads the repo and decides what the
                 sub-tasks are, which is a different job from writing them. */}
             <RoleRow

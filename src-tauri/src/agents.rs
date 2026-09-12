@@ -592,6 +592,193 @@ pub fn is_chat(text: &str) -> bool {
     words.len() <= 3
 }
 
+/// Asks for a plan and nothing changed.
+const PLAN_ONLY: &[&str] = &[
+    "plan ",
+    "plan:",
+    "outline ",
+    "propose ",
+    "draft a plan",
+    "make a plan",
+    "write a plan",
+    "write up a plan",
+    "how should we",
+    "how should i",
+    "how would you",
+    "how would we",
+    "what's the best way",
+    "what is the best way",
+    "what would it take",
+    "think through",
+    "sketch ",
+    "design ",
+    "just plan",
+    "only plan",
+    "plan only",
+    "don't change",
+    "do not change",
+    "don't edit",
+    "do not edit",
+    "don't write",
+    "do not write",
+    "without changing",
+    "without editing",
+    "without writing",
+    "no code changes",
+    "no changes yet",
+    "before coding",
+    "before you code",
+    "before writing",
+    "before you write",
+    "before implementing",
+];
+
+/// Asks to check what is there, not to build anything new.
+const TEST_ONLY: &[&str] = &[
+    "test ",
+    "tests ",
+    "run the test",
+    "run tests",
+    "run all tests",
+    "run the suite",
+    "verify ",
+    "check that",
+    "check if",
+    "check whether",
+    "make sure ",
+    "confirm ",
+    "validate ",
+    "does it work",
+    "does this work",
+    "is it working",
+    "is this working",
+    "smoke test",
+    "regression",
+    "cargo test",
+    "npm test",
+    "pnpm test",
+    "yarn test",
+    "pytest",
+    "go test",
+];
+
+/// The goal wants what it builds verified too.
+const WANTS_TESTS: &[&str] = &[
+    " test",
+    " spec ",
+    " specs ",
+    " verify",
+    " verified",
+    " passing",
+    " passes",
+    " coverage",
+    " ci ",
+    " regression",
+    "make sure it works",
+    "make sure this works",
+    "make sure everything works",
+    "and check",
+];
+
+/// One-step edits that need no plan: the verb says everything.
+const QUICK_VERBS: &[&str] = &[
+    "fix",
+    "rename",
+    "remove",
+    "delete",
+    "bump",
+    "tweak",
+    "typo",
+    "correct",
+    "comment",
+    "uncomment",
+    "format",
+    "reformat",
+    "sort",
+    "swap",
+    "revert",
+    "undo",
+    "toggle",
+];
+
+/// Which stages a task runs through, read from the message. The composer no
+/// longer asks: a request for a plan is planned and left there, a request to
+/// check is tested and nothing built, a one-line edit is built without a
+/// planning step, everything else is planned and built - and verified too when
+/// it talks about tests or is large enough that nobody would ship it unchecked.
+pub fn infer_stages(goal: &str) -> Vec<&'static str> {
+    let t = format!(" {} ", goal.trim().to_ascii_lowercase());
+    let words: Vec<&str> = t.split_whitespace().collect();
+    let first = words.first().copied().unwrap_or("");
+    let first = first.trim_matches(|c: char| !c.is_alphanumeric());
+    // "go ahead", "do it": the plan is already on screen - build it.
+    let bare: String = t
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '\'' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let bare = format!(" {bare} ");
+    if words.len() <= 4 && PROCEED.iter().any(|p| bare.contains(&format!(" {p} "))) {
+        return vec!["build"];
+    }
+    let plan_ask = PLAN_ONLY.iter().any(|p| {
+        // openers only lead; "don't change" style guards may sit anywhere
+        if p.ends_with(' ') || p.ends_with(':') {
+            t.starts_with(&format!(" {p}"))
+        } else {
+            t.contains(p)
+        }
+    });
+    // "plan and build the login page" wants both; "design the schema" a plan.
+    let builds_too = t.contains(" implement")
+        || t.contains(" and build")
+        || t.contains(" then build")
+        || t.contains(" build it")
+        || t.contains(" then ")
+        || t.contains(" and fix")
+        || t.contains(" and add")
+        || t.contains(" and write");
+    if plan_ask && !builds_too {
+        return vec!["plan"];
+    }
+    let mentions_tests = WANTS_TESTS.iter().any(|w| t.contains(w));
+    let quick = QUICK_VERBS.contains(&first);
+    let test_ask = TEST_ONLY.iter().any(|p| {
+        if p.ends_with(' ') {
+            t.starts_with(&format!(" {p}"))
+        } else {
+            t.contains(p)
+        }
+    });
+    // "fix the failing tests" builds; "run the failing tests" only checks.
+    if test_ask && !quick && !builds_too && !t.contains(" fix") && !t.contains(" write ") {
+        return vec!["test"];
+    }
+    // "fix typo in README", "rename foo to bar": one step, no plan needed.
+    let one_thing =
+        !t.contains(" and ") && !t.contains(',') && !t.contains(';') && !t.contains(" then ");
+    if quick && words.len() <= 10 && one_thing {
+        return if mentions_tests {
+            vec!["build", "test"]
+        } else {
+            vec!["build"]
+        };
+    }
+    if mentions_tests || words.len() >= 30 {
+        vec!["plan", "build", "test"]
+    } else {
+        vec!["plan", "build"]
+    }
+}
+
 /// Kind for one named team member: the role name first, then the brief + goal.
 fn member_kind(name: &str, role: &str, goal: &str) -> &'static str {
     let n = name.to_ascii_lowercase();
@@ -907,7 +1094,7 @@ fn viking_rebuild_levels(project_id: &str) -> Result<(), String> {
     let l0: String = tasks
         .iter()
         .take(8)
-        .map(|(ts, body)| format!("- {ts}: {}\n", truncate_chars(&task_goal(body), 90)))
+        .map(|(_, body)| format!("- {}\n", truncate_chars(&task_goal(body), 90)))
         .collect();
     std::fs::write(dir.join(".abstract.md"), &l0).map_err(|e| e.to_string())?;
     let l1: String = tasks
@@ -1378,9 +1565,13 @@ pub fn start(
     CANCEL.store(false, Ordering::SeqCst);
     crate::acp::clear_abort();
     // Freeze the settings the run routes by, with this run's stages in them:
-    // `test_on()` and the planner then read the composer's pick, not the default.
+    // `test_on()` and the planner then read this run's stages, not the default.
+    // Stages come from the message unless the caller named them.
     let mut held = crate::store::read_store()["settings"]["agentMode"].clone();
-    let picked = stages_in(&held, stages.as_deref());
+    let picked = match stages.as_deref() {
+        Some(list) if !list.is_empty() => stages_in(&held, Some(list)),
+        _ => Stages::from_list(&infer_stages(&goal)),
+    };
     if !held.is_object() {
         held = json!({});
     }
@@ -3245,6 +3436,56 @@ mod tests {
         pick_from_route(
             kind, available, tried, cooling, exhausted, used, None, false, true, true,
         )
+    }
+
+    /// The message says which stages it runs through.
+    #[test]
+    fn stages_from_goal() {
+        let plan = vec!["plan"];
+        let test = vec!["test"];
+        let build = vec!["build"];
+        let pb = vec!["plan", "build"];
+        let pbt = vec!["plan", "build", "test"];
+        for (goal, want) in [
+            ("plan the migration to postgres", &plan),
+            ("Outline how you'd split the auth module", &plan),
+            ("how should we structure the api layer?", &plan),
+            (
+                "design a schema for teams, don't change anything yet",
+                &plan,
+            ),
+            (
+                "add caching to the api - no code changes, just a plan",
+                &plan,
+            ),
+            ("run the tests", &test),
+            ("test the login flow", &test),
+            ("check that the build passes on main", &test),
+            ("verify the export works with an empty project", &test),
+            ("cargo test", &test),
+            ("go ahead", &build),
+            ("ok do it", &build),
+            ("fix typo in README", &build),
+            ("rename foo to bar in store.ts", &build),
+            ("remove the unused import", &build),
+            ("bump tauri to 2.1", &build),
+            ("fix the failing tests", &vec!["build", "test"]),
+            ("add a login page", &pb),
+            ("add caching to the api", &pb),
+            ("plan and build the login page", &pb),
+            ("fix the flaky upload and add a retry", &pb),
+            ("add a login page and make sure it works", &pbt),
+            ("implement retries with tests", &pbt),
+            ("check if the api returns 500 on empty body and fix it", &pb),
+            (
+                "we need a settings page where the user can pick a theme, a default agent and a \
+                 folder, persisted to the store, with the sidebar reflecting the theme change \
+                 right away and the agent pane using the default",
+                &pbt,
+            ),
+        ] {
+            assert_eq!(&infer_stages(goal), want, "{goal:?}");
+        }
     }
 
     /// Small talk and questions are chat; anything asking for work is a task.

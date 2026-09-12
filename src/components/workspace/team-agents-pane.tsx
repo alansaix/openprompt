@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { toast } from 'sonner';
 import { ChevronDownIcon, PlusIcon, XIcon } from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { sidebarItemClass } from '@/components/workspace/shared';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -11,7 +13,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Button } from '@/components/ui/button';
 import {
   TeamAgentForm,
   useAgentModelOptions,
@@ -28,33 +29,11 @@ import {
   type TeamAgent,
 } from '@/store';
 
-const AGENTS_LIST_MIN = 48;
-const AGENTS_LIST_DEFAULT = 80;
-const AGENTS_LIST_MAX = 280;
-const AGENTS_LIST_HEIGHT_KEY = 'openprompt.teamAgentsListHeight';
-/** Header + handle + chats header + a usable chats list, subtracted from the sidebar. */
-const AGENTS_LIST_RESERVE = 44 + 36 + 6 + 36 + 80;
-
-function readAgentsListHeight(): number {
-  try {
-    const raw = localStorage.getItem(AGENTS_LIST_HEIGHT_KEY);
-    if (raw) {
-      const n = parseInt(raw, 10);
-      if (!Number.isNaN(n)) return Math.min(AGENTS_LIST_MAX, Math.max(AGENTS_LIST_MIN, n));
-    }
-  } catch {
-    /* ignore */
-  }
-  return AGENTS_LIST_DEFAULT;
-}
-
 /**
  * The project's named agents, above the chat history. Same form and same model
  * options as Settings - one agent, one place it is defined.
  */
 export function TeamAgentsPane({ projectId, folder }: { projectId: string; folder: string }) {
-  const rootRef = React.useRef<HTMLDivElement>(null);
-  const [listHeight, setListHeight] = React.useState(readAgentsListHeight);
   const [team, setTeam] = React.useState<TeamAgent[]>([]);
   const [pending, setPending] = React.useState<string[]>([]);
   const [open, setOpen] = React.useState(true);
@@ -101,42 +80,6 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
     };
   }, [projectId]);
 
-  React.useEffect(() => {
-    try {
-      localStorage.setItem(AGENTS_LIST_HEIGHT_KEY, String(listHeight));
-    } catch {
-      /* ignore */
-    }
-  }, [listHeight]);
-
-  const onResizePointerDown = React.useCallback(
-    (e: React.PointerEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const startY = e.clientY;
-      const startH = listHeight;
-      const parentH = rootRef.current?.parentElement?.clientHeight ?? 600;
-      const max = Math.min(
-        AGENTS_LIST_MAX,
-        Math.max(AGENTS_LIST_MIN, parentH - AGENTS_LIST_RESERVE)
-      );
-      const onMove = (ev: PointerEvent) => {
-        setListHeight(Math.min(max, Math.max(AGENTS_LIST_MIN, startH + ev.clientY - startY)));
-      };
-      const onUp = () => {
-        document.removeEventListener('pointermove', onMove);
-        document.removeEventListener('pointerup', onUp);
-        document.body.style.cursor = '';
-        document.body.style.userSelect = '';
-      };
-      document.body.style.cursor = 'row-resize';
-      document.body.style.userSelect = 'none';
-      document.addEventListener('pointermove', onMove);
-      document.addEventListener('pointerup', onUp);
-    },
-    [listHeight]
-  );
-
   const save = async () => {
     const name = draft?.name.trim();
     if (!draft || !name || busy) return;
@@ -164,111 +107,100 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
   };
 
   return (
-    <div ref={rootRef} className="shrink-0 border-b bg-card">
-      <div className="flex h-9 items-center gap-2 pr-1.5 pl-3">
+    <div className="shrink-0 pt-2">
+      <div className="flex h-7 items-center gap-1 px-2">
         <button
           type="button"
           aria-expanded={open}
-          className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+          className="flex min-w-0 items-center gap-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase hover:text-foreground"
           onClick={() => setOpen(v => !v)}
         >
           <ChevronDownIcon
-            className={'size-3.5 shrink-0 transition-transform' + (open ? '' : ' -rotate-90')}
+            className={'size-3 shrink-0 transition-transform' + (open ? '' : ' -rotate-90')}
           />
           Agents
-          {limit !== null ? ` (${team.length}/${limit})` : team.length ? ` (${team.length})` : ''}
         </button>
-        <Button
-          variant={atLimit ? 'outline' : 'default'}
-          size="sm"
+        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
+          {limit !== null ? `${team.length}/${limit}` : team.length ? `${team.length} active` : ''}
+        </span>
+        <button
+          type="button"
           disabled={atLimit}
-          className="ml-auto h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
           title={
             atLimit
               ? `Your plan keeps up to ${limit} agents per project`
               : 'Create an agent for this project'
           }
+          className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:opacity-40"
           onClick={() => setDraft({ name: '', description: '', url: '', model: '' })}
         >
           <PlusIcon className="size-3.5" />
-          New agent
-        </Button>
+        </button>
       </div>
 
       {open && atLimit && (
-        <p className="px-3 pb-2 text-xs text-muted-foreground">
+        <p className="px-2 pb-1 text-[11px] text-muted-foreground">
           {limit} of {limit} used. Upgrade to Pro for unlimited agents.
         </p>
       )}
       {open && (
-        <div className="overflow-y-auto px-2.5 pb-2" style={{ height: listHeight }}>
+        <div className="max-h-40 overflow-y-auto">
           {team.length === 0 && pending.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
+            <p className="px-2 py-1.5 text-xs text-muted-foreground">
               No agents yet. Create one to @mention it in a task.
             </p>
           ) : (
-            <div className="flex flex-wrap gap-1.5">
+            <ul>
               {team.map(a => (
-                <div
-                  key={a.id}
-                  className="group inline-flex max-w-full items-center rounded-sm border bg-secondary"
-                >
-                  <button
-                    type="button"
-                    className="min-w-0 truncate rounded-sm px-2 py-0.5 text-left text-sm font-normal hover:bg-secondary/80"
-                    title={a.description || a.name}
-                    onClick={() =>
-                      setDraft({
-                        id: a.id,
-                        name: a.name,
-                        description: a.description,
-                        url: a.url,
-                        model: a.model,
-                      })
-                    }
-                  >
-                    @{a.name}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Delete ${a.name}`}
-                    className="mr-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
-                    onClick={() => setConfirmDelete(a)}
-                  >
-                    <XIcon className="size-3.5" />
-                  </button>
-                </div>
+                <li key={a.id}>
+                  <div className={cn(sidebarItemClass, 'group relative')}>
+                    <button
+                      type="button"
+                      className="flex min-w-0 flex-1 items-center gap-2"
+                      title={a.description || a.name}
+                      onClick={() =>
+                        setDraft({
+                          id: a.id,
+                          name: a.name,
+                          description: a.description,
+                          url: a.url,
+                          model: a.model,
+                        })
+                      }
+                    >
+                      <span className="min-w-0 truncate">@{a.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete ${a.name}`}
+                      className="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground opacity-0 hover:text-destructive group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
+                      onClick={() => setConfirmDelete(a)}
+                    >
+                      <XIcon className="size-3.5" />
+                    </button>
+                  </div>
+                </li>
               ))}
               {pending.map(name => (
-                <button
-                  key={`pending-${name}`}
-                  type="button"
-                  disabled={atLimit}
-                  title={
-                    atLimit
-                      ? `Your plan keeps up to ${limit} agents per project`
-                      : `Create @${name}`
-                  }
-                  className="max-w-full truncate rounded-sm border border-dashed bg-secondary/60 px-2 py-0.5 text-left text-sm font-normal text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50"
-                  onClick={() => setDraft({ name, description: '', url: '', model: '' })}
-                >
-                  @{name}
-                </button>
+                <li key={`pending-${name}`}>
+                  <button
+                    type="button"
+                    disabled={atLimit}
+                    title={
+                      atLimit
+                        ? `Your plan keeps up to ${limit} agents per project`
+                        : `Create @${name}`
+                    }
+                    className={cn(sidebarItemClass, 'text-muted-foreground disabled:opacity-50')}
+                    onClick={() => setDraft({ name, description: '', url: '', model: '' })}
+                  >
+                    <span className="min-w-0 truncate">@{name}</span>
+                  </button>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
         </div>
-      )}
-
-      {open && (
-        <div
-          role="separator"
-          aria-orientation="horizontal"
-          aria-label="Resize agents and chats"
-          title="Drag to resize agents and chats"
-          className="h-1.5 cursor-row-resize touch-none hover:bg-primary/25 active:bg-primary/40"
-          onPointerDown={onResizePointerDown}
-        />
       )}
 
       <AlertDialog open={draft !== null} onOpenChange={o => !o && !busy && setDraft(null)}>

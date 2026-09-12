@@ -106,13 +106,10 @@ import {
   rtkStatus,
   listTeamAgents,
   saveTeamAgent,
-  saveSettings,
-  SETTINGS_CHANGED,
   TEAM_AGENTS_CHANGED,
   notifyPendingTeamAgents,
   runAgentTask,
   AGENT_WORK_STAGES,
-  ALL_STAGES,
   DEFAULT_STAGES,
   modeOfStages,
   type AgentLiveTool,
@@ -126,7 +123,6 @@ import {
   type FileChange,
   type GitInfo,
   type RtkStatus,
-  type Store,
   type TeamAgent,
 } from '@/store';
 
@@ -214,7 +210,7 @@ export function AgentModeToolbar({
   };
 
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overscroll-x-contain px-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div className="contents">
       <Button
         variant={showUsage ? 'default' : 'outline'}
         data-agent-panel-toggle
@@ -284,8 +280,18 @@ function modelShort(model?: string | null) {
   return m.trim() || null;
 }
 
+/** Drop stored task ids (`- 1778…: goal`) so Remembered is just the context. */
+function rememberedPlain(text: string) {
+  return text
+    .split('\n')
+    .map(line => line.replace(/^\s*-\s+(?:\d+:\s*)?/, '').trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
 /** Session memory, same chrome as the capture-thread Filter. */
 function RememberedDropdown({ text }: { text: string }) {
+  const plain = rememberedPlain(text);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -308,9 +314,9 @@ function RememberedDropdown({ text }: { text: string }) {
           <p className="text-xs font-medium text-muted-foreground">
             Remembered from earlier sessions
           </p>
-          <pre className="mt-1.5 max-h-[min(11rem,32vh)] overflow-x-auto overflow-y-auto whitespace-pre-wrap break-words text-sm font-normal leading-relaxed text-muted-foreground sm:max-h-44">
-            {text}
-          </pre>
+          <p className="mt-1.5 max-h-[min(11rem,32vh)] overflow-x-auto overflow-y-auto whitespace-pre-wrap break-words text-sm font-normal leading-relaxed text-muted-foreground sm:max-h-44">
+            {plain}
+          </p>
         </div>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -391,6 +397,8 @@ export function AgentModeView({
   const [queue, setQueue] = React.useState<string[]>([]);
   /** Whether the draft reads as chat or as a task - what Send will do. */
   const [kindHint, setKindHint] = React.useState<'chat' | 'task' | null>(null);
+  /** The stages the draft would run through, read from the text like `kindHint`. */
+  const [stageHint, setStageHint] = React.useState<AgentWorkStage[]>([]);
   /** The user's say over the hint, for this message only. */
   const [kindOverride, setKindOverride] = React.useState<'chat' | 'task' | null>(null);
   const [savedTask, setSavedTask] = React.useState<AgentTask | null>(null);
@@ -411,29 +419,11 @@ export function AgentModeView({
   const [mention, setMention] = React.useState<{ start: number; query: string } | null>(null);
   const [mentionIndex, setMentionIndex] = React.useState(0);
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
-  // Plan / Build / Test for the next run - Plan and Build on by default. Seeded
-  // from the settings default once, then the composer's own; a change is saved
-  // back as the new default.
-  const [stages, setStagesState] = React.useState<AgentWorkStage[]>(DEFAULT_STAGES);
-  const mode = modeOfStages(stages);
   // A new team agent defined from the composer (`@name` that matches nobody).
   const [newAgent, setNewAgent] = React.useState<TeamDraft | null>(null);
   const [savingAgent, setSavingAgent] = React.useState(false);
   const modelOptions = useAgentModelOptions();
 
-  const setStages = (next: AgentWorkStage[]) => {
-    setStagesState(next);
-    saveSettings({ agentMode: { stages: next } }).catch(e => toast.error(String(e)));
-  };
-
-  React.useEffect(() => {
-    const on = (e: Event) => {
-      const next = (e as CustomEvent<Store>).detail?.settings?.agentMode?.stages;
-      if (next?.length) setStagesState(next);
-    };
-    window.addEventListener(SETTINGS_CHANGED, on);
-    return () => window.removeEventListener(SETTINGS_CHANGED, on);
-  }, []);
   const viewingSaved = selectedChatId !== null;
   const task = viewingSaved ? savedTask : liveTask;
   // Optimistic send, dropped once a live task exists so the bubble isn't duplicated.
@@ -507,7 +497,6 @@ export function AgentModeView({
         .then(([s, rtkNext]) => {
           setStatus(s);
           setRtk(rtkNext);
-          if (s.activeStages?.length) setStagesState(s.activeStages);
           // adopt the backend's live task unless it belongs to another project
           setLiveTask(t => {
             const next = s.task && s.task.projectId === projectId ? s.task : null;
@@ -550,13 +539,18 @@ export function AgentModeView({
     const text = draft.trim();
     if (!text) {
       setKindHint(null);
+      setStageHint([]);
       setKindOverride(null);
       return;
     }
     let alive = true;
     const t = window.setTimeout(() => {
       classifyAgentGoal(text)
-        .then(r => alive && setKindHint(r.chat ? 'chat' : 'task'))
+        .then(r => {
+          if (!alive) return;
+          setKindHint(r.chat ? 'chat' : 'task');
+          setStageHint(r.stages);
+        })
         .catch(() => alive && setKindHint(null));
     }, 150);
     return () => {
@@ -694,8 +688,11 @@ export function AgentModeView({
   const liveRunning = liveTask?.phase === 'planning' || liveTask?.phase === 'running';
   const running = !viewingSaved && liveRunning;
   const available = status?.available ?? [];
+  // Until the first status answer nobody knows what is connected; the composer
+  // must not sit greyed out meanwhile - typing is never the thing to block.
+  const statusLoading = status === null;
   // While a task runs, Send queues the message for when it ends.
-  const canRun = available.length > 0 && !!folder && !starting;
+  const canRun = (statusLoading || available.length > 0) && !!folder && !starting;
   // Same vertical slot as the sidebar's "No saved chats yet" (h-11 New chat bar + py-16).
   const showIdleEmpty =
     available.length > 0 &&
@@ -732,7 +729,8 @@ export function AgentModeView({
     // Show the prompt immediately so planning delay does not look like a drop.
     setOptimisticGoal(goal);
     try {
-      await runAgentTask(projectId, folder, goal, stages, chat);
+      // stages: none named - the backend reads them from the message
+      await runAgentTask(projectId, folder, goal, undefined, chat);
     } catch (e) {
       setOptimisticGoal(null);
       const key = permissionDeniedKey(e);
@@ -810,7 +808,16 @@ export function AgentModeView({
 
   const submit = (message: PromptInputMessage) => {
     const goal = message.text.trim();
-    if (!goal || !canRun) return;
+    if (!goal || starting) return;
+    // The box is always typeable; what cannot happen is said here, on Send.
+    if (!statusLoading && available.length === 0) {
+      toast.error('No agent is connected - connect one to send this.');
+      return;
+    }
+    if (!folder) {
+      toast.error('Link a folder to this project first - the agents run inside it.');
+      return;
+    }
     // The user's pick for this message, if they overrode the read.
     const chat = kindOverride === null ? null : kindOverride === 'chat';
     // Empty the composer now; `start` restores the text if the run never begins.
@@ -1259,8 +1266,8 @@ export function AgentModeView({
                 onKeyDown={onComposerKeyDown}
                 onBlur={() => setMention(null)}
                 placeholder={
-                  available.length === 0
-                    ? 'No agent connected - connect one above to use Agent Mode.'
+                  !statusLoading && available.length === 0
+                    ? 'No agent connected yet - connect one above, then send.'
                     : !folder
                       ? 'Link a folder to this project - the agents run inside it.'
                       : liveRunning && !viewingSaved
@@ -1269,28 +1276,17 @@ export function AgentModeView({
                           ? 'Reply to continue this chat…'
                           : captureOnly
                             ? 'Describe a task - it runs as an agent chat of its own.'
-                            : mode === 'plan'
-                              ? 'Ask anything, or say what to plan - nothing is changed with only Plan on.'
-                              : mode === 'test'
-                                ? 'Ask anything, or say what to verify - tests run, features are not built.'
-                                : team.length > 0
-                                  ? 'Ask anything, describe a task, or @mention agents to work as a team.'
-                                  : stages.includes('plan')
-                                    ? 'Ask anything, or describe a task - it is planned, built and verified.'
-                                    : 'Ask anything, or describe a task - it runs as one step, unplanned.'
+                            : team.length > 0
+                              ? 'Ask anything, describe a task, or @mention agents to work as a team.'
+                              : 'Ask anything, or describe a task - it is planned, built and checked as needed.'
                 }
-                disabled={available.length === 0 || !folder || enhancing}
+                readOnly={enhancing}
               />
             </PromptInputBody>
             <PromptInputFooter>
-              <StageToggles
-                value={stages}
-                onChange={setStages}
-                // a chat reply has no stages; the toggles wait for the next task
-                disabled={sendKind === 'chat' && !!draft.trim()}
-              />
               <SendKindChip
                 kind={sendKind}
+                stages={stageHint}
                 overridden={kindOverride !== null}
                 visible={!!draft.trim()}
                 onToggle={() => setKindOverride(sendKind === 'chat' ? 'task' : 'chat')}
@@ -1329,7 +1325,7 @@ export function AgentModeView({
                       ? 'Send - it waits for the running task to finish'
                       : sendKind === 'chat'
                         ? 'Send - answered in chat'
-                        : 'Send - run as a task'
+                        : `Send - ${stageLabel(stageHint)}`
                   }
                 />
               </div>
@@ -1371,59 +1367,10 @@ export function AgentModeView({
   );
 }
 
-/**
- * Plan / Build / Test in the composer: the stages the next run works through.
- * Plan and Build start on; Test is off until turned on. Each can be switched
- * off; the last one on stays on. The pick is saved as the new default.
- */
-function StageToggles({
-  value,
-  onChange,
-  disabled,
-}: {
-  value: AgentWorkStage[];
-  onChange: (s: AgentWorkStage[]) => void;
-  disabled?: boolean;
-}) {
-  const toggle = (id: AgentWorkStage) => {
-    const on = value.includes(id);
-    if (on && value.length === 1) return; // a run needs one stage
-    onChange(ALL_STAGES.filter(s => (s === id ? !on : value.includes(s))));
-  };
-  return (
-    <div
-      role="group"
-      aria-label="Stages"
-      className="flex shrink-0 items-center gap-0.5 rounded-md border bg-muted/40 p-0.5"
-    >
-      {AGENT_WORK_STAGES.map(m => {
-        const Icon = MODE_ICONS[m.id];
-        const on = value.includes(m.id);
-        const last = on && value.length === 1;
-        return (
-          <button
-            key={m.id}
-            type="button"
-            role="checkbox"
-            aria-checked={on}
-            title={last ? `${m.hint} At least one stage stays on.` : m.hint}
-            disabled={disabled}
-            className={cn(
-              'flex h-6 items-center gap-1 rounded-sm px-2 text-xs font-medium transition-colors',
-              on
-                ? 'bg-background text-foreground shadow-sm'
-                : 'text-muted-foreground line-through decoration-muted-foreground/60 hover:text-foreground',
-              disabled && 'opacity-60'
-            )}
-            onClick={() => toggle(m.id)}
-          >
-            <Icon className="size-3.5" />
-            {m.label}
-          </button>
-        );
-      })}
-    </div>
-  );
+/** "Plan · Build" - the stages a task would run through, as words. */
+function stageLabel(stages: readonly AgentWorkStage[]): string {
+  const list = stages.length ? stages : DEFAULT_STAGES;
+  return list.map(s => AGENT_WORK_STAGES.find(m => m.id === s)?.label ?? s).join(' · ');
 }
 
 /** @ autocomplete over the composer: the project's named agents, plus "new agent". */
@@ -1869,7 +1816,7 @@ function statusLine(
             ? 'Built and verified'
             : 'Built';
   const steps = team || doneCount <= 1 ? '' : ` · ${doneCount} steps`;
-  const tail = saved ? '' : mode === 'plan' ? ' · switch Build on to run it' : '';
+  const tail = saved ? '' : mode === 'plan' ? ' · say "go ahead" to build it' : '';
   return `${verb} by ${who}${steps}${time}${tail}`;
 }
 
@@ -2285,18 +2232,23 @@ function QueuedMessages({ queue, onRemove }: { queue: string[]; onRemove: (i: nu
  */
 function SendKindChip({
   kind,
+  stages,
   overridden,
   visible,
   onToggle,
 }: {
   kind: 'chat' | 'task';
+  /** The stages the task would run through, read from the text. */
+  stages: readonly AgentWorkStage[];
   overridden: boolean;
   visible: boolean;
   onToggle: () => void;
 }) {
   if (!visible) return null;
   const chat = kind === 'chat';
-  const Icon = chat ? MessageSquareIcon : HammerIcon;
+  const Icon = chat
+    ? MessageSquareIcon
+    : MODE_ICONS[modeOfStages(stages.length ? stages : DEFAULT_STAGES)];
   return (
     <button
       type="button"
@@ -2309,13 +2261,13 @@ function SendKindChip({
       title={
         chat
           ? 'This reads as conversation: one agent answers, nothing is planned or built. Click to run it as a task instead.'
-          : 'This reads as a task: it is planned, built and verified. Click to answer it in chat instead.'
+          : `This reads as a task and runs through ${stageLabel(stages)} - read from what you wrote. Click to answer it in chat instead.`
       }
       aria-pressed={overridden}
       onClick={onToggle}
     >
       <Icon className="size-3" />
-      {chat ? 'Chat reply' : 'Task'}
+      {chat ? 'Chat reply' : stageLabel(stages)}
       {overridden ? <span className="opacity-60">· yours</span> : null}
     </button>
   );

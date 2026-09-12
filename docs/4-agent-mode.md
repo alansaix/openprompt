@@ -133,10 +133,10 @@ written as `Chat:` rather than `Goal:`, and a thread that was only chat stays in
 the chat list but out of the L0/L1 memory the agents are briefed with.
 
 The composer asks the same rule as it is typed (`agent_classify_goal`, debounced)
-and shows the answer as a chip - **Chat reply** or **Task** - next to the stage
-toggles; one click flips it for that message, and the pick travels with the
-send (`agent_run_task { chat }`). The read is the backend's, so what the chip
-says is what Send does.
+and shows the answer as a chip - **Chat reply**, or the stages the task would
+run (`Plan · Build`); one click flips chat and task for that message, and the
+pick travels with the send (`agent_run_task { chat }`). The read is the
+backend's, so what the chip says is what Send does.
 
 ### 1c. The live view - `agent-stream`
 
@@ -178,13 +178,25 @@ in the chat as a queued user bubble with a Remove link - and it starts as the
 next turn of the thread the moment the run ends (after any permission ask).
 Stop is its own button beside Send while a task runs.
 
-### 2. Stages - Plan, Build and Test, together by default
+### 2. Stages - Plan, Build and Test, read from the message
 
-The composer's three toggles (persisted as `agentMode.stages`, default all
-three) are the run's stages, in order. Each can be switched off; the last one
-on stays on. `Stages::mode()` turns the combination into the brief the agents
-work under - Build when anything is written, Test when only verifying, Plan when
-only reading - carried on `task.mode` next to `task.stages`:
+Nothing in the composer picks stages; `infer_stages(goal)` reads them from the
+text, and the chip shows the result before Send:
+
+| Message                                                                                      | Stages                                 |
+| -------------------------------------------------------------------------------------------- | -------------------------------------- |
+| a plan asked for - "plan …", "outline …", "how should we …", "design …", "don't change …"    | `plan`                                 |
+| a check asked for - "run the tests", "verify …", "check that …", "make sure …", "cargo test" | `test`                                 |
+| an approval after a plan - "go ahead", "do it", "continue"                                   | `build`                                |
+| a one-line edit - "fix typo in README", "rename foo to bar", "bump tauri to 2.1"             | `build` (`test` too if it names tests) |
+| anything else                                                                                | `plan`, `build`                        |
+| … that talks about tests, or is long enough nobody would ship it unchecked (≥ 30 words)      | `plan`, `build`, `test`                |
+
+A caller may still name the stages (`agent_run_task { stages }` - `stages_in()`
+then applies), which is how older settings and tests drive a run. `Stages::mode()`
+turns the combination into the brief the agents work under - Build when anything
+is written, Test when only verifying, Plan when only reading - carried on
+`task.mode` next to `task.stages`:
 
 | Stage | Off                                                                                                       | On                                                                                                                                                                                                  |
 | ----- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -435,14 +447,14 @@ files changed.`;
      agent-to-agent channel (handoffs, requests, reviews, failovers).
      A **chat turn** (`ChatTurn`) is just the reply, streamed, with who answered
      under it - no chip, steps or file changes.
-- **`PromptInput`** - the Plan / Build / Test stage toggles in the footer (all
-  on by default; the pick is the run's stages and becomes the default), the
-  **Chat reply / Task** chip saying what Send will do with the draft (click to
-  flip), the pre-run notes above it (`PreflightNotes`), `@` autocomplete over
-  the team roster with "New agent …" when the typed name matches nobody,
-  Enter-to-send, a Stop button beside Send while a task runs (Send then queues
-  the message), disabled with explanatory placeholders when no CLI or no folder
-  is available.
+- **`PromptInput`** - one chip in the footer saying what Send will do with
+  the draft: **Chat reply**, or the stages read from it (`Plan · Build`); click
+  to flip chat and task. Above it the pre-run notes (`PreflightNotes`); `@`
+  autocomplete over the team roster with "New agent …" when the typed name
+  matches nobody; Enter-to-send; a Stop button beside Send while a task runs
+  (Send then queues the message). The textarea is never disabled - a greyed
+  composer read as a hung app - so with no CLI or no folder the placeholder
+  says so and Send explains on press.
 
 The component holds no pipeline logic: state = last `agent-pipeline` payload
 (filtered by `projectId`), the `agent-stream` snapshots of the steps in flight

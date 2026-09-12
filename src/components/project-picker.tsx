@@ -523,31 +523,41 @@ export function ProjectPickerTrigger({
   });
 
   return (
-    <ToolbarSegmentCell active={open} pixelWidth={sidebarWidthPx} className="!border-r-0">
-      <ToolbarSegment
-        compact
-        label="Current project"
-        active={open}
-        className="w-full pr-1 sm:pr-1.5"
-      >
+    <ToolbarSegmentCell
+      active={open}
+      pixelWidth={sidebarWidthPx}
+      className="!border-r-0 bg-sidebar text-sidebar-foreground hover:bg-sidebar"
+    >
+      <div className="flex h-10 w-full items-center gap-0.5 px-2">
         <button
           type="button"
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none sm:gap-2"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 text-left outline-none hover:bg-sidebar-accent/70"
           onClick={() => onOpenChange(!open)}
         >
           <BookOpenIcon className="size-4 shrink-0 opacity-70" />
-          <span className="min-w-0 flex-1 truncate">{current?.name ?? 'Select project'}</span>
+          <span className="min-w-0 flex-1 truncate text-sm">
+            {current?.name ?? 'Select project'}
+          </span>
           {open ? (
-            <ChevronUpIcon className="size-4 shrink-0 opacity-50" />
+            <ChevronUpIcon className="size-3.5 shrink-0 opacity-50" />
           ) : (
-            <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
+            <ChevronDownIcon className="size-3.5 shrink-0 opacity-50" />
           )}
+        </button>
+        <button
+          type="button"
+          title="Filter projects"
+          className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground"
+          onClick={() => onOpenChange(true)}
+        >
+          <SearchIcon className="size-4" />
+          <span className="sr-only">Filter projects</span>
         </button>
         {current ? (
           <button
             type="button"
             title="Project settings"
-            className="shrink-0 text-muted-foreground outline-none hover:text-foreground"
+            className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground"
             onClick={() => {
               onOpenChange(false);
               onOpenContext(current.id);
@@ -557,7 +567,7 @@ export function ProjectPickerTrigger({
             <span className="sr-only">Project settings</span>
           </button>
         ) : null}
-      </ToolbarSegment>
+      </div>
     </ToolbarSegmentCell>
   );
 }
@@ -592,7 +602,7 @@ export function ProjectListPanel({
 
   return (
     <>
-      <div className="flex min-h-0 flex-1 flex-col bg-card">
+      <div className="flex min-h-0 flex-1 flex-col bg-sidebar text-sidebar-foreground">
         <div className={paneToolbarClass}>
           <div className="relative min-w-0 flex-1">
             <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />

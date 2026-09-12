@@ -5,13 +5,12 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  StickyNoteIcon,
-  FolderIcon,
   GitBranchIcon,
   GitMergeIcon,
   GitPullRequestIcon,
   FileText,
   FilterIcon,
+  FolderIcon,
   WaypointsIcon,
   LockIcon,
   MoreHorizontalIcon,
@@ -55,6 +54,7 @@ import {
   useWorkspaceSidebarWidth,
 } from '@/components/project-picker';
 import { useDraft } from '@/lib/use-draft';
+import { cn } from '@/lib/utils';
 import type { View } from '@/components/app-sidebar';
 import { AgentModeToolbar } from '@/components/agent-mode-view';
 import { AgentChatsPane } from '@/components/workspace/agent-chats-pane';
@@ -91,6 +91,7 @@ import {
 import { Message, MessageContent } from '@/components/ai-elements/message';
 import {
   PaneEmpty,
+  sidebarItemClass,
   sourceMeta,
   type DateSort,
   type SourceFilter,
@@ -922,7 +923,7 @@ export function ProjectWorkspace({
           style={{ '--workspace-sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
         >
           <div className="flex min-w-0 shrink-0 items-stretch sm:shrink-0">
-            <div className="z-10 w-full min-w-0 shrink-0 border-r bg-card sm:w-[var(--workspace-sidebar-width)] sm:min-w-[var(--workspace-sidebar-width)]">
+            <div className="z-10 w-full min-w-0 shrink-0 border-r bg-sidebar sm:w-[var(--workspace-sidebar-width)] sm:min-w-[var(--workspace-sidebar-width)]">
               <ProjectPickerTrigger {...projectPickerProps} />
             </div>
           </div>
@@ -1220,12 +1221,8 @@ export function ProjectWorkspace({
               ) : null}
             </div>
             {pane === 'chat' && !locked && (
-              <div className="flex shrink-0 items-stretch">
+              <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overscroll-x-contain px-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 <ConnectionsNav onOpenSettings={onOpenAgentSettings} />
-              </div>
-            )}
-            {pane === 'chat' && !locked && (
-              <div className="flex min-w-0 flex-1 items-stretch">
                 <AgentModeToolbar
                   projectId={project.id}
                   showUsage={agentShowUsage}
@@ -1255,7 +1252,7 @@ export function ProjectWorkspace({
           {/* Left column - drag right edge to resize (280–380px on sm+) */}
           <div
             className={
-              'relative z-10 flex w-full min-w-0 shrink-0 flex-col overflow-hidden border-r bg-card ' +
+              'relative z-10 flex w-full min-w-0 shrink-0 flex-col overflow-hidden border-r bg-sidebar text-sidebar-foreground ' +
               'max-sm:w-full sm:w-[var(--workspace-sidebar-width)] sm:max-w-[var(--workspace-sidebar-width)] sm:min-w-[var(--workspace-sidebar-width)]'
             }
             style={{ '--workspace-sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
@@ -1298,39 +1295,37 @@ export function ProjectWorkspace({
                 onDeleteCapture={row => setConfirmCaptureDelete(row.id)}
                 actions={
                   <>
-                    <Button
-                      variant={pane === 'chat' ? 'default' : 'outline'}
-                      size="sm"
-                      aria-pressed={pane === 'chat'}
-                      className="h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
-                      title="The agent conversation"
-                      onClick={() => setPane('chat')}
-                    >
-                      <WaypointsIcon className="size-4" />
-                      Agent
-                    </Button>
-                    <Button
-                      variant={gitOpen ? 'default' : 'outline'}
-                      size="sm"
+                    <button
+                      type="button"
                       aria-pressed={gitOpen}
-                      className="h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
+                      className={cn(
+                        sidebarItemClass,
+                        gitOpen && 'bg-sidebar-accent hover:bg-sidebar-accent'
+                      )}
                       title={gitOpen ? 'Hide changes' : 'Changes and history'}
                       onClick={() => togglePane('git')}
                     >
-                      <GitBranchIcon className="size-4" />
-                      {isRepo && files.length > 0 ? `Git (${files.length})` : 'Git'}
-                    </Button>
-                    <Button
-                      variant={notesOpen ? 'default' : 'outline'}
-                      size="sm"
+                      <GitBranchIcon className="size-4 shrink-0 opacity-70" />
+                      <span className="min-w-0 flex-1 truncate">Git</span>
+                      {isRepo && files.length > 0 ? (
+                        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                          {files.length}
+                        </span>
+                      ) : null}
+                    </button>
+                    <button
+                      type="button"
                       aria-pressed={notesOpen}
-                      className="h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
+                      className={cn(
+                        sidebarItemClass,
+                        notesOpen && 'bg-sidebar-accent hover:bg-sidebar-accent'
+                      )}
                       title={notesOpen ? 'Hide notes' : 'Project notes'}
                       onClick={() => togglePane('notes')}
                     >
-                      <StickyNoteIcon className="size-4" />
-                      Notes
-                    </Button>
+                      <FileText className="size-4 shrink-0 opacity-70" />
+                      <span className="min-w-0 flex-1 truncate">Notes</span>
+                    </button>
                   </>
                 }
                 projectId={project.id}

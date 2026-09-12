@@ -67,8 +67,7 @@ export const AGENT_WORK_STAGES: { id: AgentWorkStage; label: string; hint: strin
   { id: 'build', label: 'Build', hint: 'Implement the plan: edit the real files.' },
   { id: 'test', label: 'Test', hint: 'Run and write tests, report pass or fail.' },
 ];
-export const ALL_STAGES: AgentWorkStage[] = ['plan', 'build', 'test'];
-/** A new run starts with Plan and Build; Test is off until turned on. */
+/** What a task runs through when its text says nothing more (see `infer_stages`). */
 export const DEFAULT_STAGES: AgentWorkStage[] = ['plan', 'build'];
 /** The mode a stage combination briefs the agents in (mirrors `Stages::mode`). */
 export const modeOfStages = (stages: readonly AgentWorkStage[]): AgentWorkMode =>
@@ -695,8 +694,9 @@ export const runAgentTask = (
     chat: chat ?? null,
   });
 /** Would this message be answered as chat, or run as a task? Same rule Send uses. */
+/** What Send would do with this text: answer in chat, or run these stages. */
 export const classifyAgentGoal = (goal: string) =>
-  invoke<{ chat: boolean }>('agent_classify_goal', { goal });
+  invoke<{ chat: boolean; stages: AgentWorkStage[] }>('agent_classify_goal', { goal });
 
 /** One tool the running agent used: what, on which file, and whether it is done. */
 export type AgentLiveTool = {

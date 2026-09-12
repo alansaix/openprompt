@@ -146,11 +146,15 @@ pub fn agent_run_task(
     Ok(json!({ "started": true }))
 }
 
-/// Whether a message would be answered as chat or run as a task - the same
-/// call Send makes, so the composer can say which before the user presses it.
+/// Whether a message would be answered as chat or run as a task, and which
+/// stages the task would go through - the same reads Send makes, so the
+/// composer can say what will happen before the user presses it.
 #[tauri::command]
 pub fn agent_classify_goal(goal: String) -> Value {
-    json!({ "chat": crate::agents::is_chat(&goal) })
+    json!({
+        "chat": crate::agents::is_chat(&goal),
+        "stages": crate::agents::infer_stages(&goal),
+    })
 }
 
 /// Stop the pipeline at the next sub-task boundary.

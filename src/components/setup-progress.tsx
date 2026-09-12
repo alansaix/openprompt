@@ -29,9 +29,9 @@ export function SetupProgressRing({ store, onResume }: { store: Store; onResume:
       onClick={onResume}
       title={`Finish setup — ${left.map(s => s.label).join(', ')}`}
       aria-label={`${left.length} setup step${left.length === 1 ? '' : 's'} left. Resume setup.`}
-      className="relative grid size-6 shrink-0 place-items-center rounded-full outline-none transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/50"
+      className="relative grid size-7 shrink-0 place-items-center rounded-full outline-none transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/50"
     >
-      <svg viewBox="0 0 24 24" className="size-6 -rotate-90" aria-hidden>
+      <svg viewBox="0 0 24 24" className="size-7 -rotate-90" aria-hidden>
         <circle
           cx="12"
           cy="12"

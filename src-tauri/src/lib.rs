@@ -159,6 +159,9 @@ pub fn run() {
                 return;
             }
             if window.label() == "main" {
+                if let tauri::WindowEvent::ThemeChanged(_) = event {
+                    tray::apply_icon(window.app_handle());
+                }
                 if let tauri::WindowEvent::Focused(true) = event {
                     // Coming back: mint now so a dashboard downgrade is visible.
                     std::thread::spawn(|| {
@@ -183,14 +186,13 @@ pub fn run() {
         .setup(|app| {
             permissions::backfill_cli_grants();
             let menu = tray::build_menu(app.handle())?;
-            // monochrome mark; template = macOS tints it for light/dark menu bars
-            let tray_icon =
-                tauri::image::Image::from_bytes(include_bytes!("../../public/menu-bar.png"))
-                    .expect("tray icon");
+            // macOS: black template (system tints it). Windows/Linux: a white
+            // mark on a dark bar, a black mark on a light one — template is
+            // ignored there, so a black PNG stays black.
             let tray_b = tauri::tray::TrayIconBuilder::with_id("tray")
                 .menu(&menu)
-                .icon(tray_icon)
-                .icon_as_template(true)
+                .icon(tray::icon_for(app.handle()))
+                .icon_as_template(tray::icon_as_template())
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_main_window(app),

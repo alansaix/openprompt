@@ -107,12 +107,12 @@ export function ConnectionsNav({ onOpenSettings }: { onOpenSettings: () => void 
       }
     >
       {warn ? (
-        <TriangleAlertIcon className="size-3.5 shrink-0 text-amber-500" />
+        <TriangleAlertIcon className="size-4 shrink-0 text-amber-500" />
       ) : (
         <Dot on={count > 0} />
       )}
       {label} ({count})
-      <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
+      <ChevronDownIcon className="size-4 shrink-0 opacity-60" />
     </Button>
   );
 

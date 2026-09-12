@@ -1,6 +1,49 @@
 //! System tray: Enhance popup, open, quit.
 
-use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Rect, WebviewWindow};
+use tauri::{
+    image::Image, AppHandle, LogicalSize, Manager, PhysicalPosition, Rect, Theme, WebviewWindow,
+};
+
+/// Black mark — macOS template, and the Windows/Linux icon on a light bar.
+const TRAY_LIGHT: &[u8] = include_bytes!("../../public/menu-bar.png");
+/// White mark — Windows/Linux on a dark taskbar. Template mode is macOS-only,
+/// so a black PNG there reads as a black square.
+const TRAY_DARK: &[u8] = include_bytes!("../../public/menu-bar-dark.png");
+
+fn png_icon(bytes: &'static [u8]) -> Image<'static> {
+    Image::from_bytes(bytes).expect("tray icon")
+}
+
+/// macOS tints a black template itself. Everywhere else, pick by system theme
+/// (dark taskbar → white mark). Unknown theme defaults to dark: a black mark
+/// on the usual Windows 11 bar disappears.
+pub fn icon_for(app: &AppHandle) -> Image<'static> {
+    if cfg!(target_os = "macos") {
+        return png_icon(TRAY_LIGHT);
+    }
+    png_icon(if is_dark(app) { TRAY_DARK } else { TRAY_LIGHT })
+}
+
+pub fn icon_as_template() -> bool {
+    cfg!(target_os = "macos")
+}
+
+fn is_dark(app: &AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|w| w.theme().ok())
+        .map(|t| t == Theme::Dark)
+        .unwrap_or(true)
+}
+
+/// Swap the Windows/Linux tray mark when the OS theme changes.
+pub fn apply_icon(app: &AppHandle) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    if let Some(tray) = app.tray_by_id("tray") {
+        let _ = tray.set_icon(Some(icon_for(app)));
+    }
+}
 
 /// Logical size - matches CSS pixels on Retina (PhysicalSize halves the webview).
 const POPUP_W: f64 = 300.0;

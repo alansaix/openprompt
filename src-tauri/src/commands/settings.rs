@@ -193,7 +193,9 @@ pub fn detect_ides() -> Value {
             || home.join(".antigravity").is_dir()
             || app("/Applications/Antigravity.app")
             || win("Programs/Antigravity"),
-        "codex": home.join(".codex").is_dir() || app("/Applications/Codex.app"),
+        "codex": home.join(".codex").is_dir()
+            || app("/Applications/Codex.app")
+            || app("/Applications/ChatGPT.app"),
         "vscode": home.join(".vscode").is_dir()
             || app("/Applications/Visual Studio Code.app")
             || win("Programs/Microsoft VS Code")

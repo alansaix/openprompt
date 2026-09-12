@@ -143,7 +143,7 @@ const PORTALED_POPUP = [
 
 export type WorkspaceTab = 'changes' | 'history';
 
-const BRANCH_PREFIXES = ['feature', 'fix', 'chore', 'dev', 'release', ''] as const;
+const BRANCH_PREFIXES = ['', 'feature', 'fix', 'chore', 'dev', 'release'] as const;
 
 type Props = {
   project: Project;
@@ -684,7 +684,7 @@ export function ProjectWorkspace({
     prUrl: githubPrUrl,
     onCheckout: (name: string) =>
       run('checkout', () => gitAction(folder, 'checkout', { name }), `On ${name}`),
-    onNewBranchFrom: (from: string) => setNewBranch({ prefix: 'feature', name: '', from }),
+    onNewBranchFrom: (from: string) => setNewBranch({ prefix: '', name: '', from }),
     onMerge: (name: string) => setMergeFrom(name),
     onRebase: (name: string) => setRebaseOnto(name),
     onCompare: (name: string) => {
@@ -734,7 +734,7 @@ export function ProjectWorkspace({
             sha,
             branch: (branches?.local ?? []).find(b => b.name !== branch)?.name ?? '',
           }),
-        onBranchFrom: sha => setNewBranch({ prefix: 'feature', name: '', from: sha }),
+        onBranchFrom: sha => setNewBranch({ prefix: '', name: '', from: sha }),
         onTag: sha => setTagTarget({ sha, name: '', message: '' }),
         onAmend: () => {
           setAmend(true);
@@ -970,18 +970,18 @@ export function ProjectWorkspace({
                           label="Current branch"
                           className="pointer-events-none w-full"
                         >
-                          <GitBranchIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
+                          <GitBranchIcon className="size-4 shrink-0 opacity-70" />
                           <span className="min-w-0 flex-1 truncate">
                             {branch ?? 'detached HEAD'}
                           </span>
-                          <ChevronDownIcon className="size-3.5 shrink-0 opacity-50 sm:size-4" />
+                          <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
                         </ToolbarSegment>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="start" className="max-h-96 w-72 overflow-y-auto">
                         <DropdownMenuItem
                           onClick={() =>
                             setNewBranch({
-                              prefix: 'feature',
+                              prefix: '',
                               name: '',
                               from: branches?.default ?? branch ?? '',
                             })
@@ -1096,7 +1096,7 @@ export function ProjectWorkspace({
                         className="pointer-events-none w-full"
                       >
                         <RefreshCwIcon
-                          className={`size-3.5 shrink-0 opacity-70 sm:size-4 ${busy === 'fetch' ? 'animate-spin' : ''}`}
+                          className={`size-4 shrink-0 opacity-70 ${busy === 'fetch' ? 'animate-spin' : ''}`}
                         />
                         <span className="min-w-0 flex-1 truncate max-sm:hidden">Fetch origin</span>
                         <span className="min-w-0 flex-1 truncate sm:hidden">Fetch</span>
@@ -1121,7 +1121,7 @@ export function ProjectWorkspace({
                           label="Pull origin"
                           className="pointer-events-none w-full"
                         >
-                          <ArrowDownToLineIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
+                          <ArrowDownToLineIcon className="size-4 shrink-0 opacity-70" />
                           <span className="truncate">
                             Pull{(info.behind ?? 0) > 0 ? ` · ${info.behind}` : ''}
                           </span>
@@ -1166,7 +1166,7 @@ export function ProjectWorkspace({
                           label="Push origin"
                           className="pointer-events-none w-full"
                         >
-                          <UploadIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
+                          <UploadIcon className="size-4 shrink-0 opacity-70" />
                           <span className="truncate">
                             {needsGithub
                               ? 'Connect'
@@ -1194,7 +1194,7 @@ export function ProjectWorkspace({
                           label="Pull request"
                           className="pointer-events-none w-full min-w-0"
                         >
-                          <GitPullRequestIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
+                          <GitPullRequestIcon className="size-4 shrink-0 opacity-70" />
                           <span className="min-w-0 flex-1 truncate max-sm:hidden">
                             Create Pull Request
                           </span>
@@ -1306,7 +1306,7 @@ export function ProjectWorkspace({
                       title="The agent conversation"
                       onClick={() => setPane('chat')}
                     >
-                      <WaypointsIcon className="size-3.5" />
+                      <WaypointsIcon className="size-4" />
                       Agent
                     </Button>
                     <Button
@@ -1317,7 +1317,7 @@ export function ProjectWorkspace({
                       title={gitOpen ? 'Hide changes' : 'Changes and history'}
                       onClick={() => togglePane('git')}
                     >
-                      <GitBranchIcon className="size-3.5" />
+                      <GitBranchIcon className="size-4" />
                       {isRepo && files.length > 0 ? `Git (${files.length})` : 'Git'}
                     </Button>
                     <Button
@@ -1328,7 +1328,7 @@ export function ProjectWorkspace({
                       title={notesOpen ? 'Hide notes' : 'Project notes'}
                       onClick={() => togglePane('notes')}
                     >
-                      <StickyNoteIcon className="size-3.5" />
+                      <StickyNoteIcon className="size-4" />
                       Notes
                     </Button>
                   </>
@@ -2210,11 +2210,11 @@ function FolderPicker({
         }
       >
         <ToolbarSegment compact label="Folder" className="pointer-events-none w-full min-w-0">
-          <FolderIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
+          <FolderIcon className="size-4 shrink-0 opacity-70" />
           <span className="min-w-0 flex-1 truncate" title={folder}>
             {folderBasename(folder)}
           </span>
-          <ChevronDownIcon className="size-3.5 shrink-0 opacity-50 sm:size-4" />
+          <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
         </ToolbarSegment>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="max-h-96 w-72 overflow-y-auto">

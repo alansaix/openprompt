@@ -13,9 +13,9 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $logoPath = Join-Path $here '..\icons\icon.png'
 $logo = [System.Drawing.Image]::FromFile((Resolve-Path $logoPath).Path)
 
-# Sampled from the mark itself, so the artwork and the icon are the same brand.
-$violet = [System.Drawing.Color]::FromArgb(0x86, 0x36, 0xF4)
-$magenta = [System.Drawing.Color]::FromArgb(0xE0, 0xA4, 0xF2)
+# Software mark sits on the same matte charcoal as the dock tile.
+$black = [System.Drawing.Color]::FromArgb(0x2C, 0x2C, 0x2E)
+$white = [System.Drawing.Color]::White
 
 function New-Canvas([int]$w, [int]$h) {
     # 24bpp, no alpha: NSIS renders BMPs opaquely and an alpha channel only
@@ -35,21 +35,14 @@ function Draw-Logo($g, [int]$x, [int]$y, [int]$size) {
 # -- sidebar: 164x314, the welcome and finish pages ---------------------------
 $c = New-Canvas 164 314
 $bmp, $g = $c[0], $c[1]
-$rect = New-Object System.Drawing.Rectangle(0, 0, 164, 314)
-$brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
-    $rect, $violet, $magenta, [System.Drawing.Drawing2D.LinearGradientMode]::ForwardDiagonal)
-$g.FillRectangle($brush, $rect)
-
-# The mark is drawn on white in the icon, so give it a white disc to sit on
-# rather than letting the gradient show through its cut-outs.
-$disc = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)
-$g.FillEllipse($disc, 26, 60, 112, 112)
+$g.Clear($black)
 Draw-Logo $g 38 72 88
 
+$ink = New-Object System.Drawing.SolidBrush($white)
 $font = New-Object System.Drawing.Font('Segoe UI Semibold', 15, [System.Drawing.FontStyle]::Regular)
 $fmt = New-Object System.Drawing.StringFormat
 $fmt.Alignment = 'Center'
-$g.DrawString('OpenPrompt', $font, $disc, (New-Object System.Drawing.RectangleF(0, 196, 164, 30)), $fmt)
+$g.DrawString('OpenPrompt', $font, $ink, (New-Object System.Drawing.RectangleF(0, 196, 164, 30)), $fmt)
 
 $small = New-Object System.Drawing.Font('Segoe UI', 8)
 $faint = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(220, 255, 255, 255))
@@ -63,7 +56,7 @@ $g.Dispose(); $bmp.Dispose()
 # White, because NSIS draws it against the dialog's own white header band.
 $c = New-Canvas 150 57
 $bmp, $g = $c[0], $c[1]
-$g.Clear([System.Drawing.Color]::White)
+$g.Clear($white)
 Draw-Logo $g 100 8 41
 $bmp.Save((Join-Path $here 'header.bmp'), [System.Drawing.Imaging.ImageFormat]::Bmp)
 $g.Dispose(); $bmp.Dispose()

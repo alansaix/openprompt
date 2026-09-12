@@ -301,6 +301,15 @@ export function ChangesPane({
       return next;
     });
 
+  const commitLabel =
+    busy === 'commit'
+      ? amend
+        ? 'Amending…'
+        : 'Committing…'
+      : amend
+        ? `Amend last commit${selected.length ? ` with ${selected.length} file${selected.length === 1 ? '' : 's'}` : ''}`
+        : `Commit ${selected.length} file${selected.length === 1 ? '' : 's'} to ${branch ?? 'HEAD'}`;
+
   const commitFormRef = React.useRef<HTMLDivElement>(null);
   React.useEffect(() => {
     const form = commitFormRef.current;
@@ -503,18 +512,13 @@ export function ChangesPane({
             <SparklesIcon className={busy === 'generate' ? 'animate-pulse' : undefined} />
           </Button>
           <Button
-            className="h-9 min-w-0 flex-1 text-sm font-normal"
+            className="h-9 min-w-0 shrink flex-1 overflow-hidden text-sm font-normal"
             disabled={!summary.trim() || (!amend && selected.length === 0) || !!busy}
             onClick={onCommit}
+            title={commitLabel}
           >
             {amend ? <PencilIcon /> : <GitCommitVerticalIcon />}
-            {busy === 'commit'
-              ? amend
-                ? 'Amending…'
-                : 'Committing…'
-              : amend
-                ? `Amend last commit${selected.length ? ` with ${selected.length} file${selected.length === 1 ? '' : 's'}` : ''}`
-                : `Commit ${selected.length} file${selected.length === 1 ? '' : 's'} to ${branch ?? 'HEAD'}`}
+            <span className="min-w-0 truncate">{commitLabel}</span>
           </Button>
         </div>
       </div>

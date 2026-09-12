@@ -535,12 +535,12 @@ export function ProjectPickerTrigger({
           className="flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none sm:gap-2"
           onClick={() => onOpenChange(!open)}
         >
-          <BookOpenIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
+          <BookOpenIcon className="size-4 shrink-0 opacity-70" />
           <span className="min-w-0 flex-1 truncate">{current?.name ?? 'Select project'}</span>
           {open ? (
-            <ChevronUpIcon className="size-3.5 shrink-0 opacity-50 sm:size-4" />
+            <ChevronUpIcon className="size-4 shrink-0 opacity-50" />
           ) : (
-            <ChevronDownIcon className="size-3.5 shrink-0 opacity-50 sm:size-4" />
+            <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
           )}
         </button>
         {current ? (
@@ -553,7 +553,7 @@ export function ProjectPickerTrigger({
               onOpenContext(current.id);
             }}
           >
-            <Settings2Icon className="size-3.5 sm:size-4" />
+            <Settings2Icon className="size-4" />
             <span className="sr-only">Project settings</span>
           </button>
         ) : null}

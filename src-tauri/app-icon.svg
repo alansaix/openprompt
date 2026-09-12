@@ -1,15 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- Rounded square fills the canvas (same ~19.4% radius as the old icon, no extra padding). -->
-  <rect width="1024" height="1024" rx="199" ry="199" fill="#ffffff"/>
-  <!-- Logo is circular, so it can fill most of the canvas without being clipped. -->
-  <svg x="72" y="87" width="880" height="849" viewBox="0 0 400 385.57">
-    <defs>
-      <radialGradient id="mark" cx="203.55" cy="202.04" r="215.15" gradientUnits="userSpaceOnUse">
-        <stop offset="0" stop-color="#e553dc"/>
-        <stop offset="1" stop-color="#7230f9"/>
-      </radialGradient>
-    </defs>
-    <g fill="url(#mark)">
+  <!-- 824px squircle. Gray-silver rim sits on the tile edge, not outside it. -->
+  <rect x="100" y="100" width="824" height="824" rx="184" ry="184" fill="#2C2C2E" stroke="#8E8E93" stroke-width="11"/>
+  <svg x="232" y="242" width="560" height="540" viewBox="0 0 400 385.57">
+    <g fill="#ffffff">
       <polygon points="21.86 131.55 76.83 131.55 0 185.51 7.68 210.29 119.76 131.55 154.94 106.85 32.23 105.94 21.86 131.55"/>
       <polygon points="161.8 113.06 10.23 218.51 18.18 244.15 180.27 130.28 196.21 119.09 175.44 103.47 161.8 113.06"/>
       <polygon points="45.82 72.37 35.82 97.06 166.89 97.06 134.02 72.37 45.82 72.37"/>

@@ -3,47 +3,8 @@
 use std::process::Command;
 use std::sync::Mutex;
 
+use crate::platform::shared::{is_prompt_box, match_watched, WATCHED};
 use crate::store::read_store;
-
-/// (frontmost app name, prompt source tag)
-const WATCHED: [(&str, &str); 5] = [
-    ("Claude", "claude"),
-    ("Cursor", "cursor"),
-    ("Antigravity", "antigravity"),
-    // Codex Desktop / IDE app; the Codex VS Code extension is a "Code" window.
-    ("Codex", "codex"),
-    // VS Code: Copilot Chat and every other chat participant, Codex included.
-    ("Code", "vscode"),
-];
-/// Cursor/Antigravity: capture only from the chat/composer box.
-const CHAT_HINTS: [&str; 16] = [
-    "chat",
-    "ask",
-    "plan",
-    "composer",
-    "agent",
-    "prompt",
-    "aislash",
-    "message input",
-    "message",
-    "tiptap",
-    "prosemirror",
-    "editor-content",
-    "chatinput",
-    "chat-input",
-    "text entry",
-    "textarea",
-];
-/// Reject these so Antigravity/Cursor code editors never arm Enhance.
-const EDITOR_HINTS: [&str; 7] = [
-    "monaco",
-    "minimap",
-    "terminal",
-    "codemirror",
-    "suggest-widget",
-    "code editor",
-    "accessibility options",
-];
 
 /// Last prompt-box text for Enhance eligibility (not used for capture).
 static LAST_TEXT: Mutex<String> = Mutex::new(String::new());
@@ -476,17 +437,29 @@ fn focused_input_helpers(app_name: &str, main_pid: i32) -> Option<(String, Strin
 }
 
 fn renderer_pids(app_name: &str, main_pid: i32) -> Vec<i32> {
-    // pgrep uses regex: escape parens so "Helper (Renderer)" matches literally
-    let out = Command::new("pgrep")
-        .args(["-f", &format!(r"{app_name} Helper \(Renderer\)")])
-        .output()
-        .ok();
-    let Some(out) = out else { return Vec::new() };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| line.trim().parse::<i32>().ok())
-        .filter(|pid| *pid != main_pid)
-        .collect()
+    // pgrep uses regex: escape parens so "Helper (Renderer)" matches literally.
+    let mut patterns = vec![format!(r"{app_name} Helper \(Renderer\)")];
+    // ChatGPT.app (bundle com.openai.codex) names Chromium helpers
+    // "Codex (Renderer)", not "ChatGPT Helper (Renderer)".
+    if app_name.eq_ignore_ascii_case("ChatGPT") || app_name.eq_ignore_ascii_case("Codex") {
+        patterns.push(r"Codex \(Renderer\)".into());
+    }
+    let mut pids = Vec::new();
+    for pat in patterns {
+        let Ok(out) = Command::new("pgrep").args(["-f", &pat]).output() else {
+            continue;
+        };
+        for pid in String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| line.trim().parse::<i32>().ok())
+            .filter(|pid| *pid != main_pid)
+        {
+            if !pids.contains(&pid) {
+                pids.push(pid);
+            }
+        }
+    }
+    pids
 }
 
 fn enable_helper_ax(app_name: &str, main_pid: i32) {
@@ -513,9 +486,10 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
             std::thread::sleep(std::time::Duration::from_millis(200));
             tick = tick.wrapping_add(1);
             let name = frontmost_app_name();
-            let new_front = WATCHED
-                .iter()
-                .position(|(n, _)| Some(*n) == name.as_deref())
+            let new_front = name
+                .as_deref()
+                .and_then(match_watched)
+                .and_then(|matched| WATCHED.iter().position(|(n, _)| *n == matched))
                 .map_or(0, |i| i + 1);
             if new_front != front {
                 front = new_front;
@@ -561,18 +535,6 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                 ax_ready = true;
             }
 
-            // Claude = chat-only app. Cursor/Antigravity/VS Code = chat-hint filter;
-            // VS Code's "Chat Input" is itself a Monaco editor, so it is accepted first.
-            let is_prompt_box = |label: &str| -> bool {
-                if label.contains("chat input") || label.contains("chatinput") {
-                    return true;
-                }
-                if EDITOR_HINTS.iter().any(|k| label.contains(k)) {
-                    return false;
-                }
-                app_name == "Claude" || CHAT_HINTS.iter().any(|k| label.contains(k))
-            };
-
             let draft = ax::focused_input(p)
                 .or_else(|| focused_input_helpers(app_name, p))
                 .or_else(|| {
@@ -588,7 +550,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
             match draft {
                 Some((text, label)) => {
                     miss_streak = 0;
-                    let text = if is_prompt_box(&label) {
+                    let text = if is_prompt_box(app_name, &label) {
                         text.trim()
                     } else {
                         ""

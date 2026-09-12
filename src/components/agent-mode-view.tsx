@@ -59,6 +59,11 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
 import { useDraft } from '@/lib/use-draft';
 import { foldName, mentionAt, unknownMentions, withMentions } from '@/lib/agent-mentions';
@@ -191,7 +196,7 @@ export function AgentModeToolbar({
         Usage
         <ChevronDownIcon
           className={cn(
-            'size-3.5 shrink-0 transition-transform',
+            'size-4 shrink-0 transition-transform',
             showUsage ? 'rotate-180 opacity-90' : 'opacity-50'
           )}
         />
@@ -206,7 +211,7 @@ export function AgentModeToolbar({
         aria-pressed={showSettings}
         onClick={onToggleSettings}
       >
-        <Settings2Icon />
+        <Settings2Icon className="size-4" />
       </Button>
       <Button
         variant="outline"
@@ -217,7 +222,7 @@ export function AgentModeToolbar({
         disabled={refreshing}
         onClick={refresh}
       >
-        <RefreshCwIcon className={cn(refreshing && 'animate-spin')} />
+        <RefreshCwIcon className={cn('size-4', refreshing && 'animate-spin')} />
       </Button>
     </div>
   );
@@ -246,6 +251,39 @@ function modelShort(model?: string | null) {
   if (!model) return null;
   const m = model.includes(':') ? model.slice(model.indexOf(':') + 1) : model;
   return m.trim() || null;
+}
+
+/** Session memory, same chrome as the capture-thread Filter. */
+function RememberedDropdown({ text }: { text: string }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
+            aria-label="Remembered from earlier sessions"
+            title="Remembered from earlier sessions"
+          />
+        }
+      >
+        <BrainIcon className="size-3.5 shrink-0" />
+        Remembered
+        <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-80">
+        <div className="px-2 py-1.5" onKeyDown={e => e.stopPropagation()}>
+          <p className="text-xs font-medium text-muted-foreground">
+            Remembered from earlier sessions
+          </p>
+          <pre className="mt-1.5 max-h-[min(11rem,32vh)] overflow-x-auto overflow-y-auto whitespace-pre-wrap break-words text-sm font-normal leading-relaxed text-muted-foreground sm:max-h-44">
+            {text}
+          </pre>
+        </div>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }
 
 /** "Cursor · sonnet" - who ran a step and on what. */
@@ -924,6 +962,11 @@ export function AgentModeView({
         )}
 
         <Conversation className="min-h-0 flex-1">
+          {showIdleEmpty && !captureOnly && status.contextAbstract.trim() ? (
+            <div className="absolute right-3 top-3 z-10">
+              <RememberedDropdown text={status.contextAbstract.trim()} />
+            </div>
+          ) : null}
           <ConversationContent
             className={cn('mx-auto w-full max-w-3xl', showIdleEmpty && !captureOnly && 'p-0')}
           >
@@ -975,18 +1018,7 @@ export function AgentModeView({
                 <PaneEmpty
                   title="Run a task with all your agents"
                   description="Describe a task below - agents plan, split, and run it together."
-                >
-                  {status.contextAbstract.trim() ? (
-                    <div className="mt-2 w-full min-w-0 max-w-3xl space-y-1 text-left">
-                      <p className="text-sm font-medium text-muted-foreground">
-                        Remembered from earlier sessions
-                      </p>
-                      <pre className="max-h-[min(11rem,32vh)] overflow-x-auto overflow-y-auto whitespace-pre-wrap break-words rounded-lg border bg-card px-2.5 py-2 text-sm font-normal leading-relaxed text-muted-foreground sm:max-h-44 sm:px-3">
-                        {status.contextAbstract.trim()}
-                      </pre>
-                    </div>
-                  ) : null}
-                </PaneEmpty>
+                />
               </div>
             )}
           </ConversationContent>
@@ -1048,7 +1080,7 @@ export function AgentModeView({
       )}
 
       {/* Composer stays on saved chats too - sending continues that chat */}
-      <div className="shrink-0 border-t bg-card p-3">
+      <div className="shrink-0 bg-background p-3">
         <div className="relative mx-auto w-full max-w-3xl">
           <PreflightNotes usage={status.usage} available={available} onRefresh={refresh} />
           <MentionMenu

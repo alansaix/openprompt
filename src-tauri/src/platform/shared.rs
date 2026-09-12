@@ -1,13 +1,14 @@
 //! Shared IDE names / chat-vs-editor label hints for Enhance watchers.
-#![cfg_attr(target_os = "macos", allow(dead_code))]
 
 /// (frontmost process / window name match, source tag)
-pub const WATCHED: [(&str, &str); 5] = [
+pub const WATCHED: [(&str, &str); 6] = [
     ("Claude", "claude"),
     ("Cursor", "cursor"),
     ("Antigravity", "antigravity"),
-    // Codex Desktop / IDE app; the Codex VS Code extension is a "Code" window.
+    // Codex Desktop used to ship as Codex.app; the unified app is ChatGPT.app
+    // with bundle id com.openai.codex. The Codex VS Code extension is "Code".
     ("Codex", "codex"),
+    ("ChatGPT", "codex"),
     // VS Code: Copilot Chat and every other chat participant, Codex included.
     ("Code", "vscode"),
 ];
@@ -46,7 +47,8 @@ pub const EDITOR_HINTS: [&str; 7] = [
 /// Monaco editor (VS Code's "Chat Input") and would trip [`EDITOR_HINTS`].
 const CHAT_SURE: [&str; 2] = ["chat input", "chatinput"];
 
-/// Claude = chat-only app. Cursor/Antigravity/VS Code = chat-hint filter.
+/// Claude / Codex Desktop / ChatGPT.app are chat UIs. Cursor / Antigravity /
+/// VS Code still need a chat-hint so the code editor does not arm Enhance.
 pub fn is_prompt_box(app_name: &str, label: &str) -> bool {
     let label = label.to_lowercase();
     if CHAT_SURE.iter().any(|k| label.contains(k)) {
@@ -55,7 +57,14 @@ pub fn is_prompt_box(app_name: &str, label: &str) -> bool {
     if EDITOR_HINTS.iter().any(|k| label.contains(k)) {
         return false;
     }
-    app_name.eq_ignore_ascii_case("Claude") || CHAT_HINTS.iter().any(|k| label.contains(k))
+    is_chat_only(app_name) || CHAT_HINTS.iter().any(|k| label.contains(k))
+}
+
+fn is_chat_only(app_name: &str) -> bool {
+    matches!(
+        app_name.to_ascii_lowercase().as_str(),
+        "claude" | "codex" | "chatgpt"
+    )
 }
 
 /// The watched app a frontmost process / window name belongs to. Matched on
@@ -127,11 +136,14 @@ mod tests {
         assert_eq!(match_watched("Code - Insiders"), Some("Code"));
         assert_eq!(match_watched("code.exe"), Some("Code"));
         assert_eq!(match_watched("Codex"), Some("Codex"));
+        assert_eq!(match_watched("ChatGPT"), Some("ChatGPT"));
+        assert_eq!(match_watched("ChatGPT.exe"), Some("ChatGPT"));
         assert_eq!(match_watched("Cursor Helper (Renderer)"), Some("Cursor"));
         assert_eq!(match_watched("Xcode"), None);
         assert_eq!(match_watched("Firefox"), None);
         assert_eq!(source_of("Code"), "vscode");
         assert_eq!(source_of("Codex"), "codex");
+        assert_eq!(source_of("ChatGPT"), "codex");
         assert_eq!(source_of("Nope"), "");
     }
 
@@ -143,6 +155,9 @@ mod tests {
             "Editor content;Press Alt+F1 for Accessibility Options."
         ));
         assert!(is_prompt_box("Codex", "message input"));
+        assert!(is_prompt_box("ChatGPT", "text field"));
+        assert!(is_prompt_box("Codex", "text field"));
+        assert!(!is_prompt_box("ChatGPT", "monaco editor"));
         assert!(!is_prompt_box("Cursor", "monaco editor"));
     }
 }

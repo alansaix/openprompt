@@ -80,9 +80,7 @@ export function AuthPage({ onSignedIn }: { onSignedIn: (session: AuthSession) =>
 
       <div className="relative flex w-full max-w-sm flex-col items-center gap-8 text-center animate-in fade-in-0 zoom-in-95 duration-500">
         <div className="flex flex-col items-center gap-4">
-          <div className="size-12 overflow-hidden rounded-full border border-border/60 shadow-sm">
-            <img src="/logo.svg" alt="" className="size-full object-cover" />
-          </div>
+          <img src="/logo-mark.png" alt="" className="size-12 object-contain dark:invert" />
           <div className="space-y-1.5 px-1">
             <h1 className="text-2xl font-semibold tracking-tight">OpenPrompt</h1>
             <p className="text-sm leading-relaxed text-muted-foreground text-balance">

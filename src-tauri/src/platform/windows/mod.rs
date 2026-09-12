@@ -408,3 +408,49 @@ pub fn activate_pid(pid: i32) {
         let _ = SetForegroundWindow(search.found);
     }
 }
+
+/// Give the main window exact-size icons instead of one stretched bitmap.
+///
+/// Tauri builds `default_window_icon` from a single entry of `icon.ico` -
+/// `entries()[0]`, whatever size that happens to be - and Windows then scales
+/// that one bitmap into the title bar (16px) and the alt-tab/taskbar slot
+/// (32px), which is exactly what makes a small icon look soft. The .ico we
+/// ship already holds both sizes drawn for their own pixel grid, so load each
+/// from the executable's icon group (resource 32512, set by tauri-build) at
+/// the size the shell asks for and hand them over directly.
+pub fn apply_window_icons(window: &tauri::WebviewWindow) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+        LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, WM_SETICON,
+    };
+
+    let Ok(hwnd) = window.hwnd() else { return };
+    unsafe {
+        let Ok(instance) = GetModuleHandleW(PCWSTR::null()) else {
+            return;
+        };
+        // 32512 is IDI_APPLICATION - the id tauri-build embeds the .ico under.
+        let id = PCWSTR(32512 as *const u16);
+        for (slot, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let px = GetSystemMetrics(metric);
+            // LoadImageW picks the closest entry in the group for the size
+            // asked for, so an exact match is used as-is.
+            let Ok(icon) =
+                LoadImageW(Some(instance.into()), id, IMAGE_ICON, px, px, LR_DEFAULTCOLOR)
+            else {
+                continue;
+            };
+            // The window does not own these; they live for the process, and
+            // the icon group is freed with the module.
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(slot as usize)),
+                Some(LPARAM(icon.0 as isize)),
+            );
+        }
+    }
+}

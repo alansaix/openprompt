@@ -161,7 +161,12 @@ pub fn run() {
                 return;
             }
             if window.label() == "main" {
-                if let tauri::WindowEvent::ThemeChanged(_) = event {
+                // Theme picks the mark's colour, display scale its size.
+                if matches!(
+                    event,
+                    tauri::WindowEvent::ThemeChanged(_)
+                        | tauri::WindowEvent::ScaleFactorChanged { .. }
+                ) {
                     tray::apply_icon(window.app_handle());
                 }
                 if let tauri::WindowEvent::Focused(true) = event {
@@ -215,6 +220,14 @@ pub fn run() {
                 });
             tray_b.build(app)?;
             tray::refresh(app.handle());
+
+            // Tauri gives the window one bitmap out of icon.ico and lets
+            // Windows stretch it; swap in icons drawn for the title bar and
+            // alt-tab sizes instead.
+            #[cfg(windows)]
+            if let Some(main) = app.get_webview_window("main") {
+                platform::windows::apply_window_icons(&main);
+            }
 
             // Plan/quota: mint on a timer so a downgrade is visible without Settings.
             account::spawn_sync_loop(app.handle().clone());

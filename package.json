@@ -8,7 +8,8 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "icons:win": "node scripts/gen-win-icons.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",

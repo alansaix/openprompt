@@ -4,11 +4,32 @@ use tauri::{
     image::Image, AppHandle, LogicalSize, Manager, PhysicalPosition, Rect, Theme, WebviewWindow,
 };
 
-/// Black mark — macOS template, and the Windows/Linux icon on a light bar.
+/// Black mark — macOS template, and the Linux icon on a light bar.
 const TRAY_LIGHT: &[u8] = include_bytes!("../../public/menu-bar.png");
-/// White mark — Windows/Linux on a dark taskbar. Template mode is macOS-only,
-/// so a black PNG there reads as a black square.
+/// White mark — Linux on a dark taskbar. Template mode is macOS-only, so a
+/// black PNG there reads as a black square. Windows takes the sized set below.
+#[cfg(not(windows))]
 const TRAY_DARK: &[u8] = include_bytes!("../../public/menu-bar-dark.png");
+
+/// Windows only, ascending: the notification area draws at the small-icon
+/// metric, and `tray-icon` builds the HICON at exactly the size we hand it.
+/// Anything larger is left for the shell to stretch down - bitmap and 1-bit
+/// mask together - which shreds the thin strokes in the mark. Regenerate with
+/// `node scripts/gen-win-icons.mjs`.
+#[cfg(windows)]
+const TRAY_LIGHT_SIZES: [(i32, &[u8]); 4] = [
+    (16, include_bytes!("../../public/menu-bar-16.png")),
+    (20, include_bytes!("../../public/menu-bar-20.png")),
+    (24, include_bytes!("../../public/menu-bar-24.png")),
+    (32, include_bytes!("../../public/menu-bar-32.png")),
+];
+#[cfg(windows)]
+const TRAY_DARK_SIZES: [(i32, &[u8]); 4] = [
+    (16, include_bytes!("../../public/menu-bar-dark-16.png")),
+    (20, include_bytes!("../../public/menu-bar-dark-20.png")),
+    (24, include_bytes!("../../public/menu-bar-dark-24.png")),
+    (32, include_bytes!("../../public/menu-bar-dark-32.png")),
+];
 
 fn png_icon(bytes: &'static [u8]) -> Image<'static> {
     Image::from_bytes(bytes).expect("tray icon")
@@ -21,7 +42,35 @@ pub fn icon_for(app: &AppHandle) -> Image<'static> {
     if cfg!(target_os = "macos") {
         return png_icon(TRAY_LIGHT);
     }
-    png_icon(if is_dark(app) { TRAY_DARK } else { TRAY_LIGHT })
+    png_icon(mark_png(is_dark(app)))
+}
+
+/// 16px at 100% DPI, 20/24/32 as the display scales. Smallest asset that
+/// covers it, so the shell never has to enlarge one.
+#[cfg(windows)]
+fn mark_png(dark: bool) -> &'static [u8] {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+    let want = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    let set: &[(i32, &'static [u8])] = if dark {
+        &TRAY_DARK_SIZES
+    } else {
+        &TRAY_LIGHT_SIZES
+    };
+    let pick = set
+        .iter()
+        .find(|(px, _)| *px >= want)
+        .or_else(|| set.last())
+        .expect("tray icon sizes are never empty");
+    pick.1
+}
+
+#[cfg(not(windows))]
+fn mark_png(dark: bool) -> &'static [u8] {
+    if dark {
+        TRAY_DARK
+    } else {
+        TRAY_LIGHT
+    }
 }
 
 pub fn icon_as_template() -> bool {
@@ -35,7 +84,8 @@ fn is_dark(app: &AppHandle) -> bool {
         .unwrap_or(true)
 }
 
-/// Swap the Windows/Linux tray mark when the OS theme changes.
+/// Re-pick the Windows/Linux tray mark: colour when the OS theme changes,
+/// and on Windows the size when the display scale does.
 pub fn apply_icon(app: &AppHandle) {
     if cfg!(target_os = "macos") {
         return;

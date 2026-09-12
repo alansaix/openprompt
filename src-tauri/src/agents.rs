@@ -280,6 +280,318 @@ fn kind_of(text: &str) -> &'static str {
     }
 }
 
+/// Verbs that ask for work on the repository. A message with one of these is a
+/// task, however short.
+const TASK_VERBS: &[&str] = &[
+    "add",
+    "build",
+    "change",
+    "check in",
+    "clean up",
+    "commit",
+    "configure",
+    "convert",
+    "create",
+    "debug",
+    "delete",
+    "deploy",
+    "disable",
+    "enable",
+    "extract",
+    "fix",
+    "generate",
+    "implement",
+    "improve",
+    "install",
+    "integrate",
+    "make",
+    "migrate",
+    "move",
+    "optimi",
+    "port",
+    "push",
+    "refactor",
+    "remove",
+    "rename",
+    "replace",
+    "rewrite",
+    "run",
+    "set up",
+    "setup",
+    "split",
+    "test",
+    "update",
+    "upgrade",
+    "verify",
+    "wire",
+    "write",
+];
+
+/// Openers of small talk and acknowledgements.
+const CHAT_OPENERS: &[&str] = &[
+    "hi",
+    "hello",
+    "hey",
+    "heya",
+    "hiya",
+    "yo",
+    "sup",
+    "good morning",
+    "good afternoon",
+    "good evening",
+    "good night",
+    "morning",
+    "evening",
+    "thanks",
+    "thank you",
+    "thx",
+    "ty",
+    "cheers",
+    "ok",
+    "okay",
+    "k",
+    "kk",
+    "cool",
+    "nice",
+    "great",
+    "awesome",
+    "perfect",
+    "sweet",
+    "lol",
+    "haha",
+    "hmm",
+    "hm",
+    "wow",
+    "oh",
+    "ah",
+    "yes",
+    "yep",
+    "yeah",
+    "yup",
+    "no",
+    "nope",
+    "nah",
+    "sure",
+    "fine",
+    "got it",
+    "sounds good",
+    "makes sense",
+    "understood",
+    "bye",
+    "goodbye",
+    "see you",
+    "later",
+    "hey there",
+    "hi there",
+    "hello there",
+    "good job",
+    "well done",
+    "love it",
+    "looks good",
+    "lgtm",
+    "np",
+    "no problem",
+    "you're welcome",
+    "welcome",
+    "please",
+    "ping",
+];
+
+/// Approvals and nudges that mean "do the work": a task, never small talk.
+const PROCEED: &[&str] = &[
+    "go ahead",
+    "go for it",
+    "do it",
+    "do that",
+    "proceed",
+    "continue",
+    "carry on",
+    "keep going",
+    "next",
+    "ship it",
+    "let's go",
+    "lets go",
+    "start",
+    "begin",
+    "resume",
+    "try again",
+    "retry",
+    "build it",
+    "run it",
+];
+
+/// Openers of a question about the code that wants an answer, not a change.
+const CHAT_VERBS: &[&str] = &[
+    "explain",
+    "describe",
+    "summarize",
+    "summarise",
+    "tell me",
+    "show me",
+    "walk me through",
+    "list",
+    "give me an overview",
+    "overview of",
+    "compare",
+    "what about",
+    "any idea",
+    "do you know",
+    "remind me",
+];
+
+/// Questions about the assistant itself, not the code.
+const META_ASKS: &[&str] = &[
+    "who are you",
+    "what are you",
+    "what can you do",
+    "what do you do",
+    "how are you",
+    "how's it going",
+    "hows it going",
+    "are you there",
+    "can you hear me",
+    "are you working",
+    "you there",
+    "what is this",
+    "what's this",
+    "whats this",
+    "how does this work",
+    "how do i use",
+    "how to use this",
+    "what model are you",
+    "which model",
+    "what agents",
+    "which agents",
+    "what's up",
+    "whats up",
+    "how do you work",
+    "help",
+];
+
+/// Whether a message is conversation rather than a task: a greeting, an
+/// acknowledgement, a question about the assistant, or a short question about
+/// the project. Chat is answered in one reply that may read the repo; a task is
+/// planned, built and verified. When in doubt the message is a task - nothing
+/// asked for must go unbuilt - except that a plain greeting is never one.
+pub fn is_chat(text: &str) -> bool {
+    let raw = text.trim();
+    if raw.is_empty() {
+        return false;
+    }
+    let t = raw.to_ascii_lowercase();
+    // Code, paths and mentions are the shape of work, not talk.
+    if t.contains('`')
+        || t.contains('@')
+        || t.contains("```")
+        || t.contains("src/")
+        || t.contains("./")
+        || t.contains("::")
+        || t.contains("->")
+        || t.contains("=>")
+        || t.contains("()")
+        || t.contains('{')
+        || t.contains(".rs")
+        || t.contains(".ts")
+        || t.contains(".tsx")
+        || t.contains(".js")
+        || t.contains(".py")
+        || t.contains(".go")
+        || t.contains(".md")
+        || t.contains(".json")
+        || t.contains(".css")
+        || t.contains(".html")
+        || t.contains(".yml")
+        || t.contains(".yaml")
+        || t.contains(".toml")
+    {
+        return false;
+    }
+    let words: Vec<&str> = t
+        .split(|c: char| c.is_whitespace())
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\''))
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        return true; // punctuation only
+    }
+    let joined = words.join(" ");
+    let phrase_in = |s: &str, p: &str| {
+        s == p
+            || s.starts_with(&format!("{p} "))
+            || s.contains(&format!(" {p} "))
+            || s.ends_with(&format!(" {p}"))
+    };
+    // "go ahead", "continue", "next" - the work is the point, however short.
+    if PROCEED.iter().any(|p| phrase_in(&joined, p)) {
+        return false;
+    }
+    let has_task_verb = |ws: &[&str]| {
+        let s = ws.join(" ");
+        TASK_VERBS
+            .iter()
+            .any(|v| phrase_in(&s, v) || (v.ends_with("optimi") && s.contains(v)))
+    };
+    // A greeting, then anything: "hi", "hey there", "thanks a lot!". A greeting
+    // that goes on to ask for work is a task ("hi, add a button").
+    let opener_len = CHAT_OPENERS
+        .iter()
+        .filter(|o| joined == **o || joined.starts_with(&format!("{o} ")))
+        .map(|o| o.split_whitespace().count())
+        .max();
+    if let Some(n) = opener_len {
+        let rest = &words[n..];
+        if rest.len() <= 6 && !has_task_verb(rest) {
+            return true;
+        }
+    }
+    let verb = has_task_verb(&words);
+    if !verb && words.len() <= 14 && META_ASKS.iter().any(|m| joined.contains(m)) {
+        return true;
+    }
+    // "explain how routing works" - an answer is wanted, not a change.
+    if !verb && words.len() <= 40 && CHAT_VERBS.iter().any(|v| joined.starts_with(v)) {
+        return true;
+    }
+    if words.len() > 14 {
+        return false;
+    }
+    let question = raw.ends_with('?')
+        || words[0] == "what"
+        || words[0] == "why"
+        || words[0] == "how"
+        || words[0] == "where"
+        || words[0] == "when"
+        || words[0] == "which"
+        || words[0] == "who"
+        || words[0] == "is"
+        || words[0] == "are"
+        || words[0] == "does"
+        || words[0] == "do"
+        || words[0] == "can"
+        || words[0] == "could"
+        || words[0] == "should";
+    // "can you add a login page?" is a request; "how does auth work?" is a question.
+    let asks_for_work = verb
+        && (joined.starts_with("can you")
+            || joined.starts_with("could you")
+            || joined.starts_with("please")
+            || joined.starts_with("would you")
+            || joined.starts_with("will you")
+            || joined.starts_with("i want")
+            || joined.starts_with("i need")
+            || joined.starts_with("let's")
+            || joined.starts_with("lets")
+            || !question);
+    if asks_for_work {
+        return false;
+    }
+    if question {
+        return true;
+    }
+    // Two or three words with no verb of work: "nice work", "all good", "one sec".
+    words.len() <= 3
+}
+
 /// Kind for one named team member: the role name first, then the brief + goal.
 fn member_kind(name: &str, role: &str, goal: &str) -> &'static str {
     let n = name.to_ascii_lowercase();
@@ -499,10 +811,16 @@ fn thread_digest(history: &[Value]) -> String {
 /// [`task_goal`] titles the whole thread from the first one it finds.
 fn turn_markdown(task: &Value, i: usize) -> String {
     let goal = task["goal"].as_str().unwrap_or("");
-    let mut l2 = if i == 0 {
-        format!("\nGoal: {goal}\n")
+    // A chat turn is `Chat:`, so the memory levels title a thread by its work.
+    let key = if task["mode"] == "chat" {
+        "Chat"
     } else {
-        format!("\n## Turn {}\n\nGoal: {goal}\n", i + 1)
+        "Goal"
+    };
+    let mut l2 = if i == 0 {
+        format!("\n{key}: {goal}\n")
+    } else {
+        format!("\n## Turn {}\n\n{key}: {goal}\n", i + 1)
     };
     let pin = task["plannerInputTokens"].as_u64().unwrap_or(0);
     let pout = task["plannerOutputTokens"].as_u64().unwrap_or(0);
@@ -556,13 +874,24 @@ fn viking_task_entries(dir: &PathBuf) -> Result<Vec<(i64, String)>, String> {
     Ok(tasks)
 }
 
+/// A thread's title: its first task goal, else its first chat message.
 fn task_goal(body: &str) -> String {
-    body.lines()
-        .find_map(|l| l.strip_prefix("Goal: "))
-        .map(str::trim)
-        .filter(|g| !g.is_empty())
-        .unwrap_or("Untitled task")
-        .to_string()
+    let first = |key: &str| {
+        body.lines()
+            .find_map(|l| l.strip_prefix(key))
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .map(str::to_string)
+    };
+    first("Goal: ")
+        .or_else(|| first("Chat: "))
+        .unwrap_or_else(|| "Untitled task".to_string())
+}
+
+/// Whether a saved thread did any work. Threads that were only conversation
+/// stay in the chat list but out of the memory the agents are briefed with.
+fn has_work(body: &str) -> bool {
+    body.lines().any(|l| l.starts_with("Goal: "))
 }
 
 /// Rebuild L0/L1 from whatever task-*.md files remain.
@@ -571,7 +900,10 @@ fn viking_rebuild_levels(project_id: &str) -> Result<(), String> {
     if !dir.exists() {
         return Ok(());
     }
-    let tasks = viking_task_entries(&dir)?;
+    let tasks: Vec<(i64, String)> = viking_task_entries(&dir)?
+        .into_iter()
+        .filter(|(_, body)| has_work(body))
+        .collect();
     let l0: String = tasks
         .iter()
         .take(8)
@@ -994,12 +1326,15 @@ pub fn cancel() {
 
 /// Start a pipeline for `goal` in `folder`. One at a time; a second task is refused.
 /// `mode` is the composer's Plan / Build / Test pick; `None` uses the default.
+/// `chat` forces a conversational reply (`Some(true)`) or a task (`Some(false)`);
+/// `None` reads the message (see [`is_chat`]).
 pub fn start(
     app: tauri::AppHandle,
     project_id: String,
     folder: String,
     goal: String,
     stages: Option<Vec<String>>,
+    chat: Option<bool>,
 ) -> Result<(), String> {
     // Agent Mode needs an authorised named project, not "whatever folder is open".
     if project_id.trim().is_empty() || folder.trim().is_empty() {
@@ -1052,9 +1387,15 @@ pub fn start(
     held["stages"] = json!(picked.list());
     held["test"] = json!(picked.test);
     hold_mode(Some(held));
+    // "hi" is answered, not planned, built and verified.
+    let chat = chat.unwrap_or_else(|| is_chat(&goal));
     std::thread::spawn(move || {
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run(&app, &project_id, &folder, &goal);
+            if chat {
+                run_chat(&app, &project_id, &folder, &goal);
+            } else {
+                run(&app, &project_id, &folder, &goal);
+            }
         }));
         hold_mode(None);
         RUNNING.store(false, Ordering::SeqCst);
@@ -1072,6 +1413,148 @@ pub fn start(
         }
     });
     Ok(())
+}
+
+/// The thread this message joins and the context every prompt of it carries:
+/// `(thread id, earlier turns, context)`. A follow-up joins the chat already
+/// on screen; New chat (or another project) drops it and this becomes turn one
+/// of a fresh thread. Context is viking L0/L1, the project index digest, and
+/// the last turns of this chat - a Build turn after a Plan turn must see the plan.
+fn open_thread(project_id: &str, folder: &str) -> (Value, Value, String) {
+    let mut context = viking_load(project_id);
+    if let Ok(digest) = crate::context::ide_digest(project_id) {
+        if !digest.trim().is_empty() {
+            context.push_str("\n\n### Project index digest\n");
+            context.push_str(&truncate_chars(&digest, 4000));
+        }
+    }
+    let prior = continuing(project_id, folder);
+    let thread_id = prior
+        .as_ref()
+        .map_or_else(|| json!(now_ms()), |p| p["id"].clone());
+    let history = prior.map_or_else(|| json!([]), |p| Value::Array(turns(&p)));
+    if let Some(digest) = history.as_array().map(|h| thread_digest(h)) {
+        if !digest.is_empty() {
+            context.push_str("\n\n### Earlier in this chat\n");
+            context.push_str(&digest);
+        }
+    }
+    (thread_id, history, context)
+}
+
+/// The ask behind a chat turn: answer, reading the repo if that helps, change nothing.
+fn chat_prompt(agent_id: &str, folder: &str, goal: &str, context: &str) -> String {
+    let label = crate::acp::agent(agent_id)
+        .map(|a| a.label)
+        .unwrap_or(agent_id);
+    format!(
+        "You are {label}, the assistant in OpenPrompt's Agent Mode for the repository at \
+         {folder}. This message is conversation, not a task: reply directly and briefly, in \
+         plain words, the way a colleague would in chat. If it is a question about the \
+         project, read the files you need (read-only commands such as git status, git log, ls \
+         and tests are fine) and answer from what is actually there. Do not create, edit or \
+         delete any file. If the user is really asking for a change or approving earlier work, \
+         say in one line what you would do and that sending it as a task (for example \"go \
+         ahead and build that\") will plan, build and verify it. No headings, no preamble, no \
+         summary of these instructions.\n\n\
+         {}\
+         ## Message\n{goal}\n",
+        if context.is_empty() {
+            String::new()
+        } else {
+            format!("## Project context (OpenViking)\n{context}\n\n")
+        }
+    )
+}
+
+/// One conversational turn: no prompt row, no plan, no stages - one agent
+/// answers, streaming, and the reply joins the thread like any other turn.
+fn run_chat(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
+    let available = healthy_agents();
+    let (thread_id, history, context) = open_thread(project_id, folder);
+    let mut task = json!({
+        "id": thread_id,
+        "history": history,
+        "projectId": project_id,
+        "folder": folder,
+        "goal": goal,
+        "mode": "chat",
+        "stages": [],
+        "plan": Value::Null,
+        "promptId": Value::Null,
+        "phase": "running",
+        "planner": "pipeline",
+        "plannerInputTokens": 0,
+        "plannerOutputTokens": 0,
+        "startedAt": now_ms(),
+        "finishedAt": Value::Null,
+        "subtasks": [{
+            "id": 1,
+            "title": truncate_chars(first_line(goal), 80),
+            "kind": "chat",
+            "instruction": goal,
+            "agent": Value::Null,
+            "status": "running",
+            "output": "",
+            "attempts": [],
+            "inputTokens": 0,
+            "outputTokens": 0,
+        }],
+        "messages": [],
+        "contextUri": viking_uri(project_id),
+        "error": Value::Null,
+    });
+    publish(app, &task);
+
+    let mut tried: Vec<String> = Vec::new();
+    let cool = crate::gateway::cooling();
+    let dead = crate::gateway::exhausted();
+    let mut last_err = String::new();
+    // Routed like a plan ask: a reasoning agent answers, failing over on limits.
+    while let Some(id) = pick_agent_for("plan", goal, &available, &tried, &cool, &dead, &[]) {
+        if CANCEL.load(Ordering::SeqCst) {
+            return finish(app, task, "cancelled", None);
+        }
+        let model = auto_model(id, "plan", goal);
+        task["subtasks"][0]["agent"] = json!(id);
+        task["subtasks"][0]["model"] = json!(model);
+        publish(app, &task);
+        let ask = chat_prompt(id, folder, goal, &context);
+        crate::live::begin(project_id, &task["id"], 1, id);
+        let out = crate::acp::prompt_agent_chat(id, folder, &ask, model.as_deref());
+        crate::live::end();
+        match out {
+            Ok(out) => {
+                record_success(id);
+                task["subtasks"][0]["status"] = json!("done");
+                task["subtasks"][0]["output"] = json!(out.text);
+                task["subtasks"][0]["inputTokens"] = json!(out.input_tokens);
+                task["subtasks"][0]["outputTokens"] = json!(out.output_tokens);
+                return finish(app, task, "done", None);
+            }
+            Err(e) if crate::acp::is_cancel(&e) => return finish(app, task, "cancelled", None),
+            Err(e) => {
+                let limit = record_failure(id, &e);
+                tried.push(id.to_string());
+                if let Some(att) = task["subtasks"][0]["attempts"].as_array_mut() {
+                    att.push(json!({ "agent": id, "error": e, "limit": limit, "at": now_ms() }));
+                }
+                publish(app, &task);
+                last_err = e;
+            }
+        }
+    }
+    task["subtasks"][0]["status"] = json!("failed");
+    finish(
+        app,
+        task,
+        "error",
+        Some(if last_err.is_empty() {
+            "No agent is available to answer right now.".into()
+        } else {
+            last_err
+        }),
+    );
 }
 
 /// Run the pipeline on its own thread; every transition is published.
@@ -1101,28 +1584,7 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
         }
     }
     let available = healthy_agents();
-    // Viking L0/L1 plus the project index digest.
-    let mut context = viking_load(project_id);
-    if let Ok(digest) = crate::context::ide_digest(project_id) {
-        if !digest.trim().is_empty() {
-            context.push_str("\n\n### Project index digest\n");
-            context.push_str(&truncate_chars(&digest, 4000));
-        }
-    }
-    // A follow-up joins the chat already on screen; New chat (or another
-    // project) drops it and this becomes turn one of a fresh thread.
-    let prior = continuing(project_id, folder);
-    let thread_id = prior
-        .as_ref()
-        .map_or_else(|| json!(now_ms()), |p| p["id"].clone());
-    let history = prior.map_or_else(|| json!([]), |p| Value::Array(turns(&p)));
-    // Earlier turns of this chat: a Build turn after a Plan turn must see the plan.
-    if let Some(digest) = history.as_array().map(|h| thread_digest(h)) {
-        if !digest.is_empty() {
-            context.push_str("\n\n### Earlier in this chat\n");
-            context.push_str(&digest);
-        }
-    }
+    let (thread_id, history, context) = open_thread(project_id, folder);
     let mut task = json!({
         "id": thread_id,
         "history": history,
@@ -1182,7 +1644,7 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
             String::new(),
         )
     } else {
-        match plan(folder, goal, &context, &available, mode) {
+        match plan(&task, folder, goal, &context, &available, mode) {
             Ok(v) => v,
             Err(e) => return finish(app, task, "error", Some(e)),
         }
@@ -1901,6 +2363,13 @@ fn run_round(
                     {
                         let mut t = lock(&shared);
                         t["subtasks"][i]["agent"] = json!(id);
+                        // the member's turn streams to the chat as its step
+                        crate::a2a::watch(
+                            &name,
+                            t["projectId"].as_str().unwrap_or(""),
+                            &t["id"],
+                            t["subtasks"][i]["id"].as_u64().unwrap_or(i as u64 + 1),
+                        );
                         publish(&app, &t);
                     }
                     match crate::a2a::send(&url, &context_id, &ask) {
@@ -2084,7 +2553,11 @@ fn coordinate(
         if CANCEL.load(Ordering::SeqCst) {
             return Err(crate::acp::CANCELLED.into());
         }
-        match crate::acp::prompt_agent_task_readonly(id, folder, &ask, "review", None) {
+        // Step 0 is the coordinator's slot in the live view.
+        crate::live::begin(task["projectId"].as_str().unwrap_or(""), &task["id"], 0, id);
+        let verdict = crate::acp::prompt_agent_task_readonly(id, folder, &ask, "review", None);
+        crate::live::end();
+        match verdict {
             Ok(out) => {
                 record_success(id);
                 return Ok((id, parse_verdict(&out.text)));
@@ -2460,7 +2933,10 @@ fn auto_model(agent_id: &str, kind: &str, text: &str) -> Option<String> {
 }
 
 /// Ask the planning agent to decompose the goal, the way `mode` needs it.
+/// `task` is the run being planned - the live view streams the planner's
+/// reading of the repo as its step 0.
 fn plan(
+    task: &Value,
     folder: &str,
     goal: &str,
     context: &str,
@@ -2515,7 +2991,10 @@ fn plan(
     let cool = crate::gateway::cooling();
     let dead = crate::gateway::exhausted();
     while let Some(id) = pick_agent_for("plan", goal, available, &tried, &cool, &dead, &[]) {
-        match crate::acp::prompt_agent_plan(id, folder, &ask) {
+        crate::live::begin(task["projectId"].as_str().unwrap_or(""), &task["id"], 0, id);
+        let reply = crate::acp::prompt_agent_plan(id, folder, &ask);
+        crate::live::end();
+        match reply {
             Ok(reply) => {
                 record_success(id);
                 if let Some(list) = parse_plan(&reply.text) {
@@ -2629,12 +3108,20 @@ fn execute(
         task["subtasks"][i]["agent"] = json!(id);
         task["subtasks"][i]["model"] = json!(model);
         publish(app, task);
+        // Stream this step - text, tools, files - to the chat while it runs.
+        crate::live::begin(
+            task["projectId"].as_str().unwrap_or(""),
+            &task["id"],
+            task["subtasks"][i]["id"].as_u64().unwrap_or(i as u64 + 1),
+            id,
+        );
         // Task-sized budget; answer-sized prompt_agent would kill at 120s.
         let result = if read_only {
             crate::acp::prompt_agent_task_readonly(id, folder, &ask, &kind, model.as_deref())
         } else {
             crate::acp::prompt_agent_task_on(id, folder, &ask, &kind, model.as_deref())
         };
+        crate::live::end();
         match result {
             Ok(out) => {
                 record_success(id);
@@ -2758,6 +3245,58 @@ mod tests {
         pick_from_route(
             kind, available, tried, cooling, exhausted, used, None, false, true, true,
         )
+    }
+
+    /// Small talk and questions are chat; anything asking for work is a task.
+    #[test]
+    fn chat_or_task() {
+        for chat in [
+            "hi",
+            "Hi!",
+            "hello there",
+            "hey, how are you?",
+            "thanks a lot!",
+            "ok",
+            "cool, nice work",
+            "what can you do?",
+            "who are you",
+            "how does the enhance flow work?",
+            "what does this repo do?",
+            "why is the build failing?",
+            "explain how routing works",
+            "can you explain the pipeline?",
+            "is the login page done?",
+            "how do I run the tests?",
+            "does this make sense?",
+            "help",
+            "one sec",
+            "...",
+        ] {
+            assert!(is_chat(chat), "should be chat: {chat:?}");
+        }
+        for task in [
+            "add a login page",
+            "hi, add a button to the header",
+            "can you add a login page?",
+            "please fix the failing build",
+            "fix the failing build",
+            "write tests for auth",
+            "refactor `agents.rs` into modules",
+            "update src/store.ts to export the new type",
+            "go ahead",
+            "ok go ahead and build it",
+            "continue",
+            "next",
+            "yes build it",
+            "help me fix the build",
+            "@QA run the e2e suite",
+            "test the login flow",
+            "explain and then fix the bug in the router",
+            "Implement the roadmap item about tray theming, then run the test suite \
+             and report which tests were added and what changed in the app shell.",
+        ] {
+            assert!(!is_chat(task), "should be task: {task:?}");
+        }
     }
 
     /// @mentions: token boundaries, case-insensitive, longest name wins.

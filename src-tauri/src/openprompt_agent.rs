@@ -436,7 +436,9 @@ pub fn run(
         if crate::acp::aborted() {
             return Err(crate::acp::CANCELLED.into());
         }
-        let answer = post_turn(kind, &system, &messages, 4_096, read_only, model)?;
+        // A chat reply is billed like a plan: read the repo, write nothing.
+        let api_mode = if kind == "chat" { "plan" } else { kind };
+        let answer = post_turn(api_mode, &system, &messages, 4_096, read_only, model)?;
         let billed = usage_of(&answer);
         usage.input += billed.input;
         usage.output += billed.output;
@@ -446,8 +448,10 @@ pub fn run(
             if let Some(t) = block["text"].as_str() {
                 if !said.is_empty() {
                     said.push('\n');
+                    crate::live::text("\n");
                 }
                 said.push_str(t);
+                crate::live::text(t);
             }
         }
 
@@ -474,6 +478,23 @@ pub fn run(
             .map(|b| {
                 let use_ = &b["toolUse"];
                 let name = use_["name"].as_str().unwrap_or("");
+                let call_id = use_["toolUseId"].as_str().unwrap_or(name);
+                let tool_kind = crate::live::kind_of_tool(name);
+                let path = use_["input"]["path"].as_str();
+                let title = match name {
+                    "read_file" => format!("Read {}", path.unwrap_or("a file")),
+                    "write_file" => format!("Write {}", path.unwrap_or("a file")),
+                    "list_files" => format!("List {}", path.unwrap_or(".")),
+                    "run_command" => format!(
+                        "Run `{}`",
+                        crate::agents::truncate_chars(
+                            use_["input"]["command"].as_str().unwrap_or("").trim(),
+                            80
+                        )
+                    ),
+                    other => format!("Use {other}"),
+                };
+                crate::live::tool(call_id, tool_kind, &title, path, "running");
                 // Belt and braces: a model that writes anyway on a read-only turn is refused.
                 let (text, is_error) = if read_only && name == "write_file" {
                     (
@@ -483,6 +504,13 @@ pub fn run(
                 } else {
                     run_tool(root, name, &use_["input"])
                 };
+                crate::live::tool(
+                    call_id,
+                    tool_kind,
+                    &title,
+                    path,
+                    if is_error { "error" } else { "done" },
+                );
                 json!({ "toolResult": {
                     "toolUseId": use_["toolUseId"],
                     "content": [{ "text": text }],
@@ -564,7 +592,7 @@ pub fn models() -> Vec<(String, String)> {
 /// The account slot a sub-task kind bills against.
 pub fn slot_for(kind: &str) -> &'static str {
     match kind {
-        "plan" | "reasoning" | "review" | "research" => "plan",
+        "plan" | "reasoning" | "review" | "research" | "chat" => "plan",
         "test" => "test",
         _ => "code",
     }

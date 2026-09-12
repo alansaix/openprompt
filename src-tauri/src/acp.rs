@@ -333,9 +333,25 @@ pub const AGENTS: &[Agent] = &[
         bin_args: &[],
         npx: None,
         // --trust: print mode otherwise stops at an unanswerable Workspace Trust prompt.
-        print: Some(&["-p", "--output-format", "text", "--trust"]),
+        // stream-json + partial output: NDJSON events as the agent works - text
+        // deltas, tool calls with file paths - so the chat shows the work live.
+        // `print_prompt` folds the stream back into the final answer.
+        print: Some(&[
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--stream-partial-output",
+            "--trust",
+        ]),
         // --force: sub-tasks edit and run commands; without it headless mode stalls.
-        print_task: Some(&["-p", "--output-format", "text", "--trust", "--force"]),
+        print_task: Some(&[
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--stream-partial-output",
+            "--trust",
+            "--force",
+        ]),
         list_models: Some(&["--list-models"]),
         install: Install::shell(
             "curl https://cursor.com/install -fsS | bash",
@@ -1010,13 +1026,36 @@ impl Conn {
             Some("agent_message_chunk") => {
                 if let Some(t) = update["content"]["text"].as_str() {
                     self.text.push_str(t);
+                    crate::live::text(t);
                 }
             }
             // Protocol v2 upsert: a `content` array replaces what came before.
             Some("agent_message") => {
                 if update["content"].is_array() {
                     self.text = joined(&update["content"]);
+                    crate::live::set_text(&self.text);
                 }
+            }
+            // The agent's tools, as it uses them: title, kind, the files touched.
+            Some("tool_call") | Some("tool_call_update") => live_tool_call(update),
+            // The agent's own to-do list.
+            Some("plan") => {
+                let entries: Vec<Value> = update["entries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|e| {
+                        json!({
+                            "text": e["content"].as_str().unwrap_or(""),
+                            "status": match e["status"].as_str() {
+                                Some("in_progress") => "running",
+                                Some("completed") => "done",
+                                _ => "pending",
+                            },
+                        })
+                    })
+                    .collect();
+                crate::live::todos(entries);
             }
             Some("state_update") => {
                 if update["state"] == "idle" {
@@ -1067,6 +1106,46 @@ impl Conn {
             return Ok(msg["result"].clone());
         }
     }
+}
+
+/// One ACP `tool_call` / `tool_call_update` into the live view. The first
+/// carries title, kind and locations; updates may carry any subset, and the
+/// `content` of an edit names the file in its `diff` block.
+fn live_tool_call(update: &Value) {
+    let id = update["toolCallId"].as_str().unwrap_or("");
+    if id.is_empty() {
+        return;
+    }
+    let title = update["title"].as_str().unwrap_or("");
+    let kind = update["kind"].as_str().unwrap_or("other");
+    let status = match update["status"].as_str() {
+        Some("completed") => "done",
+        Some("failed") => "error",
+        _ => "running",
+    };
+    let path = update["locations"][0]["path"]
+        .as_str()
+        .or_else(|| {
+            update["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|c| c["type"] == "diff")
+                .and_then(|c| c["path"].as_str())
+        })
+        .or_else(|| update["rawInput"]["path"].as_str())
+        .or_else(|| update["rawInput"]["file_path"].as_str());
+    // A diff block on an update marks the tool as an edit whatever it was called.
+    let kind = if kind == "other"
+        && update["content"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|c| c["type"] == "diff"))
+    {
+        "edit"
+    } else {
+        kind
+    };
+    crate::live::tool(id, kind, title, path, status);
 }
 
 /// The Claude / Codex adapters carry a ~300MB native binary. A half-written npx
@@ -1483,6 +1562,30 @@ pub fn prompt_agent_task_readonly(
     prompt_agent_within(agent_id, cwd, text, TASK_TIMEOUT, true, false, kind, model)
 }
 
+/// Budget for a chat reply: an answer, with room to read a file or two.
+const CHAT_TIMEOUT: Duration = Duration::from_secs(240);
+
+/// A conversational reply in Agent Mode: the agent may read the repo to answer
+/// but edits nothing - no edit flags, permission requests declined, and the
+/// hosted agent gets no write tool.
+pub fn prompt_agent_chat(
+    agent_id: &str,
+    cwd: &str,
+    text: &str,
+    model: Option<&str>,
+) -> Result<PromptOut, String> {
+    prompt_agent_within(
+        agent_id,
+        cwd,
+        text,
+        CHAT_TIMEOUT,
+        false,
+        false,
+        "chat",
+        model,
+    )
+}
+
 /// Model ids this connected agent listed at connect time (`(id, label)`),
 /// in the order the CLI offered them. Empty when it offers no choice.
 pub fn offered_models(agent_id: &str) -> Vec<(String, String)> {
@@ -1887,18 +1990,41 @@ fn print_prompt(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Couldn't start {label}: {e}"))?;
-    // drain the pipes off-thread so a chatty CLI can't deadlock on a full pipe
-    let drain = |mut r: Box<dyn Read + Send>| {
+    // stderr drains off-thread so a chatty CLI can't deadlock on a full pipe;
+    // stdout comes back line by line so the chat can show the work as it happens.
+    let err_h = {
+        let mut r: Box<dyn Read + Send> = Box::new(child.stderr.take().ok_or("no stderr")?);
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let _ = r.read_to_end(&mut buf);
             buf
         })
     };
-    let out_h = drain(Box::new(child.stdout.take().ok_or("no stdout")?));
-    let err_h = drain(Box::new(child.stderr.take().ok_or("no stderr")?));
+    let (line_tx, line_rx) = channel::<String>();
+    {
+        let out = child.stdout.take().ok_or("no stdout")?;
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).split(b'\n') {
+                let Ok(bytes) = line else { break };
+                if line_tx
+                    .send(String::from_utf8_lossy(&bytes).into_owned())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    }
+    // `stream-json` (Cursor): NDJSON events folded into text + live activity.
+    // Anything else: stdout is the answer, shown line by line as it lands.
+    let ndjson = args.contains(&"stream-json");
+    let mut fold = PrintStream::new(ndjson);
     let deadline = Instant::now() + budget;
     let status = loop {
+        // take what has arrived, then look at the process
+        while let Ok(line) = line_rx.try_recv() {
+            fold.line(&line);
+        }
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(s) => break s,
             None if aborted() => {
@@ -1916,9 +2042,11 @@ fn print_prompt(
             None => std::thread::sleep(Duration::from_millis(50)),
         }
     };
-    let stdout = String::from_utf8_lossy(&out_h.join().unwrap_or_default())
-        .trim()
-        .to_string();
+    // the reader thread closes the channel once the pipe is drained
+    while let Ok(line) = line_rx.recv_timeout(Duration::from_secs(2)) {
+        fold.line(&line);
+    }
+    let stdout = fold.finish();
     if !status.success() {
         let stderr = String::from_utf8_lossy(&err_h.join().unwrap_or_default())
             .trim()
@@ -1950,6 +2078,199 @@ fn print_prompt(
         });
     }
     Ok(stdout)
+}
+
+/// Folds a print-mode CLI's stdout into the answer, streaming it to the live
+/// view line by line. In NDJSON mode (Cursor's `stream-json`) the events are
+/// read for text deltas, tool calls and the canonical `result`; otherwise every
+/// line is answer text.
+struct PrintStream {
+    ndjson: bool,
+    text: String,
+    /// `result.result` - the deduplicated final answer, when the CLI sent one.
+    result: Option<String>,
+    /// Lines that were not JSON in NDJSON mode; the answer of last resort.
+    raw: String,
+    /// A reasoning block is open in the live view.
+    thinking: bool,
+}
+
+impl PrintStream {
+    fn new(ndjson: bool) -> Self {
+        Self {
+            ndjson,
+            text: String::new(),
+            result: None,
+            raw: String::new(),
+            thinking: false,
+        }
+    }
+
+    fn line(&mut self, line: &str) {
+        if !self.ndjson {
+            self.text.push_str(line);
+            self.text.push('\n');
+            crate::live::text(&format!("{line}\n"));
+            return;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Ok(ev) = serde_json::from_str::<Value>(trimmed) else {
+            self.raw.push_str(line);
+            self.raw.push('\n');
+            return;
+        };
+        match ev["type"].as_str() {
+            Some("assistant") => {
+                // Deltas carry `timestamp_ms` and no `model_call_id`; the CLI
+                // also flushes buffered copies before a tool call (with
+                // `model_call_id`) and at the end (no timestamp) - skip those.
+                let delta = ev.get("timestamp_ms").is_some() && ev.get("model_call_id").is_none();
+                if !delta {
+                    return;
+                }
+                for block in ev["message"]["content"].as_array().into_iter().flatten() {
+                    if let Some(t) = block["text"].as_str() {
+                        self.text.push_str(t);
+                        crate::live::text(t);
+                    }
+                }
+            }
+            Some("tool_call") => cursor_tool_call(&ev),
+            // Reasoning headers (`**Checking the tests**`) arrive before any
+            // text; they make a good "what is it doing" line meanwhile.
+            Some("thinking") => {
+                let done = ev["subtype"] == "completed";
+                let title = ev["text"]
+                    .as_str()
+                    .map(|t| t.trim().trim_matches('*').trim())
+                    .unwrap_or("");
+                if done && self.thinking {
+                    self.thinking = false;
+                    crate::live::tool("thinking", "think", "", None, "done");
+                } else if !done && !title.is_empty() && title.len() <= 120 {
+                    self.thinking = true;
+                    crate::live::tool("thinking", "think", title, None, "running");
+                }
+            }
+            Some("result") => {
+                if let Some(r) = ev["result"].as_str() {
+                    let r = r.trim();
+                    if !r.is_empty() {
+                        self.result = Some(r.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The answer: the CLI's own final result, else the text streamed, else
+    /// whatever non-JSON stdout there was.
+    fn finish(self) -> String {
+        if let Some(r) = self.result {
+            return r;
+        }
+        let text = self.text.trim();
+        if !text.is_empty() {
+            return text.to_string();
+        }
+        self.raw.trim().to_string()
+    }
+}
+
+/// One Cursor `tool_call` event into the live view. The tool is the single key
+/// of `tool_call` (`readToolCall`, `writeToolCall`, `shellToolCall`, …).
+fn cursor_tool_call(ev: &Value) {
+    let id = ev["call_id"].as_str().unwrap_or("");
+    let Some((name, body)) = ev["tool_call"].as_object().and_then(|o| o.iter().next()) else {
+        return;
+    };
+    if id.is_empty() {
+        return;
+    }
+    let args = &body["args"];
+    let kind = crate::live::kind_of_tool(name);
+    let path = [
+        "path",
+        "file_path",
+        "filePath",
+        "target_file",
+        "relativeWorkspacePath",
+    ]
+    .iter()
+    .find_map(|k| args[k].as_str());
+    let title = match kind {
+        "execute" => args["command"]
+            .as_str()
+            .map(|c| format!("Run `{}`", crate::agents::truncate_chars(c.trim(), 80)))
+            .unwrap_or_else(|| "Run a command".into()),
+        "search" => {
+            let what = args["pattern"]
+                .as_str()
+                .or_else(|| args["globPattern"].as_str())
+                .or_else(|| args["query"].as_str())
+                .or(path)
+                .unwrap_or("");
+            if what.is_empty() {
+                "Search the repo".into()
+            } else {
+                format!("Search {what}")
+            }
+        }
+        "think" => {
+            // the agent's to-do list, when the tool is that
+            let todos: Vec<Value> = args["todos"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|t| {
+                    json!({
+                        "text": t["content"].as_str().or(t["text"].as_str()).unwrap_or(""),
+                        "status": match t["status"].as_str() {
+                            Some("in_progress") | Some("running") => "running",
+                            Some("completed") | Some("done") => "done",
+                            _ => "pending",
+                        },
+                    })
+                })
+                .collect();
+            if !todos.is_empty() {
+                crate::live::todos(todos);
+            }
+            "Update the to-do list".into()
+        }
+        _ => {
+            let verb = match kind {
+                "edit" => "Edit",
+                "delete" => "Delete",
+                "move" => "Move",
+                "read" => "Read",
+                "fetch" => "Fetch",
+                _ => "Use",
+            };
+            match path {
+                Some(p) => format!("{verb} {p}"),
+                None if kind == "other" => {
+                    format!("Use {}", name.trim_end_matches("ToolCall"))
+                }
+                None => verb.to_string(),
+            }
+        }
+    };
+    let status = match ev["subtype"].as_str() {
+        Some("completed") => {
+            if body["result"].get("error").is_some() || ev["is_error"] == true {
+                "error"
+            } else {
+                "done"
+            }
+        }
+        _ => "running",
+    };
+    crate::live::tool(id, kind, &title, path, status);
 }
 
 /// Opening line of the commit-message ask.
@@ -2033,6 +2354,44 @@ fn split_message(reply: &str) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cursor's stream-json: deltas are the `assistant` events with a
+    /// timestamp and no `model_call_id`; the buffered copies are skipped; the
+    /// `result` event is the answer. Plain text mode keeps every line.
+    #[test]
+    fn print_stream_folds_ndjson() {
+        let mut s = PrintStream::new(true);
+        s.line(r#"{"type":"system","subtype":"init","session_id":"x"}"#);
+        s.line(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hel"}]},"timestamp_ms":1}"#);
+        s.line(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"lo"}]},"timestamp_ms":2}"#);
+        // buffered duplicate before a tool call
+        s.line(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]},"model_call_id":"m","timestamp_ms":3}"#);
+        s.line(r#"{"type":"tool_call","subtype":"started","call_id":"c1","tool_call":{"readToolCall":{"args":{"path":"src/a.rs"}}}}"#);
+        s.line("not json at all");
+        assert_eq!(s.text, "Hello");
+        // the final flush has no timestamp - skipped too
+        s.line(
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello world"}]}}"#,
+        );
+        assert_eq!(s.text, "Hello");
+        s.line(r#"{"type":"result","subtype":"success","is_error":false,"result":"Hello world"}"#);
+        assert_eq!(s.finish(), "Hello world");
+
+        // no result event: the streamed text stands
+        let mut s = PrintStream::new(true);
+        s.line(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]},"timestamp_ms":1}"#);
+        assert_eq!(s.finish(), "ok");
+
+        // nothing but noise: the noise is the answer of last resort
+        let mut s = PrintStream::new(true);
+        s.line("Please sign in");
+        assert_eq!(s.finish(), "Please sign in");
+
+        let mut s = PrintStream::new(false);
+        s.line("line one");
+        s.line("line two");
+        assert_eq!(s.finish(), "line one\nline two");
+    }
 
     /// The three errors one team run produced, each told apart: a refused
     /// model is retried on the default, a dead sign-in is a sign-in problem,

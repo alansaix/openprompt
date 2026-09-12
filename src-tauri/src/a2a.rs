@@ -63,9 +63,20 @@ pub struct Backing {
     pub kind: String,
     /// Plan mode: the member may read and report, never edit.
     pub read_only: bool,
+    /// Where the live view of this member's turn goes: `(project id, task id,
+    /// step)`. None for a turn nobody is watching (tests, remote callers).
+    pub live: Option<(String, serde_json::Value, u64)>,
 }
 
 static ASSIGN: Mutex<Option<std::collections::HashMap<String, Backing>>> = Mutex::new(None);
+
+/// Stream this member's next turn to the chat as `step` of the task.
+pub fn watch(name: &str, project_id: &str, task_id: &serde_json::Value, step: u64) {
+    let mut g = ASSIGN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(b) = g.as_mut().and_then(|m| m.get_mut(name)) {
+        b.live = Some((project_id.to_string(), task_id.clone(), step));
+    }
+}
 
 /// Point one agent at the CLI that should run its next turn, on `model` when
 /// its definition names one rather than the CLI's own binding.
@@ -94,6 +105,7 @@ pub fn assign_with(
             model: model.unwrap_or("").to_string(),
             kind: kind.to_string(),
             read_only,
+            live: None,
         },
     );
 }
@@ -237,6 +249,7 @@ impl AgentExecutor for TeamExecutor {
             model,
             kind,
             read_only,
+            live,
         }) = backing(&self.0.name)
         else {
             let name = self.0.name.clone();
@@ -252,7 +265,11 @@ impl AgentExecutor for TeamExecutor {
         let finished = async move {
             // The ACP call is blocking and can run for minutes - off the reactor.
             let out = tokio::task::spawn_blocking(move || {
-                if read_only {
+                // The live view is per thread; this is the thread the CLI runs on.
+                if let Some((project_id, task_id, step)) = &live {
+                    crate::live::begin(project_id, task_id, *step, &backend);
+                }
+                let out = if read_only {
                     crate::acp::prompt_agent_task_readonly(
                         &backend,
                         &folder,
@@ -262,7 +279,9 @@ impl AgentExecutor for TeamExecutor {
                     )
                 } else {
                     crate::acp::prompt_agent_task_on(&backend, &folder, &ask, &kind, Some(&model))
-                }
+                };
+                crate::live::end();
+                out
             })
             .await
             .map_err(|e| A2AError::internal(format!("agent panicked: {e}")));

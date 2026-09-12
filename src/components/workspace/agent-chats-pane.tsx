@@ -214,7 +214,9 @@ export function AgentChatsPane({
                   ? 'Planning…'
                   : live.phase === 'cancelled'
                     ? 'Stopped'
-                    : 'Running…'}
+                    : live.mode === 'chat'
+                      ? 'Replying…'
+                      : 'Running…'}
               </p>
             </button>
           </div>
@@ -296,7 +298,11 @@ export function AgentChatsPane({
                       {isLive && live && (live.phase === 'planning' || live.phase === 'running') ? (
                         <p className="mt-0.5 flex items-center gap-1.5 text-xs text-primary">
                           <span className="size-1.5 animate-pulse rounded-full bg-primary" />
-                          {live.phase === 'planning' ? 'Planning…' : 'Running…'}
+                          {live.phase === 'planning'
+                            ? 'Planning…'
+                            : live.mode === 'chat'
+                              ? 'Replying…'
+                              : 'Running…'}
                         </p>
                       ) : isLive && live?.phase === 'cancelled' ? (
                         <p className="mt-0.5 text-xs text-muted-foreground">Stopped</p>

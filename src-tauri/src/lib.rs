@@ -16,6 +16,7 @@ mod github;
 mod gitignore;
 mod hosted;
 mod licenses;
+mod live;
 mod openprompt_agent;
 mod paths;
 mod permissions;
@@ -114,6 +115,7 @@ pub fn run() {
             commands::acp_set_model,
             commands::agent_mode_status,
             commands::agent_run_task,
+            commands::agent_classify_goal,
             commands::agent_cancel_task,
             commands::agent_clear_context,
             commands::agent_delete_context_task,

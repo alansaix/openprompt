@@ -130,6 +130,8 @@ pub fn agent_mode_status(project_id: String, refresh: Option<bool>) -> Value {
 /// Start a pipeline run; progress streams on `agent-pipeline`.
 /// `stages` is the composer's Plan / Build / Test pick (default from settings:
 /// Plan and Build).
+/// `chat` forces a conversational reply (true) or a task (false); omitted, the
+/// message decides - see `agent_classify_goal`.
 #[tauri::command(async)]
 pub fn agent_run_task(
     app: tauri::AppHandle,
@@ -137,10 +139,18 @@ pub fn agent_run_task(
     folder: String,
     goal: String,
     stages: Option<Vec<String>>,
+    chat: Option<bool>,
 ) -> Result<Value, String> {
     crate::account::sync();
-    crate::agents::start(app, project_id, folder, goal, stages)?;
+    crate::agents::start(app, project_id, folder, goal, stages, chat)?;
     Ok(json!({ "started": true }))
+}
+
+/// Whether a message would be answered as chat or run as a task - the same
+/// call Send makes, so the composer can say which before the user presses it.
+#[tauri::command]
+pub fn agent_classify_goal(goal: String) -> Value {
+    json!({ "chat": crate::agents::is_chat(&goal) })
 }
 
 /// Stop the pipeline at the next sub-task boundary.

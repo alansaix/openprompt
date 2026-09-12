@@ -9,6 +9,14 @@ sessions start from what was learned. That same connected roster is what
 **Enhance** and **Commit** use locally; with nobody connected, those two fall
 back to the hosted OpenPrompt API.
 
+The view is a chat. A message that reads as conversation ("hi", "thanks",
+"how does the enhance flow work?") is answered as chat - one agent replies,
+nothing is planned, built or verified. A message that asks for work is a task
+and runs the pipeline. While a step runs, the chat shows the agent's words as
+they stream, the tools it uses (which files it reads and edits, what it runs),
+the files it has touched and the working tree's changes since the turn began;
+messages sent meanwhile are queued and start as the next turn.
+
 ```
 ┌────────────────────────────── UI (React) ──────────────────────────────┐
 │ App.tsx (mode state) → project-workspace.tsx (Git/Agents switcher)     │
@@ -17,9 +25,10 @@ back to the hosted OpenPrompt API.
 │       message / task / prompt-input / shimmer)                         │
 └──────────────┬───────────────────────────────▲─────────────────────────┘
         invoke │ agent_run_task,               │ emit "agent-pipeline"
-               │ agent_mode_status,            │ (whole task state on
-               │ agent_cancel_task,            │  every transition)
-               │ agent_clear_context           │
+               │ agent_classify_goal,          │ (whole task state on
+               │ agent_mode_status,            │  every transition)
+               │ agent_cancel_task,            │ emit "agent-stream"
+               │ agent_clear_context           │ (the running step, live)
 ┌──────────────▼───────────────────────────────┴─────────────────────────┐
 │ Tauri commands (src-tauri/src/commands/agent.rs)                       │
 │   → orchestrator (src-tauri/src/agents.rs)                             │
@@ -56,21 +65,22 @@ tokio), and each pipeline run lives on one `std::thread`.
 
 ## The files
 
-| File                                        | Role                                                                                                                                                                                                                                                                                 |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `src-tauri/src/agents.rs`                   | The orchestrator: mode → plan → route → execute → failover → persist, plus `run_team()` (rounds, peer requests, coordinator). Owns the routing table and the OpenViking store.                                                                                                       |
-| `src-tauri/src/router.rs`                   | Pure scoring for Automatic: `complexity()` of an ask, `model_tier()` from a model name, `pick_model()` / `pick_model_thrifty()`, and `score()` over fit / quota / cost / preference / spread.                                                                                        |
-| `src-tauri/src/a2a.rs`                      | Serves each team agent over Agent2Agent; `assign_with()` binds a member's next turn to a backend, model, kind and read-only flag.                                                                                                                                                    |
-| `src-tauri/src/acp.rs`                      | Agent transport. The `AGENTS` table (Claude/Codex/Cursor/Antigravity/Copilot), discovery on PATH, the ACP handshake, print-mode prompting, `prompt_agent_task_on()` / `_readonly()`, `is_limit_error()`, and `oneshot()` - the Enhance/commit hop between CLIs and the hosted route. |
-| `src-tauri/src/gateway.rs`                  | The usage gateway: records every pipeline call, reads each provider's local plan/limit files, and keeps the limit-cooldown list `pick_agent()` routes around.                                                                                                                        |
-| `src-tauri/src/rtk.rs`                      | The token saver: detects the `rtk` binary, installs/removes its rewrite hooks per connected agent, reads `rtk gain` for the savings card.                                                                                                                                            |
-| `src-tauri/src/commands/agent.rs`           | Tauri commands: `agent_mode_status`, `agent_run_task`, `agent_cancel_task`, `agent_clear_context` (plus the older `acp_status`/`acp_bind`/`acp_unbind` used by Settings).                                                                                                            |
-| `src/store.ts`                              | Typed IPC surface: `AgentTask`, `AgentSubTask`, `AgentPipelineMessage`, `AgentModeStatus`, `runAgentTask()`, `cancelAgentTask()`, `agentModeStatus()`, `clearAgentContext()`.                                                                                                        |
-| `src/components/agent-mode-view.tsx`        | The whole Agents view, a pure render of emitted backend state.                                                                                                                                                                                                                       |
-| `src/components/workspace/detail-panes.tsx` | `AgentModePane` - mounts the view in the right-hand detail area.                                                                                                                                                                                                                     |
-| `src/components/project-workspace.tsx`      | `ModeSwitcher` (the `Git / Agents` top button) and the right-pane swap. The left sidebar never moves.                                                                                                                                                                                |
-| `src/App.tsx`                               | Holds `workspaceMode` so the choice survives project switches.                                                                                                                                                                                                                       |
-| `src/components/agent-setup.tsx`            | Settings: connect/disconnect any combination of CLIs (independent per row); that list is the shared roster.                                                                                                                                                                          |
+| File                                        | Role                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src-tauri/src/agents.rs`                   | The orchestrator: mode → plan → route → execute → failover → persist, plus `run_team()` (rounds, peer requests, coordinator). Owns the routing table and the OpenViking store.                                                                                                                                                                                              |
+| `src-tauri/src/router.rs`                   | Pure scoring for Automatic: `complexity()` of an ask, `model_tier()` from a model name, `pick_model()` / `pick_model_thrifty()`, and `score()` over fit / quota / cost / preference / spread.                                                                                                                                                                               |
+| `src-tauri/src/a2a.rs`                      | Serves each team agent over Agent2Agent; `assign_with()` binds a member's next turn to a backend, model, kind and read-only flag.                                                                                                                                                                                                                                           |
+| `src-tauri/src/acp.rs`                      | Agent transport. The `AGENTS` table (Claude/Codex/Cursor/Antigravity/Copilot), discovery on PATH, the ACP handshake, print-mode prompting, `prompt_agent_task_on()` / `_readonly()` / `_chat()`, `is_limit_error()`, and `oneshot()` - the Enhance/commit hop between CLIs and the hosted route. Feeds the live view from ACP `session/update`s and Cursor's `stream-json`. |
+| `src-tauri/src/live.rs`                     | The live view of one step: a thread-local sink the transports write text deltas, tool calls (kind, title, file) and to-do lists into, published on `agent-stream` at a steady cadence.                                                                                                                                                                                      |
+| `src-tauri/src/gateway.rs`                  | The usage gateway: records every pipeline call, reads each provider's local plan/limit files, and keeps the limit-cooldown list `pick_agent()` routes around.                                                                                                                                                                                                               |
+| `src-tauri/src/rtk.rs`                      | The token saver: detects the `rtk` binary, installs/removes its rewrite hooks per connected agent, reads `rtk gain` for the savings card.                                                                                                                                                                                                                                   |
+| `src-tauri/src/commands/agent.rs`           | Tauri commands: `agent_mode_status`, `agent_run_task`, `agent_cancel_task`, `agent_clear_context` (plus the older `acp_status`/`acp_bind`/`acp_unbind` used by Settings).                                                                                                                                                                                                   |
+| `src/store.ts`                              | Typed IPC surface: `AgentTask`, `AgentSubTask`, `AgentPipelineMessage`, `AgentModeStatus`, `runAgentTask()`, `cancelAgentTask()`, `agentModeStatus()`, `clearAgentContext()`.                                                                                                                                                                                               |
+| `src/components/agent-mode-view.tsx`        | The whole Agents view, a pure render of emitted backend state.                                                                                                                                                                                                                                                                                                              |
+| `src/components/workspace/detail-panes.tsx` | `AgentModePane` - mounts the view in the right-hand detail area.                                                                                                                                                                                                                                                                                                            |
+| `src/components/project-workspace.tsx`      | `ModeSwitcher` (the `Git / Agents` top button) and the right-pane swap. The left sidebar never moves.                                                                                                                                                                                                                                                                       |
+| `src/App.tsx`                               | Holds `workspaceMode` so the choice survives project switches.                                                                                                                                                                                                                                                                                                              |
+| `src/components/agent-setup.tsx`            | Settings: connect/disconnect any combination of CLIs (independent per row); that list is the shared roster.                                                                                                                                                                                                                                                                 |
 
 ## How one task runs
 
@@ -96,7 +106,77 @@ timeout per step before failover moved on - and when every connected agent has
 one, Send refuses with the reasons. The run is spawned on a thread and
 the command returns `{ started: true }` immediately - from here on the UI is
 driven entirely by the `agent-pipeline` event, which carries the **whole task
-JSON** on every transition (`publish()` in `agents.rs`).
+JSON** on every transition (`publish()` in `agents.rs`), and by `agent-stream`,
+which carries the step in flight (below).
+
+### 1b. Chat or task - `is_chat()`
+
+Before anything is planned, `agents::start()` reads the message. Small talk and
+acknowledgements ("hi", "thanks!", "ok, nice work"), questions about the
+assistant ("what can you do?") and questions about the project ("how does the
+enhance flow work?", "why is the build failing?", "explain how routing works")
+are **chat**; anything that asks for work is a **task**. The rule is
+deliberately biased towards work - a greeting followed by a request ("hi, add a
+button to the header"), a request phrased as a question ("can you add a login
+page?"), any `@mention`, code, path or file name, an approval or nudge ("go
+ahead", "continue", "next", "yes build it") and any message over fourteen words
+run as tasks. Only a plain greeting or a real question is answered.
+
+A chat turn (`run_chat()`) skips the prompt row, the planner, the stages and
+the file-change scan: one agent - routed like a planning ask, failing over on
+limits - answers `chat_prompt()` through `acp::prompt_agent_chat()`, which may
+read the repo (read-only flags, permission requests declined, no `write_file`
+tool on the hosted agent) but change nothing. The reply is a turn of the thread
+like any other (`mode: "chat"`, one `chat` sub-task), so a task sent next sees
+the conversation in `thread_digest()`. In the viking transcript a chat turn is
+written as `Chat:` rather than `Goal:`, and a thread that was only chat stays in
+the chat list but out of the L0/L1 memory the agents are briefed with.
+
+The composer asks the same rule as it is typed (`agent_classify_goal`, debounced)
+and shows the answer as a chip - **Chat reply** or **Task** - next to the stage
+toggles; one click flips it for that message, and the pick travels with the
+send (`agent_run_task { chat }`). The read is the backend's, so what the chip
+says is what Send does.
+
+### 1c. The live view - `agent-stream`
+
+Every step used to be a shimmer until its result landed. Now the transport
+streams what the agent does into `live.rs`, a **thread-local sink** (the CLI
+call blocks on the thread that runs the step - the pipeline thread, a team
+member's `spawn_blocking`, or the a2a handler after `a2a::watch()` - so no
+handle is threaded through the transport). `agents.rs` brackets each call with
+`live::begin(project, task, step, agent)` / `live::end()`; step `0` is the
+planner or a team's coordinator. The sink coalesces text deltas to one
+`agent-stream` event every 80 ms, emits tool changes at once, and ends with a
+`done` snapshot the step's `agent-pipeline` result then replaces.
+
+| Source                       | Text                                                                                            | Tools / files                                                                                                                                                                     |
+| ---------------------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ACP (Claude, Codex, Copilot) | `agent_message_chunk` deltas; `agent_message` upserts                                           | `tool_call` / `tool_call_update` - ACP `kind` (read/edit/delete/move/search/execute/…), `title`, `locations[].path`, a `diff` block's `path`; the `plan` update is the to-do list |
+| Cursor (`stream-json`)       | `assistant` events with `timestamp_ms` and no `model_call_id` (the buffered copies are skipped) | `tool_call` started/completed: `readToolCall`, `writeToolCall`, `editToolCall`, `shellToolCall`, `grepToolCall`, `todoToolCall`… - kind from the name, path/command from `args`   |
+| Antigravity (`--print`)      | stdout, line by line                                                                            | -                                                                                                                                                                                 |
+| Hosted OpenPrompt agent      | each turn's text blocks                                                                         | `read_file` / `write_file` / `list_files` / `run_command` as they run                                                                                                             |
+
+Cursor's `result.result` is the canonical answer once the stream ends
+(`PrintStream::finish()`); Enhance and Commit go through the same fold, so they
+are unaffected by the format change. An `edit`/`delete`/`move` with a path adds
+the file to the step's touched-files list.
+
+In the chat, the running step's row in the steps list shows its last tool
+calls (`Read src/store.ts`, `Run \`cargo test\``, a shimmer while one is
+going), the status line names the current activity (`Step 2 of 4 · Editing
+src/agents.rs`), and a dashed block under the steps holds the words streamed so
+far, the agent's to-do list and the files touched. Beside it, `GitContext`polls`git_info` every 2.5 s while the turn runs and lists the working-tree
+files that changed since the turn began (`main · 3 files changed so far`,
+settled to `3 files changed this turn` when it ends); the per-file diff
+(`N files changed`) still lands after the run, from `track::scan`.
+
+### 1d. Messages during a run
+
+The composer stays open while a task runs. Send queues the message - it shows
+in the chat as a queued user bubble with a Remove link - and it starts as the
+next turn of the thread the moment the run ends (after any permission ask).
+Stop is its own button beside Send while a task runs.
 
 ### 2. Stages - Plan, Build and Test, together by default
 
@@ -301,8 +381,11 @@ Two routes, one shape - a prompt in, a text answer out:
   a JSON-RPC error reply (an unanswered request would hang the turn). 120 s
   conversation budget.
 - **Print mode** (Cursor, Antigravity): one subprocess,
-  `<cli> <flags> <prompt>` in the project folder, stdout is the answer, pipes
-  drained on threads so a chatty CLI can't deadlock.
+  `<cli> <flags> <prompt>` in the project folder, stdout read line by line on
+  a thread (stderr drained on another so a chatty CLI can't deadlock). Cursor
+  runs with `--output-format stream-json --stream-partial-output`, and
+  `PrintStream` folds the NDJSON into the answer while feeding the live view;
+  Antigravity's plain stdout streams as it lands.
 
 `prompt_agent(agent_id, cwd, text)` is the orchestrator's entry point: it
 honours the command Settings bound (when it's the same agent) and otherwise
@@ -334,27 +417,37 @@ Built on Vercel AI Elements, rendered as a chat:
 - **`Conversation`** - the goal as the user `Message`; the run as the
   assistant turn, built to be scanned top-down:
   1. one status line - a mode chip (`Plan` / `Build · team`), then either the
-     live state (`Planning…`, `Step 2 of 4`, `Round 2 · Frontend, QA`) or the
-     outcome (`Built by Cursor, Claude · 3 steps · 48s`, `Planned by Claude ·
-switch to Build to run it`, `2 of 4 steps failed`);
+     live state (`Planning…`, `Step 2 of 4 · Editing src/agents.rs`,
+     `Round 2 · Run \`npm test\``) or the outcome (`Built by Cursor, Claude · 3
+     steps · 48s`, `Planned by Claude · switch to Build to run it`, `2 of 4 steps
+     failed`);
   2. the result - the plan as markdown, the coordinator's summary for a team,
      or the last step's report - expanded;
-  3. the steps `ChainOfThought` (kind icon, `Cursor · sonnet`, failover chips),
-     open while running, folded once done;
-  4. earlier steps' / each member's reports as collapsed `Task`s;
-  5. `N files changed` with the per-file diff, or `No files changed.`;
-  6. `Details · 12.4k tokens · 5 messages` - token split per step and the
+  3. the steps `ChainOfThought` (kind icon, `Cursor · sonnet`, failover chips,
+     the running step's last tool calls), open while running, folded once done;
+  4. while a step runs, `LiveStep` - the agent's words streamed so far, its
+     to-do list, the files it has touched;
+  5. earlier steps' / each member's reports as collapsed `Task`s;
+  6. `GitContext` - the branch and the working-tree files changed since the
+     turn began, live; then `N files changed` with the per-file diff, or `No
+files changed.`;
+  7. `Details · 12.4k tokens · 5 messages` - token split per step and the
      agent-to-agent channel (handoffs, requests, reviews, failovers).
+     A **chat turn** (`ChatTurn`) is just the reply, streamed, with who answered
+     under it - no chip, steps or file changes.
 - **`PromptInput`** - the Plan / Build / Test stage toggles in the footer (all
   on by default; the pick is the run's stages and becomes the default), the
-  pre-run notes above it (`PreflightNotes`), `@` autocomplete over the team
-  roster with "New agent …" when the typed name matches nobody, Enter-to-send,
-  status-aware submit (spinner while starting, stop square that cancels while
-  running), disabled with explanatory placeholders when no CLI or no folder is
-  available.
+  **Chat reply / Task** chip saying what Send will do with the draft (click to
+  flip), the pre-run notes above it (`PreflightNotes`), `@` autocomplete over
+  the team roster with "New agent …" when the typed name matches nobody,
+  Enter-to-send, a Stop button beside Send while a task runs (Send then queues
+  the message), disabled with explanatory placeholders when no CLI or no folder
+  is available.
 
 The component holds no pipeline logic: state = last `agent-pipeline` payload
-(filtered by `projectId`), plus one `agent_mode_status` fetch on mount/refresh.
+(filtered by `projectId`), the `agent-stream` snapshots of the steps in flight
+(keyed `taskId:step`, dropped when the step's result lands), plus one
+`agent_mode_status` fetch on mount/refresh.
 
 ## The usage gateway (`gateway.rs`)
 
@@ -391,7 +484,9 @@ along in `agent_mode_status`.
 ## Testing
 
 `cargo test --lib agents` / `cargo test --lib router` / `cargo test --lib acp`
-cover the pure logic: mode resolution and kind coercion, scored routing (fit,
+/ `cargo test --lib live` cover the pure logic: chat-or-task classification
+(`chat_or_task`), Cursor stream-json folding (`print_stream_folds_ndjson`), the
+per-thread live sink, mode resolution and kind coercion, scored routing (fit,
 quota, cost tier, preference, spread) and failover order, complexity and model
 tier heuristics, peer-request and verdict parsing, lenient plan parsing, the
 relay prompt carrying mode brief + goal + context + handoffs, limit-error

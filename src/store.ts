@@ -515,7 +515,16 @@ export const setOpenpromptAgentModels = (patch: Record<string, string>) =>
 
 // Agent Mode: CLIs on one task (agents.rs). Plan, route, fail over, persist.
 
-export type AgentTaskKind = 'plan' | 'reasoning' | 'review' | 'code' | 'test' | 'docs' | 'research';
+export type AgentTaskKind =
+  | 'plan'
+  | 'reasoning'
+  | 'review'
+  | 'code'
+  | 'test'
+  | 'docs'
+  | 'research'
+  /** A conversational reply - one agent answers, nothing is planned or built. */
+  | 'chat';
 export type AgentAttempt = {
   agent: string;
   error: string;
@@ -563,8 +572,11 @@ export type AgentTask = {
   projectId: string;
   folder: string;
   goal: string;
-  /** The brief this turn ran under. Older saved chats have none (Build). */
-  mode?: AgentWorkMode;
+  /**
+   * The brief this turn ran under - or `chat` for a conversational reply that
+   * planned and built nothing. Older saved chats have none (Build).
+   */
+  mode?: AgentWorkMode | 'chat';
   /** The stages this turn ran, in order. Older saved chats have none. */
   stages?: AgentWorkStage[];
   /** The Plan stage's words, when the planner wrote some ahead of its steps. */
@@ -663,19 +675,60 @@ export type AgentModeStatus = {
 
 export const agentModeStatus = (projectId: string, refresh = false) =>
   invoke<AgentModeStatus>('agent_mode_status', { projectId, refresh });
-/** Start a pipeline run. Progress streams on the `agent-pipeline` event. */
+/**
+ * Start a run. Progress streams on the `agent-pipeline` event; the step in
+ * flight streams on `agent-stream`. `chat` forces a conversational reply
+ * (true) or a task (false); omitted, the backend reads the message.
+ */
 export const runAgentTask = (
   projectId: string,
   folder: string,
   goal: string,
-  stages?: AgentWorkStage[]
+  stages?: AgentWorkStage[],
+  chat?: boolean | null
 ) =>
   invoke<{ started: boolean }>('agent_run_task', {
     projectId,
     folder,
     goal,
     stages: stages ?? null,
+    chat: chat ?? null,
   });
+/** Would this message be answered as chat, or run as a task? Same rule Send uses. */
+export const classifyAgentGoal = (goal: string) =>
+  invoke<{ chat: boolean }>('agent_classify_goal', { goal });
+
+/** One tool the running agent used: what, on which file, and whether it is done. */
+export type AgentLiveTool = {
+  id: string;
+  /** ACP kinds: read, edit, delete, move, search, execute, think, fetch, other. */
+  kind: 'read' | 'edit' | 'delete' | 'move' | 'search' | 'execute' | 'think' | 'fetch' | 'other';
+  title: string;
+  path: string | null;
+  status: 'running' | 'done' | 'error';
+  at: number;
+};
+/** The agent's own to-do list, when it keeps one. */
+export type AgentLiveTodo = { text: string; status: 'pending' | 'running' | 'done' };
+/**
+ * Live view of one step while it runs - the payload of every `agent-stream`
+ * event. Text is everything said so far; tools and files accumulate; `done`
+ * marks the last snapshot before the step's result lands on `agent-pipeline`.
+ */
+export type AgentStream = {
+  projectId: string;
+  taskId: number;
+  /** Sub-task id (1-based); 0 is a team run's coordinator. */
+  step: number;
+  agent: string;
+  text: string;
+  tools: AgentLiveTool[];
+  files: string[];
+  todos: AgentLiveTodo[];
+  done: boolean;
+  at: number;
+};
+export const AGENT_STREAM_EVENT = 'agent-stream';
 export const cancelAgentTask = () => invoke<{ cancelled: boolean }>('agent_cancel_task');
 /** Forget the project's persisted viking:// agent context. */
 export const clearAgentContext = (projectId: string) =>

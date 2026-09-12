@@ -3,24 +3,34 @@ import { listen } from '@tauri-apps/api/event';
 import {
   BrainIcon,
   ChevronDownIcon,
+  CircleDotIcon,
   CodeIcon,
   CoinsIcon,
   EyeIcon,
   FileDiffIcon,
+  FilePenIcon,
   FileTextIcon,
   FlaskConicalIcon,
+  FolderSearchIcon,
+  GitBranchIcon,
+  GlobeIcon,
   HammerIcon,
   ListTodoIcon,
   MapIcon,
+  MessageSquareIcon,
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
   Settings2Icon,
+  SquareIcon,
+  TerminalIcon,
   TimerIcon,
+  Trash2Icon,
   TriangleAlertIcon,
   SparklesIcon,
   WaypointsIcon,
   XCircleIcon,
+  XIcon,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -83,10 +93,13 @@ import {
   permissionStatus,
   ACCOUNT_EVENT,
   AGENT_HEALTH_EVENT,
+  AGENT_STREAM_EVENT,
   cancelAgentTask,
+  classifyAgentGoal,
   enhanceAgentDraft,
   getAgentContextTask,
   getChanges,
+  gitInfo,
   resumeAgentChat,
   rtkDisable,
   rtkEnable,
@@ -102,17 +115,35 @@ import {
   ALL_STAGES,
   DEFAULT_STAGES,
   modeOfStages,
+  type AgentLiveTool,
   type AgentModeStatus,
+  type AgentStream,
   type AgentSubTask,
   type AgentTask,
   type AgentUsage,
   type AgentWorkMode,
   type AgentWorkStage,
   type FileChange,
+  type GitInfo,
   type RtkStatus,
   type Store,
   type TeamAgent,
 } from '@/store';
+
+/** Live snapshots of the steps in flight, keyed by `${taskId}:${step}`. */
+type Streams = Record<string, AgentStream>;
+const streamKey = (taskId: number, step: number) => `${taskId}:${step}`;
+
+/** Whether a turn is a chat reply rather than a run of the pipeline. */
+const isChatTurn = (task: AgentTask) => task.mode === 'chat';
+
+/** The newest tool still going, if any. */
+const runningTool = (tools: AgentLiveTool[]) => {
+  for (let i = tools.length - 1; i >= 0; i--) {
+    if (tools[i].status === 'running') return tools[i];
+  }
+  return null;
+};
 
 /** True when this project has a real grant — leftover grantedAt 0 is not one. */
 function projectIsGranted(
@@ -351,6 +382,17 @@ export function AgentModeView({
 
   const [status, setStatus] = React.useState<AgentModeStatus | null>(null);
   const [liveTask, setLiveTask] = React.useState<AgentTask | null>(null);
+  /** What the running steps are doing right now - text, tools, files. */
+  const [streams, setStreams] = React.useState<Streams>({});
+  /**
+   * Messages sent while a task runs. They are not lost and not interleaved
+   * with the run: each starts as the next turn when the current one ends.
+   */
+  const [queue, setQueue] = React.useState<string[]>([]);
+  /** Whether the draft reads as chat or as a task - what Send will do. */
+  const [kindHint, setKindHint] = React.useState<'chat' | 'task' | null>(null);
+  /** The user's say over the hint, for this message only. */
+  const [kindOverride, setKindOverride] = React.useState<'chat' | 'task' | null>(null);
   const [savedTask, setSavedTask] = React.useState<AgentTask | null>(null);
   const [loadingSaved, setLoadingSaved] = React.useState(false);
   /** Which saved chat `savedTask` holds, so a re-run doesn't refetch it. */
@@ -496,8 +538,32 @@ export function AgentModeView({
   React.useEffect(() => {
     if (!liveClearKey) return;
     setLiveTask(null);
+    setStreams({});
+    setQueue([]);
     setDraft('');
   }, [liveClearKey]);
+
+  // What Send will do with the draft, asked of the same rule the backend
+  // applies - shown in the composer so chat and work are told apart before,
+  // not after. Debounced: it is a keystroke-time question.
+  React.useEffect(() => {
+    const text = draft.trim();
+    if (!text) {
+      setKindHint(null);
+      setKindOverride(null);
+      return;
+    }
+    let alive = true;
+    const t = window.setTimeout(() => {
+      classifyAgentGoal(text)
+        .then(r => alive && setKindHint(r.chat ? 'chat' : 'task'))
+        .catch(() => alive && setKindHint(null));
+    }, 150);
+    return () => {
+      alive = false;
+      window.clearTimeout(t);
+    };
+  }, [draft]);
 
   React.useEffect(() => {
     if (!selectedChatId) {
@@ -561,9 +627,25 @@ export function AgentModeView({
     let alive = true;
     const un = listen<AgentTask>('agent-pipeline', e => {
       if (!alive || e.payload.projectId !== projectId) return;
-      setLiveTask(e.payload);
+      const t = e.payload;
+      setLiveTask(t);
+      const finished = t.phase !== 'planning' && t.phase !== 'running';
+      // A step's result replaces its live view; a finished run drops them all.
+      setStreams(prev => {
+        let next: Streams | null = null;
+        for (const key of Object.keys(prev)) {
+          const s = prev[key];
+          if (s.taskId !== t.id) continue;
+          const st = t.subtasks.find(x => x.id === s.step);
+          const stale = finished || (s.step !== 0 && st?.status !== 'running');
+          if (!stale) continue;
+          next ??= { ...prev };
+          delete next[key];
+        }
+        return next ?? prev;
+      });
       // a finished run changes the persisted context - refresh status + sidebar
-      if (e.payload.phase !== 'planning' && e.payload.phase !== 'running') {
+      if (finished) {
         void loadStatus();
         onContextChanged?.();
       }
@@ -573,6 +655,19 @@ export function AgentModeView({
       un.then(f => f());
     };
   }, [projectId, loadStatus, onContextChanged]);
+
+  React.useEffect(() => {
+    let alive = true;
+    const un = listen<AgentStream>(AGENT_STREAM_EVENT, e => {
+      if (!alive || e.payload.projectId !== projectId) return;
+      const s = e.payload;
+      setStreams(prev => ({ ...prev, [streamKey(s.taskId, s.step)]: s }));
+    });
+    return () => {
+      alive = false;
+      un.then(f => f());
+    };
+  }, [projectId]);
 
   React.useEffect(() => {
     let alive = true;
@@ -599,13 +694,24 @@ export function AgentModeView({
   const liveRunning = liveTask?.phase === 'planning' || liveTask?.phase === 'running';
   const running = !viewingSaved && liveRunning;
   const available = status?.available ?? [];
-  const canRun = available.length > 0 && !!folder && !liveRunning && !starting;
+  // While a task runs, Send queues the message for when it ends.
+  const canRun = available.length > 0 && !!folder && !starting;
   // Same vertical slot as the sidebar's "No saved chats yet" (h-11 New chat bar + py-16).
   const showIdleEmpty =
-    available.length > 0 && !task && !pendingSend && !(viewingSaved && loadingSaved);
+    available.length > 0 &&
+    !task &&
+    !pendingSend &&
+    queue.length === 0 &&
+    !(viewingSaved && loadingSaved);
+  // What Send does with this draft: the user's pick, else the backend's read.
+  const sendKind: 'chat' | 'task' = kindOverride ?? kindHint ?? 'task';
 
-  /** Start after the project grant; ask if missing rather than let the backend refuse. */
-  const start = async (goal: string, justGranted = false) => {
+  /**
+   * Start after the project grant; ask if missing rather than let the backend
+   * refuse. `chat` is the user's explicit pick; `null` lets the backend read
+   * the message (a replay after a permission grant, a queued message).
+   */
+  const start = async (goal: string, justGranted = false, chat: boolean | null = null) => {
     pendingEnhance.current = false;
     if (!projectId || !folder) {
       toast.error('Choose a project first - Agent Mode works inside one project’s folders.');
@@ -626,7 +732,7 @@ export function AgentModeView({
     // Show the prompt immediately so planning delay does not look like a drop.
     setOptimisticGoal(goal);
     try {
-      await runAgentTask(projectId, folder, goal, stages);
+      await runAgentTask(projectId, folder, goal, stages, chat);
     } catch (e) {
       setOptimisticGoal(null);
       const key = permissionDeniedKey(e);
@@ -705,8 +811,24 @@ export function AgentModeView({
   const submit = (message: PromptInputMessage) => {
     const goal = message.text.trim();
     if (!goal || !canRun) return;
+    // The user's pick for this message, if they overrode the read.
+    const chat = kindOverride === null ? null : kindOverride === 'chat';
     // Empty the composer now; `start` restores the text if the run never begins.
     setDraft('');
+    setKindOverride(null);
+    // Mid-run: the message waits its turn rather than being refused. It shows
+    // in the chat as queued and starts the moment the current task ends.
+    if (liveRunning) {
+      if (viewingSaved) {
+        // A queued message joins the running chat, not this one - say so.
+        toast.error('A task is running - wait for it to finish before continuing another chat.');
+        setDraft(goal);
+        return;
+      }
+      if (captureOnly) onSelectChat(null);
+      setQueue(q => [...q, goal]);
+      return;
+    }
     void (async () => {
       // Sending from a saved chat continues that thread, rather than opening a
       // new one behind the user's back.
@@ -717,9 +839,25 @@ export function AgentModeView({
       // The IDE capture thread has no composer of its own; a message here is an
       // agent run, so leave that thread to show it.
       if (captureOnly) onSelectChat(null);
-      await start(goal);
+      await start(goal, false, chat);
     })();
   };
+
+  // The run ended: the first queued message is the next turn. `optimisticGoal`
+  // covers the gap between a start and its first event, so one message goes.
+  const draining = React.useRef(false);
+  React.useEffect(() => {
+    if (liveRunning || starting || optimisticGoal || queue.length === 0) return;
+    if (draining.current || pendingGoal || pendingCli) return; // a permission ask comes first
+    const [next, ...rest] = queue;
+    draining.current = true;
+    setQueue(rest);
+    void start(next).finally(() => {
+      draining.current = false;
+    });
+  }, [liveRunning, starting, optimisticGoal, queue, pendingGoal, pendingCli]);
+
+  const unqueue = (i: number) => setQueue(q => q.filter((_, j) => j !== i));
 
   // Same Smart Enhance the tray offers for outside apps, on the in-app draft.
   // `retry` is the text a just-granted permission was asked for.
@@ -983,23 +1121,44 @@ export function AgentModeView({
                   <MessageContent>{pendingSend}</MessageContent>
                 </Message>
                 <Message from="assistant">
-                  <Shimmer className="text-sm">Planning…</Shimmer>
+                  <Shimmer className="text-sm">Starting…</Shimmer>
                 </Message>
+                <QueuedMessages queue={queue} onRemove={unqueue} />
               </>
             ) : task ? (
-              // A chat is its turns: earlier ones first, this run last.
-              [...(task.history ?? []), task].map((turn, i) => (
-                <React.Fragment key={turn.startedAt ?? i}>
-                  <Message from="user">
-                    <MessageContent>{turn.goal}</MessageContent>
-                  </Message>
-                  <Message from="assistant">
-                    <div className="w-full min-w-0 space-y-3">
-                      <PipelineTurn task={turn} saved={viewingSaved} />
-                    </div>
-                  </Message>
-                </React.Fragment>
-              ))
+              <>
+                {/* A chat is its turns: earlier ones first, this run last. */}
+                {[...(task.history ?? []), task].map((turn, i, all) => (
+                  <React.Fragment key={turn.startedAt ?? i}>
+                    <Message from="user">
+                      <MessageContent>{turn.goal}</MessageContent>
+                    </Message>
+                    <Message from="assistant">
+                      <div className="w-full min-w-0 space-y-3">
+                        <PipelineTurn
+                          task={turn}
+                          saved={viewingSaved}
+                          // only the turn in flight has a live view and a repo to watch
+                          streams={i === all.length - 1 && !viewingSaved ? streams : undefined}
+                          folder={i === all.length - 1 && !viewingSaved ? folder : undefined}
+                        />
+                      </div>
+                    </Message>
+                  </React.Fragment>
+                ))}
+                {/* a follow-up on its way to the backend, before its first event */}
+                {!viewingSaved && optimisticGoal && !liveRunning && (
+                  <>
+                    <Message from="user">
+                      <MessageContent>{optimisticGoal}</MessageContent>
+                    </Message>
+                    <Message from="assistant">
+                      <Shimmer className="text-sm">Starting…</Shimmer>
+                    </Message>
+                  </>
+                )}
+                {!viewingSaved && <QueuedMessages queue={queue} onRemove={unqueue} />}
+              </>
             ) : available.length === 0 ? (
               <div className="mt-11">
                 <PaneEmpty
@@ -1104,25 +1263,38 @@ export function AgentModeView({
                     ? 'No agent connected - connect one above to use Agent Mode.'
                     : !folder
                       ? 'Link a folder to this project - the agents run inside it.'
-                      : viewingSaved
-                        ? 'Reply to continue this chat…'
-                        : captureOnly
-                          ? 'Describe a task - it runs as an agent chat of its own.'
-                          : mode === 'plan'
-                            ? 'What should be planned? Nothing is changed with only Plan on.'
-                            : mode === 'test'
-                              ? 'What should be verified? Tests run, features are not built.'
-                              : team.length > 0
-                                ? 'Describe a task, or @mention agents to work on it as a team.'
-                                : stages.includes('plan')
-                                  ? 'Describe a task - it is planned, built and verified, step by step.'
-                                  : 'Describe a task - it runs as one step, unplanned.'
+                      : liveRunning && !viewingSaved
+                        ? 'Ask or add something - it is sent when this task finishes.'
+                        : viewingSaved
+                          ? 'Reply to continue this chat…'
+                          : captureOnly
+                            ? 'Describe a task - it runs as an agent chat of its own.'
+                            : mode === 'plan'
+                              ? 'Ask anything, or say what to plan - nothing is changed with only Plan on.'
+                              : mode === 'test'
+                                ? 'Ask anything, or say what to verify - tests run, features are not built.'
+                                : team.length > 0
+                                  ? 'Ask anything, describe a task, or @mention agents to work as a team.'
+                                  : stages.includes('plan')
+                                    ? 'Ask anything, or describe a task - it is planned, built and verified.'
+                                    : 'Ask anything, or describe a task - it runs as one step, unplanned.'
                 }
-                disabled={available.length === 0 || !folder || liveRunning || enhancing}
+                disabled={available.length === 0 || !folder || enhancing}
               />
             </PromptInputBody>
             <PromptInputFooter>
-              <StageToggles value={stages} onChange={setStages} disabled={liveRunning} />
+              <StageToggles
+                value={stages}
+                onChange={setStages}
+                // a chat reply has no stages; the toggles wait for the next task
+                disabled={sendKind === 'chat' && !!draft.trim()}
+              />
+              <SendKindChip
+                kind={sendKind}
+                overridden={kindOverride !== null}
+                visible={!!draft.trim()}
+                onToggle={() => setKindOverride(sendKind === 'chat' ? 'task' : 'chat')}
+              />
               <div className="ml-auto flex shrink-0 items-center gap-1">
                 <Button
                   type="button"
@@ -1136,11 +1308,28 @@ export function AgentModeView({
                   <SparklesIcon className={cn('size-3.5', enhancing && 'animate-pulse')} />
                   {enhancing ? 'Enhancing…' : 'Enhance'}
                 </Button>
+                {running && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-sm"
+                    className="size-8 rounded-full"
+                    title="Stop the running task - finished steps are kept"
+                    aria-label="Stop"
+                    onClick={() => cancelAgentTask().catch(e => toast.error(String(e)))}
+                  >
+                    <SquareIcon className="size-3.5" />
+                  </Button>
+                )}
                 <PromptInputSubmit
-                  status={running ? 'streaming' : starting ? 'submitted' : undefined}
-                  disabled={!running && !canRun}
-                  onStop={
-                    running ? () => cancelAgentTask().catch(e => toast.error(String(e))) : undefined
+                  status={starting ? 'submitted' : undefined}
+                  disabled={!canRun || !draft.trim()}
+                  title={
+                    liveRunning
+                      ? 'Send - it waits for the running task to finish'
+                      : sendKind === 'chat'
+                        ? 'Send - answered in chat'
+                        : 'Send - run as a task'
                   }
                 />
               </div>
@@ -1312,10 +1501,89 @@ function MentionMenu({
  * result the user came for expanded, and everything else - steps, messages,
  * tokens, file changes - folded under it.
  */
-function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolean }) {
+function PipelineTurn({
+  task,
+  saved = false,
+  streams,
+  folder,
+}: {
+  task: AgentTask;
+  saved?: boolean;
+  /** Live views of the steps in flight - only for the turn that is running. */
+  streams?: Streams;
+  /** The repo to watch while the turn runs - only for the live turn. */
+  folder?: string;
+}) {
   const running = task.phase === 'planning' || task.phase === 'running';
-  const mode: AgentWorkMode = task.mode ?? 'build';
+  if (isChatTurn(task)) {
+    return <ChatTurn task={task} stream={streams?.[streamKey(task.id, 1)]} />;
+  }
+  return <TaskTurn task={task} saved={saved} running={running} streams={streams} folder={folder} />;
+}
+
+/**
+ * A conversational reply: the agent's words, streamed as they come, and the
+ * name of who answered. No stages, steps or file changes - none happened.
+ */
+function ChatTurn({ task, stream }: { task: AgentTask; stream?: AgentStream }) {
+  const running = task.phase === 'planning' || task.phase === 'running';
+  const st = task.subtasks[0];
+  const text = running ? (stream?.text ?? '') : (st?.output ?? '');
+  const who = st?.agent ? ranOn(st) : null;
+  return (
+    <>
+      {running && !text.trim() ? (
+        <Shimmer className="text-sm">
+          {(stream && runningTool(stream.tools)?.title) ||
+            (who ? `${who} is replying…` : 'Replying…')}
+        </Shimmer>
+      ) : null}
+      {text.trim() ? (
+        <MessageResponse className="min-w-0 overflow-x-auto break-words [&_[data-streamdown=code-block]]:my-3">
+          {text}
+        </MessageResponse>
+      ) : null}
+      {running && stream && stream.tools.length > 0 && <LiveTools tools={stream.tools} compact />}
+      {!running && task.phase === 'error' && task.error && (
+        <p className="text-sm text-destructive">{task.error}</p>
+      )}
+      {!running && task.phase === 'cancelled' && (
+        <p className="text-sm text-muted-foreground">Stopped.</p>
+      )}
+      {!running && who && (
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <MessageSquareIcon className="size-3" />
+          {who}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** The assistant turn of a pipeline run - see [`PipelineTurn`]. */
+function TaskTurn({
+  task,
+  saved,
+  running,
+  streams,
+  folder,
+}: {
+  task: AgentTask;
+  saved: boolean;
+  running: boolean;
+  streams?: Streams;
+  folder?: string;
+}) {
+  const mode: AgentWorkMode = task.mode === 'chat' ? 'build' : (task.mode ?? 'build');
   const team = !!task.team?.length;
+  // The live view of whatever is running now - a step, or the coordinator.
+  const liveNow = React.useMemo(() => {
+    if (!streams || !running) return [];
+    return Object.values(streams)
+      .filter(s => s.taskId === task.id && !(s.step === 0 && s.done))
+      .sort((a, b) => a.step - b.step);
+  }, [streams, running, task.id]);
+  const activity = currentActivity(liveNow);
   const seconds =
     task.finishedAt && task.finishedAt > task.startedAt
       ? Math.max(1, Math.round((task.finishedAt - task.startedAt) / 1000))
@@ -1365,12 +1633,16 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
                 : 'Planning…'
               : team
                 ? `Round ${task.rounds ?? 1} · ${
-                    task.subtasks
+                    activity ??
+                    (task.subtasks
                       .filter(st => st.status === 'running')
                       .map(st => st.title)
-                      .join(', ') || 'working'
+                      .join(', ') ||
+                      'working')
                   }`
-                : `Step ${Math.min(done.length + 1, task.subtasks.length)} of ${task.subtasks.length}`}
+                : `Step ${Math.min(done.length + 1, task.subtasks.length)} of ${task.subtasks.length}${
+                    activity ? ` · ${activity}` : ''
+                  }`}
           </Shimmer>
         ) : (
           <span className={cn(task.phase === 'error' && 'text-destructive')}>
@@ -1418,6 +1690,12 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
         <p className="text-sm text-destructive">{task.error}</p>
       )}
 
+      {/* the planner reading the repo, before there are steps */}
+      {task.phase === 'planning' &&
+        liveNow
+          .filter(s => s.step === 0)
+          .map(s => <LiveStep key="planner" stream={s} tools title="Planning" />)}
+
       {/* the steps - who did what, on which model, and any switches */}
       {task.subtasks.length > 0 && (
         <ChainOfThought open={stepsOpen} onOpenChange={setStepsOpen}>
@@ -1434,11 +1712,50 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
           </ChainOfThoughtHeader>
           <ChainOfThoughtContent>
             {task.subtasks.map(st => (
-              <SubTaskStep key={st.id} subtask={st} />
+              <SubTaskStep
+                key={st.id}
+                subtask={st}
+                stream={
+                  running && st.status === 'running'
+                    ? streams?.[streamKey(task.id, st.id)]
+                    : undefined
+                }
+              />
             ))}
+            {/* a team's coordinator, between rounds */}
+            {liveNow
+              .filter(s => s.step === 0)
+              .map(s => (
+                <ChainOfThoughtStep
+                  key="coordinator"
+                  icon={EyeIcon}
+                  status="active"
+                  label={
+                    <Shimmer>{`Coordinator - ${label(s.agent)} is reviewing the round`}</Shimmer>
+                  }
+                >
+                  <LiveStep stream={s} tools />
+                </ChainOfThoughtStep>
+              ))}
           </ChainOfThoughtContent>
         </ChainOfThought>
       )}
+
+      {/* what the agent is saying right now, while its step has no result yet */}
+      {running &&
+        liveNow
+          .filter(s => s.step !== 0 && !task.subtasks.find(st => st.id === s.step)?.output)
+          .map(s => (
+            <LiveStep
+              key={s.step}
+              stream={s}
+              title={
+                team || task.subtasks.length > 1
+                  ? (task.subtasks.find(st => st.id === s.step)?.title ?? `Step ${s.step}`)
+                  : undefined
+              }
+            />
+          ))}
 
       {/* team: every member's own report; pipeline: earlier steps' reports */}
       {!running &&
@@ -1461,6 +1778,10 @@ function PipelineTurn({ task, saved = false }: { task: AgentTask; saved?: boolea
             </Task>
           ))}
 
+      {/* the working tree as the run touches it, then the per-file diff once it ends */}
+      {folder && !saved && (
+        <GitContext folder={folder} running={running} startedAt={task.startedAt} />
+      )}
       <TaskChanges promptId={task.promptId} running={running} />
 
       {/* the rest: tokens and the agent-to-agent channel */}
@@ -1629,8 +1950,9 @@ function TaskChanges({ promptId, running }: { promptId?: string | null; running:
   );
 }
 
-/** One step: title, who ran it on what, and any switch along the way. */
-function SubTaskStep({ subtask: st }: { subtask: AgentSubTask }) {
+/** One step: title, who ran it on what, any switch along the way, and - while
+ * it runs - the tools it is using. */
+function SubTaskStep({ subtask: st, stream }: { subtask: AgentSubTask; stream?: AgentStream }) {
   const failed = st.status === 'failed';
   const Icon = failed ? XCircleIcon : (KIND_ICONS[st.kind] ?? ListTodoIcon);
   const status =
@@ -1679,7 +2001,323 @@ function SubTaskStep({ subtask: st }: { subtask: AgentSubTask }) {
           ))}
         </ChainOfThoughtSearchResults>
       )}
+      {stream && stream.tools.length > 0 && <LiveTools tools={stream.tools} compact />}
     </ChainOfThoughtStep>
+  );
+}
+
+/** Icon per tool kind (ACP vocabulary), for the live activity rows. */
+const TOOL_ICONS: Record<AgentLiveTool['kind'], typeof BrainIcon> = {
+  read: FileTextIcon,
+  edit: FilePenIcon,
+  delete: Trash2Icon,
+  move: FilePenIcon,
+  search: FolderSearchIcon,
+  execute: TerminalIcon,
+  think: ListTodoIcon,
+  fetch: GlobeIcon,
+  other: CircleDotIcon,
+};
+
+/** "Editing src/store.ts" - the one thing to say about what runs right now. */
+function currentActivity(streams: AgentStream[]): string | null {
+  for (const s of [...streams].reverse()) {
+    const t = runningTool(s.tools);
+    if (t) return t.title;
+  }
+  const talking = streams.find(s => s.text.trim());
+  return talking ? 'Writing…' : null;
+}
+
+/**
+ * The agent's tool use, newest last: a row per call with its kind, the file or
+ * command, and a shimmer while it is still going. `compact` keeps the last few.
+ */
+function LiveTools({ tools, compact = false }: { tools: AgentLiveTool[]; compact?: boolean }) {
+  const shown = compact ? tools.slice(-4) : tools;
+  const hidden = tools.length - shown.length;
+  return (
+    <div className="space-y-0.5 text-xs">
+      {hidden > 0 && (
+        <p className="text-muted-foreground/70">
+          {hidden} earlier tool call{hidden === 1 ? '' : 's'}
+        </p>
+      )}
+      {shown.map(t => {
+        const Icon = TOOL_ICONS[t.kind] ?? CircleDotIcon;
+        const text = t.title || t.path || t.kind;
+        return (
+          <div
+            key={t.id}
+            className={cn(
+              'flex items-center gap-1.5 text-muted-foreground',
+              t.status === 'error' && 'text-destructive'
+            )}
+            title={t.path ?? undefined}
+          >
+            <Icon className="size-3 shrink-0" />
+            {t.status === 'running' ? (
+              <Shimmer className="min-w-0 truncate text-xs">{text}</Shimmer>
+            ) : (
+              <span className="min-w-0 truncate">{text}</span>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * A step in flight: what the agent has said so far, rendered as it streams,
+ * with the files it has touched and its to-do list when it keeps one. Replaced
+ * by the step's report the moment the result lands.
+ */
+function LiveStep({
+  stream,
+  title,
+  tools = false,
+}: {
+  stream: AgentStream;
+  /** Named when the turn has several steps, so the words are placed. */
+  title?: string;
+  /** Show the tool rows here too (for a block with no step row of its own). */
+  tools?: boolean;
+}) {
+  const text = stream.text.trim();
+  const todos = stream.todos;
+  if (!text && stream.files.length === 0 && todos.length === 0 && !(tools && stream.tools.length)) {
+    return null;
+  }
+  return (
+    <div className="min-w-0 space-y-2 rounded-lg border border-dashed bg-card/50 px-3 py-2">
+      {title && (
+        <p className="text-xs font-medium text-muted-foreground">
+          {title} · {label(stream.agent)}
+        </p>
+      )}
+      {todos.length > 0 && (
+        <ul className="space-y-0.5 text-xs">
+          {todos.map((t, i) => (
+            <li
+              key={i}
+              className={cn(
+                'flex items-start gap-1.5',
+                t.status === 'done'
+                  ? 'text-muted-foreground line-through'
+                  : t.status === 'running'
+                    ? 'text-foreground'
+                    : 'text-muted-foreground'
+              )}
+            >
+              {t.status === 'done' ? (
+                <CheckIcon className="mt-0.5 size-3 shrink-0" />
+              ) : (
+                <CircleDotIcon
+                  className={cn('mt-0.5 size-3 shrink-0', t.status === 'running' && 'text-primary')}
+                />
+              )}
+              <span>{t.text}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {text ? (
+        <MessageResponse className="min-w-0 overflow-x-auto break-words text-sm [&_[data-streamdown=code-block]]:my-2">
+          {text}
+        </MessageResponse>
+      ) : (
+        <Shimmer className="text-sm">Working…</Shimmer>
+      )}
+      {tools && stream.tools.length > 0 && <LiveTools tools={stream.tools} compact />}
+      {stream.files.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1">
+          <FilePenIcon className="size-3 text-muted-foreground" />
+          {stream.files.map(f => (
+            <Badge
+              key={f}
+              variant="outline"
+              className="h-5 max-w-64 truncate rounded-sm px-1.5 text-xs font-normal"
+              title={f}
+            >
+              {f}
+            </Badge>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The repository as the run touches it: branch, and the working-tree files
+ * that changed since this turn started, polled while it runs and settled once
+ * it ends. This is the Git view's data, in the chat, so an edit is seen the
+ * moment it lands rather than in the diff after the run.
+ */
+function GitContext({
+  folder,
+  running,
+  startedAt,
+}: {
+  folder: string;
+  running: boolean;
+  startedAt: number;
+}) {
+  const [info, setInfo] = React.useState<GitInfo | null>(null);
+  // the tree as it was when the turn began - what was already dirty is not the run's
+  const baseline = React.useRef<Set<string> | null>(null);
+  const [open, setOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    let alive = true;
+    const poll = () =>
+      gitInfo(folder)
+        .then(g => {
+          if (!alive) return;
+          if (!baseline.current) baseline.current = new Set(g.files.map(f => f.path));
+          setInfo(g);
+        })
+        .catch(() => {});
+    void poll();
+    if (!running) return;
+    const t = window.setInterval(poll, 2500);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+    };
+    // startedAt: a new turn is a new baseline
+  }, [folder, running, startedAt]);
+
+  if (!info?.isRepo) return null;
+  const since = info.files.filter(f => !baseline.current?.has(f.path));
+  const touched = since.length;
+  return (
+    <div className="space-y-1 text-xs text-muted-foreground">
+      <button
+        type="button"
+        className="flex items-center gap-1.5 hover:text-foreground"
+        onClick={() => setOpen(o => !o)}
+        title={`${info.changed} uncommitted file${info.changed === 1 ? '' : 's'} in the working tree`}
+        disabled={touched === 0}
+      >
+        <GitBranchIcon className="size-3.5" />
+        <span>{info.branch ?? 'detached'}</span>
+        <span>·</span>
+        {touched > 0 ? (
+          running ? (
+            <Shimmer className="text-xs">{`${touched} file${touched === 1 ? '' : 's'} changed so far`}</Shimmer>
+          ) : (
+            <span>
+              {touched} file{touched === 1 ? '' : 's'} changed this turn
+            </span>
+          )
+        ) : running ? (
+          <span>no files changed yet</span>
+        ) : (
+          <span>
+            {info.changed} uncommitted file{info.changed === 1 ? '' : 's'}
+          </span>
+        )}
+        {touched > 0 && (
+          <ChevronDownIcon className={cn('size-3 transition-transform', open && 'rotate-180')} />
+        )}
+      </button>
+      {open && touched > 0 && (
+        <ul className="ml-5 space-y-0.5">
+          {since.map(f => (
+            <li key={f.path} className="flex items-center gap-1.5">
+              <span
+                className={cn(
+                  'w-3 shrink-0 text-center font-mono',
+                  f.status === 'added'
+                    ? 'text-emerald-600'
+                    : f.status === 'deleted'
+                      ? 'text-destructive'
+                      : 'text-amber-600'
+                )}
+              >
+                {f.status === 'added' ? 'A' : f.status === 'deleted' ? 'D' : 'M'}
+              </span>
+              <span className="min-w-0 truncate">{f.path}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** Messages waiting for the running task to end, each with a way out. */
+function QueuedMessages({ queue, onRemove }: { queue: string[]; onRemove: (i: number) => void }) {
+  if (queue.length === 0) return null;
+  return (
+    <>
+      {queue.map((text, i) => (
+        <Message from="user" key={`${i}:${text}`} className="opacity-70">
+          <MessageContent>
+            <div className="min-w-0">
+              <p className="whitespace-pre-wrap break-words">{text}</p>
+              <p className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
+                <TimerIcon className="size-3" />
+                Queued · sent when the running task finishes
+                <button
+                  type="button"
+                  className="ml-auto inline-flex items-center gap-1 hover:text-foreground"
+                  onClick={() => onRemove(i)}
+                  title="Remove from the queue"
+                >
+                  <XIcon className="size-3" />
+                  Remove
+                </button>
+              </p>
+            </div>
+          </MessageContent>
+        </Message>
+      ))}
+    </>
+  );
+}
+
+/**
+ * What Send will do with the draft: answer in chat, or run as a task. The read
+ * is the backend's; one click flips it for this message.
+ */
+function SendKindChip({
+  kind,
+  overridden,
+  visible,
+  onToggle,
+}: {
+  kind: 'chat' | 'task';
+  overridden: boolean;
+  visible: boolean;
+  onToggle: () => void;
+}) {
+  if (!visible) return null;
+  const chat = kind === 'chat';
+  const Icon = chat ? MessageSquareIcon : HammerIcon;
+  return (
+    <button
+      type="button"
+      className={cn(
+        'flex h-6 shrink-0 items-center gap-1 rounded-sm border px-2 text-xs transition-colors hover:text-foreground',
+        chat
+          ? 'border-primary/30 bg-primary/5 text-primary hover:bg-primary/10'
+          : 'text-muted-foreground'
+      )}
+      title={
+        chat
+          ? 'This reads as conversation: one agent answers, nothing is planned or built. Click to run it as a task instead.'
+          : 'This reads as a task: it is planned, built and verified. Click to answer it in chat instead.'
+      }
+      aria-pressed={overridden}
+      onClick={onToggle}
+    >
+      <Icon className="size-3" />
+      {chat ? 'Chat reply' : 'Task'}
+      {overridden ? <span className="opacity-60">· yours</span> : null}
+    </button>
   );
 }
 

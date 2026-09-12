@@ -409,48 +409,40 @@ pub fn activate_pid(pid: i32) {
     }
 }
 
-/// Give the main window exact-size icons instead of one stretched bitmap.
+/// Take the logo out of the main window's title bar, keeping it on the taskbar.
 ///
-/// Tauri builds `default_window_icon` from a single entry of `icon.ico` -
-/// `entries()[0]`, whatever size that happens to be - and Windows then scales
-/// that one bitmap into the title bar (16px) and the alt-tab/taskbar slot
-/// (32px), which is exactly what makes a small icon look soft. The .ico we
-/// ship already holds both sizes drawn for their own pixel grid, so load each
-/// from the executable's icon group (resource 32512, set by tauri-build) at
-/// the size the shell asks for and hand them over directly.
-pub fn apply_window_icons(window: &tauri::WebviewWindow) {
-    use windows::core::PCWSTR;
+/// Beside the title it only ever rendered at 16px, too small to make out, and
+/// the title already says OpenPrompt. The flag meant for this,
+/// `WTNCA_NODRAWICON`, reports success and changes nothing on current Windows
+/// builds, so this takes the dialog route instead: clear both icon slots Tauri
+/// filled, and set `WS_EX_DLGMODALFRAME` so the frame does not draw a generic
+/// placeholder in their place. tao registers its window class without an icon,
+/// so nothing else steps in, and a window with no icon of its own gets its
+/// taskbar button icon from the executable.
+pub fn hide_title_bar_icon(window: &tauri::WebviewWindow) {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON,
-        LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, WM_SETICON,
+        GetWindowLongPtrW, SendMessageW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, ICON_BIG,
+        ICON_SMALL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        WM_SETICON, WS_EX_DLGMODALFRAME,
     };
 
     let Ok(hwnd) = window.hwnd() else { return };
     unsafe {
-        let Ok(instance) = GetModuleHandleW(PCWSTR::null()) else {
-            return;
-        };
-        // 32512 is IDI_APPLICATION - the id tauri-build embeds the .ico under.
-        let id = PCWSTR(32512 as *const u16);
-        for (slot, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
-            let px = GetSystemMetrics(metric);
-            // LoadImageW picks the closest entry in the group for the size
-            // asked for, so an exact match is used as-is.
-            let Ok(icon) =
-                LoadImageW(Some(instance.into()), id, IMAGE_ICON, px, px, LR_DEFAULTCOLOR)
-            else {
-                continue;
-            };
-            // The window does not own these; they live for the process, and
-            // the icon group is freed with the module.
-            SendMessageW(
-                hwnd,
-                WM_SETICON,
-                Some(WPARAM(slot as usize)),
-                Some(LPARAM(icon.0 as isize)),
-            );
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_DLGMODALFRAME.0 as isize);
+        for slot in [ICON_SMALL, ICON_BIG] {
+            SendMessageW(hwnd, WM_SETICON, Some(WPARAM(slot as usize)), Some(LPARAM(0)));
         }
+        // Style changes to the frame only take effect once it is laid out again.
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
     }
 }

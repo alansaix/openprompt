@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "format": "prettier --write .",
-    "icons:win": "node scripts/gen-win-icons.mjs"
+    "icons:win": "node scripts/gen-win-icons.mjs && powershell -NoProfile -ExecutionPolicy Bypass -File src-tauri/installer/make-artwork.ps1"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",

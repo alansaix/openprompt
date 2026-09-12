@@ -140,7 +140,9 @@ VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
 [ "${PLAIN_DMG:-0}" = 1 ] && export CI=true
 rm -f "src-tauri/target/$TARGET/release/bundle/macos/"rw.*.dmg
 
-BUILD_LOG=$(mktemp -t openprompt-build)
+# A full template, not `-t <prefix>`: BSD mktemp (macOS) appends the random part
+# to a -t prefix, but GNU mktemp (Linux, Git Bash on Windows) insists on the X's.
+BUILD_LOG=$(mktemp "${TMPDIR:-/tmp}/openprompt-build.XXXXXX")
 if ! npm run tauri build -- --target "$TARGET" 2>&1 | tee "$BUILD_LOG"; then
   case "$TARGET" in
   *apple-darwin)
@@ -169,7 +171,9 @@ fi
 rm -f "$BUILD_LOG"
 
 OUT=src-tauri/target/$TARGET/release/bundle
-ART=$(ls $OUT/$UPDATER)   # on Windows the installer IS the update artifact
+# Newest match only: Windows installer names carry the version and the bundler
+# never clears old ones out, so a later release would otherwise match them all.
+ART=$(ls -t $OUT/$UPDATER | head -1)   # on Windows the installer IS the update artifact
 
 # ---------------------------------------------------------------------------
 # Verify what was just produced, before it is offered for upload. Each of these

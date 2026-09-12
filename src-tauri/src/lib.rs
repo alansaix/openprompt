@@ -221,12 +221,11 @@ pub fn run() {
             tray_b.build(app)?;
             tray::refresh(app.handle());
 
-            // Tauri gives the window one bitmap out of icon.ico and lets
-            // Windows stretch it; swap in icons drawn for the title bar and
-            // alt-tab sizes instead.
+            // The title bar already names the app, and the 16px logo beside it
+            // was too small to read. The taskbar keeps the icon.
             #[cfg(windows)]
             if let Some(main) = app.get_webview_window("main") {
-                platform::windows::apply_window_icons(&main);
+                platform::windows::hide_title_bar_icon(&main);
             }
 
             // Plan/quota: mint on a timer so a downgrade is visible without Settings.

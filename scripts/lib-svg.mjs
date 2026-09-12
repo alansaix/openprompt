@@ -1,7 +1,8 @@
 // A polygon-only SVG rasteriser, enough for the icon artwork in
-// src-tauri/icons/src/. Rendering each icon straight from vectors at its
-// target pixel size is the whole point: resampling one large master is what
-// makes small Windows icons look soft.
+// src-tauri/icons/src/. Sizes where the drawing holds up are rendered straight
+// from vectors at their final pixel size; resampling one large master is what
+// makes icons look soft. The small sizes, where no rendering can save the
+// drawing's hairline strokes, are simplified first - see lib-morph.mjs.
 //
 // Coverage is exact horizontally (spans are clipped analytically to pixel
 // edges) and supersampled vertically, which at icon sizes is indistinguishable
@@ -177,69 +178,19 @@ export function roundedRectRing(x, y, w, h, r, perCorner = 12) {
 }
 
 /**
- * Grow a coverage field by `radius` cells (a max filter over a disc). Used to
- * thicken strokes that would otherwise land under a pixel wide; applied on the
- * supersampled grid, so the result still anti-aliases cleanly.
- */
-function dilateCoverage(cov, w, h, radius) {
-  const R = Math.ceil(radius);
-  const offsets = [];
-  for (let dy = -R; dy <= R; dy++) {
-    for (let dx = -R; dx <= R; dx++) {
-      if (Math.hypot(dx, dy) <= radius) offsets.push([dx, dy]);
-    }
-  }
-  const out = new Float64Array(w * h);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      let m = 0;
-      for (const [dx, dy] of offsets) {
-        const nx = x + dx;
-        const ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-        const v = cov[ny * w + nx];
-        if (v > m) m = v;
-      }
-      out[y * w + x] = m;
-    }
-  }
-  return out;
-}
-
-function boxDown(cov, size, ss) {
-  const out = new Float64Array(size * size);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      let s = 0;
-      for (let j = 0; j < ss; j++) {
-        for (let i = 0; i < ss; i++) s += cov[(y * ss + j) * size * ss + x * ss + i];
-      }
-      out[y * size + x] = s / (ss * ss);
-    }
-  }
-  return out;
-}
-
-/**
  * Render `shapes` into a `size` x `size` RGBA image.
  *
  * `fit` maps user units to pixels: `{ box }` fits that user-space box to the
  * canvas (optionally inset by `margin`), otherwise the viewBox fills it.
  * `recolor` overrides every shape's own fill, for the monochrome tray marks.
- * `dilate` (output pixels) thickens the drawing for the smallest sizes.
- * `sharpen` pushes partial coverage towards 0 or 1 (1 = off). A stroke that
- * lands between two pixel centres otherwise spreads itself as grey across
- * both, which is what reads as blur at 16-24px; this pulls it back onto one.
  */
-export function render(svg, size, { fit, margin = 0, recolor, dilate = 0, sharpen = 1 } = {}) {
+export function render(svg, size, { fit, margin = 0, recolor } = {}) {
   const box = fit ?? { x: svg.vx, y: svg.vy, w: svg.vw, h: svg.vh };
   const inner = size * (1 - 2 * margin);
   const scale = Math.min(inner / box.w, inner / box.h);
   const ox = (size - box.w * scale) / 2 - box.x * scale;
   const oy = (size - box.h * scale) / 2 - box.y * scale;
-  // Thickening needs a finer grid than the output to grow into.
-  const ss = dilate > 0 ? 8 : 1;
-  const tf = ([x, y]) => [(x * scale + ox) * ss, (y * scale + oy) * ss];
+  const tf = ([x, y]) => [x * scale + ox, y * scale + oy];
 
   const data = Buffer.alloc(size * size * 4);
   // Painter's algorithm: one coverage pass per fill colour, in document order.
@@ -252,14 +203,9 @@ export function render(svg, size, { fit, margin = 0, recolor, dilate = 0, sharpe
   }
   for (const g of groups) {
     const [r, gr, b] = parseColor(g.fill);
-    let cov = coverage(g.rings, size * ss, size * ss, tf);
-    if (ss > 1) {
-      if (dilate > 0) cov = dilateCoverage(cov, size * ss, size * ss, dilate * ss);
-      cov = boxDown(cov, size, ss);
-    }
+    const cov = coverage(g.rings, size, size, tf);
     for (let i = 0; i < size * size; i++) {
-      let a = Math.min(1, cov[i]);
-      if (sharpen !== 1) a = Math.max(0, Math.min(1, (a - 0.5) * sharpen + 0.5));
+      const a = Math.min(1, cov[i]);
       if (a <= 0) continue;
       const o = i * 4;
       const dst = data[o + 3] / 255;

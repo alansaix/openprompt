@@ -71,10 +71,11 @@ const TILE = {
   rimMin: 0.5,
 };
 
-// The simplified mark runs up to the desktop's 48px, so the desktop, Start,
-// the taskbar and the tray all show one shape; the full drawing takes over
-// from 64px, where its strokes are wide enough to hold.
-const SIMPLIFIED_MAX = 48;
+// The simplified mark covers the sizes Windows uses for the taskbar, Start,
+// the title bar and the tray - 16 to 40px across display scaling - where the
+// drawing's strokes fall under a pixel. From 44px up (the installer header, the
+// desktop's 48px and everything larger) the drawing holds, and is used as drawn.
+const SIMPLIFIED_MAX = 40;
 // Canvas the fusing runs on, and the closing radius as a share of it at the
 // mark's own size - 8px on 512 at GLYPH_FILL, the strength that was signed off.
 // Much less leaves the strokes' slits as noise at 16-24px; much more rounds

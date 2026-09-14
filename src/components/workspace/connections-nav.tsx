@@ -15,13 +15,13 @@ import { ToolbarSegment, topBarCellClass } from '@/components/project-picker';
 import { sourceMeta } from '@/components/workspace/shared';
 import { PermissionDialog } from '@/components/permission-dialog';
 import { permissionKey } from '@/lib/legal';
+import { useAgentStatus } from '@/lib/use-agent-status';
 import {
   agentStatus,
   getStore,
   permissionStatus,
   revokePermission,
   saveSettings,
-  type AgentRow,
   type Settings,
 } from '@/store';
 
@@ -53,16 +53,15 @@ const Inert = ({ children }: { children: React.ReactNode }) => (
  * are captured from. Both were previously only legible from Settings.
  */
 export function ConnectionsNav({ onOpenSettings }: { onOpenSettings: () => void }) {
-  const [agents, setAgents] = React.useState<AgentRow[]>([]);
+  const agents = useAgentStatus()?.agents ?? [];
   const [sources, setSources] = React.useState<Settings['sources']>(undefined);
   /** Capture reads nothing without this grant, however the per-IDE toggles look. */
   const [ideGranted, setIdeGranted] = React.useState(true);
   const [askIde, setAskIde] = React.useState(false);
 
   const load = React.useCallback(() => {
-    agentStatus()
-      .then(s => setAgents(s.agents ?? []))
-      .catch(() => setAgents([]));
+    // Opening the menu asks again; until the answer it shows what was last known.
+    void agentStatus().catch(() => {});
     getStore()
       .then(s => setSources(s.settings?.sources))
       .catch(() => {});

@@ -176,6 +176,9 @@ const AGENT_LABELS: Record<string, string> = {
 /** Roster order, matching the AGENTS table in acp.rs. */
 const label = (id: string | null | undefined) => (id ? (AGENT_LABELS[id] ?? id) : '-');
 
+/** Last status per project, so returning to Agent Mode renders at once and refreshes behind. */
+const statusCache = new Map<string, AgentModeStatus>();
+
 /** Top-bar roster: connected agents, usage, settings, refresh. */
 export function AgentModeToolbar({
   projectId,
@@ -396,7 +399,9 @@ export function AgentModeView({
     setPendingCli(null);
   }, [projectId]);
 
-  const [status, setStatus] = React.useState<AgentModeStatus | null>(null);
+  const [status, setStatus] = React.useState<AgentModeStatus | null>(
+    () => statusCache.get(projectId) ?? null
+  );
   const [liveTask, setLiveTask] = React.useState<AgentTask | null>(null);
   /** What the running steps are doing right now - text, tools, files. */
   const [streams, setStreams] = React.useState<Streams>({});
@@ -503,10 +508,15 @@ export function AgentModeView({
 
   const loadStatus = React.useCallback(
     (force = false) => {
-      return Promise.all([agentModeStatus(projectId, force), rtkStatus()])
-        .then(([s, rtkNext]) => {
+      // rtk answers on its own: its status starts the rtk binary, and the
+      // roster and composer must not wait for that.
+      void rtkStatus()
+        .then(setRtk)
+        .catch(() => {});
+      return agentModeStatus(projectId, force)
+        .then(s => {
+          statusCache.set(projectId, s);
           setStatus(s);
-          setRtk(rtkNext);
           // adopt the backend's live task unless it belongs to another project
           setLiveTask(t => {
             const next = s.task && s.task.projectId === projectId ? s.task : null;

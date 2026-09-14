@@ -466,7 +466,28 @@ export type AgentStatus = {
   /** npx is available, so adapters can be fetched on demand. */
   npx: boolean;
 };
-export const agentStatus = () => invoke<AgentStatus>('acp_status');
+/**
+ * Window event carrying the newest AgentStatus, whoever fetched it - so a Connect
+ * in Settings shows in the top bar without anything asking again.
+ */
+export const AGENT_STATUS_CHANGED = 'openprompt:agent-status';
+let lastAgentStatus: AgentStatus | null = null;
+let agentStatusInFlight: Promise<AgentStatus> | null = null;
+/** The last status any screen received, so a screen can render it at once on return. */
+export const cachedAgentStatus = () => lastAgentStatus;
+/** Keep `status` as the last known one and tell every open screen. */
+export const rememberAgentStatus = (status: AgentStatus) => {
+  lastAgentStatus = status;
+  window.dispatchEvent(new CustomEvent<AgentStatus>(AGENT_STATUS_CHANGED, { detail: status }));
+  return status;
+};
+/** One request at a time: several open screens asking together share the answer. */
+export const agentStatus = () =>
+  (agentStatusInFlight ??= invoke<AgentStatus>('acp_status')
+    .then(rememberAgentStatus)
+    .finally(() => {
+      agentStatusInFlight = null;
+    }));
 
 // -- The hosted OpenPrompt agent: Bedrock models, no local CLI --
 
@@ -838,7 +859,7 @@ export const rtkEnable = (folder: string | null) =>
 export const rtkDisable = () => invoke<{ status: RtkStatus }>('rtk_disable');
 /** Run the ACP handshake and store the agent only if it answers. */
 export const connectAgent = (agent: string) =>
-  invoke<AgentStatus>('acp_bind', { agent, command: null });
+  invoke<AgentStatus>('acp_bind', { agent, command: null }).then(rememberAgentStatus);
 /**
  * Re-run the handshake for an already-connected agent and replace what is
  * stored. The same call as connecting: signing a CLI in happens outside this
@@ -846,13 +867,13 @@ export const connectAgent = (agent: string) =>
  * disconnecting and reconnecting used to be the only cure.
  */
 export const refreshAgent = (agent: string) =>
-  invoke<AgentStatus>('acp_bind', { agent, command: null });
+  invoke<AgentStatus>('acp_bind', { agent, command: null }).then(rememberAgentStatus);
 /** Drop one agent from the shared roster (or every agent when omitted). */
 export const disconnectAgent = (agent?: string) =>
-  invoke<AgentStatus>('acp_unbind', { agent: agent ?? null });
+  invoke<AgentStatus>('acp_unbind', { agent: agent ?? null }).then(rememberAgentStatus);
 /** Run this agent's CLI on a model; '' hands the choice back to the CLI. */
 export const setAgentModel = (agent: string, model: string) =>
-  invoke<AgentStatus>('acp_set_model', { agent, model });
+  invoke<AgentStatus>('acp_set_model', { agent, model }).then(rememberAgentStatus);
 
 /** Commit message for selected files, from a connected agent's CLI via their diff. */
 export const suggestCommit = (folder: string, paths: string[]) =>

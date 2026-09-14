@@ -533,6 +533,14 @@ pub fn available() -> bool {
     crate::auth::id_token().is_some() && crate::account::openprompt_agent_allowed()
 }
 
+/// [`available`] without touching the network: a stored session and the plan
+/// last seen, rather than a minted token and a fresh fetch. For views that list
+/// agents and must answer at once; the account sync loop keeps both current.
+pub fn available_cached() -> bool {
+    crate::auth::status()["signedIn"].as_bool() == Some(true)
+        && crate::account::openprompt_agent_allowed_cached()
+}
+
 /// The account's per-mode model choice plus the catalog, straight from the API.
 pub fn config() -> Result<Value, String> {
     let v = request_config("GET", None)?;

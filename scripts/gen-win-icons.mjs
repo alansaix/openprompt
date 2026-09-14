@@ -12,16 +12,18 @@
 // down to the 16px the notification area draws - including its 1-bit mask,
 // which is what makes the mark look broken rather than merely soft.
 //
-// Every output is the tile, drawn here, with the mark on top:
+// Every app icon is the tile, drawn here, with the mark on top:
 //
 //   tile   matches app-icon.svg (the macOS master) so the two platforms look
 //          like the same app - matte grey, rounded corners, a rim - but fills
 //          the canvas instead of insetting it.
-//   mark   icons/src/icon-128.svg. Above SIMPLIFIED_MAX it is rasterised as
-//          drawn, straight at the final size. At and below it, the drawing's
-//          strokes are first fused into solid blades (lib-morph.mjs): they are
-//          narrower than a pixel there, and left as drawn they blur into a
-//          different shape at every size.
+//   mark   icons/src/icon-128.svg, rasterised as drawn straight at each final
+//          size, so the desktop, taskbar, Start and the installer all show the
+//          one drawing.
+//
+// The tray marks are the one exception. Glyph-only and 32px at most, they use a
+// compact mark whose strokes are fused into solid blades (lib-morph.mjs), which
+// holds together as one clean shape in the notification area.
 //
 // The macOS .icns and the Linux PNGs are deliberately left alone.
 //
@@ -71,19 +73,14 @@ const TILE = {
   rimMin: 0.5,
 };
 
-// The simplified mark covers the sizes Windows uses for the taskbar, Start,
-// the title bar and the tray - 16 to 40px across display scaling - where the
-// drawing's strokes fall under a pixel. From 44px up (the installer header, the
-// desktop's 48px and everything larger) the drawing holds, and is used as drawn.
-const SIMPLIFIED_MAX = 40;
-// Canvas the fusing runs on, and the closing radius as a share of it at the
-// mark's own size - 8px on 512 at GLYPH_FILL, the strength that was signed off.
-// Much less leaves the strokes' slits as noise at 16-24px; much more rounds
-// the blades into a gear.
+// The compact tray mark: the canvas the fusing runs on, and the closing radius
+// as a share of it at the mark's own size - 8px on 512 at GLYPH_FILL, the
+// strength that was signed off. Much less leaves the strokes' slits as noise at
+// 16-24px; much more rounds the blades into a gear.
 const WORK = 512;
 const FUSE = 8 / (WORK * GLYPH_FILL);
 // A fused blade edge that straddles two pixel centres lands as two half-lit
-// ones; pull coverage back towards solid, less as the icon gains room.
+// ones; pull coverage back towards solid, less as the mark gains room.
 const SHARPEN = size => (size <= 20 ? 2.4 : size <= 24 ? 1.8 : size <= 32 ? 1.2 : 1);
 
 const drawing = parseSvg(fs.readFileSync(at('src-tauri/icons/src/icon-128.svg'), 'utf8'));
@@ -95,8 +92,8 @@ const placement = fill => ({
   recolor: '#ffffff',
 });
 
-/** The fused mark as a WORK-sized mask, laid out to cover `fill` of its canvas. */
-function simplifiedMask(fill) {
+/** The fused compact mark as a WORK-sized mask, laid out to cover `fill` of its canvas. */
+function compactMask(fill) {
   const drawn = maskFromImage(render(glyph, WORK, placement(fill)));
   let ink = 0;
   for (const m of drawn) ink += m;
@@ -104,8 +101,6 @@ function simplifiedMask(fill) {
   // not quite reach, not part of the mark.
   return fillPinholes(close(drawn, WORK, FUSE * WORK * fill), WORK, Math.round(ink * 0.02));
 }
-const tileMask = simplifiedMask(GLYPH_FILL);
-const trayMask = simplifiedMask(TRAY_FILL);
 
 /** Rim and fill as two stacked rounded rects, which beats stroking a path. */
 function tile(size) {
@@ -122,17 +117,10 @@ function tile(size) {
   return render({ vx: 0, vy: 0, vw: size, vh: size, shapes }, size);
 }
 
-/** Tile plus mark at one size - the app icon as every Windows surface draws it. */
+/** Tile plus the drawing at one size - the app icon as every Windows surface draws it. */
 function appIcon(size) {
-  const mark =
-    size <= SIMPLIFIED_MAX
-      ? maskToImage(tileMask, WORK, size, { sharpen: SHARPEN(size) })
-      : render(glyph, size, placement(GLYPH_FILL));
-  return composite(tile(size), mark);
+  return composite(tile(size), render(glyph, size, placement(GLYPH_FILL)));
 }
-
-const describe = size =>
-  size <= SIMPLIFIED_MAX ? `simplified mark, sharpen ${SHARPEN(size)}` : 'full drawing';
 
 function write(rel, buf, note) {
   fs.writeFileSync(at(rel), buf);
@@ -140,12 +128,12 @@ function write(rel, buf, note) {
 }
 
 // --- app icon -------------------------------------------------------------
-console.log('app icon (grey tile, rim, full bleed):');
-const icoImages = ICO_SIZES.map(size => {
-  console.log(`  ${String(size).padStart(3)}px  ${describe(size)}`);
-  return appIcon(size);
-});
-write('src-tauri/icons/icon.ico', encodeIco(icoImages), `${ICO_SIZES.length} sizes`);
+console.log('app icon (grey tile, rim, full bleed, drawing as drawn):');
+write(
+  'src-tauri/icons/icon.ico',
+  encodeIco(ICO_SIZES.map(size => appIcon(size))),
+  `${ICO_SIZES.join('/')}px`
+);
 
 // --- installer logos ------------------------------------------------------
 // The NSIS and WiX installers draw their artwork from fixed-size BMPs, which
@@ -154,22 +142,21 @@ write('src-tauri/icons/icon.ico', encodeIco(icoImages), `${ICO_SIZES.length} siz
 // the header/banner strips, 88px on the welcome and finish panels.
 console.log('installer logos (placed 1:1 by installer/make-artwork.ps1):');
 for (const size of [44, 88]) {
-  write(`src-tauri/installer/logo-${size}.png`, encodePng(appIcon(size)), describe(size));
+  write(`src-tauri/installer/logo-${size}.png`, encodePng(appIcon(size)), 'drawing as drawn');
 }
 
 // --- tray marks -----------------------------------------------------------
 // Glyph only: an opaque tile would sit in the notification area as a black
 // square among monochrome glyphs. White for a dark taskbar, black for a light
 // one - Windows ignores template mode, so each is drawn in its own colour.
-// Every tray size is small, so every one is the simplified mark, matching the
-// app icon beside it on the taskbar.
-console.log('tray marks (glyph only, transparent):');
+console.log('tray marks (compact mark, glyph only, transparent):');
+const trayMask = compactMask(TRAY_FILL);
 for (const [suffix, color] of [
   ['', [0, 0, 0]],
   ['-dark', [255, 255, 255]],
 ]) {
   for (const size of TRAY_SIZES) {
     const img = maskToImage(trayMask, WORK, size, { color, sharpen: SHARPEN(size) });
-    write(`public/menu-bar${suffix}-${size}.png`, encodePng(img), describe(size));
+    write(`public/menu-bar${suffix}-${size}.png`, encodePng(img), `sharpen ${SHARPEN(size)}`);
   }
 }

@@ -7,6 +7,7 @@ import {
   RefreshCwIcon,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { listen } from '@tauri-apps/api/event';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -21,7 +22,10 @@ import { permissionKey } from '@/lib/legal';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import {
+  AGENT_HEALTH_EVENT,
+  AGENT_STATUS_CHANGED,
   agentStatus,
+  cachedAgentStatus,
   connectAgent,
   openUrl,
   refreshAgent,
@@ -134,7 +138,8 @@ export function AgentSetup({
   /** Settings only: which jobs the connected agents should do. */
   onFeature?: (patch: { enhanceAgent?: boolean; commitAgent?: boolean }) => void;
 }) {
-  const [status, setStatus] = React.useState<AgentStatus | null>(null);
+  // The last known status renders on the first frame; the scan below refreshes it.
+  const [status, setStatus] = React.useState<AgentStatus | null>(cachedAgentStatus);
   const [busy, setBusy] = React.useState('');
   const [error, setError] = React.useState('');
   /** The agent waiting on permission, if Connect was pressed without one. */
@@ -148,6 +153,11 @@ export function AgentSetup({
   }, []);
 
   React.useEffect(() => {
+    // Follow every later answer as well - a Connect in another view, or a
+    // background probe that found something new - so this list never lags.
+    const onStatus = (e: Event) => setStatus((e as CustomEvent<AgentStatus>).detail);
+    window.addEventListener(AGENT_STATUS_CHANGED, onStatus);
+    const unlisten = listen(AGENT_HEALTH_EVENT, () => void agentStatus().catch(() => {}));
     agentStatus()
       .then(next => {
         setStatus(next);
@@ -157,6 +167,10 @@ export function AgentSetup({
         setError(String(e));
         onLoaded?.(null);
       });
+    return () => {
+      window.removeEventListener(AGENT_STATUS_CHANGED, onStatus);
+      void unlisten.then(f => f());
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

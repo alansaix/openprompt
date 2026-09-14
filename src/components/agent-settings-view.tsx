@@ -19,7 +19,6 @@ import {
 import {
   ACCOUNT_EVENT,
   accountState,
-  agentStatus,
   getStore,
   openpromptAgentConfig,
   saveSettings,
@@ -31,13 +30,13 @@ import {
   listTeamAgents,
   type AccountState,
   type AgentRow,
-  type AgentStatus,
   type BedrockModelRow,
   type Settings,
   type A2AEndpoint,
   type Store,
   type TeamAgent,
 } from '@/store';
+import { useAgentStatus } from '@/lib/use-agent-status';
 import { cn } from '@/lib/utils';
 
 /** Agent Mode only: connections, usage, Build / Test models, quota failover. */
@@ -58,7 +57,7 @@ export function AgentSettingsView({
   const [settings, setSettings] = useState<Settings | undefined>(settingsProp);
   const mode = settings?.agentMode ?? {};
   const [account, setAccount] = useState<AccountState | null>(null);
-  const [status, setStatus] = useState<AgentStatus | null>(null);
+  const status = useAgentStatus();
   const [hostedModels, setHostedModels] = useState<BedrockModelRow[]>([]);
 
   useEffect(() => {
@@ -88,12 +87,6 @@ export function AgentSettingsView({
     return () => {
       void un.then(f => f());
     };
-  }, []);
-
-  useEffect(() => {
-    agentStatus()
-      .then(setStatus)
-      .catch(() => {});
   }, []);
 
   const pro = account?.tier === 'pro';
@@ -239,14 +232,11 @@ export function AgentSettingsView({
 
 /** Connected CLIs plus the hosted models - what a team agent can be pinned to. */
 export function useAgentModelOptions() {
-  const [status, setStatus] = useState<AgentStatus | null>(null);
+  const status = useAgentStatus();
   const [account, setAccount] = useState<AccountState | null>(null);
   const [hostedModels, setHostedModels] = useState<BedrockModelRow[]>([]);
 
   useEffect(() => {
-    agentStatus()
-      .then(setStatus)
-      .catch(() => {});
     accountState(true)
       .then(setAccount)
       .catch(() => {});

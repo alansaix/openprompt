@@ -318,11 +318,25 @@ pub fn lock_limit() -> Option<u64> {
 
 /// Whether the hosted OpenPrompt agent is on this plan. Stale snapshots allow it.
 pub fn openprompt_agent_allowed() -> bool {
-    let snap = snapshot(false);
+    agent_allowed_in(&snapshot(false))
+}
+
+/// [`openprompt_agent_allowed`] from what is already known - the last snapshot
+/// in memory, else on disk - without fetching one. For views that must answer
+/// at once; the sync loop keeps that snapshot current.
+pub fn openprompt_agent_allowed_cached() -> bool {
+    let known = CACHE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|(_, v)| v.clone()));
+    agent_allowed_in(&known.or_else(load_disk).unwrap_or_else(offline_default))
+}
+
+fn agent_allowed_in(snap: &Value) -> bool {
     if snap["stale"].as_bool() == Some(true) {
         return true;
     }
-    if is_pro(&snap) {
+    if is_pro(snap) {
         return true;
     }
     snap["agent"]["available"].as_bool() == Some(true)

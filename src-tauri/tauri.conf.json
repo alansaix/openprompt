@@ -52,6 +52,7 @@
     ],
     "resources": ["PrivacyInfo.xcprivacy"],
     "publisher": "OpenPrompt",
+    "copyright": "© 2026 OpenPrompt",
     "category": "DeveloperTool",
     "shortDescription": "Capture prompts from your AI IDEs into local projects",
     "macOS": {

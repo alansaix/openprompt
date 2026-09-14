@@ -9,12 +9,11 @@ import {
 } from '@/components/workspace/shared';
 import { PermissionDialog } from '@/components/permission-dialog';
 import { PERMISSION_COPY, permissionKey, type PermissionKind } from '@/lib/legal';
+import { useAgentStatus } from '@/lib/use-agent-status';
 import {
-  agentStatus,
   getStore,
   permissionStatus,
   revokePermission,
-  type AgentStatus,
   type PermissionState,
   type Project,
 } from '@/store';
@@ -40,7 +39,9 @@ export function PermissionsCard({
   description?: string;
 }) {
   const [state, setState] = React.useState<PermissionState | null>(null);
-  const [agents, setAgents] = React.useState<AgentStatus | null>(null);
+  const roster = useAgentStatus();
+  /** Only the CLI rows need the agent roster. */
+  const agents = kinds.includes('cli') ? roster : null;
   const [projects, setProjects] = React.useState<Project[]>([]);
   /** The row being revoked, held until the confirm is answered. */
   const [confirming, setConfirming] = React.useState<string>('');
@@ -54,12 +55,6 @@ export function PermissionsCard({
   }, []);
 
   React.useEffect(load, [load]);
-  React.useEffect(() => {
-    if (!kinds.includes('cli')) return;
-    agentStatus()
-      .then(setAgents)
-      .catch(() => setAgents(null));
-  }, [kinds]);
   React.useEffect(() => {
     if (!kinds.includes('project')) return;
     getStore()

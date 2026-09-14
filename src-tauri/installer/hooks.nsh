@@ -9,6 +9,14 @@
 ; paths from variables NSIS_HOOK_POSTINSTALL fills in at run time.
 
 ; ---------------------------------------------------------------------------
+; Header logo on the right
+;
+; Modern UI puts the header bitmap on the left by default, which leaves the
+; logo sitting in front of the page title. On the right it sits where installers
+; usually carry it, with the title and subtitle reading from the left edge.
+!define MUI_HEADERIMAGE_RIGHT
+
+; ---------------------------------------------------------------------------
 ; No icon in the installer's and uninstaller's title bars
 ;
 ; Both windows name the app in their title, and the icon beside it only ever

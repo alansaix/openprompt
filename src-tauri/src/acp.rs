@@ -712,7 +712,15 @@ pub fn detect() -> Value {
         .iter()
         .map(|a| {
             let cli = locate(a.cli);
-            let run = command_for(a);
+            // The hosted row reads the account already known instead of fetching
+            // it: `command_for` can wait on the network for the plan, and every
+            // agent list on screen waits for this answer.
+            let run = if is_hosted(a.id) {
+                crate::openprompt_agent::available_cached()
+                    .then(|| ("account", "OpenPrompt".to_string()))
+            } else {
+                command_for(a)
+            };
             let binding = roster
                 .iter()
                 .find(|b| b["agentId"].as_str() == Some(a.id))
@@ -749,16 +757,75 @@ pub fn detect() -> Value {
     })
 }
 
-/// [`detect`] plus `--version` per installed CLI (Settings page only).
+/// Last `--version` answer per CLI path, and when that scan ran.
+static CLI_VERSIONS: Mutex<(u64, Vec<(String, Option<String>)>)> = Mutex::new((0, Vec::new()));
+
+/// How long a version scan stands before a status call redoes it.
+const VERSIONS_EVERY_MS: u64 = 5 * 60_000;
+
+/// [`detect`] plus each installed CLI's `--version`, read from the last scan.
+///
+/// Asking every installed CLI for its version before answering held each agent
+/// list for seconds: they start one after another, and a Node CLI can take over
+/// a second on its own (cursor-agent on Windows). The version is only ever a
+/// label, so it comes from the last scan, and a stale or incomplete one is redone
+/// off-thread - [`HEALTH_EVENT`] brings the views back when it finds something new.
 pub fn detect_fresh() -> Value {
     refresh_probes();
     let mut out = detect();
-    for a in out["agents"].as_array_mut().into_iter().flatten() {
-        if let Some(path) = a["cliPath"].as_str().map(str::to_string) {
-            a["cliVersion"] = json!(version_of(&path));
+    let paths: Vec<String> = out["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a["cliPath"].as_str().map(str::to_string))
+        .collect();
+    let stale = {
+        let scan = CLI_VERSIONS.lock().unwrap_or_else(|e| e.into_inner());
+        for a in out["agents"].as_array_mut().into_iter().flatten() {
+            let known = a["cliPath"]
+                .as_str()
+                .and_then(|p| scan.1.iter().find(|(q, _)| q == p));
+            if let Some((_, version)) = known {
+                a["cliVersion"] = json!(version);
+            }
         }
+        crate::store::now_ms() >= scan.0 + VERSIONS_EVERY_MS
+            || paths.iter().any(|p| !scan.1.iter().any(|(q, _)| q == p))
+    };
+    if stale {
+        rescan_versions(paths);
     }
     out
+}
+
+/// Ask each CLI at `paths` for its version on a background thread, one scan at a
+/// time, and tell the views when anything came back different.
+fn rescan_versions(paths: Vec<String>) {
+    static SCANNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if SCANNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let fresh: Vec<(String, Option<String>)> = paths
+            .into_iter()
+            .map(|p| {
+                let version = version_of(&p);
+                (p, version)
+            })
+            .collect();
+        let changed = {
+            let mut scan = CLI_VERSIONS.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = fresh
+                .iter()
+                .any(|(p, v)| scan.1.iter().find(|(q, _)| q == p).map(|(_, w)| w) != Some(v));
+            *scan = (crate::store::now_ms(), fresh);
+            changed
+        };
+        SCANNING.store(false, std::sync::atomic::Ordering::SeqCst);
+        if changed {
+            crate::account::emit(HEALTH_EVENT, json!({}));
+        }
+    });
 }
 
 /// Event the Agents view reloads on when a probe changed what it knows.

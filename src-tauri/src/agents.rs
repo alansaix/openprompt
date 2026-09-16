@@ -1480,6 +1480,7 @@ pub fn clear_context(project_id: &str) -> Result<usize, String> {
 fn publish(app: &tauri::AppHandle, task: &Value) {
     *TASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(task.clone());
     let _ = app.emit(EVENT, task.clone());
+    crate::notch::sessions::pipeline(task);
 }
 
 /// Agents this machine may start. Disk-only CLIs without a `cli:` grant fail.

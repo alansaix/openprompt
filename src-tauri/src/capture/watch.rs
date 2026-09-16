@@ -197,6 +197,10 @@ fn handle_path(path: &Path, states: &States) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        // The notch reads the same lines for "working / waiting / done".
+        crate::notch::sessions::observe(source, path, &v, || {
+            extract_folder(source, path, &v).or_else(|| remembered_folder(path))
+        });
         if let Some(text) = extract_prompt(source, &v) {
             let id = line_dedupe_id(path, &line);
             // No folder on the line → workspace this transcript already proved.

@@ -17,6 +17,7 @@ mod gitignore;
 mod hosted;
 mod licenses;
 mod live;
+mod notch;
 mod openprompt_agent;
 mod paths;
 mod permissions;
@@ -32,6 +33,9 @@ mod tray;
 use tauri::Manager;
 
 use store::read_store;
+
+/// `<exe> --openprompt-claude-hook <state>` is a Claude Code hook, not the app.
+pub use notch::hooks::{run_hook as run_claude_hook, FLAG as CLAUDE_HOOK_FLAG};
 
 pub(crate) fn show_main_window(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -153,6 +157,18 @@ pub fn run() {
             commands::enhance_status,
             commands::enhance_trigger,
             commands::enhance_popup_hide,
+            notch::notch_state,
+            notch::notch_get_config,
+            notch::notch_set_config,
+            notch::notch_set_hot,
+            notch::notch_refresh,
+            notch::notch_dismiss,
+            notch::notch_hooks_installed,
+            notch::notch_set_hooks,
+            notch::notch_open,
+            notch::notch_menu,
+            notch::notch_drag_begin,
+            notch::notch_drag_end,
         ])
         .on_window_event(|window, event| {
             if window.label() == "enhance-popup" {
@@ -252,6 +268,9 @@ pub fn run() {
                 );
             }
 
+            // Usage notch: rings and session states pinned to the screen edge.
+            notch::setup(app.handle());
+
             // primary capture: IDE transcript files (macOS / Windows / Linux)
             capture::seed_offsets_to_eof();
             capture::spawn();
@@ -291,6 +310,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {
+            if let tauri::RunEvent::Exit = _event {
+                notch::hooks::stop();
+            }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen {
                 has_visible_windows: false,

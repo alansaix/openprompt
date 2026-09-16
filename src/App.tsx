@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
 import { type View } from '@/components/app-sidebar';
 import { LockedProject } from '@/components/locked-project';
@@ -8,7 +9,7 @@ import { AppUserMenu } from '@/components/app-user-menu';
 import { GetProButton } from '@/components/get-pro-button';
 import { CreateProjectDialog } from '@/components/create-project-dialog';
 import { ProfileView } from '@/components/profile-view';
-import { SettingsView } from '@/components/settings-view';
+import { SettingsView, type SettingsNavId } from '@/components/settings-view';
 import { SiteHeader } from '@/components/site-header';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
@@ -28,6 +29,8 @@ import {
   isLocked,
   scanProject,
   syncAccount,
+  NOTCH_OPEN_EVENT,
+  type NotchOpenRequest,
   type PagedPrompt,
   type Store,
 } from './store';
@@ -52,7 +55,7 @@ function App() {
   const [dateSort, setDateSort] = useState<DateSort>('newest');
   const [platform, setPlatform] = useState('');
   /** Which Settings section a deep link asked for. */
-  const [settingsSection, setSettingsSection] = useState<'plan' | 'agents'>('plan');
+  const [settingsSection, setSettingsSection] = useState<SettingsNavId>('plan');
   /** Which create-project route the landing asked for ('' = the plain dialog). */
   const [createRoute, setCreateRoute] = useState<'' | 'new' | 'existing' | 'clone'>('');
   const [scanning, setScanning] = useState(false);
@@ -98,6 +101,21 @@ function App() {
     setOlder([]);
     setHasOlder(true);
   }, [selected]);
+
+  // The notch opens a session's project, or a Settings section.
+  useEffect(() => {
+    const un = listen<NotchOpenRequest>(NOTCH_OPEN_EVENT, e => {
+      const { projectId, section } = e.payload;
+      if (section) {
+        setSettingsSection(section as SettingsNavId);
+        setView('settings');
+      } else if (projectId) {
+        setSelected(projectId);
+        setView('prompts');
+      }
+    });
+    return () => void un.then(f => f());
+  }, []);
   useEffect(() => {
     if (!session) return;
     const apply = (s: Store) => setStore({ ...s, projects: s.projects ?? [] });

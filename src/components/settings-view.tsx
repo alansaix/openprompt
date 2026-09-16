@@ -8,6 +8,7 @@ import {
   GitBranchIcon,
   MonitorIcon,
   MoonIcon,
+  PanelRightIcon,
   ScaleIcon,
   ScanTextIcon,
   ShieldIcon,
@@ -24,6 +25,7 @@ import { getVersion } from '@tauri-apps/api/app';
 import { AgentSetup } from '@/components/agent-setup';
 import { GithubCard } from '@/components/github-card';
 import { LegalView } from '@/components/legal-view';
+import { NotchSettingsCard } from '@/components/notch-settings-card';
 import { PermissionsCard } from '@/components/permissions-card';
 import { PlanCard } from '@/components/plan-card';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -60,12 +62,21 @@ const CAPTURE_SOURCES = [
   ['vscode', 'VS Code'],
 ] as const;
 
-type SettingsNavId =
-  'plan' | 'agents' | 'appearance' | 'app' | 'github' | 'permissions' | 'capture' | 'privacy';
+export type SettingsNavId =
+  | 'plan'
+  | 'agents'
+  | 'notch'
+  | 'appearance'
+  | 'app'
+  | 'github'
+  | 'permissions'
+  | 'capture'
+  | 'privacy';
 
 const SETTINGS_NAV: { id: SettingsNavId; label: string; icon: LucideIcon }[] = [
   { id: 'plan', label: 'Plan', icon: CreditCardIcon },
   { id: 'agents', label: 'Agents', icon: BotIcon },
+  { id: 'notch', label: 'Notch', icon: PanelRightIcon },
   { id: 'appearance', label: 'Appearance', icon: SunIcon },
   { id: 'app', label: 'App', icon: AppWindowIcon },
   { id: 'github', label: 'GitHub', icon: GitBranchIcon },
@@ -88,6 +99,8 @@ export function SettingsView({
   const { theme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
   const [section, setSection] = useState<SettingsNavId>(initialSection);
+  // A deep link while Settings is already open still moves to its section.
+  useEffect(() => setSection(initialSection), [initialSection]);
   // Stored settings can predate either key (onboarding writes only `sources`),
   // so the displayed value falls back to the same defaults the backend uses.
   const autostartOn = s.autostart === true;
@@ -169,6 +182,8 @@ export function SettingsView({
               </Card>
             </>
           )}
+
+          {section === 'notch' && <NotchSettingsCard platform={platform} />}
 
           {section === 'appearance' && (
             <Card>

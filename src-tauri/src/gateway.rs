@@ -171,8 +171,8 @@ fn windows_exhausted_until(windows: &[Value]) -> Option<u64> {
         .max()
 }
 
-/// Provider-reported limit windows for one agent (cached).
-fn provider_windows(agent_id: &str) -> Vec<Value> {
+/// Provider-reported limit windows for one agent (cached) - the notch's rings.
+pub fn provider_windows(agent_id: &str) -> Vec<Value> {
     match agent_id {
         "codex" => codex_rate_limits_cached()
             .map(|rl| codex_windows(&rl))

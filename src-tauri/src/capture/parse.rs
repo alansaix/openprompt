@@ -119,8 +119,9 @@ fn is_generated(t: &str) -> bool {
         || t.contains(crate::a2a::A2A_ASK_HEAD)
 }
 
-/// Pull the user-visible prompt out of a parsed JSONL object.
-pub fn extract_prompt(source: &str, line: &Value) -> Option<String> {
+/// The user turn a parsed JSONL object carries, before any filtering - the
+/// notch needs to see OpenPrompt's own asks to know whose session it is.
+pub fn user_turn(source: &str, line: &Value) -> Option<String> {
     let raw = match source {
         "cursor" => super::cursor::prompt(line)?,
         "claude" => super::claude::prompt(line)?,
@@ -130,10 +131,21 @@ pub fn extract_prompt(source: &str, line: &Value) -> Option<String> {
         _ => return None,
     };
     let t = raw.trim();
-    if t.is_empty() || t.starts_with('/') || is_generated(t) {
+    (!t.is_empty()).then(|| t.to_string())
+}
+
+/// Whether a user turn is one of OpenPrompt's own asks rather than the user's.
+pub fn is_openprompt_ask(text: &str) -> bool {
+    is_generated(text.trim())
+}
+
+/// Pull the user-visible prompt out of a parsed JSONL object.
+pub fn extract_prompt(source: &str, line: &Value) -> Option<String> {
+    let t = user_turn(source, line)?;
+    if t.starts_with('/') || is_generated(&t) {
         None
     } else {
-        Some(t.to_string())
+        Some(t)
     }
 }
 

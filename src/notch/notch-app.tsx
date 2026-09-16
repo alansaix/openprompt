@@ -1,0 +1,608 @@
+// The usage notch window: a black pill on the right screen edge with one ring
+// per agent, and a hover card with its limit windows and live sessions. The
+// Enhance cell on top does what the menu-bar Enhance popup does.
+// A port of Codenotch's notch page; the state comes whole from the Rust side
+// (src-tauri/src/notch), so this file only draws it and reports geometry.
+
+import * as React from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { Loader2Icon, PenLineIcon, SparklesIcon } from 'lucide-react';
+
+import {
+  NOTCH_EVENT,
+  enhanceStatus,
+  enhanceTrigger,
+  notchState,
+  type EnhanceStatus,
+  type NotchCell,
+  type NotchSession,
+  type NotchSnapshot,
+  type NotchWindow,
+  type NotchWorkState,
+} from '@/store';
+
+import { EnhanceMark } from './enhance-mark';
+import './notch.css';
+
+const AMPLE = '#00FF88';
+const WATCH = '#F2FF00';
+const CRIT = '#FF3F00';
+const TRACK = '#303030';
+const INK = '#FFFFFF';
+/** Designed page height - the window is this times the chosen size. */
+const PAGE_H = 680;
+/** The card is clipped, not scrolled; rows past this are counted instead. */
+const SESSION_ROWS = 5;
+/** The pointer has to be gone this long before the card closes. */
+const HIDE_GRACE_MS = 250;
+
+const SCALE = { small: 0.85, medium: 1, large: 1.2 } as const;
+
+/** Brand marks, drawn white by the stylesheet. Copilot has none bundled. */
+const GLYPHS: Record<string, string> = {
+  claude: '/sources/claude.svg',
+  codex: '/sources/codex.svg',
+  cursor: '/sources/cursor.svg',
+  antigravity: '/sources/antigravity.svg',
+  openprompt: '/logo-mark.png',
+};
+const LETTERS: Record<string, string> = { copilot: 'Cp' };
+
+const DOT: Record<NotchWorkState, string> = {
+  running: INK,
+  attention: WATCH,
+  done: AMPLE,
+  idle: TRACK,
+};
+
+const tone = (f: number) => (f >= 0.8 ? CRIT : f >= 0.5 ? WATCH : AMPLE);
+
+/** Whole percents, except where rounding would read as nothing used or nothing left. */
+function smallPct(v: number) {
+  if (v <= 0) return '0';
+  const t = Math.round(v * 10) / 10;
+  if (t < 0.1) return '<0.1';
+  if (t > 99.9) return '>99.9';
+  return t.toFixed(1);
+}
+const pctText = (v: number) => (v > 0 && v < 1 ? smallPct(v) : String(Math.round(v)));
+
+function usedCopy(v: number) {
+  if ((v > 0 && v < 1) || (v > 99 && v < 100)) {
+    const left = 100 - v > 99.9 ? '>99.9' : smallPct(Math.max(0, 100 - v));
+    return `${smallPct(v)}% used · ${left}% left`;
+  }
+  const u = Math.round(v);
+  return `${u}% used · ${Math.max(0, 100 - u)}% left`;
+}
+
+/** Calendar days, so a clock change cannot move the answer. */
+function daysApart(from: number, to: number) {
+  const day = (ms: number) => {
+    const d = new Date(ms);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  };
+  return Math.round((day(to) - day(from)) / 86_400_000);
+}
+
+function resetCopy(ms: number | null | undefined, now: number) {
+  if (!ms) return '';
+  const diff = ms - now;
+  if (diff <= 0) return 'Resetting…';
+  const min = Math.round(diff / 60_000);
+  if (min < 60) return `Resets in ${Math.max(1, min)} min`;
+  const d = new Date(ms);
+  // A weekday only names a day in the coming week.
+  if (daysApart(now, ms) >= 7) {
+    return `Resets ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+  }
+  const t = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  if (diff < 86_400_000) return `Resets at ${t}`;
+  return `Resets ${d.toLocaleDateString(undefined, { weekday: 'short' })} ${t}`;
+}
+
+function ago(ms: number, now: number) {
+  const m = Math.max(0, Math.round((now - ms) / 60_000));
+  return m < 60 ? `${m}m ago` : `${Math.round(m / 60)}h ago`;
+}
+
+function arc(r: number, frac: number, color: string, width: number, opacity?: number) {
+  const c = 2 * Math.PI * r;
+  return (
+    <circle
+      cx="28"
+      cy="28"
+      r={r}
+      fill="none"
+      stroke={color}
+      strokeWidth={width}
+      strokeDasharray={`${(c * Math.min(Math.max(frac, 0), 1)).toFixed(2)} ${c.toFixed(2)}`}
+      transform="rotate(-90 28 28)"
+      opacity={opacity}
+    />
+  );
+}
+
+function Glyph({ id, small = false }: { id: string; small?: boolean }) {
+  const src = GLYPHS[id];
+  if (src) return <img className={`notch-mark${small ? ' small' : ''}`} src={src} alt="" />;
+  return small ? null : <span>{LETTERS[id] ?? id.slice(0, 2)}</span>;
+}
+
+function Ring({ cell, weeklyRing }: { cell: NotchCell; weeklyRing: string }) {
+  const head = cell.headline != null ? cell.windows[cell.headline] : undefined;
+  const week =
+    weeklyRing !== 'off' && cell.weekly != null && cell.weekly !== cell.headline
+      ? cell.windows[cell.weekly]
+      : undefined;
+  // Inside, the week shares the gap with the work arc, so it stands down while that shows.
+  const weekShown =
+    week && !(weeklyRing === 'inside' && cell.state !== 'idle' && cell.state !== 'done');
+  const r = weeklyRing === 'inside' ? 16 : 31;
+  return (
+    <svg viewBox="0 0 56 56">
+      <circle cx="28" cy="28" r="22" fill="#2a2a2a" />
+      <circle cx="28" cy="28" r="25" fill="none" stroke={TRACK} strokeWidth="5" />
+      {head && arc(25, head.usedPercent / 100, tone(head.usedPercent / 100), 5)}
+      {weekShown && week && (
+        <>
+          <circle
+            cx="28"
+            cy="28"
+            r={r}
+            fill="none"
+            stroke={TRACK}
+            strokeWidth="2.4"
+            opacity={0.7}
+          />
+          {arc(r, week.usedPercent / 100, tone(week.usedPercent / 100), 2.4, 0.85)}
+        </>
+      )}
+      {cell.state === 'running' && <g className="notch-arc-spin">{arc(19, 0.28, INK, 2.5)}</g>}
+      {cell.state === 'attention' && (
+        <g className="notch-arc-pulse">
+          <circle cx="28" cy="28" r="19" fill="none" stroke={WATCH} strokeWidth="2.5" />
+        </g>
+      )}
+    </svg>
+  );
+}
+
+function WindowBlock({ w, now }: { w: NotchWindow; now: number }) {
+  const f = w.usedPercent / 100;
+  return (
+    <div className="notch-win">
+      <div className="notch-row">
+        <span className="notch-label">{w.label}</span>
+        <span className="notch-reset">{resetCopy(w.resetsAt, now)}</span>
+      </div>
+      <div className="notch-track">
+        <div
+          className="notch-fill"
+          style={{
+            width: `${(Math.min(Math.max(f, 0), 1) * 100).toFixed(0)}%`,
+            background: tone(f),
+          }}
+        />
+      </div>
+      <div className="notch-used">{usedCopy(w.usedPercent)}</div>
+    </div>
+  );
+}
+
+function SessionRow({ s }: { s: NotchSession }) {
+  const open = s.projectId
+    ? () => void invoke('notch_open', { projectId: s.projectId }).catch(() => {})
+    : undefined;
+  return (
+    <div className={`notch-srow${open ? ' link' : ''}`} title={s.prompt || s.title} onClick={open}>
+      <span className="notch-dot" style={{ background: DOT[s.state] }} />
+      <span className="notch-sname">{s.title}</span>
+      {(s.detail || s.state === 'done') && (
+        <span className="notch-sdetail">{s.detail || 'Done'}</span>
+      )}
+      <button
+        type="button"
+        className="notch-x"
+        aria-label="Dismiss"
+        onClick={e => {
+          e.stopPropagation();
+          void invoke('notch_dismiss', { id: s.id }).catch(() => {});
+        }}
+      >
+        ✕
+      </button>
+    </div>
+  );
+}
+
+function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: number }) {
+  // Agent Mode runs show under OpenPrompt and under every agent they are using.
+  const sessions = snap.sessions.filter(
+    s => s.provider === cell.id || (s.state === 'running' && s.agents.includes(cell.id))
+  );
+  const stale =
+    cell.status === 'stale' || (cell.fetchedAt > 0 && now - cell.fetchedAt > 10 * 60_000);
+  return (
+    <>
+      <div className="notch-head">
+        <Glyph id={cell.id} small />
+        <span className="notch-title">{cell.label} Usage</span>
+      </div>
+      {stale && cell.fetchedAt > 0 && (
+        <div className="notch-sub">Updated {ago(cell.fetchedAt, now)}</div>
+      )}
+      {cell.windows.length === 0 ? (
+        <div className="notch-note">{cell.note || 'Waiting for the first reading…'}</div>
+      ) : (
+        cell.windows.map((w, i) => <WindowBlock key={`${w.label}-${i}`} w={w} now={now} />)
+      )}
+      {sessions.length > 0 && (
+        <div className="notch-sessions">
+          {sessions.slice(0, SESSION_ROWS).map(s => (
+            <SessionRow key={s.id} s={s} />
+          ))}
+          {sessions.length > SESSION_ROWS && (
+            <div className="notch-more">and {sessions.length - SESSION_ROWS} more</div>
+          )}
+        </div>
+      )}
+      {!snap.monitoring && cell.id !== 'openprompt' && (
+        <div className="notch-note">Allow IDE monitoring in OpenPrompt to see sessions here.</div>
+      )}
+    </>
+  );
+}
+
+// ---- Enhance: the menu-bar popup, as a notch cell ----
+
+const ENHANCE_ID = 'enhance';
+
+type EnhancePhase = 'busy' | 'done' | 'failed' | 'off' | 'ready' | 'idle';
+
+/** Where Enhance is, from the popup's status and the menu-bar title it flashes. */
+function enhancePhase(status: EnhanceStatus, menuBar: string): EnhancePhase {
+  if (status.busy) return 'busy';
+  if (menuBar === 'Enhanced') return 'done';
+  if (menuBar === 'Enhance failed') return 'failed';
+  if (menuBar === 'Enhance off') return 'off';
+  return status.available ? 'ready' : 'idle';
+}
+
+const PHASE_WORD: Record<EnhancePhase, string> = {
+  busy: 'Working',
+  done: 'Done',
+  failed: 'Failed',
+  off: 'Off',
+  ready: 'Ready',
+  idle: '—',
+};
+
+function EnhanceCell({ phase }: { phase: EnhancePhase }) {
+  const full = phase === 'ready' || phase === 'done' || phase === 'failed';
+  return (
+    <div
+      className="notch-cell"
+      data-cell={ENHANCE_ID}
+      title={phase === 'ready' ? 'Click for Smart Enhance' : undefined}
+    >
+      <div className={`notch-ringwrap${phase === 'idle' || phase === 'off' ? ' notch-dim' : ''}`}>
+        <svg viewBox="0 0 56 56">
+          <circle cx="28" cy="28" r="22" fill="#2a2a2a" />
+          <circle cx="28" cy="28" r="25" fill="none" stroke={TRACK} strokeWidth="5" />
+          {full && arc(25, 1, phase === 'failed' ? CRIT : AMPLE, 5)}
+          {phase === 'busy' && <g className="notch-arc-spin">{arc(19, 0.28, INK, 2.5)}</g>}
+        </svg>
+        <div className="notch-glyph">
+          <EnhanceMark className="notch-icon" />
+        </div>
+      </div>
+      <div className="notch-pct notch-word">{PHASE_WORD[phase]}</div>
+    </div>
+  );
+}
+
+/** The Enhance popup's content: the draft, and Smart / Quick Enhance. */
+function EnhanceCard({ initial }: { initial: EnhanceStatus }) {
+  const [status, setStatus] = React.useState(initial);
+  // The draft changes as the user types; follow it while the card is open.
+  React.useEffect(() => {
+    let alive = true;
+    const refresh = () =>
+      enhanceStatus()
+        .then(s => alive && setStatus(s))
+        .catch(() => {});
+    const t = window.setInterval(refresh, 350);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+    };
+  }, []);
+  const run = (mode: 'full' | 'wording') => {
+    if (status.busy) return;
+    setStatus(s => ({ ...s, busy: true }));
+    void enhanceTrigger(mode).catch(() => {});
+  };
+  return (
+    <>
+      <div className="notch-head">
+        <EnhanceMark className="notch-icon small" />
+        <span className="notch-title">Enhance</span>
+        {(status.available || status.busy) && status.source ? (
+          <span className="notch-badge">{status.source}</span>
+        ) : null}
+      </div>
+      {!status.available && !status.busy ? (
+        <div className="notch-note">
+          Start typing a prompt in Claude, Cursor, Codex, Antigravity or VS Code, then enhance it
+          from here.
+        </div>
+      ) : (
+        <>
+          <div className="notch-draft">{status.draft || '…'}</div>
+          {status.busy ? (
+            <button type="button" className="notch-btn" disabled>
+              <Loader2Icon className="notch-btn-icon notch-spin" />
+              Enhancing…
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="notch-btn primary"
+                title="Rewrite with project context"
+                onClick={() => run('full')}
+              >
+                <SparklesIcon className="notch-btn-icon" />
+                Smart Enhance
+              </button>
+              <button
+                type="button"
+                className="notch-btn"
+                title="Rewrite from the draft alone - no project context"
+                onClick={() => run('wording')}
+              >
+                <PenLineIcon className="notch-btn-icon" />
+                Quick Enhance
+              </button>
+            </>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+type Rect = { left: number; top: number; right: number; bottom: number };
+const inRect = (x: number, y: number, r: Rect, pad: number) =>
+  x >= r.left - pad && y >= r.top - pad && x < r.right + pad && y < r.bottom + pad;
+
+export function NotchApp() {
+  const [snap, setSnap] = React.useState<NotchSnapshot | null>(null);
+  /** The hovered cell; the card is open while this is set. */
+  const [hoverId, setHoverId] = React.useState<string | null>(null);
+  const [now, setNow] = React.useState(() => Date.now());
+
+  const pillRef = React.useRef<HTMLDivElement>(null);
+  const cardRef = React.useRef<HTMLDivElement>(null);
+  const tailRef = React.useRef<HTMLDivElement>(null);
+  const hoverRef = React.useRef<string | null>(null);
+  const hideTimer = React.useRef<number | undefined>(undefined);
+  const press = React.useRef<{ x: number; y: number; id: string | null } | null>(null);
+  const dragging = React.useRef(false);
+
+  const snapRef = React.useRef(snap);
+  hoverRef.current = hoverId;
+  snapRef.current = snap;
+  const scale = SCALE[snap?.config.size ?? 'medium'] ?? 1;
+  const cells = snap?.cells ?? [];
+  const hovered = cells.find(c => c.id === hoverId) ?? null;
+  const enhanceOpen = hoverId === ENHANCE_ID;
+  const phase = snap ? enhancePhase(snap.enhance, snap.menuBarStatus) : 'idle';
+
+  React.useEffect(() => {
+    document.documentElement.classList.add('notch-root');
+    const noMenu = (e: MouseEvent) => e.preventDefault();
+    document.addEventListener('contextmenu', noMenu);
+    return () => {
+      document.documentElement.classList.remove('notch-root');
+      document.removeEventListener('contextmenu', noMenu);
+    };
+  }, []);
+
+  React.useEffect(() => {
+    let alive = true;
+    notchState()
+      .then(s => alive && setSnap(s))
+      .catch(() => {});
+    const un = listen<NotchSnapshot>(NOTCH_EVENT, e => setSnap(e.payload));
+    const unLeft = listen('notch-pointer-left', () => {
+      window.clearTimeout(hideTimer.current);
+      setHoverId(null);
+    });
+    const unDrag = listen('notch-drag-end', () => {
+      dragging.current = false;
+      press.current = null;
+    });
+    // Resets and ages move with time.
+    const t = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+      for (const u of [un, unLeft, unDrag]) void u.then(f => f());
+    };
+  }, []);
+
+  // A card for an agent that is no longer listed closes.
+  React.useEffect(() => {
+    if (hoverId && hoverId !== ENHANCE_ID && !cells.some(c => c.id === hoverId)) {
+      setHoverId(null);
+    }
+  }, [cells, hoverId]);
+
+  // Place the card beside the hovered ring, then report what is clickable.
+  // Rust makes everything else click-through, so this runs on every change.
+  React.useLayoutEffect(() => {
+    const pill = pillRef.current;
+    if (!pill) return;
+    const card = cardRef.current;
+    const tail = tailRef.current;
+    if (card && tail && hoverId) {
+      const ring = pill.querySelector<HTMLElement>(`[data-cell="${hoverId}"] .notch-ringwrap`);
+      const rr = (ring ?? pill).getBoundingClientRect();
+      // Viewport coordinates are scaled; the card is placed in page coordinates.
+      const cy = (rr.top + rr.height / 2) / scale;
+      const ch = card.offsetHeight;
+      const top = Math.max(8, Math.min(Math.round(cy - ch / 2), PAGE_H - ch - 8));
+      card.style.top = `${top}px`;
+      const th = tail.offsetHeight || 36;
+      const ty = Math.max(top + 16 + th / 2, Math.min(top + ch - 16 - th / 2, cy));
+      tail.style.top = `${Math.round(ty - th / 2)}px`;
+    }
+    const k = window.devicePixelRatio || 1;
+    const rect = (el: HTMLElement) => {
+      const r = el.getBoundingClientRect();
+      return [r.left * k, r.top * k, r.width * k, r.height * k];
+    };
+    const rects = [pill, ...(hoverId && card && tail ? [tail, card] : [])].map(rect);
+    void invoke('notch_set_hot', { rects, expanded: !!hoverId, provider: hoverId }).catch(() => {});
+  }, [snap, hoverId, scale]);
+
+  // Hover by geometry: pill, card, and the gap between them. Element events
+  // are unreliable in a transparent click-through window.
+  React.useEffect(() => {
+    const scheduleHide = () => {
+      window.clearTimeout(hideTimer.current);
+      hideTimer.current = window.setTimeout(() => setHoverId(null), HIDE_GRACE_MS);
+    };
+    const cellAt = (x: number, y: number) => {
+      for (const el of pillRef.current?.querySelectorAll<HTMLElement>('[data-cell]') ?? []) {
+        if (inRect(x, y, el.getBoundingClientRect(), 6)) return el.dataset.cell ?? null;
+      }
+      return null;
+    };
+    const hot = (x: number, y: number) => {
+      const pill = pillRef.current?.getBoundingClientRect();
+      if (!pill) return false;
+      if (inRect(x, y, pill, 4)) return true;
+      const card = hoverRef.current ? cardRef.current?.getBoundingClientRect() : undefined;
+      if (!card) return false;
+      if (inRect(x, y, card, 4)) return true;
+      const box = {
+        left: Math.min(pill.left, card.left),
+        top: Math.min(pill.top, card.top),
+        right: Math.max(pill.right, card.right),
+        bottom: Math.max(pill.bottom, card.bottom),
+      };
+      return inRect(x, y, box, 0);
+    };
+    const onMove = (e: MouseEvent) => {
+      if (press.current && !dragging.current) {
+        if (
+          Math.abs(e.clientY - press.current.y) > 4 ||
+          Math.abs(e.clientX - press.current.x) > 4
+        ) {
+          dragging.current = true;
+          window.clearTimeout(hideTimer.current);
+          setHoverId(null);
+          void invoke('notch_drag_begin').catch(() => {
+            dragging.current = false;
+          });
+        }
+      }
+      if (dragging.current) return;
+      if (hot(e.clientX, e.clientY)) {
+        window.clearTimeout(hideTimer.current);
+        const id = cellAt(e.clientX, e.clientY);
+        if (id) setHoverId(id);
+      } else if (hoverRef.current) {
+        scheduleHide();
+      }
+    };
+    const onOut = (e: MouseEvent) => {
+      if (!e.relatedTarget && hoverRef.current) scheduleHide();
+    };
+    const onUp = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      if (dragging.current) {
+        void invoke('notch_drag_end').catch(() => {});
+      } else if (press.current?.id === ENHANCE_ID) {
+        // The cell's click is the popup's first button.
+        const status = snapRef.current?.enhance;
+        if (status?.available && !status.busy) void enhanceTrigger('full').catch(() => {});
+      } else if (press.current?.id) {
+        const cell = snapRef.current?.cells.find(c => c.id === press.current?.id);
+        if (cell?.url) void invoke('notch_open', { url: cell.url }).catch(() => {});
+        else if (cell) void invoke('notch_open', { section: 'plan' }).catch(() => {});
+      }
+      press.current = null;
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseout', onOut);
+    document.addEventListener('mouseup', onUp);
+    return () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseout', onOut);
+      document.removeEventListener('mouseup', onUp);
+      window.clearTimeout(hideTimer.current);
+    };
+  }, []);
+
+  if (!snap) return null;
+
+  return (
+    <div className="notch" style={{ transform: scale === 1 ? undefined : `scale(${scale})` }}>
+      {(hovered || enhanceOpen) && (
+        <>
+          <div ref={cardRef} className="notch-card">
+            {hovered ? (
+              <Card cell={hovered} snap={snap} now={now} />
+            ) : (
+              <EnhanceCard initial={snap.enhance} />
+            )}
+          </div>
+          <div ref={tailRef} className="notch-tail" />
+        </>
+      )}
+      <div
+        ref={pillRef}
+        className="notch-pill"
+        onMouseDown={e => {
+          if (e.button !== 0) return;
+          const cell = (e.target as HTMLElement).closest<HTMLElement>('[data-cell]');
+          press.current = {
+            x: e.clientX,
+            y: e.clientY,
+            id: cell?.dataset.cell ?? hoverRef.current,
+          };
+        }}
+        onContextMenu={e => {
+          e.preventDefault();
+          setHoverId(null);
+          void invoke('notch_menu').catch(() => {});
+        }}
+      >
+        <EnhanceCell phase={phase} />
+        {cells.map(cell => {
+          const head = cell.headline != null ? cell.windows[cell.headline] : undefined;
+          const stale =
+            cell.status === 'stale' || (cell.fetchedAt > 0 && now - cell.fetchedAt > 10 * 60_000);
+          return (
+            <div key={cell.id} className="notch-cell" data-cell={cell.id}>
+              <div className={`notch-ringwrap${stale ? ' notch-dim' : ''}`}>
+                <Ring cell={cell} weeklyRing={snap.config.weeklyRing} />
+                <div
+                  className={`notch-glyph${head && head.usedPercent >= 100 ? ' notch-dim' : ''}`}
+                >
+                  <Glyph id={cell.id} />
+                </div>
+              </div>
+              <div className="notch-pct">{head ? `${pctText(head.usedPercent)}%` : '—'}</div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

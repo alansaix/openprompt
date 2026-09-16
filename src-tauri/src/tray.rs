@@ -101,12 +101,45 @@ const POPUP_H: f64 = 236.0;
 
 pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::MenuBuilder;
-    // Open + Quit only - enhance lives in the popup panel.
+    // Open, the notch, Quit - enhance lives in the popup panel.
+    let notch = if crate::notch::config().visible {
+        "Hide Notch"
+    } else {
+        "Show Notch"
+    };
     MenuBuilder::new(app)
         .text("open", "Open OpenPrompt")
+        .text("notch:toggle", notch)
         .separator()
         .text("quit", "Quit OpenPrompt")
         .build()
+}
+
+/// Rebuild the tray menu so the notch item says what it will do.
+pub fn refresh_menu(app: &AppHandle) {
+    if let (Some(tray), Ok(menu)) = (app.tray_by_id("tray"), build_menu(app)) {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
+/// What the menu-bar title says right now - the notch shows the same.
+static STATUS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub fn status() -> String {
+    STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn set_title(tray: &tauri::tray::TrayIcon, title: &str) {
+    let _ = tray.set_title(Some(title));
+    let changed = {
+        let mut current = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = *current != title;
+        *current = title.to_string();
+        changed
+    };
+    if changed {
+        crate::notch::broadcast();
+    }
 }
 
 /// Menu-bar title: "Enhancing…", "Enhance", or just the icon.
@@ -128,8 +161,7 @@ pub fn refresh(handle: &tauri::AppHandle) {
             if let Ok(menu) = build_menu(&h) {
                 let _ = tray.set_menu(Some(menu));
             }
-            let title = tray_title();
-            let _ = tray.set_title(Some(title.as_str()));
+            set_title(&tray, &tray_title());
         }
         if !crate::enhance::available() {
             hide_popup(&h);
@@ -143,7 +175,7 @@ pub fn set_status(handle: &tauri::AppHandle, msg: &str) {
     let msg = msg.to_string();
     let _ = handle.run_on_main_thread(move || {
         if let Some(tray) = h.tray_by_id("tray") {
-            let _ = tray.set_title(Some(&msg));
+            set_title(&tray, &msg);
         }
     });
 }

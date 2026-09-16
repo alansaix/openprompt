@@ -1020,3 +1020,83 @@ export const syncIdeContext = (projectId: string, write: boolean) =>
     'sync_ide_context',
     { projectId, write }
   );
+
+// ---- Usage notch: the pill pinned to the screen edge (see src-tauri/src/notch) ----
+
+export type NotchSize = 'small' | 'medium' | 'large';
+export type NotchWeeklyRing = 'off' | 'inside' | 'outside';
+export type NotchConfig = {
+  visible: boolean;
+  /** Centre of the pill as a share of the display height. */
+  y: number;
+  size: NotchSize;
+  weeklyRing: NotchWeeklyRing;
+  /** Agents that get a cell; empty means every connected one. */
+  agents: string[];
+  /** "Hide for 1 hour" - epoch ms, 0 when not hidden. */
+  snoozedUntil: number;
+};
+export type NotchWorkState = 'attention' | 'running' | 'done' | 'idle';
+export type NotchWindow = {
+  label: string;
+  usedPercent: number;
+  resetsAt?: number | null;
+  /** A per-model or sub-pool window. */
+  soft?: boolean;
+  used?: number;
+  limit?: number;
+};
+export type NotchCell = {
+  id: string;
+  label: string;
+  /** `stale` keeps the last reading; `none` has never read one. */
+  status: 'ok' | 'stale' | 'none';
+  windows: NotchWindow[];
+  /** Index of the window the ring shows. */
+  headline: number | null;
+  /** Index of the weekly window, for the optional second ring. */
+  weekly: number | null;
+  fetchedAt: number;
+  note: string;
+  state: NotchWorkState;
+  url: string | null;
+};
+export type NotchSession = {
+  id: string;
+  provider: string;
+  title: string;
+  state: NotchWorkState;
+  started: number;
+  detail: string;
+  prompt: string;
+  projectId: string | null;
+  /** Agent Mode runs: the agents the run is using right now. */
+  agents: string[];
+};
+export type NotchSnapshot = {
+  cells: NotchCell[];
+  sessions: NotchSession[];
+  config: NotchConfig;
+  /** Every agent that can have a cell, for the Settings picker. */
+  roster: { id: string; label: string }[];
+  /** The menu-bar title ("Enhance", "Enhancing…") - empty when it shows only the icon. */
+  menuBarStatus: string;
+  /** Enhance, as the tray popup reads it. */
+  enhance: EnhanceStatus;
+  /** False while IDE monitoring is not granted - sessions cannot be read. */
+  monitoring: boolean;
+  platform: string;
+};
+export const NOTCH_EVENT = 'notch-state';
+/** Main window: the notch asked to open a project or a Settings section. */
+export const NOTCH_OPEN_EVENT = 'notch-open';
+export type NotchOpenRequest = { projectId: string | null; section: string | null };
+
+export const notchState = () => invoke<NotchSnapshot>('notch_state');
+export const getNotchConfig = () => invoke<NotchConfig>('notch_get_config');
+export const setNotchConfig = (config: NotchConfig) =>
+  invoke<NotchConfig>('notch_set_config', { config });
+export const refreshNotch = () => invoke<void>('notch_refresh');
+/** OpenPrompt's Claude Code hooks in ~/.claude/settings.json: exact waiting states. */
+export const notchHooksInstalled = () => invoke<boolean>('notch_hooks_installed');
+export const setNotchHooks = (on: boolean) => invoke<boolean>('notch_set_hooks', { on });

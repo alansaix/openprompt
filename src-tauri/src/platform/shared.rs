@@ -83,6 +83,8 @@ pub fn match_watched(front_name: &str) -> Option<&'static str> {
 }
 
 /// The prompt-source tag for a watched app name.
+// Only the Linux AT-SPI watcher calls this; tests use it everywhere.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn source_of(app_name: &str) -> &'static str {
     WATCHED
         .iter()
@@ -96,6 +98,8 @@ pub fn source_of(app_name: &str) -> &'static str {
 ///
 /// `None` for the helper's idle line and for anything focused in an app we do
 /// not watch - the draft of a browser or a terminal is not ours to read.
+// Only the Linux AT-SPI watcher calls this; tests use it everywhere.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn parse_atspi_line(line: &str) -> Option<(i32, &'static str, String, String)> {
     let mut parts = line.splitn(4, '\t');
     let pid: i32 = parts.next()?.trim().parse().ok()?;

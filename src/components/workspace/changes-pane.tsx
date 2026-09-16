@@ -30,6 +30,7 @@ function ScrollableTextarea({
   minClassName,
   maxClassName,
   rows = 2,
+  footer,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -37,6 +38,8 @@ function ScrollableTextarea({
   minClassName: string;
   maxClassName: string;
   rows?: number;
+  /** Tools pinned under the text, inside the field's border (not scrolled). */
+  footer?: React.ReactNode;
 }) {
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
@@ -67,19 +70,22 @@ function ScrollableTextarea({
   }, []);
 
   return (
-    <div
-      ref={scrollRef}
-      data-commit-scroll=""
-      className={`overflow-y-auto overscroll-y-contain rounded-md border border-border bg-input focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40 ${maxClassName}`}
-    >
-      <textarea
-        ref={textareaRef}
-        className={`block w-full resize-none border-0 bg-transparent px-2.5 py-2 text-sm font-normal leading-relaxed whitespace-pre-wrap outline-none focus-visible:outline-none ${minClassName}`}
-        placeholder={placeholder}
-        rows={rows}
-        value={value}
-        onChange={e => onChange(e.target.value)}
-      />
+    <div className="rounded-md border border-border bg-input focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40">
+      <div
+        ref={scrollRef}
+        data-commit-scroll=""
+        className={`overflow-y-auto overscroll-y-contain ${maxClassName}`}
+      >
+        <textarea
+          ref={textareaRef}
+          className={`block w-full resize-none border-0 bg-transparent px-2.5 py-2 text-sm font-normal leading-relaxed whitespace-pre-wrap outline-none focus-visible:outline-none ${minClassName}`}
+          placeholder={placeholder}
+          rows={rows}
+          value={value}
+          onChange={e => onChange(e.target.value)}
+        />
+      </div>
+      {footer && <div className="flex items-center gap-1 px-1.5 pb-1.5">{footer}</div>}
     </div>
   );
 }
@@ -161,6 +167,7 @@ export function FileRow({
   active,
   onToggle,
   onOpen,
+  onHover,
   onMenu,
 }: {
   file: GitFile;
@@ -168,6 +175,8 @@ export function FileRow({
   active: boolean;
   onToggle: (v: boolean) => void;
   onOpen: () => void;
+  /** Pointer arrived on the row - a chance to fetch its diff before the click. */
+  onHover?: () => void;
   /** Right-click or the row's "…" - the file's actions, at that point. */
   onMenu?: (at: { x: number; y: number }) => void;
 }) {
@@ -194,6 +203,8 @@ export function FileRow({
         className="min-w-0 flex-1 truncate text-left font-normal"
         title={file.from ? `${file.from} → ${file.path}` : file.path}
         onClick={onOpen}
+        onPointerEnter={onHover}
+        onFocus={onHover}
       >
         <span className="truncate text-sm leading-relaxed">{file.path}</span>
       </button>
@@ -254,6 +265,7 @@ export function ChangesPane({
   folder,
   onManageFolders,
   onFileMenu,
+  onHoverPath,
   amend,
   onCancelAmend,
 }: {
@@ -289,6 +301,7 @@ export function ChangesPane({
   onManageFolders: () => void;
   /** A file's GitHub Desktop-style actions, opened at a point on screen. */
   onFileMenu?: (file: GitFile, at: { x: number; y: number }) => void;
+  onHoverPath?: (path: string) => void;
   /** The commit form is rewriting the last commit instead of adding one. */
   amend?: boolean;
   onCancelAmend?: () => void;
@@ -432,6 +445,7 @@ export function ChangesPane({
                     active={openPath === f.path}
                     onToggle={v => togglePath(f.path, v)}
                     onOpen={() => onOpenPath(f.path)}
+                    onHover={onHoverPath ? () => onHoverPath(f.path) : undefined}
                     onMenu={onFileMenu ? at => onFileMenu(f, at) : undefined}
                   />
                 ))}
@@ -459,6 +473,7 @@ export function ChangesPane({
                     active={openPath === f.path}
                     onToggle={v => togglePath(f.path, v)}
                     onOpen={() => onOpenPath(f.path)}
+                    onHover={onHoverPath ? () => onHoverPath(f.path) : undefined}
                     onMenu={onFileMenu ? at => onFileMenu(f, at) : undefined}
                   />
                 ))}
@@ -499,28 +514,29 @@ export function ChangesPane({
           minClassName="min-h-16"
           maxClassName="max-h-32"
           rows={3}
+          footer={
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-7 text-muted-foreground hover:text-foreground"
+              disabled={selected.length === 0 || !!busy}
+              title="Generate commit message with AI, from the diff of the selected files"
+              aria-label="Generate commit message with AI"
+              onClick={onGenerate}
+            >
+              <SparklesIcon className={busy === 'generate' ? 'animate-pulse' : undefined} />
+            </Button>
+          }
         />
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="icon"
-            className="size-9 shrink-0"
-            disabled={selected.length === 0 || !!busy}
-            title="Write the message with Claude, from the diff of the selected files"
-            onClick={onGenerate}
-          >
-            <SparklesIcon className={busy === 'generate' ? 'animate-pulse' : undefined} />
-          </Button>
-          <Button
-            className="h-9 min-w-0 shrink flex-1 overflow-hidden text-sm font-normal"
-            disabled={!summary.trim() || (!amend && selected.length === 0) || !!busy}
-            onClick={onCommit}
-            title={commitLabel}
-          >
-            {amend ? <PencilIcon /> : <GitCommitVerticalIcon />}
-            <span className="min-w-0 truncate">{commitLabel}</span>
-          </Button>
-        </div>
+        <Button
+          className="h-9 w-full min-w-0 overflow-hidden text-sm font-normal"
+          disabled={!summary.trim() || (!amend && selected.length === 0) || !!busy}
+          onClick={onCommit}
+          title={commitLabel}
+        >
+          {amend ? <PencilIcon /> : <GitCommitVerticalIcon />}
+          <span className="min-w-0 truncate">{commitLabel}</span>
+        </Button>
       </div>
     </div>
   );

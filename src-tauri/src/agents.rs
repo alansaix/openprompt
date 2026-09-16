@@ -1,6 +1,6 @@
 //! Agent Mode pipeline: plan → route → execute → failover → viking context.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -17,6 +17,8 @@ pub const PLAN_ASK_HEAD: &str = "You are the planning agent in a multi-agent pip
 
 /// Marker inside every sub-task ask (capture matches this phrase).
 pub const SUBTASK_ASK_MARK: &str = "one agent in a collaborative multi-agent pipeline";
+/// Marker inside every chat-mode ask (capture matches this phrase).
+pub const CHAT_ASK_MARK: &str = "the assistant in OpenPrompt's Agent Mode for the repository at";
 /// Opening line of the team coordinator's ask - the capture drops it as OpenPrompt's own.
 pub const COORDINATOR_ASK_HEAD: &str =
     "You coordinate a team of AI coding agents working in this repository on one goal.";
@@ -1075,6 +1077,43 @@ fn task_goal(body: &str) -> String {
         .unwrap_or_else(|| "Untitled task".to_string())
 }
 
+/// Names the user gave their chats, keyed by thread id. Kept out of the
+/// transcripts, which are rewritten on every turn.
+const TITLES_FILE: &str = ".titles.json";
+/// Longest chat name we keep.
+const TITLE_MAX_CHARS: usize = 120;
+
+fn read_titles(dir: &Path) -> serde_json::Map<String, Value> {
+    std::fs::read_to_string(dir.join(TITLES_FILE))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+/// Set one chat's name, or drop it (`None`) so the chat is titled by its goal again.
+fn write_title(dir: &Path, task_id: i64, title: Option<&str>) -> Result<(), String> {
+    let mut titles = read_titles(dir);
+    match title {
+        Some(t) => titles.insert(task_id.to_string(), json!(t)),
+        None => titles.remove(&task_id.to_string()),
+    };
+    let path = dir.join(TITLES_FILE);
+    if titles.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        };
+    }
+    std::fs::write(path, Value::Object(titles).to_string()).map_err(|e| e.to_string())
+}
+
+/// A name as typed, trimmed to one line; empty means "no custom name".
+fn clean_title(title: &str) -> Option<String> {
+    let one_line = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!one_line.is_empty()).then(|| one_line.chars().take(TITLE_MAX_CHARS).collect())
+}
+
 /// Whether a saved thread did any work. Threads that were only conversation
 /// stay in the chat list but out of the memory the agents are briefed with.
 fn has_work(body: &str) -> bool {
@@ -1112,6 +1151,7 @@ pub fn list_context_tasks(project_id: &str) -> Vec<Value> {
     if !dir.exists() {
         return vec![];
     }
+    let titles = read_titles(&dir);
     viking_task_entries(&dir)
         .unwrap_or_default()
         .into_iter()
@@ -1120,9 +1160,22 @@ pub fn list_context_tasks(project_id: &str) -> Vec<Value> {
                 "id": ts.to_string(),
                 "at": ts,
                 "goal": task_goal(&body),
+                "title": titles.get(&ts.to_string()).cloned().unwrap_or(Value::Null),
             })
         })
         .collect()
+}
+
+/// Rename one saved chat. An empty name reverts to the goal-based title.
+/// Returns the stored name, or null when it was cleared.
+pub fn rename_context_task(project_id: &str, task_id: i64, title: &str) -> Result<Value, String> {
+    let dir = viking_session_dir(project_id);
+    if !dir.join(format!("task-{task_id}.md")).exists() {
+        return Err("That saved chat wasn't found.".into());
+    }
+    let title = clean_title(title);
+    write_title(&dir, task_id, title.as_deref())?;
+    Ok(title.map(Value::String).unwrap_or(Value::Null))
 }
 
 /// Drop one saved task and rebuild the summary levels from what remains.
@@ -1134,6 +1187,7 @@ pub fn delete_context_task(project_id: &str, task_id: i64) -> Result<(), String>
     }
     std::fs::remove_file(&path).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(dir.join(format!("task-{task_id}.json")));
+    let _ = write_title(&dir, task_id, None);
     viking_rebuild_levels(project_id)?;
     crate::commands::scan::mark_dirty(project_id);
     if let Ok(conn) = crate::db::open() {
@@ -1639,9 +1693,8 @@ fn chat_prompt(agent_id: &str, folder: &str, goal: &str, context: &str) -> Strin
         .map(|a| a.label)
         .unwrap_or(agent_id);
     format!(
-        "You are {label}, the assistant in OpenPrompt's Agent Mode for the repository at \
-         {folder}. This message is conversation, not a task: reply directly and briefly, in \
-         plain words, the way a colleague would in chat. If it is a question about the \
+        "You are {label}, {CHAT_ASK_MARK} {folder}. This message is conversation, not a \
+         task: reply directly and briefly, in plain words, the way a colleague would in chat. If it is a question about the \
          project, read the files you need (read-only commands such as git status, git log, ls \
          and tests are fine) and answer from what is actually there. Do not create, edit or \
          delete any file. If the user is really asking for a change or approving earlier work, \
@@ -3803,6 +3856,51 @@ mod tests {
             "the next run picks the change up"
         );
         hold_mode(None);
+    }
+
+    /// The chat ask, as sent, is dropped by the capture - with or without context.
+    #[test]
+    fn chat_ask_is_not_captured() {
+        for ctx in ["", "# Saved context: TestRepo"] {
+            let ask = chat_prompt("cursor", "/Users/me/TestRepo", "hi", ctx);
+            let line = json!({ "role": "user", "message": { "content": ask } });
+            assert!(crate::capture::parse::extract_prompt("cursor", &line).is_none());
+        }
+    }
+
+    /// Renames persist per thread, and clearing one leaves the others alone.
+    #[test]
+    fn chat_titles_round_trip() {
+        let dir = std::env::temp_dir().join(format!("op-titles-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert!(read_titles(&dir).is_empty());
+        write_title(&dir, 1, Some("Login work")).unwrap();
+        write_title(&dir, 2, Some("Docs")).unwrap();
+        write_title(&dir, 1, Some("Auth flow")).unwrap();
+        let titles = read_titles(&dir);
+        assert_eq!(titles["1"], "Auth flow");
+        assert_eq!(titles["2"], "Docs");
+
+        write_title(&dir, 2, None).unwrap();
+        assert!(read_titles(&dir).get("2").is_none());
+        write_title(&dir, 1, None).unwrap();
+        assert!(!dir.join(TITLES_FILE).exists(), "no names, no file");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chat_title_is_one_trimmed_line() {
+        assert_eq!(
+            clean_title("  Fix\n the   login "),
+            Some("Fix the login".into())
+        );
+        assert_eq!(clean_title(" \t\n "), None);
+        assert_eq!(
+            clean_title(&"x".repeat(500)).unwrap().chars().count(),
+            TITLE_MAX_CHARS
+        );
     }
 
     /// New chat, another project, or a run still going: none of those continue.

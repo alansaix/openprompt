@@ -119,6 +119,7 @@ pub fn run() {
             commands::agent_cancel_task,
             commands::agent_clear_context,
             commands::agent_delete_context_task,
+            commands::agent_rename_context_task,
             commands::agent_get_context_task,
             commands::agent_new_chat,
             commands::agent_resume_chat,

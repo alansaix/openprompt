@@ -115,6 +115,8 @@ fn is_generated(t: &str) -> bool {
         || t.contains(crate::agents::PLAN_ASK_HEAD)
         || t.contains(crate::agents::SUBTASK_ASK_MARK)
         || t.contains(crate::agents::COORDINATOR_ASK_HEAD)
+        || t.contains(crate::agents::CHAT_ASK_MARK)
+        || t.contains(crate::a2a::A2A_ASK_HEAD)
 }
 
 /// Pull the user-visible prompt out of a parsed JSONL object.
@@ -469,6 +471,86 @@ mod tests {
         );
     }
 
+    /// The same line, as each tool's transcript records a user turn.
+    fn user_turn_in(source: &str, body: &str) -> Value {
+        match source {
+            "claude" => serde_json::json!({
+                "type": "user", "message": { "content": body }
+            }),
+            "codex" => serde_json::json!({
+                "type": "event_msg",
+                "payload": { "type": "user_message", "message": body }
+            }),
+            "cursor" => serde_json::json!({
+                "role": "user",
+                "message": { "content": [
+                    { "type": "text", "text": format!("<user_query>\n{body}\n</user_query>") }
+                ] }
+            }),
+            "antigravity" => serde_json::json!({
+                "type": "USER_INPUT", "source": "USER_EXPLICIT",
+                "content": format!("<USER_REQUEST>\n{body}\n</USER_REQUEST>")
+            }),
+            // Copilot Chat and other VS Code participants
+            "vscode" => serde_json::json!({
+                "kind": 2, "k": ["requests"],
+                "v": [{ "message": { "text": body } }]
+            }),
+            other => panic!("no sample for {other}"),
+        }
+    }
+
+    /// Every ask OpenPrompt sends an agent is dropped, whichever tool logged it,
+    /// while the user's own words still come through.
+    #[test]
+    fn openprompt_asks_ignored_for_every_tool() {
+        let asks = [
+            format!("{}\n\ndiff --git", crate::acp::COMMIT_ASK_HEAD),
+            format!(
+                "{} specific.\n\n---\nfix it\n---",
+                crate::enhance::ENHANCE_ASK_HEAD
+            ),
+            format!(
+                "{} before it works.\n\n---\nUI\n---",
+                crate::enhance::ROLE_ASK_HEAD
+            ),
+            format!(
+                "{} where agents collaborate.\n\nTask: x",
+                crate::agents::PLAN_ASK_HEAD
+            ),
+            format!(
+                "You are Codex, {}.\n\n## Overall goal\nx",
+                crate::agents::SUBTASK_ASK_MARK
+            ),
+            format!(
+                "{} Each member reported.",
+                crate::agents::COORDINATOR_ASK_HEAD
+            ),
+            format!(
+                "You are Claude, {} /r. This message is conversation.\n\n## Message\nhi\n",
+                crate::agents::CHAT_ASK_MARK
+            ),
+            format!(
+                "{} \"QA\". Do only the part your role covers.",
+                crate::a2a::A2A_ASK_HEAD
+            ),
+        ];
+        for source in ["claude", "codex", "cursor", "antigravity", "vscode"] {
+            for ask in &asks {
+                assert!(
+                    extract_prompt(source, &user_turn_in(source, ask)).is_none(),
+                    "{source} kept: {}",
+                    ask.lines().next().unwrap_or("")
+                );
+            }
+            assert_eq!(
+                extract_prompt(source, &user_turn_in(source, "hi")).as_deref(),
+                Some("hi"),
+                "{source} dropped a real prompt"
+            );
+        }
+    }
+
     /// OpenPrompt's own ACP asks must not be captured as user prompts.
     #[test]
     fn openprompt_generated_turns_ignored() {
@@ -524,6 +606,12 @@ mod tests {
             "{} Each member just reported on its round; the reports and the requests they \
              addressed to each other are below.\n\n## Reports",
             crate::agents::COORDINATOR_ASK_HEAD
+        )));
+        // the Agent Mode chat ask, as agents::chat_prompt builds it
+        assert!(dropped(&format!(
+            "You are Cursor, {} /tmp/repo. This message is conversation, not a task.\n\n\
+             ## Message\nhi\n",
+            crate::agents::CHAT_ASK_MARK
         )));
         // transcript control markers, both spellings
         assert!(dropped("[Request interrupted by user]"));

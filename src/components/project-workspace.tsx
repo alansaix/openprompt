@@ -53,6 +53,8 @@ import {
   ToolbarSegmentCell,
   useToolbarGitSegmentWidths,
   useWorkspaceSidebarWidth,
+  useGitFilesWidth,
+  useNotesListWidth,
 } from '@/components/project-picker';
 import { useDraft } from '@/lib/use-draft';
 import { cn } from '@/lib/utils';
@@ -144,6 +146,11 @@ const PORTALED_POPUP = [
 ].join(',');
 
 export type WorkspaceTab = 'changes' | 'history';
+
+/** File diffs kept for instant re-open. */
+const DIFF_CACHE_SIZE = 40;
+/** Hover this long on a file row before its diff is fetched ahead of the click. */
+const DIFF_HOVER_DELAY_MS = 80;
 
 const BRANCH_PREFIXES = ['', 'feature', 'fix', 'chore', 'dev', 'release'] as const;
 
@@ -302,7 +309,11 @@ export function ProjectWorkspace({
   const [projectPickerOpen, setProjectPickerOpen] = React.useState(false);
 
   const { width: sidebarWidth, onResizePointerDown } = useWorkspaceSidebarWidth();
-  const { fetchWidth, folderWidth, actionWidth, onFetchResize, onFolderResize, onActionResize } =
+  const { width: gitFilesWidth, onResizePointerDown: onGitFilesResize } =
+    useGitFilesWidth(sidebarWidth);
+  const { width: notesListWidth, onResizePointerDown: onNotesListResize } =
+    useNotesListWidth(sidebarWidth);
+  const { branchWidth, fetchWidth, actionWidth, onBranchResize, onFetchResize, onActionResize } =
     useToolbarGitSegmentWidths();
 
   const projectPickerProps = {
@@ -436,47 +447,79 @@ export function ProjectWorkspace({
     return () => clearInterval(t);
   }, [refresh]);
 
+  // Diffs already fetched, so a click paints at once. A commit's never changes;
+  // a working-tree one is shown from here and then refreshed.
+  const diffCache = React.useRef(new Map<string, GitFileDiffResult>());
+  const diffInflight = React.useRef(new Map<string, Promise<GitFileDiffResult>>());
+  const diffKey = (commit: string | null, path: string) => `${folder}\0${commit ?? ''}\0${path}`;
+  const loadDiff = React.useCallback(
+    (commit: string | null, path: string) => {
+      const key = `${folder}\0${commit ?? ''}\0${path}`;
+      const pending = diffInflight.current.get(key);
+      if (pending) return pending;
+      const p = (commit ? gitCommitFileDiff(folder, commit, path) : gitFileDiff(folder, path))
+        .then(d => {
+          const cache = diffCache.current;
+          cache.delete(key);
+          cache.set(key, d);
+          // Oldest first in a Map; keep the last few dozen files.
+          while (cache.size > DIFF_CACHE_SIZE) cache.delete(cache.keys().next().value!);
+          return d;
+        })
+        .finally(() => diffInflight.current.delete(key));
+      diffInflight.current.set(key, p);
+      return p;
+    },
+    [folder]
+  );
+  // Hovering a row starts its fetch, so the click usually finds it ready.
+  const hoverTimer = React.useRef<number | undefined>(undefined);
+  const prefetchDiff = React.useCallback(
+    (commit: string | null, path: string) => {
+      window.clearTimeout(hoverTimer.current);
+      if (!folder || diffCache.current.has(`${folder}\0${commit ?? ''}\0${path}`)) return;
+      hoverTimer.current = window.setTimeout(
+        () => void loadDiff(commit, path).catch(() => {}),
+        DIFF_HOVER_DELAY_MS
+      );
+    },
+    [folder, loadDiff]
+  );
+  React.useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
+
   React.useEffect(() => {
     if (!folder || !openPath) {
       if (tab !== 'changes' && tab !== 'history') setDiff(null);
       setDiffLoading(false);
       return;
     }
-    if (tab === 'changes') {
-      let live = true;
-      setDiffLoading(true);
-      gitFileDiff(folder, openPath)
-        .then(d => live && setDiff(d))
-        .catch(e => {
-          if (live) {
-            setDiff(null);
-            toast.error(String(e));
-          }
-        })
-        .finally(() => live && setDiffLoading(false));
-      return () => {
-        live = false;
-      };
+    const commit = tab === 'history' ? (openCommit?.hash ?? null) : null;
+    if (tab !== 'changes' && !commit) {
+      setDiff(null);
+      setDiffLoading(false);
+      return;
     }
-    if (tab === 'history' && openCommit) {
-      let live = true;
-      setDiffLoading(true);
-      gitCommitFileDiff(folder, openCommit.hash, openPath)
-        .then(d => live && setDiff(d))
-        .catch(e => {
-          if (live) {
-            setDiff(null);
-            toast.error(String(e));
-          }
-        })
-        .finally(() => live && setDiffLoading(false));
-      return () => {
-        live = false;
-      };
-    }
-    setDiff(null);
-    setDiffLoading(false);
-  }, [folder, openPath, openCommit?.hash, tab, info?.changed]);
+    const cached = diffCache.current.get(diffKey(commit, openPath));
+    // The row highlight paints first; the diff follows without blocking it.
+    if (cached) React.startTransition(() => setDiff(cached));
+    setDiffLoading(!cached);
+    if (cached && commit) return;
+    let live = true;
+    loadDiff(commit, openPath)
+      .then(d => {
+        if (live) React.startTransition(() => setDiff(d));
+      })
+      .catch(e => {
+        if (live) {
+          setDiff(null);
+          toast.error(String(e));
+        }
+      })
+      .finally(() => live && setDiffLoading(false));
+    return () => {
+      live = false;
+    };
+  }, [folder, openPath, openCommit?.hash, tab, info?.changed, loadDiff]);
 
   const promptId = selectedPrompt?.id;
   React.useEffect(() => {
@@ -937,10 +980,11 @@ export function ProjectWorkspace({
                 (gitOpen && !locked ? 'flex' : 'hidden')
               }
             >
+              {/* The first cell sits over the file list and shares its width. */}
               {folders.length > 1 && (
                 <ResizableToolbarSegment
-                  segmentWidth={folderWidth}
-                  onResizePointerDown={onFolderResize}
+                  segmentWidth={gitFilesWidth}
+                  onResizePointerDown={onGitFilesResize}
                   className="hidden sm:block"
                 >
                   <FolderPicker
@@ -955,8 +999,8 @@ export function ProjectWorkspace({
               {folders.length > 0 && isRepo ? (
                 <>
                   <ResizableToolbarSegment
-                    segmentWidth={sidebarWidth}
-                    onResizePointerDown={onResizePointerDown}
+                    segmentWidth={folders.length > 1 ? branchWidth : gitFilesWidth}
+                    onResizePointerDown={folders.length > 1 ? onBranchResize : onGitFilesResize}
                   >
                     <DropdownMenu modal={false}>
                       <DropdownMenuTrigger
@@ -1387,9 +1431,18 @@ export function ProjectWorkspace({
             ) : notesOpen ? (
               <div
                 className="flex min-h-0 flex-1 items-stretch"
-                style={{ '--workspace-sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
+                style={{ '--notes-list-width': `${notesListWidth}px` } as React.CSSProperties}
               >
-                <div className="flex w-full min-w-0 shrink-0 flex-col overflow-hidden border-r sm:w-[var(--workspace-sidebar-width)]">
+                {/* Note list - drag its right edge to resize. */}
+                <div className="relative flex w-full min-w-0 shrink-0 flex-col overflow-hidden border-r sm:w-[var(--notes-list-width)]">
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Resize note list"
+                    title="Drag to resize"
+                    className="absolute top-0 right-0 z-20 hidden h-full w-1.5 cursor-col-resize touch-none hover:bg-primary/25 active:bg-primary/40 sm:block"
+                    onPointerDown={onNotesListResize}
+                  />
                   <NotesPane
                     projectId={project.id}
                     selectedId={selectedNoteId}
@@ -1418,9 +1471,18 @@ export function ProjectWorkspace({
             ) : gitOpen ? (
               <div
                 className="flex min-h-0 flex-1 items-stretch"
-                style={{ '--workspace-sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
+                style={{ '--git-files-width': `${gitFilesWidth}px` } as React.CSSProperties}
               >
-                <div className="flex w-full min-w-0 shrink-0 flex-col overflow-hidden border-r sm:w-[var(--workspace-sidebar-width)]">
+                {/* File list - drag its right edge, or the toolbar cell above, to resize. */}
+                <div className="relative flex w-full min-w-0 shrink-0 flex-col overflow-hidden border-r sm:w-[var(--git-files-width)]">
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Resize file list"
+                    title="Drag to resize"
+                    className="absolute top-0 right-0 z-20 hidden h-full w-1.5 cursor-col-resize touch-none hover:bg-primary/25 active:bg-primary/40 sm:block"
+                    onPointerDown={onGitFilesResize}
+                  />
                   <div className="flex h-11 shrink-0 flex-nowrap items-stretch border-b bg-card">
                     {tabBtn('changes', `Changes${files.length ? ` (${files.length})` : ''}`)}
                     {tabBtn('history', `History${commits.length ? ` (${commits.length})` : ''}`)}
@@ -1461,6 +1523,7 @@ export function ProjectWorkspace({
                         folder={folder}
                         onManageFolders={() => onOpenContext(project.id)}
                         onFileMenu={openFileMenu}
+                        onHoverPath={path => prefetchDiff(null, path)}
                         amend={amend}
                         onCancelAmend={() => setAmend(false)}
                       />
@@ -1478,7 +1541,7 @@ export function ProjectWorkspace({
                   {tab === 'changes' ? (
                     diff ? (
                       <div className="min-h-0 flex-1 overflow-y-auto bg-diff-canvas">
-                        <FileDiff change={diff} />
+                        <FileDiff key={diff.path} change={diff} />
                       </div>
                     ) : (
                       // Tab bar (h-11) + select-all toolbar (h-9) so the title shares a row
@@ -1515,7 +1578,7 @@ export function ProjectWorkspace({
                       </div>
                       <div className="min-h-0 flex-1 overflow-y-auto">
                         {diff ? (
-                          <FileDiff change={diff} />
+                          <FileDiff key={diff.path} change={diff} />
                         ) : diffLoading ? (
                           <p className="px-4 pt-4 text-sm text-muted-foreground">Loading diff…</p>
                         ) : (
@@ -1530,6 +1593,7 @@ export function ProjectWorkspace({
                       commit={openCommit}
                       openPath={openPath}
                       onOpenPath={setOpenPath}
+                      onHoverPath={path => openCommit && prefetchDiff(openCommit.hash, path)}
                       hasCommits={commits.length > 0}
                     />
                   )}

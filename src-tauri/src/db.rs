@@ -247,6 +247,20 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         let _ = conn.execute("DELETE FROM prompts WHERE text LIKE ?1", [&pat]);
         conn.pragma_update(None, "user_version", 5).map_err(err)?;
     }
+    if version < 6 {
+        // Agent Mode chat and A2A member asks landed in the tool transcripts as
+        // user turns before the capture knew their markers.
+        for head in [crate::agents::CHAT_ASK_MARK, crate::a2a::A2A_ASK_HEAD] {
+            let pat = format!("%{head}%");
+            let _ = conn.execute(
+                "DELETE FROM changes WHERE prompt_id IN
+                     (SELECT id FROM prompts WHERE text LIKE ?1)",
+                [&pat],
+            );
+            let _ = conn.execute("DELETE FROM prompts WHERE text LIKE ?1", [&pat]);
+        }
+        conn.pragma_update(None, "user_version", 6).map_err(err)?;
+    }
     // older DBs: add columns; errors mean they already exist
     let _ = conn.execute(
         "ALTER TABLE prompts ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0",

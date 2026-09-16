@@ -33,7 +33,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { close, fillPinholes, maskFromImage, maskToImage } from './lib-morph.mjs';
 import { encodeIco, encodePng } from './lib-png.mjs';
-import { composite, parseSvg, render, roundedRectRing, shapeBounds } from './lib-svg.mjs';
+import { GLYPH_FILL, appIcon, glyph, placement } from './lib-app-icon.mjs';
+import { render } from './lib-svg.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const at = (...p) => path.join(root, ...p);
@@ -53,26 +54,6 @@ const ICO_SIZES = [32, 16, 20, 24, 30, 36, 40, 48, 64, 96, 128, 256];
 const TRAY_SIZES = [16, 20, 24, 32];
 // The tray mark keeps the proportions macOS already renders well.
 const TRAY_FILL = 0.9375;
-// How much of the tile the mark covers. The drawings place it at ~70%, which
-// reads small in a taskbar button; this fills the tile the way the platform
-// icons around it do.
-const GLYPH_FILL = 0.82;
-
-// Proportions lifted from app-icon.svg: an 824px tile with a 184px corner
-// radius and an 11px rim.
-const TILE = {
-  fill: '#2C2C2E',
-  // Deliberately darker than app-icon.svg's #8E8E93, which reads as a bright
-  // silver line against a dark taskbar. Dark enough to sit back, light enough
-  // to still hold the tile edge - below about #48484A it vanishes into the fill.
-  rim: '#5A5A5F',
-  radius: 184 / 824,
-  rimWidth: 11 / 824,
-  // Below ~40px the proportional rim falls under half a pixel and disappears
-  // entirely; hold it at a visible minimum instead.
-  rimMin: 0.5,
-};
-
 // The compact tray mark: the canvas the fusing runs on, and the closing radius
 // as a share of it at the mark's own size - 8px on 512 at GLYPH_FILL, the
 // strength that was signed off. Much less leaves the strokes' slits as noise at
@@ -83,15 +64,6 @@ const FUSE = 8 / (WORK * GLYPH_FILL);
 // ones; pull coverage back towards solid, less as the mark gains room.
 const SHARPEN = size => (size <= 20 ? 2.4 : size <= 24 ? 1.8 : size <= 32 ? 1.2 : 1);
 
-const drawing = parseSvg(fs.readFileSync(at('src-tauri/icons/src/icon-128.svg'), 'utf8'));
-// Just the mark - the source's background rect is replaced by `tile`.
-const glyph = { ...drawing, shapes: drawing.shapes.filter(s => s.kind !== 'rect') };
-const placement = fill => ({
-  fit: shapeBounds(glyph.shapes),
-  margin: (1 - fill) / 2,
-  recolor: '#ffffff',
-});
-
 /** The fused compact mark as a WORK-sized mask, laid out to cover `fill` of its canvas. */
 function compactMask(fill) {
   const drawn = maskFromImage(render(glyph, WORK, placement(fill)));
@@ -100,26 +72,6 @@ function compactMask(fill) {
   // Anything still enclosed and under 2% of the ink is a gap the closing did
   // not quite reach, not part of the mark.
   return fillPinholes(close(drawn, WORK, FUSE * WORK * fill), WORK, Math.round(ink * 0.02));
-}
-
-/** Rim and fill as two stacked rounded rects, which beats stroking a path. */
-function tile(size) {
-  const rim = Math.max(size * TILE.rimWidth, TILE.rimMin);
-  const r = size * TILE.radius;
-  const shapes = [
-    { kind: 'rect', fill: TILE.rim, rings: [roundedRectRing(0, 0, size, size, r)] },
-    {
-      kind: 'rect',
-      fill: TILE.fill,
-      rings: [roundedRectRing(rim, rim, size - 2 * rim, size - 2 * rim, Math.max(0, r - rim))],
-    },
-  ];
-  return render({ vx: 0, vy: 0, vw: size, vh: size, shapes }, size);
-}
-
-/** Tile plus the drawing at one size - the app icon as every Windows surface draws it. */
-function appIcon(size) {
-  return composite(tile(size), render(glyph, size, placement(GLYPH_FILL)));
 }
 
 function write(rel, buf, note) {

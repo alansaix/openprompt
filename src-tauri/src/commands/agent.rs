@@ -181,6 +181,20 @@ pub fn agent_delete_context_task(project_id: String, task_id: String) -> Result<
     Ok(json!({ "deleted": true }))
 }
 
+/// Rename one saved chat; an empty title goes back to the goal-based one.
+#[tauri::command(async)]
+pub fn agent_rename_context_task(
+    project_id: String,
+    task_id: String,
+    title: String,
+) -> Result<Value, String> {
+    let ts: i64 = task_id
+        .parse()
+        .map_err(|_| "Invalid task id.".to_string())?;
+    let title = crate::agents::rename_context_task(&project_id, ts, &title)?;
+    Ok(json!({ "title": title }))
+}
+
 /// Load one saved task so Agent Mode can show that chat in the detail pane.
 #[tauri::command(async)]
 pub fn agent_get_context_task(project_id: String, task_id: String) -> Result<Value, String> {

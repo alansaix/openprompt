@@ -672,6 +672,8 @@ export type AgentContextItem = {
   id: string;
   at: number;
   goal: string;
+  /** Name the user gave this chat; null means it is titled by its goal. */
+  title?: string | null;
 };
 
 export type AgentModeStatus = {
@@ -756,6 +758,9 @@ export const clearAgentContext = (projectId: string) =>
   invoke<{ cleared: number }>('agent_clear_context', { projectId });
 export const deleteAgentContextTask = (projectId: string, taskId: string) =>
   invoke<{ deleted: boolean }>('agent_delete_context_task', { projectId, taskId });
+/** Rename a saved chat. An empty title reverts to the goal-based one. */
+export const renameAgentContextTask = (projectId: string, taskId: string, title: string) =>
+  invoke<{ title: string | null }>('agent_rename_context_task', { projectId, taskId, title });
 /** Load one saved viking task as an AgentTask for the chat detail view. */
 export const getAgentContextTask = (projectId: string, taskId: string) =>
   invoke<AgentTask>('agent_get_context_task', { projectId, taskId });

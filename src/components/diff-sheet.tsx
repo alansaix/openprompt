@@ -199,7 +199,16 @@ function diffLines(beforeText: string, afterText: string): Line[] {
   return out;
 }
 
-function DiffRow({ line }: { line: Line }) {
+/**
+ * Rows drawn before "Show more". Every row is four DOM nodes, and a new or
+ * deleted file is all rows - thousands of them, inserted in one blocking commit
+ * right after the click. Past this the rest waits for the user to ask.
+ */
+const ROW_BUDGET = 400;
+/** Rows each "Show more" adds - big enough to be quick, small enough not to stall. */
+const ROW_STEP = 2000;
+
+const DiffRow = React.memo(function DiffRow({ line }: { line: Line }) {
   const isAdd = line.type === 'add';
   const isDel = line.type === 'del';
   const gutterBg = isAdd ? 'bg-diff-add-gutter' : isDel ? 'bg-diff-del-gutter' : '';
@@ -230,7 +239,7 @@ function DiffRow({ line }: { line: Line }) {
       <span className="whitespace-pre pr-4 text-xs text-diff-code">{line.text}</span>
     </div>
   );
-}
+});
 
 type DiffChange = {
   path: string;
@@ -288,8 +297,58 @@ export function FileDiff({
   );
   // gap indices the user has expanded back to full content
   const [expanded, setExpanded] = React.useState<ReadonlySet<number>>(new Set());
-  const added = lines.filter(l => l.type === 'add').length;
-  const removed = lines.filter(l => l.type === 'del').length;
+  const [rowLimit, setRowLimit] = React.useState(ROW_BUDGET);
+  // Another file in the same slot starts collapsed and short again.
+  const [shownFor, setShownFor] = React.useState(lines);
+  if (shownFor !== lines) {
+    setShownFor(lines);
+    setExpanded(new Set());
+    setRowLimit(ROW_BUDGET);
+  }
+  const { added, removed } = React.useMemo(() => {
+    let add = 0;
+    let del = 0;
+    for (const l of lines) {
+      if (l.type === 'add') add++;
+      else if (l.type === 'del') del++;
+    }
+    return { added: add, removed: del };
+  }, [lines]);
+
+  // What fits in the row budget, gaps as one row each unless expanded.
+  const { rows, hiddenRows } = React.useMemo(() => {
+    const rows: React.ReactNode[] = [];
+    let used = 0;
+    let hiddenRows = 0;
+    lines.forEach((l, i) => {
+      const open = l.type === 'gap' && expanded.has(i);
+      const size = open ? (l.hidden?.length ?? 0) : 1;
+      if (used >= rowLimit) {
+        hiddenRows += size;
+        return;
+      }
+      if (l.type !== 'gap') rows.push(<DiffRow key={i} line={l} />);
+      else if (open) {
+        const room = rowLimit - used;
+        (l.hidden ?? [])
+          .slice(0, room)
+          .forEach((h, j) => rows.push(<DiffRow key={`${i}-${j}`} line={h} />));
+        hiddenRows += Math.max(0, size - room);
+      } else
+        rows.push(
+          <button
+            key={i}
+            type="button"
+            className="block w-full cursor-pointer bg-diff-hunk px-3 py-0.5 text-center text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            onClick={() => setExpanded(prev => new Set(prev).add(i))}
+          >
+            ⋯ show {l.hidden?.length ?? 0} unchanged lines ⋯
+          </button>
+        );
+      used += size;
+    });
+    return { rows, hiddenRows };
+  }, [lines, expanded, rowLimit]);
   return (
     // shrink-0 so the flex parent does not squeeze cards and clip the diff rows.
     <div className="shrink-0 overflow-hidden border-b border-border bg-diff-canvas">
@@ -376,23 +435,17 @@ export function FileDiff({
         </p>
       ) : (
         <div className="overflow-x-auto font-mono text-xs leading-5">
-          <div className="min-w-full w-max">
-            {lines.map((l, i) => {
-              if (l.type !== 'gap') return <DiffRow key={i} line={l} />;
-              if (expanded.has(i))
-                return (l.hidden ?? []).map((h, j) => <DiffRow key={`${i}-${j}`} line={h} />);
-              return (
-                <button
-                  key={i}
-                  type="button"
-                  className="block w-full cursor-pointer bg-diff-hunk px-3 py-0.5 text-center text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                  onClick={() => setExpanded(prev => new Set(prev).add(i))}
-                >
-                  ⋯ show {l.hidden?.length ?? 0} unchanged lines ⋯
-                </button>
-              );
-            })}
-          </div>
+          <div className="min-w-full w-max">{rows}</div>
+          {hiddenRows > 0 && (
+            <button
+              type="button"
+              className="sticky left-0 block w-full cursor-pointer border-t border-border bg-diff-hunk px-3 py-1.5 text-center text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              onClick={() => setRowLimit(n => n + ROW_STEP)}
+            >
+              Show {Math.min(hiddenRows, ROW_STEP).toLocaleString()} more of{' '}
+              {hiddenRows.toLocaleString()} remaining lines
+            </button>
+          )}
         </div>
       )}
     </div>

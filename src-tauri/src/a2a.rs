@@ -13,6 +13,9 @@ use a2a_server::{
 };
 use futures::stream::{self, BoxStream, StreamExt};
 
+/// Opening words of a team member's A2A ask - the capture drops it as OpenPrompt's own.
+pub const A2A_ASK_HEAD: &str = "You are working over the Agent2Agent protocol as";
+
 /// Loopback only: these endpoints drive real coding agents over your files.
 const HOST: &str = "127.0.0.1";
 
@@ -148,7 +151,7 @@ impl TeamExecutor {
         // Persona is already in `text` (the pipeline brief). Repeating it here
         // doubled the prompt and pushed hosted turns past AppSync's 30s cap.
         format!(
-            "You are working over the Agent2Agent protocol as \"{}\". Do only the part \
+            "{A2A_ASK_HEAD} \"{}\". Do only the part \
              your role covers, and stay out of the areas the other agents own so your work \
              does not collide with theirs. Reply with a concrete, self-contained account of \
              what you changed - your peers read it verbatim.\n\n{peers}{text}",
@@ -537,6 +540,19 @@ fn context_tasks_inner(context_id: &str) -> Vec<(TaskId, TaskState, String)> {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    /// A member's ask lands in its CLI's transcript; capture must not keep it.
+    #[test]
+    fn member_ask_is_not_captured() {
+        let member = TeamExecutor(Member {
+            name: "QA".into(),
+            persona: "You test the API.".into(),
+            remote_url: None,
+        });
+        let ask = member.ask("check the login form", "");
+        let line = json!({ "type": "user", "message": { "content": ask } });
+        assert!(crate::capture::parse::extract_prompt("claude", &line).is_none());
+    }
 
     #[test]
     fn slugs_are_url_safe_and_never_empty() {

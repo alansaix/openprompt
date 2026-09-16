@@ -444,6 +444,24 @@ fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    /// Every Enhance ask, as sent, is dropped by the capture.
+    #[test]
+    fn enhance_asks_are_not_captured() {
+        for ask in [
+            quick_ask_with("fix login", None),
+            quick_ask_with("fix login", Some("Use tabs.")),
+            full_ask("fix login", "# Saved context"),
+            role_ask("QA", "You test the API.", ""),
+        ] {
+            let line = serde_json::json!({ "type": "user", "message": { "content": ask } });
+            assert!(
+                crate::capture::parse::extract_prompt("claude", &line).is_none(),
+                "kept: {}",
+                ask.lines().next().unwrap_or("")
+            );
+        }
+    }
+
     /// Rewrite length follows the draft.
     #[test]
     fn target_length_follows_the_draft() {

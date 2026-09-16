@@ -112,6 +112,9 @@ export function PromptDiffPane({
     setOpenId(null);
   }, [prompt?.id]);
   const open = changes.find(c => c.id === openId) ?? null;
+  // Counting walks both versions of every file; do it once per change list,
+  // not on every click that re-renders the pane.
+  const deltas = React.useMemo(() => new Map(changes.map(c => [c.id, lineDelta(c)])), [changes]);
 
   if (!prompt) {
     return (
@@ -204,7 +207,12 @@ export function PromptDiffPane({
             </span>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
-            <FileDiff change={open} onDiscard={() => setDiscardTarget(open)} discardBusy={busy} />
+            <FileDiff
+              key={open.id}
+              change={open}
+              onDiscard={() => setDiscardTarget(open)}
+              discardBusy={busy}
+            />
           </div>
         </div>
       ) : (
@@ -257,7 +265,7 @@ export function PromptDiffPane({
               <div className="space-y-5">
                 <div className="overflow-hidden border bg-card">
                   {changes.map(c => {
-                    const { added, removed } = lineDelta(c);
+                    const { added, removed } = deltas.get(c.id) ?? lineDelta(c);
                     return (
                       <button
                         key={c.id}
@@ -295,11 +303,14 @@ export function CommitDetailPane({
   commit,
   openPath,
   onOpenPath,
+  onHoverPath,
   hasCommits = false,
 }: {
   commit: GitCommit | null;
   openPath: string;
   onOpenPath: (path: string) => void;
+  /** Pointer arrived on a file row - fetch its diff ahead of the click. */
+  onHoverPath?: (path: string) => void;
   hasCommits?: boolean;
 }) {
   if (!commit) {
@@ -349,6 +360,8 @@ export function CommitDetailPane({
                 (openPath === f.path ? 'bg-row-selected' : 'hover:bg-muted/80')
               }
               onClick={() => onOpenPath(f.path)}
+              onPointerEnter={() => onHoverPath?.(f.path)}
+              onFocus={() => onHoverPath?.(f.path)}
             >
               <span className="min-w-0 flex-1 truncate font-normal leading-relaxed">{f.path}</span>
               <span className="ml-auto shrink-0 text-xs text-diff-add-fg">+{f.added ?? '-'}</span>

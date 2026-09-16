@@ -50,33 +50,107 @@ export const SIDEBAR_WIDTH_DEFAULT = 320;
 export const SIDEBAR_WIDTH_MAX = 380;
 const SIDEBAR_WIDTH_STORAGE_KEY = 'openprompt.workspaceSidebarWidth';
 
-function clampSidebarWidth(px: number) {
-  return Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, px));
+/** Git tab's Changes / History column (px). Wider max: long paths live there. */
+export const GIT_FILES_WIDTH_MIN = 220;
+export const GIT_FILES_WIDTH_DEFAULT = SIDEBAR_WIDTH_DEFAULT;
+export const GIT_FILES_WIDTH_MAX = 720;
+const GIT_FILES_WIDTH_STORAGE_KEY = 'openprompt.gitFilesWidth';
+
+/** Notes tab's note list (px). */
+export const NOTES_LIST_WIDTH_MIN = 220;
+export const NOTES_LIST_WIDTH_DEFAULT = SIDEBAR_WIDTH_DEFAULT;
+export const NOTES_LIST_WIDTH_MAX = 560;
+const NOTES_LIST_WIDTH_STORAGE_KEY = 'openprompt.notesListWidth';
+
+/** What a list pane leaves for the detail beside it, however wide it is dragged. */
+const PANE_DETAIL_MIN = 256;
+
+type WidthBounds = { min: number; initial: number; max: number; storageKey: string };
+
+const SIDEBAR_BOUNDS: WidthBounds = {
+  min: SIDEBAR_WIDTH_MIN,
+  initial: SIDEBAR_WIDTH_DEFAULT,
+  max: SIDEBAR_WIDTH_MAX,
+  storageKey: SIDEBAR_WIDTH_STORAGE_KEY,
+};
+const GIT_FILES_BOUNDS: WidthBounds = {
+  min: GIT_FILES_WIDTH_MIN,
+  initial: GIT_FILES_WIDTH_DEFAULT,
+  max: GIT_FILES_WIDTH_MAX,
+  storageKey: GIT_FILES_WIDTH_STORAGE_KEY,
+};
+const NOTES_LIST_BOUNDS: WidthBounds = {
+  min: NOTES_LIST_WIDTH_MIN,
+  initial: NOTES_LIST_WIDTH_DEFAULT,
+  max: NOTES_LIST_WIDTH_MAX,
+  storageKey: NOTES_LIST_WIDTH_STORAGE_KEY,
+};
+
+function clampWidth(px: number, b: WidthBounds) {
+  return Math.min(b.max, Math.max(b.min, px));
 }
 
-export function readSidebarWidth(): number {
+function readWidth(b: WidthBounds): number {
   try {
-    const raw = localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+    const raw = localStorage.getItem(b.storageKey);
     if (raw) {
       const n = parseInt(raw, 10);
-      if (!Number.isNaN(n)) return clampSidebarWidth(n);
+      if (!Number.isNaN(n)) return clampWidth(n, b);
     }
   } catch {
     /* ignore */
   }
-  return SIDEBAR_WIDTH_DEFAULT;
+  return b.initial;
+}
+
+export function readSidebarWidth(): number {
+  return readWidth(SIDEBAR_BOUNDS);
 }
 
 export function useWorkspaceSidebarWidth() {
-  const [width, setWidth] = React.useState(readSidebarWidth);
+  return useResizableWidth(SIDEBAR_BOUNDS);
+}
+
+/**
+ * Width of the Git tab's file list, dragged from its right edge or from the
+ * toolbar cell above it. `leftOf` is what sits to its left (the sidebar).
+ */
+export function useGitFilesWidth(leftOf: number) {
+  return useResizableWidth(GIT_FILES_BOUNDS, usePaneRoom(leftOf));
+}
+
+/** Width of the Notes tab's note list, dragged from its right edge. */
+export function useNotesListWidth(leftOf: number) {
+  return useResizableWidth(NOTES_LIST_BOUNDS, usePaneRoom(leftOf));
+}
+
+/** Widest a list pane may be now, so the detail beside it keeps its minimum. */
+function usePaneRoom(leftOf: number) {
+  const [viewport, setViewport] = React.useState(() => window.innerWidth);
+  React.useEffect(() => {
+    const onResize = () => setViewport(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  return viewport - leftOf - PANE_DETAIL_MIN;
+}
+
+/**
+ * A dragged width kept in localStorage. `room` caps it for the current window
+ * without forgetting the stored width, which comes back when there is space.
+ */
+function useResizableWidth(bounds: WidthBounds, room = Infinity) {
+  const [stored, setWidth] = React.useState(() => readWidth(bounds));
+  const maxNow = Math.max(bounds.min, Math.min(bounds.max, room));
+  const width = Math.min(stored, maxNow);
 
   React.useEffect(() => {
     try {
-      localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(width));
+      localStorage.setItem(bounds.storageKey, String(stored));
     } catch {
       /* ignore */
     }
-  }, [width]);
+  }, [bounds.storageKey, stored]);
 
   const onResizePointerDown = React.useCallback(
     (e: React.PointerEvent) => {
@@ -85,7 +159,7 @@ export function useWorkspaceSidebarWidth() {
       const startX = e.clientX;
       const startW = width;
       const onMove = (ev: PointerEvent) => {
-        setWidth(clampSidebarWidth(startW + ev.clientX - startX));
+        setWidth(clampWidth(startW + ev.clientX - startX, { ...bounds, max: maxNow }));
       };
       const onUp = () => {
         document.removeEventListener('pointermove', onMove);
@@ -98,7 +172,7 @@ export function useWorkspaceSidebarWidth() {
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', onUp);
     },
-    [width]
+    [width, maxNow, bounds]
   );
 
   return { width, onResizePointerDown };

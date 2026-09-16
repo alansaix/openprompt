@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { ChevronDownIcon, PlusIcon, Trash2Icon } from 'lucide-react';
+import { ChevronDownIcon, PencilIcon, PlusIcon, Trash2Icon } from 'lucide-react';
 import { toast } from 'sonner';
 
 import {
@@ -24,6 +24,7 @@ import {
   clearAgentContext,
   deleteAgentContextTask,
   newAgentChat,
+  renameAgentContextTask,
   type AgentContextItem,
   type AgentTask,
 } from '@/store';
@@ -81,6 +82,8 @@ function ChatRow({
   onDelete,
   deleteDisabled,
   deleteTitle,
+  onRename,
+  renameDisabled,
 }: {
   title: string;
   at: number;
@@ -92,9 +95,55 @@ function ChatRow({
   onDelete?: () => void;
   deleteDisabled?: boolean;
   deleteTitle?: string;
+  /** Save a new name; an empty one reverts to the goal-based title. */
+  onRename?: (title: string) => void;
+  renameDisabled?: boolean;
 }) {
   const mentions = team?.length ? team : draftMentions(goal ?? '', []);
   const extra = subtitle;
+  const [editing, setEditing] = React.useState(false);
+  const [draft, setDraft] = React.useState(title);
+  const canRename = !!onRename && !renameDisabled;
+  const hasActions = (onDelete && !deleteDisabled) || canRename;
+
+  const startRename = () => {
+    if (!canRename) return;
+    setDraft(title);
+    setEditing(true);
+  };
+  const commitRename = () => {
+    if (!editing) return;
+    setEditing(false);
+    const next = draft.trim();
+    if (next !== title) onRename?.(next);
+  };
+
+  if (editing) {
+    return (
+      <div className={cn(sidebarItemClass, 'border-border')}>
+        <input
+          autoFocus
+          aria-label="Chat name"
+          value={draft}
+          maxLength={120}
+          placeholder="Name this chat (empty resets)"
+          className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
+          onFocus={e => e.currentTarget.select()}
+          onChange={e => setDraft(e.target.value)}
+          onBlur={commitRename}
+          onKeyDown={e => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commitRename();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              setEditing(false);
+            }
+          }}
+        />
+      </div>
+    );
+  }
 
   return (
     <div
@@ -104,13 +153,24 @@ function ChatRow({
         active && 'border-border hover:bg-sidebar-accent/40'
       )}
     >
-      <button type="button" className="min-w-0 flex-1 text-left outline-none" onClick={onClick}>
+      <button
+        type="button"
+        className="min-w-0 flex-1 text-left outline-none"
+        onClick={onClick}
+        onDoubleClick={startRename}
+        onKeyDown={e => {
+          if (e.key === 'F2') {
+            e.preventDefault();
+            startRename();
+          }
+        }}
+      >
         <div className="flex items-center gap-2">
           <p className="min-w-0 flex-1 truncate">{title}</p>
           <span
             className={cn(
               'shrink-0 text-xs text-muted-foreground tabular-nums',
-              onDelete && !deleteDisabled && 'group-hover:invisible'
+              hasActions && 'group-hover:invisible'
             )}
           >
             {chatWhen(at)}
@@ -128,6 +188,24 @@ function ChatRow({
           </p>
         )}
       </button>
+      {onRename && (
+        <button
+          type="button"
+          title="Rename this chat"
+          aria-label="Rename this chat"
+          disabled={!canRename}
+          className={cn(
+            'absolute top-1.5 flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-0',
+            onDelete ? 'right-7.5' : 'right-1.5'
+          )}
+          onClick={e => {
+            e.stopPropagation();
+            startRename();
+          }}
+        >
+          <PencilIcon className="size-3.5" />
+        </button>
+      )}
       {onDelete && (
         <button
           type="button"
@@ -228,6 +306,20 @@ export function AgentChatsPane({
       toast.error(String(e));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const renameOne = async (item: AgentContextItem, title: string) => {
+    const previous = item.title ?? null;
+    const setTitle = (t: string | null) =>
+      setItems(list => list.map(i => (i.id === item.id ? { ...i, title: t } : i)));
+    setTitle(title || null);
+    try {
+      const r = await renameAgentContextTask(projectId, item.id, title);
+      setTitle(r.title);
+    } catch (e) {
+      setTitle(previous);
+      toast.error(String(e));
     }
   };
 
@@ -351,7 +443,7 @@ export function AgentChatsPane({
                   return (
                     <ChatRow
                       key={item.id}
-                      title={chatTitle(item.goal)}
+                      title={item.title || chatTitle(item.goal)}
                       at={item.at}
                       goal={item.goal}
                       team={isLive ? live?.team : undefined}
@@ -367,6 +459,8 @@ export function AgentChatsPane({
                       onDelete={() => setDeleteTarget(item)}
                       deleteDisabled={busy || isLive}
                       deleteTitle={isLive ? 'This chat is running' : 'Delete this saved chat'}
+                      onRename={title => void renameOne(item, title)}
+                      renameDisabled={busy}
                     />
                   );
                 })}

@@ -20,18 +20,7 @@ pub use scan::*;
 pub use settings::*;
 pub use system::*;
 
-pub(crate) fn log_line(msg: &str) {
-    use crate::store::now_ms;
-    use std::io::Write;
-    let p = crate::paths::app_data_dir().join("openprompt.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(p)
-    {
-        let _ = writeln!(f, "{} {msg}", now_ms());
-    }
-}
+pub(crate) use crate::paths::log_line;
 
 pub(super) static INDEXING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);

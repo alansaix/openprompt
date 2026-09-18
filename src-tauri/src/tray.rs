@@ -1,4 +1,4 @@
-//! System tray: Enhance popup, open, quit.
+//! System tray: Enhance popup, notch placement, settings, open, quit.
 
 use tauri::{
     image::Image, AppHandle, LogicalSize, Manager, PhysicalPosition, Rect, Theme, WebviewWindow,
@@ -100,16 +100,22 @@ const POPUP_W: f64 = 300.0;
 const POPUP_H: f64 = 236.0;
 
 pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::MenuBuilder;
-    // Open, the notch, Quit - enhance lives in the popup panel.
-    let notch = if crate::notch::config().visible {
+    use tauri::menu::{MenuBuilder, SubmenuBuilder};
+    // Open, notch placement, Settings, Quit - enhance lives in the popup panel.
+    let hide = if crate::notch::config().visible {
         "Hide Notch"
     } else {
         "Show Notch"
     };
+    let notch = SubmenuBuilder::new(app, "Notch Setting")
+        .text("notch:toggle", hide)
+        .text("notch:left", "Position Left")
+        .text("notch:right", "Position Right")
+        .build()?;
     MenuBuilder::new(app)
         .text("open", "Open OpenPrompt")
-        .text("notch:toggle", notch)
+        .item(&notch)
+        .text("settings", "Open Settings")
         .separator()
         .text("quit", "Quit OpenPrompt")
         .build()

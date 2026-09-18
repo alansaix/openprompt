@@ -1,13 +1,17 @@
-//! The notch: a small black pill welded to the right edge of the primary
-//! display, one ring per agent showing how much of its limit is gone, and a
-//! thin inner arc while that agent is working (white, spinning) or waiting on
-//! you (yellow, pulsing). Hovering a ring opens a card with every limit window
-//! and the live sessions. The design and behaviour follow Codenotch.
+//! The notch: a small black pill welded to the left or right edge of the
+//! primary display, one ring per agent showing how much of its limit is gone,
+//! and a thin inner arc while that agent is working (white, spinning) or
+//! waiting on you (yellow, pulsing). Hovering a ring opens a card with every
+//! limit window and the live sessions. The design and behaviour follow
+//! Codenotch. The side is a setting; dragging still only moves it along that
+//! edge.
 //!
 //! One transparent, always-on-top, non-activating window, on every platform:
 //! - It is click-through except over the pill and the open card. The page
 //!   reports those rectangles; a watcher thread follows the system cursor and
-//!   switches click-through as it crosses them, and closes the card once the
+//!   switches click-through as it crosses them, feeds the page the cursor's
+//!   position for its hover (the window never has focus, and on macOS a
+//!   WKWebView without it sees no mouse moves), and closes the card once the
 //!   cursor has left (a transparent window's own mouseleave is unreliable).
 //! - Dragging moves it along the edge only; the height is kept as a ratio.
 //! - macOS makes it a non-activating NSPanel, like the Enhance popup, so it
@@ -15,6 +19,7 @@
 //!   non-focusable window. Wayland does not let apps place their windows, so
 //!   there the compositor decides where it sits.
 
+mod cursor_activity;
 pub mod hooks;
 pub mod sessions;
 mod usage;
@@ -50,6 +55,8 @@ pub struct Config {
     pub y: f64,
     /// `small`, `medium` or `large`.
     pub size: String,
+    /// Screen edge the pill sits on: `left` or `right`.
+    pub edge: String,
     /// Where the weekly limit's own ring goes: `off`, `inside` or `outside`.
     pub weekly_ring: String,
     /// Agents that get a cell; empty means every connected one.
@@ -65,6 +72,7 @@ impl Default for Config {
             visible: false,
             y: 0.5,
             size: "medium".into(),
+            edge: "right".into(),
             weekly_ring: "off".into(),
             agents: vec![],
             snoozed_until: 0,
@@ -78,6 +86,7 @@ impl Config {
         if !["small", "medium", "large"].contains(&self.size.as_str()) {
             self.size = "medium".into();
         }
+        self.edge = edge_or_right(&self.edge).into();
         if !["off", "inside", "outside"].contains(&self.weekly_ring.as_str()) {
             self.weekly_ring = "off".into();
         }
@@ -262,9 +271,15 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
         .maximizable(false)
         .minimizable(false)
         .focused(false)
+        // The panel is never key, so to AppKit every click is a first click
+        // on an inactive window; without this it would go to making the
+        // window key - which it cannot - and never reach the page.
+        .accept_first_mouse(true)
         .visible(false);
-    // macOS gets a non-activating panel below instead; a window that cannot
-    // become key there stops receiving the hover the card depends on.
+    // macOS gets a non-activating panel below instead: a plain window cannot
+    // draw over another app's full-screen Space. Windows and Linux windows
+    // still get mouse-moved events without focus; on macOS the pointer
+    // watcher supplies them (see `feed_pointer`).
     #[cfg(not(target_os = "macos"))]
     let builder = builder.focusable(false);
     let window = builder.build()?;
@@ -294,6 +309,9 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
                 | NSWindowCollectionBehavior::NSWindowCollectionBehaviorStationary
                 | NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary,
         );
+        // A click on the notch must leave the keyboard where it was: the
+        // Enhance write-back types into the IDE right after.
+        crate::platform::macos::appkit::deny_key_window(&window);
     }
     Ok(())
 }
@@ -313,7 +331,60 @@ fn show(app: &AppHandle) {
     let _ = w.show();
 }
 
-/// Pin the window to the right edge of the primary display, at the saved height.
+fn edge_or_right(edge: &str) -> &'static str {
+    if edge == "left" {
+        "left"
+    } else {
+        "right"
+    }
+}
+
+/// The display the notch pins to, in physical pixels: its full width for the
+/// edges, and the work area's vertical span so a menu bar or dock never
+/// covers the rings.
+#[derive(Debug, Clone, Copy)]
+struct Screen {
+    x: i32,
+    width: i32,
+    work_top: i32,
+    work_height: i32,
+    /// The OS scale factor, so CSS px become physical px.
+    scale: f64,
+}
+
+impl Screen {
+    /// Top-left of a `ww`×`wh` window: flush with `edge`, centred at `y`
+    /// along the work area.
+    fn edge_origin(&self, ww: i32, wh: i32, y: f64, edge: &str) -> (i32, i32) {
+        let y =
+            (self.work_top as f64 + self.work_height as f64 * y - wh as f64 / 2.0).round() as i32;
+        let y = y.clamp(
+            self.work_top,
+            self.work_top + (self.work_height - wh).max(0),
+        );
+        let x = if edge == "left" {
+            self.x
+        } else {
+            self.x + self.width - ww
+        };
+        (x, y)
+    }
+
+    /// Physical size and top-left for the chosen notch `scale`. Uses the
+    /// *target* size, not a measured outer size, so Small/Large stay on the
+    /// centre of the edge instead of jumping as if they were still Medium.
+    /// Never taller than the work area.
+    fn place_frame(&self, scale: f64, y: f64, edge: &str) -> (i32, i32, u32, u32) {
+        let px =
+            |css: f64, max: i32| ((css * scale * self.scale).round() as i32).clamp(1, max.max(1));
+        let ww = px(NOTCH_W, self.width);
+        let wh = px(NOTCH_H, self.work_height);
+        let (x, y) = self.edge_origin(ww, wh, y, edge);
+        (x, y, ww as u32, wh as u32)
+    }
+}
+
+/// Pin the window to the chosen edge of the primary display, at the saved height.
 fn place(app: &AppHandle) {
     let Some(w) = app.get_webview_window(LABEL) else {
         return;
@@ -322,21 +393,16 @@ fn place(app: &AppHandle) {
         return;
     };
     let cfg = config();
-    let ms = mon.scale_factor();
-    let size = tauri::PhysicalSize::new(
-        (NOTCH_W * cfg.scale() * ms).round() as u32,
-        (NOTCH_H * cfg.scale() * ms).round() as u32,
-    );
-    let _ = w.set_size(size);
-    let (ww, wh) = w
-        .outer_size()
-        .map(|s| (s.width as i32, s.height as i32))
-        .unwrap_or((size.width as i32, size.height as i32));
     let area = mon.work_area();
-    let (top, height) = (area.position.y, area.size.height as i32);
-    let x = mon.position().x + mon.size().width as i32 - ww;
-    let y = (top as f64 + height as f64 * cfg.y - wh as f64 / 2.0).round() as i32;
-    let y = y.clamp(top, top + (height - wh).max(0));
+    let screen = Screen {
+        x: mon.position().x,
+        width: mon.size().width as i32,
+        work_top: area.position.y,
+        work_height: area.size.height as i32,
+        scale: mon.scale_factor(),
+    };
+    let (x, y, ww, wh) = screen.place_frame(cfg.scale(), cfg.y, edge_or_right(&cfg.edge));
+    let _ = w.set_size(tauri::PhysicalSize::new(ww, wh));
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
@@ -386,11 +452,15 @@ fn cursor_in_hot(rects: &[[f64; 4]], x: f64, y: f64, window: Option<(f64, f64)>)
     false
 }
 
+/// Where the cursor is over the window, in CSS px: `[x, y]`.
+const POINTER_EVENT: &str = "notch-pointer";
+
 fn spawn_pointer_watch(app: AppHandle) {
     std::thread::spawn(move || {
         let need = (LEAVE_MS / WATCH_MS).max(1);
         let mut away = 0u64;
         let mut click_through: Option<bool> = None;
+        let mut fed: Option<(f64, f64)> = None;
         loop {
             std::thread::sleep(Duration::from_millis(WATCH_MS));
             let Some(w) = app.get_webview_window(LABEL) else {
@@ -414,11 +484,13 @@ fn spawn_pointer_watch(app: AppHandle) {
                 .outer_size()
                 .ok()
                 .map(|s| (s.width as f64, s.height as f64));
-            let inside = cursor_in_hot(&rects, cur.x - pos.x as f64, cur.y - pos.y as f64, size);
+            let (x, y) = (cur.x - pos.x as f64, cur.y - pos.y as f64);
+            let inside = cursor_in_hot(&rects, x, y, size);
             if click_through != Some(!inside) {
                 let _ = w.set_ignore_cursor_events(!inside);
                 click_through = Some(!inside);
             }
+            feed_pointer(&app, &w, x, y, size, &mut fed);
             if !EXPANDED.load(Ordering::Relaxed) || inside {
                 away = 0;
                 continue;
@@ -431,6 +503,36 @@ fn spawn_pointer_watch(app: AppHandle) {
             }
         }
     });
+}
+
+/// Hand the page the cursor's position while it is over the window, and once
+/// more as it leaves, so its geometry hover has points to work from.
+///
+/// The page's own mousemove is not enough. On macOS the panel can never become
+/// key (see [`create`]), and WKWebView only tracks the mouse inside a key
+/// window: it gets the clicks and none of the hover, so no ring ever opened its
+/// card and Enhance never showed its buttons. The watcher already follows the
+/// cursor for click-through; this passes the same points on, in CSS px.
+fn feed_pointer(
+    app: &AppHandle,
+    w: &tauri::WebviewWindow,
+    x: f64,
+    y: f64,
+    size: Option<(f64, f64)>,
+    fed: &mut Option<(f64, f64)>,
+) {
+    let over = size.is_some_and(|(sw, sh)| x >= 0.0 && y >= 0.0 && x < sw && y < sh);
+    match (over, *fed) {
+        // Nowhere near: nothing to say.
+        (false, None) => return,
+        // Just left: one last point, so the page starts its hide grace as it
+        // would on its own mouseout.
+        (false, Some(_)) => *fed = None,
+        (true, Some(last)) if last == (x, y) => return,
+        (true, _) => *fed = Some((x, y)),
+    }
+    let k = w.scale_factor().unwrap_or(1.0);
+    let _ = app.emit_to(LABEL, POINTER_EVENT, [x / k, y / k]);
 }
 
 // ---- dragging along the edge ----
@@ -493,6 +595,12 @@ pub fn notch_drag_begin(app: AppHandle) {
         let area = mon.work_area();
         let (top, height) = (area.position.y, area.size.height as i32);
         let wh = size.height as i32;
+        let ww = size.width as i32;
+        let x = if edge_or_right(&config().edge) == "left" {
+            mon.position().x
+        } else {
+            mon.position().x + mon.size().width as i32 - ww
+        };
         let (lo, hi) = (top, top + (height - wh).max(0));
         let started = now_ms();
         let mut last_y = start_pos.y;
@@ -509,7 +617,7 @@ pub fn notch_drag_begin(app: AppHandle) {
             if y != last_y {
                 last_y = y;
                 moved = true;
-                let _ = w.set_position(tauri::PhysicalPosition::new(start_pos.x, y));
+                let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
             }
             std::thread::sleep(Duration::from_millis(8));
         }
@@ -657,6 +765,16 @@ pub fn on_menu(app: &AppHandle, id: &str) -> bool {
                 apply(app);
             }
         }
+        "notch:left" | "notch:right" => {
+            let edge = if id == "notch:left" { "left" } else { "right" };
+            let mut cfg = config();
+            if cfg.edge != edge {
+                cfg.edge = edge.into();
+                if save_config(cfg).is_ok() {
+                    apply(app);
+                }
+            }
+        }
         "notch:quit" => app.exit(0),
         _ => return false,
     }
@@ -710,7 +828,7 @@ pub fn setup(app: &AppHandle) {
                     apply(&ticker);
                 }
             }
-            if sessions::tick() || n.is_multiple_of(30) {
+            if sessions::tick() || cursor_activity::changed() || n.is_multiple_of(30) {
                 broadcast();
             }
         }
@@ -772,13 +890,80 @@ mod tests {
     #[test]
     fn a_stored_config_is_cleaned_up() {
         let raw = serde_json::json!({ "visible": true, "size": "huge", "weeklyRing": "sideways",
-            "y": 7.0, "agents": ["claude", "nope"] });
+            "edge": "top", "y": 7.0, "agents": ["claude", "nope"] });
         let cfg = serde_json::from_value::<Config>(raw).unwrap().normalized();
         assert!(cfg.visible);
         assert_eq!(cfg.size, "medium");
         assert_eq!(cfg.weekly_ring, "off");
+        assert_eq!(cfg.edge, "right");
         assert_eq!(cfg.y, 1.0);
         assert_eq!(cfg.agents, vec!["claude".to_string()]);
         assert!(!Config::default().visible, "opt-in");
+        assert_eq!(Config::default().edge, "right");
+    }
+
+    /// A 1920-wide display at x=100 whose menu bar takes the top 50 px.
+    fn screen(work_height: i32) -> Screen {
+        Screen {
+            x: 100,
+            width: 1920,
+            work_top: 50,
+            work_height,
+            scale: 1.0,
+        }
+    }
+
+    #[test]
+    fn the_window_sits_on_the_chosen_edge() {
+        let (rx, ry) = screen(1030).edge_origin(360, 680, 0.5, "right");
+        let (lx, ly) = screen(1030).edge_origin(360, 680, 0.5, "left");
+        assert_eq!(rx, 100 + 1920 - 360);
+        assert_eq!(lx, 100);
+        assert_eq!(ry, ly);
+        assert_eq!(edge_or_right("left"), "left");
+        assert_eq!(edge_or_right("bottom"), "right");
+    }
+
+    fn centre(y: i32, h: u32) -> i32 {
+        y + h as i32 / 2
+    }
+
+    #[test]
+    fn changing_size_keeps_the_notch_on_the_centre_of_the_edge() {
+        // A stale outer_size after set_size used to pin Small/Large as if they
+        // were still Medium, so the pill jumped off the middle of the side.
+        let frame = |scale: f64| screen(1030).place_frame(scale, 0.5, "right");
+        let (x_m, y_m, w_m, h_m) = frame(1.0);
+        let (x_l, y_l, w_l, h_l) = frame(1.2);
+        let (x_s, y_s, w_s, h_s) = frame(0.85);
+        assert_eq!(x_m, 100 + 1920 - w_m as i32);
+        assert_eq!(x_l, 100 + 1920 - w_l as i32);
+        assert_eq!(x_s, 100 + 1920 - w_s as i32);
+        assert_eq!(centre(y_m, h_m), centre(y_l, h_l));
+        assert_eq!(centre(y_m, h_m), centre(y_s, h_s));
+        let left = screen(1030).place_frame(1.2, 0.5, "left");
+        assert_eq!(left.0, 100);
+        assert_eq!(centre(left.1, left.3), centre(y_m, h_m));
+    }
+
+    #[test]
+    fn a_notch_taller_than_the_work_area_still_fills_its_centre() {
+        let (_, y, _, h) = screen(700).place_frame(1.2, 0.5, "right");
+        assert_eq!(h, 700);
+        assert_eq!(y, 50);
+        assert_eq!(centre(y, h), 50 + 350);
+    }
+
+    /// Retina: the CSS size doubles in physical pixels, the centre does not move.
+    #[test]
+    fn the_os_scale_factor_sizes_the_window_in_physical_pixels() {
+        let mut retina = screen(1030);
+        retina.scale = 2.0;
+        let (_, _, w1, h1) = screen(1030).place_frame(1.0, 0.5, "right");
+        let (_, y2, w2, h2) = retina.place_frame(1.0, 0.5, "right");
+        assert_eq!(w2, w1 * 2);
+        assert_eq!(h2, 1030, "clamped to the work area");
+        assert_eq!(centre(y2, h2), 50 + 515);
+        assert!(h1 < h2);
     }
 }

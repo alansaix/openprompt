@@ -60,7 +60,7 @@ pub fn add_context_files(
     start_index_job(app, project_id, IndexAction::Add(paths))
 }
 
-    /// Remove user path roots. `clear: true` wipes now; else rebuilds in the background.
+/// Remove user path roots. `clear: true` wipes now; else rebuilds in the background.
 #[tauri::command]
 pub fn remove_context_files(
     app: tauri::AppHandle,

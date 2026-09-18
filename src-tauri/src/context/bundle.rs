@@ -96,7 +96,7 @@ pub(super) fn render_files(
     out
 }
 
-    /// Path relative to the project's folders; drop absolute prefixes.
+/// Path relative to the project's folders; drop absolute prefixes.
 fn rel<'a>(folders: &[String], path: &'a str) -> &'a str {
     for f in folders {
         if let Some(r) = path.strip_prefix(f.as_str()) {

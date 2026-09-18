@@ -20,34 +20,56 @@ pub fn spawn_helpers(handle: tauri::AppHandle) {
     linux::spawn_watcher(handle);
 }
 
+/// How long to give the IDE to come forward before writing into it.
+const ACTIVATE_WAIT: std::time::Duration = std::time::Duration::from_millis(600);
+/// Once it is in front, time for its window to become key and refocus the box.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
+
 /// Bring the IDE forward and replace the chat draft with `text`.
-pub fn apply_enhanced(pid: i32, text: &str) {
-    activate_pid(pid);
-    std::thread::sleep(std::time::Duration::from_millis(150));
+///
+/// `false` when the IDE would not come forward. The text is then left on the
+/// clipboard rather than typed: ⌘A/⌘V go to whatever is in front, and with the
+/// IDE not there that was a browser or a chat window, while the tray still
+/// said "Enhanced".
+pub fn apply_enhanced(pid: i32, text: &str) -> bool {
+    if !bring_forward(pid) {
+        paste::copy_text(text);
+        return false;
+    }
+    std::thread::sleep(SETTLE);
     #[cfg(target_os = "macos")]
     if macos::ax::set_focused_value(pid, text) {
-        return;
+        return true;
     }
     #[cfg(target_os = "windows")]
     if self::windows::set_focused_value(text) {
-        return;
+        return true;
     }
-    let _ = pid;
     paste::paste_replace(text);
+    true
+}
+
+/// Activate `pid` and wait for it to own the front window.
+fn bring_forward(pid: i32) -> bool {
+    activate_pid(pid);
+    if wait_front(pid) {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Since macOS 14 an app may only hand activation over when it is the
+        // active one itself. Enhance fired from the notch while a third app
+        // was in front is the case that is not; System Events still can.
+        macos::appkit::activate_via_system_events(pid);
+        wait_front(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
 fn activate_pid(pid: i32) {
     #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("osascript")
-            .args([
-                "-e",
-                &format!(
-                    "tell application \"System Events\" to set frontmost of (first process whose unix id is {pid}) to true"
-                ),
-            ])
-            .status();
-    }
+    macos::appkit::activate(pid);
     #[cfg(target_os = "windows")]
     self::windows::activate_pid(pid);
     #[cfg(target_os = "linux")]
@@ -56,5 +78,38 @@ fn activate_pid(pid: i32) {
         let _ = std::process::Command::new("xdotool")
             .args(["search", "--pid", &pid.to_string(), "windowactivate"])
             .status();
+    }
+}
+
+/// Block until `pid` owns the front window, or [`ACTIVATE_WAIT`] is up; true
+/// when it got there.
+///
+/// A fixed sleep was either too short - the ⌘A/⌘V landed in whatever was still
+/// in front - or, when the IDE was already there, a pause for nothing.
+fn wait_front(pid: i32) -> bool {
+    #[cfg(not(target_os = "linux"))]
+    {
+        #[cfg(target_os = "macos")]
+        let front = || macos::appkit::frontmost_app().map(|(p, _)| p);
+        #[cfg(target_os = "windows")]
+        let front = || self::windows::foreground_app().map(|(p, _)| p);
+        let until = std::time::Instant::now() + ACTIVATE_WAIT;
+        loop {
+            if front() == Some(pid) {
+                return true;
+            }
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // No cheap "who is in front" without a display-server library: give
+        // xdotool the time it usually needs and assume it worked.
+        let _ = pid;
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        true
     }
 }

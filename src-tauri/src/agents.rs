@@ -2825,15 +2825,7 @@ fn coordinate(
 /// Write one failed attempt down verbatim. The badge truncates and the task is
 /// gone on the next run, so the log is the only place the full text survives.
 fn log_attempt(agent: &str, title: &str, err: &str) {
-    use std::io::Write;
-    let p = crate::paths::app_data_dir().join("openprompt.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(p)
-    {
-        let _ = writeln!(f, "{} attempt failed [{title}] on {agent}: {err}", now_ms());
-    }
+    crate::paths::log_line(&format!("attempt failed [{title}] on {agent}: {err}"));
 }
 
 /// ~4 characters per token, matching the estimate acp falls back to.

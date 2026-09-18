@@ -7,7 +7,7 @@
 import * as React from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Loader2Icon, PenLineIcon, SparklesIcon } from 'lucide-react';
+import { Loader2Icon, PenLineIcon } from 'lucide-react';
 
 import {
   NOTCH_EVENT,
@@ -39,15 +39,15 @@ const HIDE_GRACE_MS = 250;
 
 const SCALE = { small: 0.85, medium: 1, large: 1.2 } as const;
 
-/** Brand marks, drawn white by the stylesheet. Copilot has none bundled. */
+/** Brand marks, drawn white by the stylesheet. */
 const GLYPHS: Record<string, string> = {
   claude: '/sources/claude.svg',
   codex: '/sources/codex.svg',
   cursor: '/sources/cursor.svg',
   antigravity: '/sources/antigravity.svg',
+  copilot: '/sources/copilot.svg',
   openprompt: '/logo-mark.png',
 };
-const LETTERS: Record<string, string> = { copilot: 'Cp' };
 
 const DOT: Record<NotchWorkState, string> = {
   running: INK,
@@ -126,8 +126,13 @@ function arc(r: number, frac: number, color: string, width: number, opacity?: nu
 
 function Glyph({ id, small = false }: { id: string; small?: boolean }) {
   const src = GLYPHS[id];
-  if (src) return <img className={`notch-mark${small ? ' small' : ''}`} src={src} alt="" />;
-  return small ? null : <span>{LETTERS[id] ?? id.slice(0, 2)}</span>;
+  if (src) {
+    const cls = ['notch-mark', small && 'small', id === 'openprompt' && 'brand']
+      .filter(Boolean)
+      .join(' ');
+    return <img className={cls} src={src} alt="" />;
+  }
+  return small ? null : <span>{id.slice(0, 2)}</span>;
 }
 
 function Ring({ cell, weeklyRing }: { cell: NotchCell; weeklyRing: string }) {
@@ -259,12 +264,14 @@ function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: 
 
 const ENHANCE_ID = 'enhance';
 
-type EnhancePhase = 'busy' | 'done' | 'failed' | 'off' | 'ready' | 'idle';
+type EnhancePhase = 'busy' | 'done' | 'copied' | 'failed' | 'off' | 'ready' | 'idle';
 
 /** Where Enhance is, from the popup's status and the menu-bar title it flashes. */
 function enhancePhase(status: EnhanceStatus, menuBar: string): EnhancePhase {
   if (status.busy) return 'busy';
   if (menuBar === 'Enhanced') return 'done';
+  // The rewrite is on the clipboard: the IDE would not come forward to take it.
+  if (menuBar === 'Paste to apply') return 'copied';
   if (menuBar === 'Enhance failed') return 'failed';
   if (menuBar === 'Enhance off') return 'off';
   return status.available ? 'ready' : 'idle';
@@ -273,14 +280,15 @@ function enhancePhase(status: EnhanceStatus, menuBar: string): EnhancePhase {
 const PHASE_WORD: Record<EnhancePhase, string> = {
   busy: 'Working',
   done: 'Done',
+  copied: 'Paste',
   failed: 'Failed',
   off: 'Off',
-  ready: 'Ready',
-  idle: '—',
+  ready: 'Enhance',
+  idle: 'Enhance',
 };
 
 function EnhanceCell({ phase }: { phase: EnhancePhase }) {
-  const full = phase === 'ready' || phase === 'done' || phase === 'failed';
+  const full = phase === 'ready' || phase === 'done' || phase === 'copied' || phase === 'failed';
   return (
     <div
       className="notch-cell"
@@ -354,7 +362,7 @@ function EnhanceCard({ initial }: { initial: EnhanceStatus }) {
                 title="Rewrite with project context"
                 onClick={() => run('full')}
               >
-                <SparklesIcon className="notch-btn-icon" />
+                <EnhanceMark className="notch-btn-icon" />
                 Smart Enhance
               </button>
               <button
@@ -470,7 +478,10 @@ export function NotchApp() {
   }, [snap, hoverId, scale]);
 
   // Hover by geometry: pill, card, and the gap between them. Element events
-  // are unreliable in a transparent click-through window.
+  // are unreliable in a transparent click-through window. The points come from
+  // the page's own mousemove where the window gets one, and from Rust's
+  // pointer watcher where it does not: the macOS panel never has focus, and a
+  // WKWebView without focus sees clicks but no mouse moves.
   React.useEffect(() => {
     const scheduleHide = () => {
       window.clearTimeout(hideTimer.current);
@@ -497,6 +508,17 @@ export function NotchApp() {
       };
       return inRect(x, y, box, 0);
     };
+    /** The cursor is at (x, y) in CSS px: open, keep or start closing the card. */
+    const hoverAt = (x: number, y: number) => {
+      if (dragging.current) return;
+      if (hot(x, y)) {
+        window.clearTimeout(hideTimer.current);
+        const id = cellAt(x, y);
+        if (id) setHoverId(id);
+      } else if (hoverRef.current) {
+        scheduleHide();
+      }
+    };
     const onMove = (e: MouseEvent) => {
       if (press.current && !dragging.current) {
         if (
@@ -511,15 +533,11 @@ export function NotchApp() {
           });
         }
       }
-      if (dragging.current) return;
-      if (hot(e.clientX, e.clientY)) {
-        window.clearTimeout(hideTimer.current);
-        const id = cellAt(e.clientX, e.clientY);
-        if (id) setHoverId(id);
-      } else if (hoverRef.current) {
-        scheduleHide();
-      }
+      hoverAt(e.clientX, e.clientY);
     };
+    const unPointer = listen<[number, number]>('notch-pointer', e =>
+      hoverAt(e.payload[0], e.payload[1])
+    );
     const onOut = (e: MouseEvent) => {
       if (!e.relatedTarget && hoverRef.current) scheduleHide();
     };
@@ -545,6 +563,7 @@ export function NotchApp() {
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseout', onOut);
       document.removeEventListener('mouseup', onUp);
+      void unPointer.then(f => f());
       window.clearTimeout(hideTimer.current);
     };
   }, []);
@@ -552,7 +571,11 @@ export function NotchApp() {
   if (!snap) return null;
 
   return (
-    <div className="notch" style={{ transform: scale === 1 ? undefined : `scale(${scale})` }}>
+    <div
+      className="notch"
+      data-edge={snap.config.edge === 'left' ? 'left' : 'right'}
+      style={{ transform: scale === 1 ? undefined : `scale(${scale})` }}
+    >
       {(hovered || enhanceOpen) && (
         <>
           <div ref={cardRef} className="notch-card">

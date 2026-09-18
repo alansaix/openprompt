@@ -12,7 +12,7 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::Value;
 
 use super::parse::{extract_folder, extract_prompt, source_for};
-use crate::paths::{app_data_dir, transcript_roots};
+use crate::paths::{app_data_dir, log_line, transcript_roots};
 use crate::store::{self, read_store};
 
 #[derive(Default)]
@@ -55,22 +55,9 @@ fn save_offsets(states: &HashMap<PathBuf, FileState>) {
     }
 }
 
-fn log_line(msg: &str) {
-    use std::io::Write;
-    let p = app_data_dir().join("openprompt.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(p)
-    {
-        let _ = writeln!(f, "{} {msg}", store::now_ms());
-    }
-}
-
 /// True if disk capture is on and IDE monitoring is granted.
 fn engine_on() -> bool {
-    read_store()["settings"]["engines"]["disk"].as_bool() != Some(false)
-        && crate::permissions::granted("ide")
+    store::engine_on("disk") && crate::permissions::granted("ide")
 }
 
 fn line_dedupe_id(path: &Path, line: &str) -> String {
@@ -140,7 +127,7 @@ fn record_edits(source: &str, path: &Path, line: &Value) {
     if edits.is_empty() {
         return;
     }
-        // A disabled source captures nothing; its edits would land on another source.
+    // A disabled source captures nothing; its edits would land on another source.
     if read_store()["settings"]["sources"][source].as_bool() == Some(false) {
         return;
     }
@@ -160,7 +147,7 @@ fn record_edits(source: &str, path: &Path, line: &Value) {
             ));
             continue;
         };
-            // This edit located the transcript's workspace; later prompts reuse it.
+        // This edit located the transcript's workspace; later prompts reuse it.
         remember_folder(path, &folder);
         let Some(project) = crate::store::project_for_folder(&store, &folder) else {
             continue;

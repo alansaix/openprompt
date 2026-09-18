@@ -259,11 +259,9 @@ pub fn delete_prompts(ids: Vec<String>) -> Result<Value, String> {
     let conn = crate::db::open()?;
     let mut projects = std::collections::BTreeSet::new();
     for id in &parsed {
-        if let Ok(pid) = conn.query_row(
-            "SELECT project_id FROM prompts WHERE id = ?1",
-            [id],
-            |r| r.get::<_, String>(0),
-        ) {
+        if let Ok(pid) = conn.query_row("SELECT project_id FROM prompts WHERE id = ?1", [id], |r| {
+            r.get::<_, String>(0)
+        }) {
             projects.insert(pid);
         }
     }

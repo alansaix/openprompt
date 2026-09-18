@@ -24,7 +24,9 @@
 //! With Claude Code hooks installed ([`super::hooks`]), a Claude session
 //! follows its hook events instead: a permission prompt or "waiting for your
 //! input" notification is `attention`, Stop is `done`. From the first hook
-//! event on, the transcript no longer moves that session's state.
+//! event on, the transcript no longer moves that session's state. Cursor runs
+//! the hooks in `~/.claude/settings.json` as well, naming its own transcript,
+//! so a hook event belongs to whichever tool wrote the transcript it names.
 //!
 //! `done` stays until a new turn starts, the card showing it has been looked
 //! at, the row is dismissed, or a day passes.
@@ -54,8 +56,13 @@ const QUIET_WRITE_DONE_MS: u64 = 45_000;
 const CODEX_TOOL_MS: u64 = 10 * 60_000;
 const CODEX_THINKING_MS: u64 = 120_000;
 const CODEX_REPLY_MS: u64 = 4_000;
-/// Running with no line for this long is a crashed or abandoned session.
+/// Running - or waiting on an approval nobody gives - with no line for this
+/// long is a crashed or abandoned session.
 const RUNNING_STALE_MS: u64 = 30 * 60_000;
+/// Hooks freeze transcript guessing only while they are still arriving. A
+/// Claude session that got `running` and never `Stop` would otherwise light
+/// the Claude ring forever while you work in Cursor.
+const HOOK_HOLD_MS: u64 = 90_000;
 const IDLE_DROP_MS: u64 = 10 * 60_000;
 const DONE_DROP_MS: u64 = 24 * 3_600_000;
 
@@ -233,6 +240,9 @@ fn step_of(source: &str, line: &Value, user: bool) -> Option<Step> {
             }
         }
         "cursor" => {
+            if line["type"].as_str() == Some("turn_ended") {
+                return Some(Step::End);
+            }
             if user {
                 return Some(Step::User);
             }
@@ -368,6 +378,21 @@ fn tool_detail(source: &str, line: &Value) -> String {
         .unwrap_or_else(|| "Working".into())
 }
 
+/// The tool a hook event came from: the one whose transcript it names.
+///
+/// Cursor honours Claude Code's hook settings and runs ours for its own agent,
+/// with `transcript_path` under `~/.cursor`. Taken for Claude, every Cursor
+/// tool call lit the Claude ring - "Claude working" while you code in Cursor -
+/// and, keyed on the same path as the Cursor transcript, hijacked that session
+/// too. Cursor rows are then handled like any other Cursor session: replaced
+/// by the editor's own composer state when that can be read.
+fn hook_provider(transcript_path: &Path) -> String {
+    crate::capture::parse::source_for(transcript_path)
+        .map(provider_of)
+        .unwrap_or("claude")
+        .to_string()
+}
+
 /// A Claude Code hook event. True when a visible session changed.
 pub fn hook(ev: &super::hooks::HookEvent) -> bool {
     let path = if !ev.transcript_path.is_empty() {
@@ -386,8 +411,12 @@ pub fn hook(ev: &super::hooks::HookEvent) -> bool {
         let track = e
             .tracks
             .entry(path.clone())
-            .or_insert_with(|| new_track("claude", &path, folder, now, Step::User));
-        track.hooked = true;
+            .or_insert_with(|| new_track(&hook_provider(&path), &path, folder, now, Step::User));
+        // Only Claude Code's own hooks tell the whole story. Cursor runs a
+        // subset of them, so its transcript (and composer state) keep deciding
+        // when a turn is over; the hook only adds that it is busy right now.
+        track.hooked |= track.session.provider == "claude";
+        track.last_append = now;
         let before = track.session.clone();
         track.session.last_event = now;
         if !ev.prompt.is_empty() {
@@ -405,11 +434,13 @@ pub fn hook(ev: &super::hooks::HookEvent) -> bool {
                     s.started = now;
                 }
                 s.state = RUNNING.into();
-                s.detail = if ev.event == "PreToolUse" && !ev.tool_name.is_empty() {
-                    format!("Running {}", truncate(&ev.tool_name, 32))
-                } else {
-                    "Working".into()
-                };
+                // Cursor spells the same event `preToolUse`.
+                s.detail =
+                    if ev.event.eq_ignore_ascii_case("PreToolUse") && !ev.tool_name.is_empty() {
+                        format!("Running {}", truncate(&ev.tool_name, 32))
+                    } else {
+                        "Working".into()
+                    };
             }
             "attention" => {
                 s.state = ATTENTION.into();
@@ -548,14 +579,19 @@ pub fn tick() -> bool {
         let mut changed = false;
         for (path, t) in e.tracks.iter_mut() {
             let s = &mut t.session;
-            if (s.state == RUNNING || s.state == ATTENTION) && !t.hooked {
+            let quiet = now.saturating_sub(t.last_append);
+            if t.hooked {
+                // A missed Stop would otherwise leave Claude spinning while you
+                // work in another editor. Live hooks keep last_append fresh.
+                if (s.state == RUNNING || s.state == ATTENTION) && quiet >= HOOK_HOLD_MS {
+                    s.state = DONE.into();
+                    s.detail.clear();
+                    s.last_event = now;
+                    changed |= !t.ours;
+                }
+            } else if s.state == RUNNING || s.state == ATTENTION {
                 let source = crate::capture::parse::source_for(path).unwrap_or("");
-                if let Some((state, detail)) = settle(
-                    source,
-                    t.step,
-                    t.interrupted,
-                    now.saturating_sub(t.last_append),
-                ) {
+                if let Some((state, detail)) = settle(source, t.step, t.interrupted, quiet) {
                     if s.state != state {
                         s.state = state.into();
                         s.detail = detail.into();
@@ -564,8 +600,13 @@ pub fn tick() -> bool {
                     }
                 }
             }
-            if s.state == RUNNING && now.saturating_sub(s.last_event) > RUNNING_STALE_MS {
+            // A tool call left unanswered read as `attention` for good: a
+            // Claude turn killed mid-tool has no later line to settle it.
+            if (s.state == RUNNING || s.state == ATTENTION)
+                && now.saturating_sub(s.last_event) > RUNNING_STALE_MS
+            {
                 s.state = IDLE.into();
+                s.detail.clear();
                 changed |= !t.ours;
             }
         }
@@ -582,6 +623,7 @@ pub fn tick() -> bool {
 
 /// Every visible session, most urgent first, newest first within a state.
 pub fn snapshot() -> Vec<Session> {
+    let composers = super::cursor_activity::poll();
     let mut out: Vec<Session> = with(|e| {
         e.tracks
             .values()
@@ -591,11 +633,38 @@ pub fn snapshot() -> Vec<Session> {
             .filter(|s| s.state != IDLE)
             .collect()
     });
+    out = merge_cursor(out, composers);
     out.sort_by(|a, b| {
         rank(&a.state)
             .cmp(&rank(&b.state))
             .then(b.started.cmp(&a.started))
     });
+    out
+}
+
+/// The editor's composerHeaders row is the live Cursor signal. Jsonl
+/// running/attention for Cursor is a guess and lights the wrong ring.
+fn merge_cursor(
+    mut out: Vec<Session>,
+    composers: Option<Vec<super::cursor_activity::CursorRun>>,
+) -> Vec<Session> {
+    if composers.is_some() {
+        out.retain(|s| !(s.provider == "cursor" && (s.state == RUNNING || s.state == ATTENTION)));
+    }
+    if let Some(runs) = composers {
+        out.extend(runs.into_iter().map(|r| Session {
+            id: r.id,
+            provider: "cursor".into(),
+            title: r.name,
+            state: r.state.into(),
+            started: r.started,
+            detail: r.detail,
+            prompt: String::new(),
+            project_id: None,
+            agents: vec![],
+            last_event: r.started,
+        }));
+    }
     out
 }
 
@@ -678,6 +747,18 @@ mod tests {
         assert_eq!(step_of("claude", &text, true), Some(Step::User));
         assert_eq!(step_of("claude", &json!({"type": "summary"}), false), None);
         assert_eq!(tool_detail("claude", &tool), "Running Bash");
+        assert_eq!(
+            step_of("cursor", &json!({"type": "turn_ended"}), false),
+            Some(Step::End)
+        );
+        assert_eq!(
+            step_of(
+                "cursor",
+                &json!({"role": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read"}]}}),
+                false
+            ),
+            Some(Step::Tool)
+        );
     }
 
     #[test]
@@ -822,6 +903,147 @@ mod tests {
         tick();
         assert_eq!(state_at(path).0, RUNNING);
         dismiss(&state_at_id(path));
+    }
+
+    /// The reported bug: coding in Cursor lit the Claude ring. Cursor runs the
+    /// hooks from `~/.claude/settings.json` for its own agent, so the event
+    /// names a Cursor transcript - and that is whose session it is.
+    #[test]
+    fn a_hook_from_cursor_is_a_cursor_session_not_a_claude_one() {
+        let cursor = "/h/.cursor/projects/Users-me-app/agent-transcripts/abc/abc.jsonl";
+        let mut ev = hook_event(cursor, "running", "preToolUse");
+        ev.tool_name = "Read".into();
+        assert!(hook(&ev));
+        let (provider, detail, hooked) = with(|e| {
+            let t = &e.tracks[&PathBuf::from(cursor)];
+            (
+                t.session.provider.clone(),
+                t.session.detail.clone(),
+                t.hooked,
+            )
+        });
+        assert_eq!(provider, "cursor");
+        assert_eq!(
+            detail, "Running Read",
+            "Cursor's camelCase event still names the tool"
+        );
+        assert!(
+            !hooked,
+            "Cursor's partial hooks must not freeze its transcript's turn_ended"
+        );
+        // This test's track only: the engine is shared with the tests running
+        // alongside, and their Claude sessions are not this hook's doing.
+        let visible = with(|e| {
+            e.tracks
+                .iter()
+                .filter(|(p, t)| !t.ours && p.as_path() == Path::new(cursor))
+                .map(|(_, t)| t.session.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            state_of("claude", &visible),
+            IDLE,
+            "Claude's ring stays dark"
+        );
+        dismiss(&state_at_id(cursor));
+
+        // A real Claude Code transcript, and a bare session id, are Claude.
+        assert_eq!(
+            hook_provider(Path::new("/h/.claude/projects/-Users-me-app/s.jsonl")),
+            "claude"
+        );
+        assert_eq!(hook_provider(Path::new("claude-session:abc")), "claude");
+    }
+
+    /// A tool call nobody answers must not ask for attention forever.
+    #[test]
+    fn an_approval_nobody_gives_is_released_after_half_an_hour() {
+        // A Claude path: the settle rules go by the transcript's source.
+        let path = "/tmp/hooks-test/.claude/projects/-x/abandoned-tool.jsonl";
+        // What `observe` leaves behind for a Claude tool call: running, quiet
+        // for longer than the approval threshold.
+        with(|e| {
+            let mut t = new_track("claude", Path::new(path), None, now_ms(), Step::Tool);
+            t.session.state = RUNNING.into();
+            t.last_append = now_ms() - 25_000;
+            e.tracks.insert(PathBuf::from(path), t);
+        });
+        tick();
+        assert_eq!(state_at(path).0, ATTENTION);
+        with(|e| {
+            let t = e.tracks.get_mut(&PathBuf::from(path)).unwrap();
+            t.session.last_event = now_ms() - RUNNING_STALE_MS - 1;
+        });
+        tick();
+        assert!(
+            with(|e| e
+                .tracks
+                .get(&PathBuf::from(path))
+                .is_none_or(|t| t.session.state == IDLE)),
+            "released, not waiting for good"
+        );
+        dismiss_path(path);
+    }
+
+    fn dismiss_path(path: &str) {
+        with(|e| e.tracks.remove(&PathBuf::from(path)));
+    }
+
+    #[test]
+    fn a_stale_hook_without_stop_is_released() {
+        let path = "/tmp/hooks-test/abandoned.jsonl";
+        hook(&hook_event(path, "running", "PreToolUse"));
+        with(|e| {
+            let t = e.tracks.get_mut(&PathBuf::from(path)).unwrap();
+            t.last_append = now_ms() - 120_000;
+        });
+        tick();
+        assert_eq!(state_at(path).0, DONE);
+        dismiss(&state_at_id(path));
+    }
+
+    fn sess(provider: &str, state: &str, id: &str) -> Session {
+        Session {
+            id: id.into(),
+            provider: provider.into(),
+            title: id.into(),
+            state: state.into(),
+            started: 1,
+            detail: String::new(),
+            prompt: String::new(),
+            project_id: None,
+            agents: vec![],
+            last_event: 1,
+        }
+    }
+
+    #[test]
+    fn composer_headers_replace_guessed_cursor_runs() {
+        let jsonl = vec![
+            sess("cursor", RUNNING, "jsonl-cursor"),
+            sess("claude", RUNNING, "jsonl-claude"),
+            sess("cursor", DONE, "jsonl-done"),
+        ];
+        let composers = Some(vec![super::super::cursor_activity::CursorRun {
+            id: "cursor-composer-abc".into(),
+            name: "Fix the notch".into(),
+            detail: "Working".into(),
+            state: RUNNING,
+            started: 9,
+        }]);
+        let out = merge_cursor(jsonl, composers);
+        assert!(out
+            .iter()
+            .any(|s| s.id == "cursor-composer-abc" && s.state == RUNNING));
+        assert!(out.iter().any(|s| s.id == "jsonl-claude"));
+        assert!(out.iter().any(|s| s.id == "jsonl-done"));
+        assert!(out.iter().all(|s| s.id != "jsonl-cursor"));
+    }
+
+    #[test]
+    fn missing_composer_store_keeps_jsonl_cursor() {
+        let out = merge_cursor(vec![sess("cursor", RUNNING, "jsonl-cursor")], None);
+        assert!(out.iter().any(|s| s.id == "jsonl-cursor"));
     }
 
     fn state_at_id(path: &str) -> String {

@@ -77,7 +77,9 @@ pub fn headline(agent: &str, windows: &[Value]) -> Option<usize> {
     let find = |f: &dyn Fn(&Value) -> bool| windows.iter().position(f);
     match agent {
         "claude" => find(&|w| label(w) == "current session"),
-        "cursor" => find(&|w| w["soft"] != true),
+        "cursor" => find(&|w| w["id"] == "auto")
+            .or_else(|| find(&|w| w["id"] == "included"))
+            .or_else(|| find(&|w| w["soft"] != true)),
         "antigravity" => {
             // The first model family; the tightest lane that still has room,
             // or the tightest of all once every one is spent.
@@ -264,10 +266,13 @@ mod tests {
         assert_eq!(headline("codex", &codex), Some(0));
         assert_eq!(weekly("codex", &codex), Some(1));
         let cursor = [
-            w("monthly · included usage", 30.0, false),
+            json!({ "id": "auto", "label": "monthly · auto", "usedPercent": 30.0, "soft": false }),
             w("monthly · named models", 90.0, true),
         ];
         assert_eq!(headline("cursor", &cursor), Some(0));
+        let enterprise =
+            [json!({ "id": "included", "label": "monthly · included usage", "usedPercent": 15.0 })];
+        assert_eq!(headline("cursor", &enterprise), Some(0));
         assert_eq!(weekly("cursor", &cursor), None);
     }
 

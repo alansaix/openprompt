@@ -477,31 +477,114 @@ fn claude_live_fetch() -> Option<Value> {
     body
 }
 
+fn claude_reset(v: &Value) -> Option<u64> {
+    v.get("resets_at").and_then(|r| {
+        r.as_str()
+            .and_then(iso_ms)
+            .or_else(|| r.as_u64().map(|s| s * 1000))
+    })
+}
+
+fn claude_limit_label(kind: &str, lim: &Value) -> String {
+    if let Some(name) = lim["scope"]["model"]["displayName"].as_str() {
+        let name = name.trim();
+        if !name.is_empty() {
+            return if kind == "session" {
+                "current session".into()
+            } else if kind.starts_with("weekly") {
+                format!("weekly · {name}")
+            } else {
+                name.into()
+            };
+        }
+    }
+    match kind {
+        "session" => "current session".into(),
+        "weekly_all" => "weekly · all models".into(),
+        "weekly_opus" => "weekly · Opus".into(),
+        "weekly_sonnet" => "weekly · Sonnet".into(),
+        "weekly_scoped" | "scoped" => "weekly · scoped".into(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn claude_soft(kind: &str) -> bool {
+    matches!(
+        kind,
+        "weekly_opus" | "weekly_sonnet" | "weekly_scoped" | "scoped"
+    )
+}
+
 /// The gauge rows out of a Claude usage response.
+///
+/// `limits` is the shape Claude Code's `/usage` screen uses. Named
+/// `five_hour` / `seven_day` windows fill a gap when a kind is missing —
+/// a window that just reset drops out of `limits` while `five_hour` still
+/// carries it. The array is preferred when both are present, so a 42%
+/// session is not replaced by a 9% named window.
 fn claude_windows(v: &Value) -> Vec<Value> {
-    [
-        ("five_hour", "current session", false),
-        ("seven_day", "weekly · all models", false),
-        ("seven_day_opus", "weekly · Opus", true),
-        ("seven_day_sonnet", "weekly · Sonnet", true),
-    ]
-    .iter()
-    .filter_map(|(key, label, soft)| {
-        let w = v[*key].as_object()?;
-        let used = w.get("utilization")?.as_f64()?;
-        let resets = w.get("resets_at").and_then(|r| {
-            r.as_str()
-                .and_then(iso_ms)
-                .or_else(|| r.as_u64().map(|s| s * 1000))
-        });
-        Some(json!({
+    let mut out = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let push = |out: &mut Vec<Value>,
+                seen: &mut Vec<String>,
+                id: &str,
+                label: &str,
+                used: f64,
+                resets: Option<u64>,
+                soft: bool| {
+        if seen.iter().any(|s| s == id) {
+            return;
+        }
+        seen.push(id.into());
+        out.push(json!({
+            "id": id,
             "label": label,
             "usedPercent": used,
             "resetsAt": resets,
             "soft": soft,
-        }))
-    })
-    .collect()
+        }));
+    };
+
+    if let Some(limits) = v["limits"].as_array() {
+        for lim in limits {
+            let Some(kind) = lim["kind"].as_str().filter(|k| !k.is_empty()) else {
+                continue;
+            };
+            let Some(percent) = lim["percent"].as_f64() else {
+                continue;
+            };
+            let Some(resets) = claude_reset(lim) else {
+                continue;
+            };
+            let label = claude_limit_label(kind, lim);
+            push(
+                &mut out,
+                &mut seen,
+                kind,
+                &label,
+                percent,
+                Some(resets),
+                claude_soft(kind),
+            );
+        }
+    }
+
+    for (key, id, label, soft) in [
+        ("five_hour", "session", "current session", false),
+        ("seven_day", "weekly_all", "weekly · all models", false),
+        ("seven_day_opus", "weekly_opus", "weekly · Opus", true),
+        ("seven_day_sonnet", "weekly_sonnet", "weekly · Sonnet", true),
+    ] {
+        let w = &v[key];
+        if !w.is_object() {
+            continue;
+        }
+        let Some(used) = w.get("utilization").and_then(Value::as_f64) else {
+            continue;
+        };
+        push(&mut out, &mut seen, id, label, used, claude_reset(w), soft);
+    }
+    out
 }
 
 // -- Cursor: the dashboard's usage-summary endpoint --
@@ -517,8 +600,19 @@ fn cursor_state_db() -> PathBuf {
     return crate::paths::home_dir().join(".config/Cursor/User/globalStorage/state.vscdb");
 }
 
-/// Cursor dashboard cookie, derived from the session JWT.
-fn cursor_cookie_from_token(token: &str) -> Option<String> {
+/// Cursor dashboard cookie: `WorkosCursorSessionToken={accountID}::{accessToken}`.
+///
+/// The pair is required — a token-only cookie is 401. `accountID` is the
+/// WorkOS / Auth0 subject (`auth0|user_123`), kept whole. `::` is literal;
+/// encoding it as `%3A%3A` is not the cookie Cursor's dashboard sends.
+fn cursor_cookie(account_id: &str, token: &str) -> String {
+    format!("WorkosCursorSessionToken={account_id}::{token}")
+}
+
+/// JWT `sub` claim, which is the same WorkOS id the editor caches as
+/// `cursorAuth/stripeMembershipAuthId`. Recent Cursor builds omit that row;
+/// the subject is the fallback rather than truncating at `|`.
+fn cursor_account_from_token(token: &str) -> Option<String> {
     let token = token.trim().trim_matches('"');
     let payload = token.split('.').nth(1)?;
     use base64::Engine;
@@ -526,9 +620,24 @@ fn cursor_cookie_from_token(token: &str) -> Option<String> {
         .decode(payload.trim_end_matches('='))
         .ok()?;
     let claims: Value = serde_json::from_slice(&bytes).ok()?;
-    let sub = claims["sub"].as_str()?;
-    let id = sub.rsplit('|').next().unwrap_or(sub);
-    Some(format!("WorkosCursorSessionToken={id}%3A%3A{token}"))
+    claims["sub"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn cursor_unquote(s: &str) -> String {
+    s.trim().trim_matches('"').to_string()
+}
+
+fn cursor_item(conn: &rusqlite::Connection, key: &str) -> Option<String> {
+    conn.query_row("SELECT value FROM ItemTable WHERE key = ?1", [key], |r| {
+        r.get::<_, String>(0)
+    })
+    .ok()
+    .map(|s| cursor_unquote(&s))
+    .filter(|s| !s.is_empty())
 }
 
 /// What to tell the user when cursor-agent has no usable sign-in.
@@ -546,18 +655,16 @@ fn cursor_live_fetch() -> Option<Value> {
     // No state db at all means Cursor was never installed here, which is not
     // the same as being signed out - say nothing.
     let conn = db.ok()?;
-    let token: Option<String> = conn
-        .query_row(
-            "SELECT value FROM ItemTable WHERE key = 'cursorAuth/accessToken'",
-            [],
-            |r| r.get(0),
-        )
-        .ok();
-    let Some(cookie) = token.as_deref().and_then(cursor_cookie_from_token) else {
-        // The db is there and the token is not: signed out.
+    let token = cursor_item(&conn, "cursorAuth/accessToken");
+    // Editor's cached WorkOS id first; JWT `sub` when that row is missing.
+    let account = cursor_item(&conn, "cursorAuth/stripeMembershipAuthId")
+        .or_else(|| token.as_deref().and_then(cursor_account_from_token));
+    let Some((token, account)) = token.zip(account) else {
+        // The db is there and the session is not: signed out.
         crate::acp::note_auth_error("cursor", Some(CURSOR_SIGN_IN));
         return None;
     };
+    let cookie = cursor_cookie(&account, &token);
     let (status, body) = http_get_status(
         "https://cursor.com/api/usage-summary",
         &[("Cookie", &cookie)],
@@ -584,25 +691,90 @@ fn cursor_plan(v: &Value) -> Option<String> {
     })
 }
 
-/// Cursor meters two monthly pools in one billing cycle.
+/// A dollar-denominated Cursor bucket (on-demand, enterprise overall).
+fn cursor_spend_window(
+    bucket: &Value,
+    id: &str,
+    label: &str,
+    resets: Option<u64>,
+    soft: bool,
+) -> Option<Value> {
+    if bucket["enabled"].as_bool() != Some(true) {
+        return None;
+    }
+    let limit = bucket["limit"].as_f64().filter(|n| *n > 0.0)?;
+    let used = bucket["used"].as_f64()?;
+    Some(json!({
+        "id": id,
+        "label": label,
+        "usedPercent": (used / limit * 100.0).clamp(0.0, 100.0),
+        "resetsAt": resets,
+        "soft": soft,
+        "used": used as u64,
+        "limit": limit as u64,
+    }))
+}
+
+/// Cursor meters Auto (Cursor Models) and API separately. The ring follows
+/// Auto — `totalPercentUsed` is a blend of the two and is not a dashboard row.
 fn cursor_windows(v: &Value) -> Vec<Value> {
     let resets = v["billingCycleEnd"].as_str().and_then(iso_ms);
-    let plan = &v["individualUsage"]["plan"];
-    [
-        ("totalPercentUsed", "monthly · included usage", false),
-        ("apiPercentUsed", "monthly · named models", true),
-    ]
-    .iter()
-    .filter_map(|(key, label, soft)| {
-        let pct = plan[*key].as_f64()?;
-        Some(json!({
-            "label": label,
+    let usage = &v["individualUsage"];
+    let plan = &usage["plan"];
+    let mut out = Vec::new();
+    if let Some(pct) = plan["autoPercentUsed"].as_f64() {
+        out.push(json!({
+            "id": "auto",
+            "label": "monthly · auto",
             "usedPercent": pct,
             "resetsAt": resets,
-            "soft": soft,
-        }))
-    })
-    .collect()
+            "soft": false,
+        }));
+    }
+    if let Some(pct) = plan["apiPercentUsed"].as_f64() {
+        if pct > 0.0 {
+            out.push(json!({
+                "id": "api",
+                "label": "monthly · named models",
+                "usedPercent": pct,
+                "resetsAt": resets,
+                "soft": true,
+            }));
+        }
+    }
+    if let Some(w) = cursor_spend_window(
+        &usage["onDemand"],
+        "on_demand",
+        "monthly · on demand",
+        resets,
+        false,
+    ) {
+        out.push(w);
+    }
+    // Enterprise / team: no Auto percentages, a hard `overall` ceiling.
+    if out.is_empty() {
+        if let Some(w) = cursor_spend_window(
+            &usage["overall"],
+            "included",
+            "monthly · included usage",
+            resets,
+            false,
+        ) {
+            out.push(w);
+        }
+    }
+    if let Some(w) = cursor_spend_window(
+        &v["teamUsage"]["onDemand"],
+        "team_on_demand",
+        "monthly · team on demand",
+        resets,
+        true,
+    ) {
+        if w["usedPercent"].as_f64().unwrap_or(0.0) > 0.0 {
+            out.push(w);
+        }
+    }
+    out
 }
 
 // -- Antigravity: the IDE's own language server, on loopback --
@@ -750,6 +922,21 @@ fn antigravity_group(name: &str) -> String {
     }
 }
 
+/// Antigravity reports what remains. The language server uses a top-level
+/// `remainingFraction`; protobuf-json wraps it as
+/// `{remaining:{case:"remainingFraction",value}}` or
+/// `{remaining:{remainingFraction}}`. A missing field is not 100% remaining.
+fn remaining_fraction(b: &Value) -> Option<f64> {
+    b["remainingFraction"]
+        .as_f64()
+        .or_else(|| b["remaining"]["remainingFraction"].as_f64())
+        .or_else(|| match b["remaining"]["case"].as_str() {
+            Some("remainingFraction") => b["remaining"]["value"].as_f64(),
+            _ => None,
+        })
+        .filter(|f| (0.0..=1.0).contains(f))
+}
+
 /// Gauge rows from the quota summary (5-hour and weekly).
 fn antigravity_windows(v: &Value) -> Vec<Value> {
     let mut out = Vec::new();
@@ -759,11 +946,31 @@ fn antigravity_windows(v: &Value) -> Vec<Value> {
         // Weekly first from the provider; show the short window on top.
         buckets.sort_by_key(|b| b["window"].as_str() == Some("weekly"));
         for b in buckets {
-            let remaining = b["remainingFraction"].as_f64().unwrap_or(1.0);
+            let Some(remaining) = remaining_fraction(b) else {
+                continue;
+            };
             let window = match b["window"].as_str() {
-                Some("5h") => "5-hour".to_string(),
-                Some(w) => w.to_string(),
-                None => continue,
+                Some("5h") | Some("session") | Some("hourly") => "5-hour".to_string(),
+                Some(w) if !w.is_empty() => w.to_string(),
+                _ => {
+                    let blob = format!(
+                        "{} {}",
+                        b["bucketId"].as_str().unwrap_or(""),
+                        b["displayName"].as_str().unwrap_or("")
+                    )
+                    .to_lowercase();
+                    if blob.contains("weekly") {
+                        "weekly".into()
+                    } else if blob.contains("5h")
+                        || blob.contains("5-hour")
+                        || blob.contains("session")
+                        || blob.contains("hourly")
+                    {
+                        "5-hour".into()
+                    } else {
+                        continue;
+                    }
+                }
             };
             out.push(json!({
                 "label": format!("{group} · {window}"),
@@ -1253,7 +1460,42 @@ mod tests {
         assert_eq!(windows_exhausted_until(&w), None);
     }
 
-    /// Cursor usage-summary becomes plan + two monthly pools.
+    /// `limits` is the shape Claude Code's /usage screen uses. Named
+    /// `five_hour` / `seven_day` only fill a gap — they must not replace a
+    /// session the array already reported (42% vs 9% is the live mismatch).
+    #[test]
+    fn claude_limits_array_is_preferred_over_named_windows() {
+        let v = json!({
+            "limits": [
+                { "kind": "session", "percent": 42.0, "resets_at": "2026-08-05T22:59:59Z" },
+                { "kind": "weekly_all", "percent": 11.0, "resets_at": "2026-08-11T08:59:59Z" }
+            ],
+            "five_hour": { "utilization": 9.0, "resets_at": "2026-08-05T22:59:59Z" },
+            "seven_day": { "utilization": 2.0, "resets_at": "2026-08-11T08:59:59Z" },
+        });
+        let w = claude_windows(&v);
+        assert_eq!(w.len(), 2);
+        assert_eq!(w[0]["label"], "current session");
+        assert_eq!(w[0]["usedPercent"], 42.0);
+        assert_eq!(w[1]["label"], "weekly · all models");
+        assert_eq!(w[1]["usedPercent"], 11.0);
+
+        // limits-only still fills the gauges — otherwise the UI falls back to
+        // summing transcript tokens, which is not what the IDE shows.
+        let only = json!({
+            "limits": [{ "kind": "session", "percent": 42.0, "resets_at": "2099-01-01T00:00:00Z" }]
+        });
+        let w = claude_windows(&only);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0]["usedPercent"], 42.0);
+    }
+
+    /// Cursor usage-summary becomes plan + Auto / API pools.
+    ///
+    /// The ring follows Auto (`autoPercentUsed`) — Cursor Models — the same
+    /// bar Plan & Usage draws. `totalPercentUsed` is a blend and is not a row:
+    /// a Pro+ account at 0.6% Auto / 49% API used to print 6.5% because the
+    /// gauge followed the blend.
     #[test]
     fn cursor_summary_becomes_gauges_and_plan() {
         let v = json!({
@@ -1273,23 +1515,55 @@ mod tests {
         });
         assert_eq!(cursor_plan(&v).as_deref(), Some("Pro+"));
         let w = cursor_windows(&v);
-        assert_eq!(w.len(), 2);
-        assert_eq!(w[0]["label"], "monthly · included usage");
-        assert!((w[0]["usedPercent"].as_f64().unwrap() - 6.4747).abs() < 0.001);
+        assert_eq!(w.len(), 3);
+        assert_eq!(w[0]["id"], "auto");
+        assert_eq!(w[0]["label"], "monthly · auto");
+        assert!((w[0]["usedPercent"].as_f64().unwrap() - 0.6075).abs() < 0.001);
         assert!(w[0]["resetsAt"].as_u64().unwrap() > 1_700_000_000_000);
         // the named-model pool is soft - it can run dry while auto usage works
+        assert_eq!(w[1]["id"], "api");
         assert_eq!(w[1]["label"], "monthly · named models");
         assert_eq!(w[1]["soft"], true);
+        assert_eq!(w[2]["id"], "on_demand");
+        assert_eq!(w[2]["usedPercent"], 0.0);
+        // the blend is never a row
+        assert!(w.iter().all(|row| row["id"] != "included"));
 
-        // the dashboard cookie derives from the JWT's sub claim
+        // the dashboard cookie is WorkOS id + token; `::` is literal, and the
+        // JWT `sub` is kept whole (`auth0|user_123`, not the tail after `|`)
         use base64::Engine;
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(b"{\"sub\":\"auth0|user_123\",\"type\":\"session\"}");
         let token = format!("h.{payload}.sig");
         assert_eq!(
-            cursor_cookie_from_token(&token).unwrap(),
-            format!("WorkosCursorSessionToken=user_123%3A%3A{token}")
+            cursor_cookie("auth0|user_123", &token),
+            format!("WorkosCursorSessionToken=auth0|user_123::{token}")
         );
+        assert_eq!(
+            cursor_account_from_token(&token).as_deref(),
+            Some("auth0|user_123")
+        );
+    }
+
+    /// Enterprise / team plans omit Auto percentages and meter `overall`.
+    #[test]
+    fn cursor_enterprise_overall_is_the_included_window() {
+        let v = json!({
+            "billingCycleEnd": "2026-10-01T00:00:00.000Z",
+            "membershipType": "enterprise",
+            "individualUsage": {
+                "overall": { "enabled": true, "used": 6907, "limit": 45000, "remaining": 38093 }
+            },
+            "teamUsage": {
+                "onDemand": { "enabled": true, "used": 250000, "limit": 1000000 }
+            }
+        });
+        let w = cursor_windows(&v);
+        assert_eq!(w[0]["id"], "included");
+        assert_eq!(w[0]["label"], "monthly · included usage");
+        assert!((w[0]["usedPercent"].as_f64().unwrap() - (6907.0 / 45000.0 * 100.0)).abs() < 0.01);
+        assert_eq!(w[1]["id"], "team_on_demand");
+        assert!((w[1]["usedPercent"].as_f64().unwrap() - 25.0).abs() < 0.01);
     }
 
     /// Antigravity quota summary becomes gauge rows.
@@ -1319,6 +1593,26 @@ mod tests {
         assert_eq!(w[2]["soft"], true);
         // A 99% third-party pool does not exhaust the agent; Gemini still has budget.
         assert_eq!(windows_exhausted_until(&w), None);
+
+        // protobuf-json oneof: remaining is nested, not a top-level fraction.
+        // Missing that used to read as 0% used (remaining defaulted to 1).
+        let nested = json!({
+            "groups": [{
+                "displayName": "Gemini Models",
+                "buckets": [
+                    { "bucketId": "gemini-5h", "window": "5h",
+                      "remaining": { "case": "remainingFraction", "value": 0.86 },
+                      "resetTime": "2026-08-05T23:33:20Z" },
+                    { "bucketId": "gemini-weekly", "window": "weekly",
+                      "remaining": { "remainingFraction": 0.55 },
+                      "resetTime": "2026-08-09T15:58:37Z" }
+                ]
+            }]
+        });
+        let w = antigravity_windows(&nested);
+        assert_eq!(w.len(), 2);
+        assert!((w[0]["usedPercent"].as_f64().unwrap() - 14.0).abs() < 0.01);
+        assert!((w[1]["usedPercent"].as_f64().unwrap() - 45.0).abs() < 0.01);
     }
 
     /// Measured Claude window from real transcript shapes.

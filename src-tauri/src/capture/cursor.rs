@@ -20,7 +20,7 @@ pub fn prompt(line: &Value) -> Option<String> {
     let t = strip_tag(&t, "<user_query>", "</user_query>")
         .map(str::to_string)
         .unwrap_or(t);
-        // "select element" DOM context sits before the typed text — drop it.
+    // "select element" DOM context sits before the typed text — drop it.
     Some(if t.contains("HTML Element:") || t.contains("DOM Path:") {
         strip_element_context(&t)
     } else {
@@ -28,7 +28,7 @@ pub fn prompt(line: &Value) -> Option<String> {
     })
 }
 
-    /// Workspace from the dash-encoded folder in `~/.cursor/projects/<folder>/`.
+/// Workspace from the dash-encoded folder in `~/.cursor/projects/<folder>/`.
 pub fn folder(path: &std::path::Path) -> Option<String> {
     let s = crate::paths::path_slash(path);
     let enc = s.split("/.cursor/projects/").nth(1)?.split('/').next()?;

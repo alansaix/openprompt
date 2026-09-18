@@ -8,16 +8,37 @@ pub fn paste_replace(text: &str) {
     paste_replace_enigo(text);
 }
 
+/// Leave `text` on the clipboard for the user to paste themselves - the
+/// write-back when the IDE would not come forward, where ⌘A/⌘V into whatever
+/// was in front instead would have been worse than doing nothing.
+pub fn copy_text(text: &str) {
+    #[cfg(target_os = "macos")]
+    pbcopy(text);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let text = text.to_owned();
+        std::thread::spawn(move || {
+            let Ok(mut cb) = arboard::Clipboard::new() else {
+                return;
+            };
+            // X11 serves the selection from the owning process, so this has to
+            // stay alive until the user has pasted and something else takes the
+            // clipboard over; `wait()` blocks for exactly that long.
+            #[cfg(target_os = "linux")]
+            {
+                use arboard::SetExtLinux;
+                let _ = cb.set().wait().text(text);
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = cb.set_text(text);
+        });
+    }
+}
+
 #[cfg(target_os = "macos")]
-fn paste_replace_macos(text: &str) {
+fn pbcopy(text: &str) {
     use std::io::Write;
     use std::process::{Command, Stdio};
-
-    let saved = Command::new("pbpaste")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
 
     if let Ok(mut child) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() {
         if let Some(mut stdin) = child.stdin.take() {
@@ -25,6 +46,17 @@ fn paste_replace_macos(text: &str) {
         }
         let _ = child.wait();
     }
+}
+
+#[cfg(target_os = "macos")]
+fn paste_replace_macos(text: &str) {
+    let saved = std::process::Command::new("pbpaste")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+
+    pbcopy(text);
 
     // ⌘A/⌘V via CGEvent, not enigo: TSM APIs crash off the main queue.
     key_with_cmd(0); // A
@@ -32,12 +64,7 @@ fn paste_replace_macos(text: &str) {
     key_with_cmd(9); // V
     std::thread::sleep(std::time::Duration::from_millis(120));
 
-    if let Ok(mut child) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(saved.as_bytes());
-        }
-        let _ = child.wait();
-    }
+    pbcopy(&saved);
 }
 
 #[cfg(target_os = "macos")]
@@ -84,11 +111,11 @@ fn paste_replace_enigo(text: &str) {
     std::thread::sleep(std::time::Duration::from_millis(40));
     if let Ok(mut enigo) = Enigo::new(&Settings::default()) {
         let _ = enigo.key(Key::Control, Direction::Press);
-        let _ = enigo.key(Key::Unicode('a'), Direction::Click);
+        let _ = enigo.key(Key::A, Direction::Click);
         let _ = enigo.key(Key::Control, Direction::Release);
         std::thread::sleep(std::time::Duration::from_millis(40));
         let _ = enigo.key(Key::Control, Direction::Press);
-        let _ = enigo.key(Key::Unicode('v'), Direction::Click);
+        let _ = enigo.key(Key::V, Direction::Click);
         let _ = enigo.key(Key::Control, Direction::Release);
     }
     std::thread::sleep(std::time::Duration::from_millis(120));

@@ -3,12 +3,10 @@
 use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdout, Command, Stdio};
 
-use crate::enhance;
-use crate::platform::shared::{is_prompt_box, parse_atspi_line, source_of};
-use crate::store::read_store;
+use crate::platform::shared::{disarm, parse_atspi_line, report_draft, TICK};
 
 /// How often the helper reports, matching the macOS and Windows watchers.
-const TICK_MS: u64 = 250;
+const TICK_MS: u64 = TICK.as_millis() as u64;
 /// How long to wait before trying again once AT-SPI has proven unavailable.
 /// Without this the watcher spawned a doomed process four times a second for
 /// the whole life of the app.
@@ -94,39 +92,31 @@ fn start_helper() -> Option<(Child, BufReader<ChildStdout>)> {
 }
 
 fn log_once(warned: &mut bool, msg: &str) {
-    if *warned {
-        return;
+    if !*warned {
+        *warned = true;
+        crate::paths::log_line(&format!("enhance linux: {msg}"));
     }
-    *warned = true;
-    use std::io::Write;
-    let p = crate::paths::app_data_dir().join("openprompt.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(p)
-    {
-        let _ = writeln!(f, "{} enhance linux: {msg}", crate::store::now_ms());
+}
+
+/// Kill the helper and reap it: a killed child that is never waited on stays
+/// a zombie for the life of the app.
+fn stop_helper(helper: &mut Option<(Child, BufReader<ChildStdout>)>) {
+    if let Some((mut child, _)) = helper.take() {
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
 pub fn spawn_watcher(handle: tauri::AppHandle) {
-    fn refresh_if(changed: bool, handle: &tauri::AppHandle) {
-        if changed {
-            crate::tray::refresh(handle);
-        }
-    }
     std::thread::spawn(move || {
         let mut helper: Option<(Child, BufReader<ChildStdout>)> = None;
         let mut warned = false;
         loop {
-            let ax_on = read_store()["settings"]["engines"]["ax"].as_bool() != Some(false);
-            if !ax_on {
+            if !crate::store::engine_on("ax") {
                 // Engine off: stop reading anyone's screen until it is back on.
-                if let Some((mut c, _)) = helper.take() {
-                    let _ = c.kill();
-                }
-                refresh_if(enhance::disarm(), &handle);
-                std::thread::sleep(std::time::Duration::from_millis(TICK_MS));
+                stop_helper(&mut helper);
+                disarm(&handle);
+                std::thread::sleep(TICK);
                 continue;
             }
 
@@ -149,34 +139,22 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
             let read = reader.read_line(&mut line).unwrap_or(0);
             if read == 0 {
                 // EOF: it exited, which is how it reports that AT-SPI is absent.
-                if let Some((mut c, _)) = helper.take() {
-                    let _ = c.kill();
-                }
-                refresh_if(enhance::disarm(), &handle);
+                stop_helper(&mut helper);
+                disarm(&handle);
                 std::thread::sleep(std::time::Duration::from_secs(RETRY_SECS));
                 continue;
             }
             let line = line.trim_end_matches('\n');
             if let Some(err) = line.strip_prefix("ERR ") {
                 log_once(&mut warned, err);
-                refresh_if(enhance::disarm(), &handle);
+                disarm(&handle);
                 continue;
             }
 
             // Nothing focused, or focused somewhere we do not read.
-            let Some((pid, app, label, text)) = parse_atspi_line(line) else {
-                refresh_if(enhance::disarm(), &handle);
-                continue;
-            };
-            let text = if is_prompt_box(app, &label) {
-                text.trim().to_string()
-            } else {
-                String::new()
-            };
-            if text.len() >= enhance::MIN_CHARS && !text.starts_with('/') {
-                refresh_if(enhance::arm(pid, source_of(app), &text), &handle);
-            } else {
-                refresh_if(enhance::disarm(), &handle);
+            match parse_atspi_line(line) {
+                Some((app, label, text)) => report_draft(&handle, app, &text, &label),
+                None => disarm(&handle),
             }
         }
     });

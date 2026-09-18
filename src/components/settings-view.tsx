@@ -1,9 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { useTheme } from 'next-themes';
 import {
   AppWindowIcon,
   BotIcon,
-  CheckIcon,
   CreditCardIcon,
   GitBranchIcon,
   MonitorIcon,
@@ -43,8 +42,8 @@ import {
   SidebarMenuItem,
   SidebarProvider,
 } from '@/components/ui/sidebar';
-import { cn } from '@/lib/utils';
 import {
+  SettingsChoiceTile,
   settingsBodyTextClass,
   settingsCardDescriptionClass,
   settingsCardTitleClass,
@@ -195,21 +194,21 @@ export function SettingsView({
               </CardHeader>
               <CardContent className="pt-(--card-spacing)">
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <ThemeOption
+                  <SettingsChoiceTile
                     active={mounted && theme === 'light'}
                     icon={<SunIcon className="size-4 text-amber-500" />}
                     title="Light"
                     description="Bright."
                     onClick={() => setTheme('light')}
                   />
-                  <ThemeOption
+                  <SettingsChoiceTile
                     active={mounted && theme === 'dark'}
                     icon={<MoonIcon className="size-4 text-sky-400" />}
                     title="Dark"
                     description="Dim."
                     onClick={() => setTheme('dark')}
                   />
-                  <ThemeOption
+                  <SettingsChoiceTile
                     active={mounted && theme === 'system'}
                     icon={<MonitorIcon className="size-4 text-emerald-500" />}
                     title="System"
@@ -390,39 +389,5 @@ function UpdatesCard() {
         </Button>
       </CardContent>
     </Card>
-  );
-}
-
-function ThemeOption({
-  active,
-  icon,
-  title,
-  description,
-  onClick,
-}: {
-  active: boolean;
-  icon: ReactNode;
-  title: string;
-  description: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        'flex flex-col justify-between rounded-xl p-3 text-left transition-all outline-none ring-1 ring-foreground/10 hover:bg-muted/50 focus-visible:ring-ring/50',
-        active && 'bg-muted/40 ring-primary/40'
-      )}
-    >
-      <div className="flex w-full items-center justify-between">
-        <div className="flex items-center gap-2 text-sm font-normal">
-          {icon}
-          {title}
-        </div>
-        {active && <CheckIcon className="size-4 text-primary" aria-hidden />}
-      </div>
-      <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{description}</p>
-    </button>
   );
 }

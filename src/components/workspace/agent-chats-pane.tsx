@@ -15,7 +15,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { sidebarItemClass } from '@/components/workspace/shared';
+import {
+  sidebarItemClass,
+  sidebarNestedItemClass,
+  sidebarSectionLabelClass,
+} from '@/components/workspace/shared';
 
 import { draftMentions } from '@/lib/agent-mentions';
 import { cn } from '@/lib/utils';
@@ -42,7 +46,7 @@ type Props = {
   actions?: React.ReactNode;
   /** Rendered between the pane switches and the chat history. */
   beforeList?: React.ReactNode;
-  /** IDE capture sessions, listed as ordinary chats alongside saved runs. */
+  /** IDE capture sessions — their own section, not mixed into Recent chats. */
   captures?: CaptureRow[];
   captureSelectedId?: string | null;
   onSelectCapture?: (id: string) => void;
@@ -58,6 +62,30 @@ function chatWhen(at: number) {
     return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   }
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function SectionToggle({
+  open,
+  onToggle,
+  children,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      className={sidebarSectionLabelClass}
+      onClick={onToggle}
+    >
+      <ChevronDownIcon
+        className={'size-3.5 shrink-0 transition-transform' + (open ? '' : ' -rotate-90')}
+      />
+      {children}
+    </button>
+  );
 }
 
 function chatTitle(goal: string) {
@@ -120,7 +148,7 @@ function ChatRow({
 
   if (editing) {
     return (
-      <div className={cn(sidebarItemClass, 'border-border')}>
+      <div className={cn(sidebarNestedItemClass, 'border-border')}>
         <input
           autoFocus
           aria-label="Chat name"
@@ -148,7 +176,7 @@ function ChatRow({
   return (
     <div
       className={cn(
-        sidebarItemClass,
+        sidebarNestedItemClass,
         'group relative',
         active && 'border-border hover:bg-sidebar-accent/40'
       )}
@@ -166,10 +194,10 @@ function ChatRow({
         }}
       >
         <div className="flex items-center gap-2">
-          <p className="min-w-0 flex-1 truncate">{title}</p>
+          <p className="min-w-0 flex-1 truncate font-normal">{title}</p>
           <span
             className={cn(
-              'shrink-0 text-xs text-muted-foreground tabular-nums',
+              'shrink-0 text-xs font-normal text-muted-foreground tabular-nums',
               hasActions && 'group-hover:invisible'
             )}
           >
@@ -177,14 +205,14 @@ function ChatRow({
           </span>
         </div>
         {(mentions.length > 0 || extra) && (
-          <p className="mt-0.5 truncate text-xs">
+          <p className="mt-0.5 truncate text-xs font-normal text-muted-foreground">
             {mentions.length > 0 && (
-              <span className="text-muted-foreground">
+              <span>
                 {mentions.map(n => `@${n}`).join(' ')}
                 {extra ? ' ' : ''}
               </span>
             )}
-            {extra ? <span className="text-muted-foreground">{extra}</span> : null}
+            {extra ? <span>{extra}</span> : null}
           </p>
         )}
       </button>
@@ -245,6 +273,7 @@ export function AgentChatsPane({
   const [deleteTarget, setDeleteTarget] = React.useState<AgentContextItem | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [chatsOpen, setChatsOpen] = React.useState(true);
+  const [capturesOpen, setCapturesOpen] = React.useState(true);
 
   const load = React.useCallback(() => {
     setLoading(true);
@@ -349,6 +378,8 @@ export function AgentChatsPane({
           ? 'Replying…'
           : 'Running…';
 
+  const viewingCapture = !!captureSelectedId;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-sidebar px-2 pt-2 text-sidebar-foreground">
       <div className="flex shrink-0 flex-col gap-1">
@@ -366,18 +397,38 @@ export function AgentChatsPane({
 
       {beforeList}
 
+      {captures.length > 0 && (
+        <div className="shrink-0 pt-1">
+          <div className="flex h-7 items-center gap-1 px-2">
+            <SectionToggle open={capturesOpen} onToggle={() => setCapturesOpen(v => !v)}>
+              From IDEs
+            </SectionToggle>
+          </div>
+          {capturesOpen && (
+            <div className="max-h-40 overflow-y-auto">
+              <div className="flex flex-col gap-1">
+                {captures.map(c => (
+                  <ChatRow
+                    key={`capture-${c.id}`}
+                    title={c.label}
+                    at={c.at}
+                    active={captureSelectedId === c.id}
+                    subtitle={`${c.count} prompt${c.count === 1 ? '' : 's'}`}
+                    onClick={() => onSelectCapture?.(c.id)}
+                    onDelete={() => onDeleteCapture?.(c)}
+                    deleteTitle="Delete this capture session"
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="mt-1 flex h-7 shrink-0 items-center gap-1 px-2">
-        <button
-          type="button"
-          aria-expanded={chatsOpen}
-          className="flex min-w-0 items-center gap-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase hover:text-foreground"
-          onClick={() => setChatsOpen(v => !v)}
-        >
-          <ChevronDownIcon
-            className={'size-3 shrink-0 transition-transform' + (chatsOpen ? '' : ' -rotate-90')}
-          />
+        <SectionToggle open={chatsOpen} onToggle={() => setChatsOpen(v => !v)}>
           Recent chats
-        </button>
+        </SectionToggle>
         {items.length > 0 && (
           <button
             type="button"
@@ -410,61 +461,48 @@ export function AgentChatsPane({
                 at={live.startedAt || Date.now()}
                 goal={live.goal}
                 team={live.team}
-                active={selectedId === null}
+                active={selectedId === null && !viewingCapture}
                 subtitle={liveLabel(live)}
                 onClick={() => onSelect(null)}
               />
             )}
-            {loading && items.length === 0 && captures.length === 0 && !live ? (
-              <p className="px-2 py-1.5 text-xs text-muted-foreground">Loading saved chats…</p>
-            ) : items.length === 0 && captures.length === 0 && !live ? (
-              <p className="px-2 py-1.5 text-xs text-muted-foreground">No saved chats yet</p>
+            {loading && items.length === 0 && !live ? (
+              <p className="py-1.5 pr-2 pl-5 text-xs text-muted-foreground">Loading saved chats…</p>
+            ) : items.length === 0 && !live ? (
+              <p className="py-1.5 pr-2 pl-5 text-xs text-muted-foreground">No saved chats yet</p>
             ) : (
-              <>
-                {captures.map(c => (
+              items.map(item => {
+                // The live run is this chat's next turn: its row is the way back
+                // to it, not to the transcript it had before this turn started.
+                const isLive = item.id === liveId;
+                const active =
+                  !viewingCapture && (isLive ? selectedId === null : selectedId === item.id);
+                const running =
+                  isLive && live && (live.phase === 'planning' || live.phase === 'running');
+                return (
                   <ChatRow
-                    key={`capture-${c.id}`}
-                    title={c.label || 'Untitled'}
-                    at={c.at}
-                    active={captureSelectedId === c.id}
-                    subtitle={`${c.count} prompt${c.count === 1 ? '' : 's'}`}
-                    onClick={() => onSelectCapture?.(c.id)}
-                    onDelete={() => onDeleteCapture?.(c)}
-                    deleteTitle="Delete this capture session"
+                    key={item.id}
+                    title={item.title || chatTitle(item.goal)}
+                    at={item.at}
+                    goal={item.goal}
+                    team={isLive ? live?.team : undefined}
+                    active={active}
+                    subtitle={
+                      running && live
+                        ? liveLabel(live)
+                        : isLive && live?.phase === 'cancelled'
+                          ? 'Stopped'
+                          : undefined
+                    }
+                    onClick={() => onSelect(isLive ? null : item.id)}
+                    onDelete={() => setDeleteTarget(item)}
+                    deleteDisabled={busy || isLive}
+                    deleteTitle={isLive ? 'This chat is running' : 'Delete this saved chat'}
+                    onRename={title => void renameOne(item, title)}
+                    renameDisabled={busy}
                   />
-                ))}
-                {items.map(item => {
-                  // The live run is this chat's next turn: its row is the way back
-                  // to it, not to the transcript it had before this turn started.
-                  const isLive = item.id === liveId;
-                  const active = isLive ? selectedId === null : selectedId === item.id;
-                  const running =
-                    isLive && live && (live.phase === 'planning' || live.phase === 'running');
-                  return (
-                    <ChatRow
-                      key={item.id}
-                      title={item.title || chatTitle(item.goal)}
-                      at={item.at}
-                      goal={item.goal}
-                      team={isLive ? live?.team : undefined}
-                      active={active}
-                      subtitle={
-                        running && live
-                          ? liveLabel(live)
-                          : isLive && live?.phase === 'cancelled'
-                            ? 'Stopped'
-                            : undefined
-                      }
-                      onClick={() => onSelect(isLive ? null : item.id)}
-                      onDelete={() => setDeleteTarget(item)}
-                      deleteDisabled={busy || isLive}
-                      deleteTitle={isLive ? 'This chat is running' : 'Delete this saved chat'}
-                      onRename={title => void renameOne(item, title)}
-                      renameDisabled={busy}
-                    />
-                  );
-                })}
-              </>
+                );
+              })
             )}
           </div>
         </div>

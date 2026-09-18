@@ -628,7 +628,7 @@ export type AgentTask = {
 };
 /** One provider-reported rate-limit gauge. */
 export type AgentUsageWindow = {
-  /** "5-hour", "current session", "monthly · included usage", "Gemini · weekly"… */
+  /** "5-hour", "current session", "monthly · auto", "Gemini · weekly"… */
   label: string;
   usedPercent: number;
   /** Epoch ms when the window resets, when the provider reported it. */
@@ -1025,11 +1025,14 @@ export const syncIdeContext = (projectId: string, write: boolean) =>
 
 export type NotchSize = 'small' | 'medium' | 'large';
 export type NotchWeeklyRing = 'off' | 'inside' | 'outside';
+export type NotchEdge = 'left' | 'right';
 export type NotchConfig = {
   visible: boolean;
   /** Centre of the pill as a share of the display height. */
   y: number;
   size: NotchSize;
+  /** Screen edge the pill sits on. */
+  edge: NotchEdge;
   weeklyRing: NotchWeeklyRing;
   /** Agents that get a cell; empty means every connected one. */
   agents: string[];

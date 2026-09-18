@@ -2,14 +2,23 @@
 
 import * as React from 'react';
 import { listen } from '@tauri-apps/api/event';
+import {
+  CircleDotIcon,
+  CircleIcon,
+  CircleOffIcon,
+  Maximize2Icon,
+  Minimize2Icon,
+  PanelLeftIcon,
+  PanelRightIcon,
+} from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
-import { ButtonGroup } from '@/components/ui/button-group';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import {
+  SettingsChoiceTile,
   settingsBodyTextClass,
   settingsCardDescriptionClass,
   settingsCardTitleClass,
@@ -23,51 +32,83 @@ import {
   setNotchConfig,
   setNotchHooks,
   type NotchConfig,
+  type NotchEdge,
   type NotchSize,
   type NotchSnapshot,
   type NotchWeeklyRing,
 } from '@/store';
 
-const SIZES: { id: NotchSize; label: string }[] = [
-  { id: 'small', label: 'Small' },
-  { id: 'medium', label: 'Medium' },
-  { id: 'large', label: 'Large' },
+const SIZES: {
+  id: NotchSize;
+  title: string;
+  description: string;
+  icon: React.ReactNode;
+}[] = [
+  {
+    id: 'small',
+    title: 'Small',
+    description: 'More compact rings.',
+    icon: <Minimize2Icon className="size-4 text-primary" />,
+  },
+  {
+    id: 'medium',
+    title: 'Medium',
+    description: 'Default size.',
+    icon: <CircleIcon className="size-4 text-primary" />,
+  },
+  {
+    id: 'large',
+    title: 'Large',
+    description: 'Easier to read.',
+    icon: <Maximize2Icon className="size-4 text-primary" />,
+  },
 ];
 
-const WEEKLY: { id: NotchWeeklyRing; label: string }[] = [
-  { id: 'off', label: 'Off' },
-  { id: 'inside', label: 'Inside' },
-  { id: 'outside', label: 'Outside' },
+const EDGES: {
+  id: NotchEdge;
+  title: string;
+  description: string;
+  icon: React.ReactNode;
+}[] = [
+  {
+    id: 'left',
+    title: 'Left',
+    description: 'Pin to the left of the screen.',
+    icon: <PanelLeftIcon className="size-4 text-primary" />,
+  },
+  {
+    id: 'right',
+    title: 'Right',
+    description: 'Pin to the right of the screen.',
+    icon: <PanelRightIcon className="size-4 text-primary" />,
+  },
 ];
 
-function Choice<T extends string>({
-  options,
-  value,
-  onChange,
-  disabled,
-}: {
-  options: { id: T; label: string }[];
-  value: T;
-  onChange: (v: T) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <ButtonGroup>
-      {options.map(o => (
-        <Button
-          key={o.id}
-          size="sm"
-          variant={o.id === value ? 'secondary' : 'outline'}
-          aria-pressed={o.id === value}
-          disabled={disabled}
-          onClick={() => onChange(o.id)}
-        >
-          {o.label}
-        </Button>
-      ))}
-    </ButtonGroup>
-  );
-}
+const WEEKLY: {
+  id: NotchWeeklyRing;
+  title: string;
+  description: string;
+  icon: React.ReactNode;
+}[] = [
+  {
+    id: 'off',
+    title: 'Off',
+    description: 'Only the main limit.',
+    icon: <CircleOffIcon className="size-4 text-primary" />,
+  },
+  {
+    id: 'inside',
+    title: 'Inside',
+    description: 'A thin inner ring.',
+    icon: <CircleDotIcon className="size-4 text-primary" />,
+  },
+  {
+    id: 'outside',
+    title: 'Outside',
+    description: 'A thin outer ring.',
+    icon: <CircleIcon className="size-4 text-primary" />,
+  },
+];
 
 export function NotchSettingsCard({ platform }: { platform: string }) {
   const [snap, setSnap] = React.useState<NotchSnapshot | null>(null);
@@ -91,7 +132,23 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
     };
   }, []);
 
-  if (!snap) return null;
+  if (!snap) {
+    return (
+      <Card>
+        <CardHeader className="border-b">
+          <CardTitle className={settingsCardTitleClass}>Usage notch</CardTitle>
+          <CardDescription className={settingsCardDescriptionClass}>
+            A small pill on the left or right edge of your screen: how much of each agent&apos;s
+            limit is used, and whether it is working, done, or waiting on you.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="pt-(--card-spacing)">
+          <p className={settingsBodyTextClass}>Loading...</p>
+        </CardContent>
+      </Card>
+    );
+  }
+
   const cfg = snap.config;
 
   const save = async (patch: Partial<NotchConfig>) => {
@@ -133,119 +190,187 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
     }
   };
 
+  const edge = cfg.edge === 'left' ? 'left' : 'right';
+
   return (
-    <Card>
-      <CardHeader className="border-b">
-        <CardTitle className={settingsCardTitleClass}>Usage notch</CardTitle>
-        <CardDescription className={settingsCardDescriptionClass}>
-          A small pill on the right edge of your screen: how much of each agent&apos;s limit is
-          used, and whether it is working, done, or waiting on you.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-5 pt-(--card-spacing)">
-        <div className="flex items-start gap-3">
-          <Checkbox
-            id="notch-visible"
-            checked={cfg.visible}
-            disabled={busy}
-            onCheckedChange={v => void save({ visible: v === true })}
-          />
-          <div className="space-y-1">
-            <Label htmlFor="notch-visible" className={settingsFieldLabelClass}>
-              Show the notch
-            </Label>
-            <p className={settingsBodyTextClass}>
-              Hover a ring for its limits and sessions, click it for the provider&apos;s usage page,
-              drag it up or down, right-click for more.
-            </p>
-            {snoozed && (
+    <>
+      <Card>
+        <CardHeader className="border-b">
+          <CardTitle className={settingsCardTitleClass}>Usage notch</CardTitle>
+          <CardDescription className={settingsCardDescriptionClass}>
+            A small pill on the left or right edge of your screen: how much of each agent&apos;s
+            limit is used, and whether it is working, done, or waiting on you.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4 pt-(--card-spacing)">
+          <div className="flex items-start gap-3">
+            <Checkbox
+              id="notch-visible"
+              checked={cfg.visible}
+              disabled={busy}
+              onCheckedChange={v => void save({ visible: v === true })}
+            />
+            <div className="space-y-1">
+              <Label htmlFor="notch-visible" className={settingsFieldLabelClass}>
+                Show the notch
+              </Label>
               <p className={settingsBodyTextClass}>
-                Hidden until{' '}
-                {new Date(cfg.snoozedUntil).toLocaleTimeString(undefined, {
-                  hour: 'numeric',
-                  minute: '2-digit',
-                })}
-                .{' '}
-                <button
-                  type="button"
-                  className="text-foreground underline underline-offset-2"
-                  onClick={() => void save({ snoozedUntil: 0 })}
-                >
-                  Show now
-                </button>
+                Hover a ring for its limits and sessions, click it for the provider&apos;s usage
+                page, drag it up or down, right-click for more.
+              </p>
+              {snoozed && (
+                <p className={settingsBodyTextClass}>
+                  Hidden until{' '}
+                  {new Date(cfg.snoozedUntil).toLocaleTimeString(undefined, {
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  })}
+                  .{' '}
+                  <button
+                    type="button"
+                    className="text-foreground underline underline-offset-2"
+                    onClick={() => void save({ snoozedUntil: 0 })}
+                  >
+                    Show now
+                  </button>
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-start gap-3">
+            <Checkbox
+              id="notch-hooks"
+              checked={hooks === true}
+              disabled={busy || hooks === null}
+              onCheckedChange={v => void toggleHooks(v === true)}
+            />
+            <div className="space-y-1">
+              <Label htmlFor="notch-hooks" className={settingsFieldLabelClass}>
+                Claude Code hooks
+              </Label>
+              <p className={settingsBodyTextClass}>
+                Claude Code reports its own state, so waiting for your approval shows exactly when
+                it happens. Adds OpenPrompt&apos;s hooks to ~/.claude/settings.json next to yours,
+                after a backup; new Claude sessions pick them up.
+              </p>
+            </div>
+          </div>
+
+          {!snap.monitoring && (
+            <p className={settingsBodyTextClass}>
+              Working and waiting states come from your IDEs&apos; chat logs, which needs IDE
+              monitoring in Settings › Permissions. Usage rings work without it.
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="border-b">
+          <CardTitle className={settingsCardTitleClass}>Display</CardTitle>
+          <CardDescription className={settingsCardDescriptionClass}>
+            Size, which edge, and the weekly ring. Drag still moves the pill up or down.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4 pt-(--card-spacing)">
+          <div className="space-y-2">
+            <p className={settingsFieldLabelClass}>Size</p>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              {SIZES.map(o => (
+                <SettingsChoiceTile
+                  key={o.id}
+                  active={cfg.size === o.id}
+                  icon={o.icon}
+                  title={o.title}
+                  description={o.description}
+                  disabled={busy}
+                  onClick={() => void save({ size: o.id })}
+                />
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <p className={settingsFieldLabelClass}>Screen edge</p>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {EDGES.map(o => (
+                <SettingsChoiceTile
+                  key={o.id}
+                  active={edge === o.id}
+                  icon={o.icon}
+                  title={o.title}
+                  description={o.description}
+                  disabled={busy}
+                  onClick={() => void save({ edge: o.id })}
+                />
+              ))}
+            </div>
+            {platform === 'linux' && (
+              <p className={settingsBodyTextClass}>
+                On Wayland the compositor decides where the notch sits, so Left and Right may not
+                apply, and a desktop without a compositor draws its transparent area black.
               </p>
             )}
           </div>
-        </div>
 
-        <div className="flex items-start gap-3">
-          <Checkbox
-            id="notch-hooks"
-            checked={hooks === true}
-            disabled={busy || hooks === null}
-            onCheckedChange={v => void toggleHooks(v === true)}
-          />
-          <div className="space-y-1">
-            <Label htmlFor="notch-hooks" className={settingsFieldLabelClass}>
-              Claude Code hooks
-            </Label>
-            <p className={settingsBodyTextClass}>
-              Claude Code reports its own state, so waiting for your approval shows exactly when it
-              happens. Adds OpenPrompt&apos;s hooks to ~/.claude/settings.json next to yours, after
-              a backup; new Claude sessions pick them up.
-            </p>
+          <div className="space-y-2">
+            <p className={settingsFieldLabelClass}>Weekly limit ring</p>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              {WEEKLY.map(o => (
+                <SettingsChoiceTile
+                  key={o.id}
+                  active={cfg.weeklyRing === o.id}
+                  icon={o.icon}
+                  title={o.title}
+                  description={o.description}
+                  disabled={busy}
+                  onClick={() => void save({ weeklyRing: o.id })}
+                />
+              ))}
+            </div>
           </div>
-        </div>
+        </CardContent>
+      </Card>
 
-        <div className="space-y-2">
-          <p className={settingsFieldLabelClass}>Size</p>
-          <Choice
-            options={SIZES}
-            value={cfg.size}
-            disabled={busy}
-            onChange={size => void save({ size })}
-          />
-        </div>
-
-        <div className="space-y-2">
-          <p className={settingsFieldLabelClass}>Weekly limit ring</p>
-          <Choice
-            options={WEEKLY}
-            value={cfg.weeklyRing}
-            disabled={busy}
-            onChange={weeklyRing => void save({ weeklyRing })}
-          />
-          <p className={settingsBodyTextClass}>
-            A thin second ring for the weekly window, where the agent has one.
-          </p>
-        </div>
-
-        <div className="space-y-2">
-          <p className={settingsFieldLabelClass}>Agents on the notch</p>
+      <Card>
+        <CardHeader className="border-b">
+          <CardTitle className={settingsCardTitleClass}>Agents on the notch</CardTitle>
+          <CardDescription className={settingsCardDescriptionClass}>
+            Which agents get a ring.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 pt-(--card-spacing)">
           {snap.roster.length === 0 ? (
             <p className={settingsBodyTextClass}>
               Connect an agent CLI in Settings › Agents to give it a ring.
             </p>
           ) : (
-            <div className="space-y-2">
-              {snap.roster.map(a => (
-                <div key={a.id} className="flex items-center gap-3">
-                  <Checkbox
-                    id={`notch-agent-${a.id}`}
-                    checked={shown(a.id)}
-                    disabled={busy}
-                    onCheckedChange={v => toggleAgent(a.id, v === true)}
-                  />
-                  <Label htmlFor={`notch-agent-${a.id}`} className={settingsFieldLabelClass}>
-                    {a.label}
-                  </Label>
-                </div>
-              ))}
-            </div>
+            snap.roster.map(a => (
+              <div key={a.id} className="flex items-center gap-3">
+                <Checkbox
+                  id={`notch-agent-${a.id}`}
+                  checked={shown(a.id)}
+                  disabled={busy}
+                  onCheckedChange={v => toggleAgent(a.id, v === true)}
+                />
+                <Label htmlFor={`notch-agent-${a.id}`} className={settingsFieldLabelClass}>
+                  {a.label}
+                </Label>
+              </div>
+            ))
           )}
-        </div>
+        </CardContent>
+      </Card>
 
-        <div className="flex flex-wrap gap-2">
+      <Card>
+        <CardHeader className="border-b">
+          <CardTitle className={settingsCardTitleClass}>Position &amp; usage</CardTitle>
+          <CardDescription className={settingsCardDescriptionClass}>
+            Put the pill back in the middle, or fetch the latest limits.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-wrap gap-2 pt-(--card-spacing)">
           <Button
             variant="outline"
             size="sm"
@@ -262,21 +387,8 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
           >
             Refresh usage now
           </Button>
-        </div>
-
-        {!snap.monitoring && (
-          <p className={settingsBodyTextClass}>
-            Working and waiting states come from your IDEs&apos; chat logs, which needs IDE
-            monitoring in Settings › Permissions. Usage rings work without it.
-          </p>
-        )}
-        {platform === 'linux' && (
-          <p className={settingsBodyTextClass}>
-            On Wayland the compositor decides where the notch sits, and a desktop without a
-            compositor draws its transparent area black.
-          </p>
-        )}
-      </CardContent>
-    </Card>
+        </CardContent>
+      </Card>
+    </>
   );
 }

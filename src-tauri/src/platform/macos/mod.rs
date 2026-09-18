@@ -1,13 +1,123 @@
-//! macOS Enhance UI: Accessibility draft tracking + tray rewrite (`engines.ax`).
+//! macOS Enhance UI: Accessibility draft tracking + tray rewrite (`engines.ax`),
+//! and the two AppKit calls the overlay windows need.
 
 use std::process::Command;
-use std::sync::Mutex;
 
-use crate::platform::shared::{is_prompt_box, match_watched, WATCHED};
-use crate::store::read_store;
+use crate::platform::shared::{disarm, report_draft, watched_front, FrontApp, TICK};
 
-/// Last prompt-box text for Enhance eligibility (not used for capture).
-static LAST_TEXT: Mutex<String> = Mutex::new(String::new());
+/// AppKit through the `objc`/`cocoa` crates tauri-nspanel re-exports: the
+/// frontmost app, app activation, and a panel class that never takes focus.
+// The plugin re-exports the old cocoa crate, whose macros carry a clippy cfg.
+#[allow(deprecated, unexpected_cfgs)]
+pub mod appkit {
+    use std::ffi::CStr;
+    use std::sync::OnceLock;
+
+    use tauri_nspanel::cocoa::base::{id, BOOL, NO};
+    use tauri_nspanel::objc::declare::ClassDecl;
+    use tauri_nspanel::objc::runtime::{Class, Object, Sel};
+    use tauri_nspanel::objc::{class, msg_send, sel, sel_impl};
+    use tauri_nspanel::raw_nspanel::object_setClass;
+
+    /// `NSApplicationActivateIgnoringOtherApps`
+    const ACTIVATE_IGNORING_OTHER_APPS: u64 = 1 << 1;
+
+    /// (pid, localized name) of the frontmost app - `NSWorkspace`, in-process.
+    /// The `lsappinfo` route this replaces spawned three processes per poll,
+    /// fifteen a second while the watcher ran.
+    pub fn frontmost_app() -> Option<(i32, String)> {
+        unsafe {
+            let workspace: id = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let app: id = msg_send![workspace, frontmostApplication];
+            if app.is_null() {
+                return None;
+            }
+            let pid: i32 = msg_send![app, processIdentifier];
+            let name: id = msg_send![app, localizedName];
+            if name.is_null() {
+                return None;
+            }
+            let utf8: *const std::os::raw::c_char = msg_send![name, UTF8String];
+            if utf8.is_null() {
+                return None;
+            }
+            let name = CStr::from_ptr(utf8).to_string_lossy().into_owned();
+            (!name.is_empty()).then_some((pid, name))
+        }
+    }
+
+    /// Bring `pid`'s app forward. `NSRunningApplication`, not `osascript`:
+    /// System Events needs an Automation grant the user was never asked for,
+    /// and a denied or pending prompt left the write-back pasting into whatever
+    /// happened to be in front.
+    pub fn activate(pid: i32) {
+        unsafe {
+            let app: id = msg_send![
+                class!(NSRunningApplication),
+                runningApplicationWithProcessIdentifier: pid
+            ];
+            if !app.is_null() {
+                let _: BOOL = msg_send![app, activateWithOptions: ACTIVATE_IGNORING_OTHER_APPS];
+            }
+        }
+    }
+
+    /// The fallback when [`activate`] is refused: System Events, which needs
+    /// the user's Automation grant and a process spawn - so not the first try.
+    pub fn activate_via_system_events(pid: i32) {
+        let _ = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                &format!(
+                    "tell application \"System Events\" to set frontmost of \
+                     (first process whose unix id is {pid}) to true"
+                ),
+            ])
+            .status();
+    }
+
+    extern "C" fn never(_: &Object, _: Sel) -> BOOL {
+        NO
+    }
+
+    /// Turn a tauri-nspanel panel into one that can never become key or main.
+    ///
+    /// `RawNSPanel` answers YES to `canBecomeKeyWindow`, so a click on the notch
+    /// took keyboard focus off the IDE: the IDE stayed the active app, but the
+    /// ⌘A/⌘V of the Enhance write-back went to the notch's own webview and the
+    /// draft never changed - "Enhanced", nothing enhanced. Codenotch's panel is
+    /// `canBecomeKey = false` for the same reason.
+    ///
+    /// Two things follow for the page. Clicks still arrive, but as first
+    /// clicks on an inactive window, so the webview must accept first mouse.
+    /// Mouse moves do not: WKWebView's tracking area is active in a key window
+    /// only, so hover has to be fed from outside (`notch::feed_pointer`).
+    pub fn deny_key_window(window: &tauri::WebviewWindow) {
+        static CLASS: OnceLock<&'static Class> = OnceLock::new();
+        let cls = CLASS.get_or_init(|| {
+            let base = Class::get("RawNSPanel").expect("to_panel() registers RawNSPanel");
+            let mut decl =
+                ClassDecl::new("OpenPromptOverlayPanel", base).expect("class name is free");
+            unsafe {
+                decl.add_method(
+                    sel!(canBecomeKeyWindow),
+                    never as extern "C" fn(&Object, Sel) -> BOOL,
+                );
+                decl.add_method(
+                    sel!(canBecomeMainWindow),
+                    never as extern "C" fn(&Object, Sel) -> BOOL,
+                );
+            }
+            decl.register()
+        });
+        let Ok(ns_window) = window.ns_window() else {
+            return;
+        };
+        unsafe {
+            object_setClass(ns_window as id, *cls as *const Class as id);
+        }
+    }
+}
 
 pub mod ax {
     use core_foundation::base::{CFType, CFTypeRef, TCFType};
@@ -164,6 +274,11 @@ pub mod ax {
     }
 
     /// Try to replace the focused field's value via the AX API.
+    ///
+    /// Not for Monaco boxes (Cursor, VS Code and Antigravity chat): they type
+    /// through a hidden textarea, so AXValue lands in that textarea, reads back
+    /// as set, and the editor never shows a character of it. Those go through
+    /// the paste, which Monaco handles like any other ⌘V.
     pub fn set_focused_value(pid: i32, text: &str) -> bool {
         let Some(app) = app_element(pid) else {
             return false;
@@ -171,6 +286,9 @@ pub mod ax {
         let Some(focused) = attr(&app, "AXFocusedUIElement") else {
             return false;
         };
+        if element_label(&focused).contains(crate::platform::shared::MONACO) {
+            return false;
+        }
         let value = CFString::new(text);
         let key = CFString::new("AXValue");
         let err = unsafe {
@@ -394,48 +512,11 @@ mod cdp {
     }
 }
 
-/// Frontmost app name via `lsappinfo` (built-in, needs no permissions).
-fn frontmost_app_name() -> Option<String> {
-    let front = Command::new("lsappinfo").arg("front").output().ok()?;
-    let asn = String::from_utf8_lossy(&front.stdout).trim().to_string();
-    if asn.is_empty() {
-        return None;
-    }
-    let info = Command::new("lsappinfo")
-        .args(["info", "-only", "name", &asn])
-        .output()
-        .ok()?;
-    let s = String::from_utf8_lossy(&info.stdout).to_string();
-    s.split('=')
-        .nth(1)
-        .map(|v| v.trim().trim_matches('"').to_string())
-}
-
-fn pid_of(app_name: &str) -> Option<i32> {
-    // -a: otherwise pgrep skips ancestors (Cursor's terminal would hide Cursor).
-    let out = Command::new("pgrep")
-        .args(["-a", "-x", app_name])
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()?
-        .trim()
-        .parse()
-        .ok()
-}
-
-/// Probe Helper (Renderer) when the main app pid has no focused input.
-fn focused_input_helpers(app_name: &str, main_pid: i32) -> Option<(String, String)> {
-    for pid in renderer_pids(app_name, main_pid) {
-        ax::enable_electron_ax(pid);
-        if let Some(hit) = ax::focused_input(pid) {
-            return Some(hit);
-        }
-    }
-    None
-}
-
+/// Chromium renderer pids of the front app. An AX connection is per process,
+/// and an Electron chat box lives in a `Helper (Renderer)`, not the main pid.
+///
+/// One `pgrep` per call, so the watcher asks only when it re-asserts AX -
+/// every five seconds - and keeps the answer for the probes in between.
 fn renderer_pids(app_name: &str, main_pid: i32) -> Vec<i32> {
     // pgrep uses regex: escape parens so "Helper (Renderer)" matches literally.
     let mut patterns = vec![format!(r"{app_name} Helper \(Renderer\)")];
@@ -462,71 +543,60 @@ fn renderer_pids(app_name: &str, main_pid: i32) -> Vec<i32> {
     pids
 }
 
-fn enable_helper_ax(app_name: &str, main_pid: i32) {
-    for pid in renderer_pids(app_name, main_pid) {
-        ax::enable_electron_ax(pid);
-    }
+/// The focused text field of the front app: its main pid first, then each
+/// renderer, then - for Antigravity, whose Chromium ignores the AX switch - the
+/// DevTools route.
+fn focused_draft(app: FrontApp, renderers: &[i32]) -> Option<(String, String)> {
+    ax::focused_input(app.pid)
+        .or_else(|| renderers.iter().find_map(|pid| ax::focused_input(*pid)))
+        .or_else(|| {
+            // rare: CDP when DevTools actually exposes the workbench
+            (app.name() == "Antigravity")
+                .then(|| cdp::focused_chat_draft("Antigravity"))
+                .flatten()
+                .map(|(t, l)| (t, format!("message input {l}")))
+        })
 }
 
 /// Track frontmost watched app and Enhance eligibility for the tray.
 pub fn spawn_watcher(handle: tauri::AppHandle) {
-    // Rebuild the tray only when Enhance appears or disappears.
-    fn refresh_if(changed: bool, handle: &tauri::AppHandle) {
-        if changed {
-            crate::tray::refresh(handle);
-        }
-    }
     std::thread::spawn(move || {
-        let mut front: usize = 0;
-        let mut pid: Option<i32> = None;
+        // The front app's own pid: a new one is a relaunch, which needs AX
+        // switched on again.
+        let mut pid: i32 = 0;
+        let mut renderers: Vec<i32> = Vec::new();
         let mut ax_ready = false;
         let mut tick: u32 = 0;
-        let mut miss_streak: u8 = 0;
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::thread::sleep(TICK);
             tick = tick.wrapping_add(1);
-            let name = frontmost_app_name();
-            let new_front = name
-                .as_deref()
-                .and_then(match_watched)
-                .and_then(|matched| WATCHED.iter().position(|(n, _)| *n == matched))
-                .map_or(0, |i| i + 1);
-            if new_front != front {
-                front = new_front;
-                pid = None;
-                ax_ready = false;
-                miss_streak = 0;
-                if let Ok(mut t) = LAST_TEXT.lock() {
-                    t.clear();
-                }
-            }
-            // Tray is frontmost: keep sticky Enhance so the item stays clickable.
-            if front == 0 {
-                continue;
-            }
-            let app_name = WATCHED[front - 1].0;
-            if pid.is_none() {
-                pid = pid_of(app_name);
-                ax_ready = false;
-                miss_streak = 0;
-            }
-            let Some(p) = pid else {
+            // Our own tray or popup in front: keep the sticky Enhance so the
+            // item stays clickable.
+            let Some(app) = watched_front(appkit::frontmost_app()) else {
                 continue;
             };
+            if app.pid != pid {
+                pid = app.pid;
+                ax_ready = false;
+            }
+            if !crate::store::engine_on("ax") {
+                disarm(&handle);
+                continue;
+            }
             // Re-assert Electron AX periodically; a one-shot enable often races page load.
             if !ax_ready || tick.is_multiple_of(25) {
-                ax::enable_electron_ax(p);
-                enable_helper_ax(app_name, p);
-                if app_name == "Antigravity" {
+                renderers = renderer_pids(app.name(), app.pid);
+                for p in std::iter::once(app.pid).chain(renderers.iter().copied()) {
+                    ax::enable_electron_ax(p);
+                }
+                if app.name() == "Antigravity" {
                     // best-effort only (DevTools often lists a status page)
                     cdp::enable_accessibility("Antigravity");
                 }
                 // warm up: first probes after ManualAccessibility often fail
                 if !ax_ready {
                     for _ in 0..6 {
-                        let hit =
-                            ax::focused_input(p).or_else(|| focused_input_helpers(app_name, p));
-                        if hit.is_some() {
+                        if focused_draft(app, &renderers).is_some() {
                             break;
                         }
                         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -535,53 +605,10 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                 ax_ready = true;
             }
 
-            let draft = ax::focused_input(p)
-                .or_else(|| focused_input_helpers(app_name, p))
-                .or_else(|| {
-                    // rare: CDP when DevTools actually exposes the workbench
-                    if app_name == "Antigravity" {
-                        cdp::focused_chat_draft("Antigravity")
-                            .map(|(t, l)| (t, format!("message input {l}")))
-                    } else {
-                        None
-                    }
-                });
-
-            match draft {
-                Some((text, label)) => {
-                    miss_streak = 0;
-                    let text = if is_prompt_box(app_name, &label) {
-                        text.trim()
-                    } else {
-                        ""
-                    };
-                    if let Ok(mut t) = LAST_TEXT.lock() {
-                        if *t != text {
-                            *t = text.to_string();
-                        }
-                    }
-                    // Arm Enhance once the draft is long enough; skip "/" palettes.
-                    let ax_on = read_store()["settings"]["engines"]["ax"].as_bool() != Some(false);
-                    let eligible =
-                        ax_on && text.len() >= crate::enhance::MIN_CHARS && !text.starts_with('/');
-                    if eligible {
-                        refresh_if(crate::enhance::arm(p, WATCHED[front - 1].1, text), &handle);
-                    } else {
-                        refresh_if(crate::enhance::disarm(), &handle);
-                    }
-                }
-                None => {
-                    miss_streak = miss_streak.saturating_add(1);
-                    // Keep the last draft through brief AX blips.
-                    if miss_streak >= 3 {
-                        if let Ok(mut t) = LAST_TEXT.lock() {
-                            t.clear();
-                        }
-                    }
-                    if pid_of(app_name) != Some(p) {
-                        pid = None; // app restarted
-                    }
-                }
+            // No focused field (a brief AX blip, or the caret is in the code
+            // editor): keep the last armed draft rather than flicker.
+            if let Some((text, label)) = focused_draft(app, &renderers) {
+                report_draft(&handle, app, &text, &label);
             }
         }
     });

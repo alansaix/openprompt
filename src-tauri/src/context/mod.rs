@@ -21,7 +21,7 @@ const MAX_FILE_BYTES: u64 = 256 * 1024;
 mod tests {
     use super::*;
 
-        /// `db::insert` is "did it store", not "which row"; read the id back.
+    /// `db::insert` is "did it store", not "which row"; read the id back.
     fn last_prompt_id(conn: &Connection) -> i64 {
         conn.query_row("SELECT id FROM prompts ORDER BY id DESC LIMIT 1", [], |r| {
             r.get(0)

@@ -1265,94 +1265,94 @@ export function AgentModeView({
         </div>
       )}
 
-      {/* Composer stays on saved chats too - sending continues that chat */}
-      <div className="shrink-0 bg-background p-3">
-        <div className="relative mx-auto w-full max-w-3xl">
-          <PreflightNotes usage={status.usage} available={available} onRefresh={refresh} />
-          <MentionMenu
-            matches={mentionMatches}
-            index={mentionIndex}
-            createName={canCreate ? mention?.query.trim() : undefined}
-            onPick={insertMention}
-            onCreate={openCreateAgent}
-            onHover={setMentionIndex}
-          />
-          <PromptInput onSubmit={submit}>
-            <PromptInputBody>
-              <PromptInputTextarea
-                ref={textareaRef}
-                value={draft}
-                onChange={e => onDraftChange(e.target.value, e.target.selectionStart ?? 0)}
-                onKeyDown={onComposerKeyDown}
-                onBlur={() => setMention(null)}
-                placeholder={
-                  !statusLoading && available.length === 0
-                    ? 'No agent connected yet - connect one above, then send.'
-                    : !folder
-                      ? 'Link a folder to this project - the agents run inside it.'
-                      : liveRunning && !viewingSaved
-                        ? 'Ask or add something - it is sent when this task finishes.'
-                        : viewingSaved
-                          ? 'Reply to continue this chat…'
-                          : captureOnly
-                            ? 'Describe a task - it runs as an agent chat of its own.'
+      {/* Hidden on From IDEs (read-only capture). Stays on saved chats so sending continues them. */}
+      {!captureOnly && (
+        <div className="shrink-0 bg-background p-3">
+          <div className="relative mx-auto w-full max-w-3xl">
+            <PreflightNotes usage={status.usage} available={available} onRefresh={refresh} />
+            <MentionMenu
+              matches={mentionMatches}
+              index={mentionIndex}
+              createName={canCreate ? mention?.query.trim() : undefined}
+              onPick={insertMention}
+              onCreate={openCreateAgent}
+              onHover={setMentionIndex}
+            />
+            <PromptInput onSubmit={submit}>
+              <PromptInputBody>
+                <PromptInputTextarea
+                  ref={textareaRef}
+                  value={draft}
+                  onChange={e => onDraftChange(e.target.value, e.target.selectionStart ?? 0)}
+                  onKeyDown={onComposerKeyDown}
+                  onBlur={() => setMention(null)}
+                  placeholder={
+                    !statusLoading && available.length === 0
+                      ? 'No agent connected yet - connect one above, then send.'
+                      : !folder
+                        ? 'Link a folder to this project - the agents run inside it.'
+                        : liveRunning && !viewingSaved
+                          ? 'Ask or add something - it is sent when this task finishes.'
+                          : viewingSaved
+                            ? 'Reply to continue this chat…'
                             : team.length > 0
                               ? 'Ask anything, describe a task, or @mention agents to work as a team.'
                               : 'Ask anything, or describe a task - it is planned, built and checked as needed.'
-                }
-                readOnly={enhancing}
-              />
-            </PromptInputBody>
-            <PromptInputFooter>
-              <SendKindChip
-                kind={sendKind}
-                stages={stageHint}
-                overridden={kindOverride !== null}
-                visible={!!draft.trim()}
-                onToggle={() => setKindOverride(sendKind === 'chat' ? 'task' : 'chat')}
-              />
-              <div className="ml-auto flex shrink-0 items-center gap-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 gap-1.5 px-2 text-sm font-normal text-muted-foreground"
-                  title="Rewrite the draft with project context before running it"
-                  disabled={!draft.trim() || enhancing || liveRunning}
-                  onClick={() => void enhanceDraft()}
-                >
-                  <SparklesIcon className={cn('size-3.5', enhancing && 'animate-pulse')} />
-                  {enhancing ? 'Enhancing…' : 'Enhance'}
-                </Button>
-                {running && (
+                  }
+                  readOnly={enhancing}
+                />
+              </PromptInputBody>
+              <PromptInputFooter>
+                <SendKindChip
+                  kind={sendKind}
+                  stages={stageHint}
+                  overridden={kindOverride !== null}
+                  visible={!!draft.trim()}
+                  onToggle={() => setKindOverride(sendKind === 'chat' ? 'task' : 'chat')}
+                />
+                <div className="ml-auto flex shrink-0 items-center gap-1">
                   <Button
                     type="button"
-                    variant="outline"
-                    size="icon-sm"
-                    className="size-8 rounded-full"
-                    title="Stop the running task - finished steps are kept"
-                    aria-label="Stop"
-                    onClick={() => cancelAgentTask().catch(e => toast.error(String(e)))}
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 gap-1.5 px-2 text-sm font-normal text-muted-foreground"
+                    title="Rewrite the draft with project context before running it"
+                    disabled={!draft.trim() || enhancing || liveRunning}
+                    onClick={() => void enhanceDraft()}
                   >
-                    <SquareIcon className="size-3.5" />
+                    <SparklesIcon className={cn('size-3.5', enhancing && 'animate-pulse')} />
+                    {enhancing ? 'Enhancing…' : 'Enhance'}
                   </Button>
-                )}
-                <PromptInputSubmit
-                  status={starting ? 'submitted' : undefined}
-                  disabled={!canRun || !draft.trim()}
-                  title={
-                    liveRunning
-                      ? 'Send - it waits for the running task to finish'
-                      : sendKind === 'chat'
-                        ? 'Send - answered in chat'
-                        : `Send - ${stageLabel(stageHint)}`
-                  }
-                />
-              </div>
-            </PromptInputFooter>
-          </PromptInput>
+                  {running && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon-sm"
+                      className="size-8 rounded-full"
+                      title="Stop the running task - finished steps are kept"
+                      aria-label="Stop"
+                      onClick={() => cancelAgentTask().catch(e => toast.error(String(e)))}
+                    >
+                      <SquareIcon className="size-3.5" />
+                    </Button>
+                  )}
+                  <PromptInputSubmit
+                    status={starting ? 'submitted' : undefined}
+                    disabled={!canRun || !draft.trim()}
+                    title={
+                      liveRunning
+                        ? 'Send - it waits for the running task to finish'
+                        : sendKind === 'chat'
+                          ? 'Send - answered in chat'
+                          : `Send - ${stageLabel(stageHint)}`
+                    }
+                  />
+                </div>
+              </PromptInputFooter>
+            </PromptInput>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Define a team agent without leaving the composer: `@Name` → this. */}
       <AlertDialog

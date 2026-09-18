@@ -1,5 +1,8 @@
 // Source badges, git status marks, and the shared select style.
 import type { ReactNode } from 'react';
+import { CheckIcon } from 'lucide-react';
+
+import { cn } from '@/lib/utils';
 import type { GitFile } from '@/store';
 
 /** Sidebar empty state - same centered title + copy as the Git changes pane. */
@@ -47,6 +50,46 @@ export const settingsFieldLabelClass = 'text-sm font-normal';
 
 export const settingsBodyTextClass = 'text-sm font-normal leading-relaxed text-muted-foreground';
 
+/** Exclusive choice tile — Appearance theme, Notch size/edge/weekly. */
+export function SettingsChoiceTile({
+  active,
+  icon,
+  title,
+  description,
+  disabled,
+  onClick,
+}: {
+  active: boolean;
+  icon: ReactNode;
+  title: string;
+  description: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-pressed={active}
+      onClick={onClick}
+      className={cn(
+        'flex flex-col justify-between rounded-xl border p-3 text-left transition-all outline-none hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50',
+        active ? 'border-primary bg-primary/5 shadow-sm' : 'border-border/60 hover:border-border',
+        disabled && 'pointer-events-none opacity-50'
+      )}
+    >
+      <div className="flex w-full items-center justify-between">
+        <div className="flex items-center gap-2 text-sm font-normal">
+          {icon}
+          {title}
+        </div>
+        {active && <CheckIcon className="size-4 text-primary" aria-hidden />}
+      </div>
+      <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{description}</p>
+    </button>
+  );
+}
+
 export const SOURCE_META: Record<string, { label: string; logo: string; invertDark?: boolean }> = {
   claude: { label: 'Claude', logo: '/sources/claude.svg' },
   cursor: { label: 'Cursor', logo: '/sources/cursor.svg', invertDark: true },
@@ -67,6 +110,14 @@ export function sourceMeta(source: string) {
  */
 export const sidebarItemClass =
   'flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-left text-sm hover:bg-sidebar-accent/60';
+
+/** Agents / From IDEs / Recent chats — same type size as Git and Notes. */
+export const sidebarSectionLabelClass =
+  'flex min-w-0 items-center gap-1 text-sm text-muted-foreground hover:text-foreground';
+
+/** Rows under those sections — one step smaller than Git / Notes. */
+export const sidebarNestedItemClass =
+  'flex w-full items-center gap-2 rounded-md border border-transparent py-1.5 pr-2 pl-5 text-left text-[13px] font-normal hover:bg-sidebar-accent/60';
 
 export const STATUS_MARK: Record<
   GitFile['status'],

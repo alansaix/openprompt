@@ -252,15 +252,7 @@ fn is_transport_error(e: &ureq::Error) -> bool {
 
 /// Append one line to the shared desktop log.
 fn log_err(msg: &str) {
-    use std::io::Write;
-    let p = crate::paths::app_data_dir().join("openprompt.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(p)
-    {
-        let _ = writeln!(f, "{} openprompt-agent: {msg}", crate::store::now_ms());
-    }
+    crate::paths::log_line(&format!("openprompt-agent: {msg}"));
 }
 
 // ---- hosted turns ----

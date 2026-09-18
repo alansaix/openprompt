@@ -34,6 +34,11 @@ html.notch-root #root {
   color: #fff;
   cursor: default;
 }
+.notch[data-edge='left'] {
+  right: auto;
+  left: 0;
+  transform-origin: top left;
+}
 .notch *,
 .notch *::before,
 .notch *::after {
@@ -89,6 +94,35 @@ html.notch-root #root {
   );
 }
 
+.notch[data-edge='left'] .notch-pill {
+  right: auto;
+  left: 0;
+  border-radius: 0 20px 20px 0;
+  border-right: 1px solid #2e2e2e;
+  border-left: none;
+}
+.notch[data-edge='left'] .notch-pill::before,
+.notch[data-edge='left'] .notch-pill::after {
+  right: auto;
+  left: 0;
+}
+.notch[data-edge='left'] .notch-pill::before {
+  background: radial-gradient(
+    circle at 100% 0,
+    transparent calc(var(--fillet) - 1.5px),
+    #2e2e2e calc(var(--fillet) - 0.5px),
+    #000 calc(var(--fillet) + 0.5px)
+  );
+}
+.notch[data-edge='left'] .notch-pill::after {
+  background: radial-gradient(
+    circle at 100% 100%,
+    transparent calc(var(--fillet) - 1.5px),
+    #2e2e2e calc(var(--fillet) - 0.5px),
+    #000 calc(var(--fillet) + 0.5px)
+  );
+}
+
 .notch-cell {
   display: flex;
   flex-direction: column;
@@ -120,8 +154,8 @@ html.notch-root #root {
 /* Brand marks shown monochrome, as the notch draws them */
 .notch-mark {
   display: block;
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   object-fit: contain;
   filter: brightness(0) invert(0.92);
   pointer-events: none;
@@ -129,6 +163,15 @@ html.notch-root #root {
 .notch-mark.small {
   width: 16px;
   height: 16px;
+}
+/* OpenPrompt's mark is finer than the IDE glyphs; fill the ring so it reads. */
+.notch-mark.brand {
+  width: 28px;
+  height: 28px;
+}
+.notch-mark.brand.small {
+  width: 18px;
+  height: 18px;
 }
 .notch-pct {
   font-size: 13px;
@@ -144,8 +187,8 @@ html.notch-root #root {
 /* Line icons drawn in the marks' colour */
 .notch-icon {
   display: block;
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   color: #e8e8ea;
 }
 .notch-icon.small {
@@ -209,6 +252,17 @@ html.notch-root #root {
   height: 36px;
   background: #0a0a0a;
   clip-path: path('M0 0C0 9 18.56 13.68 32 18C18.56 22.32 0 27 0 36Z');
+}
+.notch[data-edge='left'] .notch-card {
+  left: 100px;
+  right: 10px;
+  margin-left: 0;
+  margin-right: auto;
+}
+.notch[data-edge='left'] .notch-tail {
+  right: auto;
+  left: 69px;
+  clip-path: path('M32 0C32 9 13.44 13.68 0 18C13.44 22.32 32 27 32 36Z');
 }
 .notch-head {
   display: flex;

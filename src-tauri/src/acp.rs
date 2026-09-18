@@ -77,30 +77,117 @@ impl Drop for Conn {
     }
 }
 
+/// Where Unix agent CLIs actually land. A Finder / GNOME app never has these
+/// on PATH; installers only append them in `~/.zshrc` / `~/.bashrc`.
+#[cfg(unix)]
+fn extra_unix_path_dirs() -> Vec<std::path::PathBuf> {
+    let home = crate::paths::home_dir();
+    let mut candidates = vec![
+        home.join(".local/bin"),
+        home.join("bin"),
+        std::path::PathBuf::from("/opt/homebrew/bin"),
+        std::path::PathBuf::from("/usr/local/bin"),
+        std::path::PathBuf::from("/snap/bin"),
+        home.join(".volta/bin"),
+        home.join(".asdf/shims"),
+        home.join(".fnm/aliases/default/bin"),
+        home.join(".local/share/fnm/aliases/default/bin"),
+        home.join(".bun/bin"),
+        std::path::PathBuf::from("/home/linuxbrew/.linuxbrew/bin"),
+        home.join(".linuxbrew/bin"),
+    ];
+    if let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node")) {
+        for e in entries.flatten() {
+            candidates.push(e.path().join("bin"));
+        }
+    }
+    candidates.into_iter().filter(|d| d.is_dir()).collect()
+}
+
+/// Merge the PATH a GUI process was launched with, the login shell's PATH if
+/// we could read it, and the directories Unix installers actually write to.
+#[cfg(unix)]
+fn compose_unix_login_path(inherited: &str, shell: Option<&str>) -> String {
+    let mut merged: Vec<String> = std::env::split_paths(inherited)
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|d| !d.is_empty())
+        .collect();
+    let push = |merged: &mut Vec<String>, dir: String| {
+        if !dir.is_empty() && !merged.iter().any(|d| d == &dir) {
+            merged.push(dir);
+        }
+    };
+    if let Some(shell) = shell {
+        for dir in std::env::split_paths(shell) {
+            push(&mut merged, dir.to_string_lossy().into_owned());
+        }
+    }
+    for dir in extra_unix_path_dirs() {
+        push(&mut merged, dir.to_string_lossy().into_owned());
+    }
+    merged.join(":")
+}
+
+/// Login-shell PATH, or `None` when the shell is missing, not POSIX, or hangs.
+///
+/// `-lc` only (not `-ilc`): interactive zsh sources oh-my-zsh / p10k and can
+/// block a GUI app forever. Installer dirs in `.zshrc` are recovered by
+/// [`extra_unix_path_dirs`] instead.
+#[cfg(unix)]
+fn ask_login_shell_path() -> Option<String> {
+    use std::io::Read;
+
+    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty())?;
+    let name = std::path::Path::new(&shell).file_name()?.to_str()?;
+    if !matches!(name, "zsh" | "bash" | "sh") {
+        return None;
+    }
+    let mut child = Command::new(&shell)
+        .arg("-lc")
+        .arg("printf '<op>%s</op>' \"$PATH\"")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .env("TERM", "dumb")
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => return None,
+        }
+    }
+    let mut buf = Vec::new();
+    child.stdout.take()?.read_to_end(&mut buf).ok()?;
+    let s = String::from_utf8_lossy(&buf);
+    let start = s.find("<op>")? + 4;
+    let rest = &s[start..];
+    let p = rest[..rest.find("</op>")?].trim().to_string();
+    (!p.is_empty()).then_some(p)
+}
+
 /// The `PATH` a GUI process doesn't inherit.
+///
+/// Windows reads the registry. Unix used to spawn an interactive login shell
+/// (`zsh -ilc`) and trust only that. Finder / GNOME / KDE never source
+/// `~/.zshrc`, so cursor-agent / agy / nvm vanished and Connect stayed off;
+/// an interactive shell can also hang on oh-my-zsh. Same merge as Windows:
+/// keep what we were launched with, add the login shell if it answers, and
+/// always append the directories the installers actually use.
 #[cfg(unix)]
 pub(crate) fn login_path() -> Option<&'static str> {
     static PATH: OnceLock<Option<String>> = OnceLock::new();
     PATH.get_or_init(|| {
-        let shell = std::env::var("SHELL").ok()?;
-        // Interactive as well as login: installers (cursor-agent, agy, nvm) append
-        // PATH in ~/.zshrc or ~/.bashrc, which a login-only shell never sources -
-        // so `-lc` alone reports a PATH the user's terminal doesn't have. Markers
-        // fence the answer off from anything an rc file prints on the way.
-        let ask = |flags: &str| {
-            let out = Command::new(&shell)
-                .arg(flags)
-                .arg("printf '<op>%s</op>' \"$PATH\"")
-                .stdin(Stdio::null())
-                .output()
-                .ok()?;
-            let s = String::from_utf8_lossy(&out.stdout);
-            let start = s.find("<op>")? + 4;
-            let rest = &s[start..];
-            let p = rest[..rest.find("</op>")?].trim().to_string();
-            (!p.is_empty()).then_some(p)
-        };
-        ask("-ilc").or_else(|| ask("-lc"))
+        let inherited = std::env::var("PATH").unwrap_or_default();
+        let merged = compose_unix_login_path(&inherited, ask_login_shell_path().as_deref());
+        (!merged.is_empty()).then_some(merged)
     })
     .as_deref()
 }
@@ -631,7 +718,7 @@ pub(crate) fn locate(bin: &str) -> Option<String> {
 /// separates "connected" from "connected and actually usable". The refusal used
 /// to be discarded, which is why Connect succeeded and prompts then failed.
 fn cli_models(bin: &str, args: &[&str]) -> (Vec<Value>, Option<String>) {
-    match print_prompt(bin, args, "", "", "models", MODELS_TIMEOUT) {
+    match print_prompt(bin, args, "", "", "models", MODELS_TIMEOUT, false) {
         Ok(out) => (parse_models(&out), None),
         // Any failure here is worth keeping, not only the phrases we recognise.
         // A signed-out `agy` does not say "not logged in" - it stops answering,
@@ -696,7 +783,13 @@ fn model_for(agent_id: &str) -> Option<String> {
 
 /// Ask a located binary for its version, for the Settings page to show.
 fn version_of(path: &str) -> Option<String> {
-    let out = crate::proc::command(path).arg("--version").output().ok()?;
+    let mut cmd = crate::proc::command(path);
+    cmd.arg("--version");
+    // nvm/npm shims are `#!/usr/bin/env node`. A GUI PATH has no node.
+    if let Some(p) = login_path() {
+        cmd.env("PATH", p);
+    }
+    let out = cmd.output().ok()?;
     let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!v.is_empty()).then_some(v)
 }
@@ -866,7 +959,7 @@ pub fn refresh_probes() {
             }
             let Some(path) = locate(a.cli) else { continue };
             let verdict = if let Some(args) = a.list_models {
-                match print_prompt(&path, args, "", "", a.label, MODELS_TIMEOUT) {
+                match print_prompt(&path, args, "", "", a.label, MODELS_TIMEOUT, false) {
                     Ok(_) => Ok(()),
                     Err(e) => Err(e),
                 }
@@ -938,9 +1031,7 @@ fn try_spawn(argv: &[String]) -> Result<Conn, String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(path) = login_path() {
-        cmd.env("PATH", path);
-    }
+    let mut cmd = with_login_path(cmd);
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let stdin = child.stdin.take().ok_or("no stdin")?;
     let (tx, rx) = channel();
@@ -1028,20 +1119,29 @@ impl Conn {
     }
 
     /// Next JSON-RPC reply; notifications are absorbed, requests answered.
-    fn next(&mut self, deadline: Instant) -> Result<Value, String> {
+    /// `idle` is the silence budget: any stdout line pushes the deadline out.
+    fn next(&mut self, deadline: &mut Instant, idle: Option<Duration>) -> Result<Value, String> {
         loop {
             if aborted() {
                 return Err(CANCELLED.into());
             }
             // Sleep in short slices, not to the full budget, so Stop is felt now.
             let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err("The agent timed out.".into());
+            }
             let line = match self.rx.recv_timeout(left.min(ABORT_POLL)) {
-                Ok(Ok(line)) => line,
+                Ok(Ok(line)) => {
+                    if let Some(d) = idle {
+                        *deadline = Instant::now() + d;
+                    }
+                    line
+                }
                 Ok(Err(err)) => {
                     self.stderr = err;
                     continue;
                 }
-                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
+                Err(RecvTimeoutError::Timeout) if Instant::now() < *deadline => continue,
                 Err(RecvTimeoutError::Timeout) => return Err("The agent timed out.".into()),
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(match self.stderr.trim() {
@@ -1143,22 +1243,24 @@ impl Conn {
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        self.call_within(method, params, TIMEOUT)
+        self.call_within(method, params, TIMEOUT, false)
     }
 
     /// Like [`Conn::call`], with an explicit timeout.
+    /// `idle`: the budget is silence; a still-streaming agent is not killed.
     fn call_within(
         &mut self,
         method: &str,
         params: Value,
         budget: Duration,
+        idle: bool,
     ) -> Result<Value, String> {
         self.id += 1;
         let id = self.id;
         self.send(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
-        let deadline = Instant::now() + budget;
+        let mut deadline = Instant::now() + budget;
         loop {
-            let msg = self.next(deadline)?;
+            let msg = self.next(&mut deadline, idle.then_some(budget))?;
             if msg["id"].as_i64() != Some(id) {
                 continue;
             }
@@ -1262,6 +1364,7 @@ fn connect(command: &str, cwd: &Path) -> Result<(Conn, i64, Value), String> {
                 "clientInfo": info,
             }),
             HANDSHAKE,
+            false,
         )
         .map_err(explain)?;
     let protocol = init["protocolVersion"].as_i64().unwrap_or(1);
@@ -1272,6 +1375,7 @@ fn connect(command: &str, cwd: &Path) -> Result<(Conn, i64, Value), String> {
             "session/new",
             json!({ "cwd": cwd, "mcpServers": [] }),
             HANDSHAKE,
+            false,
         )
         .map_err(explain)?;
     // v1 reports the agent under `agentInfo`, v2 under `info`.
@@ -1415,7 +1519,7 @@ pub fn prompt(cwd: &str, text: &str) -> Result<String, String> {
         .ok()
         .filter(|c| !c.trim().is_empty())
     {
-        return acp_prompt(&cmd, cwd, text, TIMEOUT, false, None).map(|o| o.text);
+        return acp_prompt(&cmd, cwd, text, TIMEOUT, false, None, false).map(|o| o.text);
     }
     // Enhance / Commit: one-shot answers via a connected CLI, not the hosted loop.
     let ids: Vec<&str> = available_agent_ids()
@@ -1629,12 +1733,9 @@ pub fn prompt_agent_task_readonly(
     prompt_agent_within(agent_id, cwd, text, TASK_TIMEOUT, true, false, kind, model)
 }
 
-/// Budget for a chat reply: an answer, with room to read a file or two.
-const CHAT_TIMEOUT: Duration = Duration::from_secs(240);
-
-/// A conversational reply in Agent Mode: the agent may read the repo to answer
-/// but edits nothing - no edit flags, permission requests declined, and the
-/// hosted agent gets no write tool.
+/// Budget for a chat reply: silence, not wall-clock. A still-streaming agent
+/// is not killed; Stop cancels. Same ceiling as a work step so a long chat
+/// (a huge ask forced to Chat reply) can finish.
 pub fn prompt_agent_chat(
     agent_id: &str,
     cwd: &str,
@@ -1645,7 +1746,7 @@ pub fn prompt_agent_chat(
         agent_id,
         cwd,
         text,
-        CHAT_TIMEOUT,
+        TASK_TIMEOUT,
         false,
         false,
         "chat",
@@ -1693,6 +1794,9 @@ fn prompt_agent_within(
     on_model: Option<&str>,
 ) -> Result<PromptOut, String> {
     let a = agent(agent_id).ok_or_else(|| format!("Unknown agent: {agent_id}"))?;
+    // Chat and work steps wait for silence, not wall-clock; Enhance / plan stay
+    // a hard ceiling so a wedged oneshot cannot pin the tray.
+    let idle = task || kind == "chat";
     // Require the CLI grant here so Enhance / Agent Mode cannot bypass Connect.
     if !is_hosted(a.id) {
         crate::permissions::require(
@@ -1722,7 +1826,17 @@ fn prompt_agent_within(
         .map(str::to_string)
         .or_else(|| model_for(a.id))
         .filter(|m| !unusable_models(a.id).iter().any(|u| u == m));
-    let out = prompt_agent_on_model(a, &b, cwd, text, budget, task, allow, model.as_deref());
+    let out = prompt_agent_on_model(
+        a,
+        &b,
+        cwd,
+        text,
+        budget,
+        task,
+        allow,
+        model.as_deref(),
+        idle,
+    );
     match (out, model) {
         // The CLI lists the model but the account cannot run it ("Cannot use this
         // model"): remember that and answer on the CLI's default instead of failing
@@ -1733,7 +1847,7 @@ fn prompt_agent_within(
                 "{}: model {m} refused ({e}); retrying on the default",
                 a.label
             ));
-            prompt_agent_on_model(a, &b, cwd, text, budget, task, allow, None)
+            prompt_agent_on_model(a, &b, cwd, text, budget, task, allow, None, idle)
         }
         (out, _) => out,
     }
@@ -1749,6 +1863,7 @@ fn prompt_agent_on_model(
     task: bool,
     allow: bool,
     model: Option<&str>,
+    idle: bool,
 ) -> Result<PromptOut, String> {
     // Edit-enabling flags (`--force`) only for a task that is allowed to edit.
     let print_args = if task && allow {
@@ -1770,7 +1885,7 @@ fn prompt_agent_on_model(
             argv.extend_from_slice(&["--model", m]);
         }
         argv.extend_from_slice(args);
-        return print_prompt(&bin, &argv, cwd, text, a.label, budget)
+        return print_prompt(&bin, &argv, cwd, text, a.label, budget, idle)
             .map(|t| estimated_out(text, t));
     }
     let command = b["command"]
@@ -1781,7 +1896,7 @@ fn prompt_agent_on_model(
         .map(str::to_string)
         .or_else(|| command_for(a).map(|(_, c)| c))
         .ok_or_else(|| format!("{} isn't connected - connect it in Settings.", a.label))?;
-    acp_prompt(&command, cwd, text, budget, allow, model)
+    acp_prompt(&command, cwd, text, budget, allow, model, idle)
 }
 
 /// True if the agent refused the *model*, not the task: the CLI listed it but
@@ -1931,6 +2046,27 @@ pub fn is_limit_error(err: &str) -> bool {
     .any(|needle| e.contains(needle))
 }
 
+/// Whether a wait has run out.
+///
+/// Handshake and `--list-models` use wall-clock (`idle = false`): a ceiling.
+/// Chat and Agent Mode steps use silence (`idle = true`): as long as the agent
+/// is still talking, the turn is not killed because it ran long. Stop still
+/// cancels immediately.
+fn wait_expired(
+    start: Instant,
+    last_activity: Instant,
+    now: Instant,
+    budget: Duration,
+    idle: bool,
+) -> bool {
+    let deadline = if idle {
+        last_activity + budget
+    } else {
+        start + budget
+    };
+    now >= deadline
+}
+
 /// ACP path: handshake, one `session/prompt`, then pump until complete.
 fn acp_prompt(
     command: &str,
@@ -1939,6 +2075,7 @@ fn acp_prompt(
     budget: Duration,
     allow: bool,
     model: Option<&str>,
+    idle: bool,
 ) -> Result<PromptOut, String> {
     let (mut c, protocol, meta) = connect(command, Path::new(cwd))?;
     let sid = meta["sessionId"]
@@ -1964,12 +2101,13 @@ fn acp_prompt(
         "session/prompt",
         json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] }),
         budget,
+        idle,
     )?;
     // v2 returns `{}` on accept; pump until idle. v1 finishes with `stopReason`.
     if protocol >= 2 && done["stopReason"].is_null() {
-        let deadline = Instant::now() + budget;
+        let mut deadline = Instant::now() + budget;
         while !c.idle {
-            c.next(deadline)?;
+            c.next(&mut deadline, idle.then_some(budget))?;
         }
     }
     if let Some(reason) = done["stopReason"].as_str() {
@@ -2021,12 +2159,19 @@ fn spawnable(bin: &str, argv: &[String]) -> Command {
                 cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
                     .arg(&ps1)
                     .args(argv);
-                return cmd;
+                return with_login_path(cmd);
             }
         }
     }
     let mut cmd = crate::proc::command(bin);
     cmd.args(argv);
+    with_login_path(cmd)
+}
+
+fn with_login_path(mut cmd: Command) -> Command {
+    if let Some(path) = login_path() {
+        cmd.env("PATH", path);
+    }
     cmd
 }
 
@@ -2037,6 +2182,7 @@ fn print_prompt(
     text: &str,
     label: &str,
     budget: Duration,
+    idle: bool,
 ) -> Result<String, String> {
     use std::io::Read;
     let mut argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
@@ -2050,9 +2196,6 @@ fn print_prompt(
         .stderr(Stdio::piped());
     if !cwd.is_empty() {
         cmd.current_dir(cwd);
-    }
-    if let Some(path) = login_path() {
-        cmd.env("PATH", path);
     }
     let mut child = cmd
         .spawn()
@@ -2086,11 +2229,17 @@ fn print_prompt(
     // Anything else: stdout is the answer, shown line by line as it lands.
     let ndjson = args.contains(&"stream-json");
     let mut fold = PrintStream::new(ndjson);
-    let deadline = Instant::now() + budget;
+    let start = Instant::now();
+    let mut last_activity = start;
     let status = loop {
         // take what has arrived, then look at the process
+        let mut got = false;
         while let Ok(line) = line_rx.try_recv() {
             fold.line(&line);
+            got = true;
+        }
+        if got {
+            last_activity = Instant::now();
         }
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(s) => break s,
@@ -2099,12 +2248,17 @@ fn print_prompt(
                 let _ = child.wait();
                 return Err(CANCELLED.into());
             }
-            None if Instant::now() >= deadline => {
+            None if wait_expired(start, last_activity, Instant::now(), budget, idle) => {
+                // Reap as well as kill: a killed child that is never waited on
+                // stays a zombie for the life of the app (Unix), and here the
+                // budget can expire many times a day.
                 let _ = child.kill();
-                return Err(format!(
-                    "{label} didn't answer within {}s.",
-                    budget.as_secs()
-                ));
+                let _ = child.wait();
+                return Err(if idle {
+                    format!("{label} went silent for {}s.", budget.as_secs())
+                } else {
+                    format!("{label} didn't answer within {}s.", budget.as_secs())
+                });
             }
             None => std::thread::sleep(Duration::from_millis(50)),
         }
@@ -2421,6 +2575,41 @@ fn split_message(reply: &str) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Chat/task waits must not die on wall-clock while the agent is still
+    /// talking. Handshake / `--list-models` stay a hard ceiling.
+    #[test]
+    fn a_working_agent_is_not_killed_because_the_turn_ran_long() {
+        let start = Instant::now();
+        let budget = Duration::from_secs(120);
+        // 200s after start, but it spoke 10s ago.
+        let last = start + Duration::from_secs(190);
+        let now = start + Duration::from_secs(200);
+        assert!(
+            !wait_expired(start, last, now, budget, true),
+            "idle wait: last output was 10s ago, budget is 120s"
+        );
+        assert!(
+            wait_expired(start, last, now, budget, false),
+            "wall-clock wait: 200s elapsed, budget is 120s"
+        );
+    }
+
+    #[test]
+    fn silence_still_expires_an_idle_wait() {
+        let start = Instant::now();
+        let budget = Duration::from_secs(120);
+        let last = start;
+        let now = start + Duration::from_secs(120);
+        assert!(wait_expired(start, last, now, budget, true));
+        assert!(!wait_expired(
+            start,
+            last,
+            start + Duration::from_secs(119),
+            budget,
+            true
+        ));
+    }
 
     /// Cursor's stream-json: deltas are the `assistant` events with a
     /// timestamp and no `model_call_id`; the buffered copies are skipped; the
@@ -2986,6 +3175,83 @@ mod windows_spawn_tests {
         for arg in ["50% more", "say \"hi\"", "foo & bar"] {
             let c = spawnable(bin, &[arg.to_string()]);
             assert_eq!(c.get_program(), std::ffi::OsStr::new(bin), "{arg}");
+        }
+    }
+}
+
+/// Unix GUI apps (Finder / GNOME / KDE) start with PATH=/usr/bin:/bin. CLIs
+/// install to ~/.local/bin and nvm, which only a terminal rc file adds.
+#[cfg(all(test, unix))]
+mod unix_path_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// The GUI default PATH, as launchd / systemd give it to a desktop app.
+    const GUI_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+    #[test]
+    fn extra_unix_path_dirs_lists_where_the_clis_actually_install() {
+        let dirs = extra_unix_path_dirs();
+        let local = crate::paths::home_dir().join(".local/bin");
+        if local.is_dir() {
+            assert!(
+                dirs.contains(&local),
+                "installers put cursor-agent and agy in ~/.local/bin; extras omitted it"
+            );
+        }
+        if cfg!(target_os = "macos") {
+            let brew = PathBuf::from("/opt/homebrew/bin");
+            if brew.is_dir() {
+                assert!(
+                    dirs.contains(&brew),
+                    "Apple Silicon Homebrew is /opt/homebrew/bin"
+                );
+            }
+        }
+        let nvm = crate::paths::home_dir().join(".nvm/versions/node");
+        if nvm.is_dir() {
+            assert!(
+                dirs.iter().any(|d| d.starts_with(&nvm)),
+                "claude/copilot are nvm node shims; extras omitted ~/.nvm"
+            );
+        }
+    }
+
+    #[test]
+    fn compose_keeps_inherited_entries_and_does_not_duplicate() {
+        let inherited = "/usr/bin:/bin:/opt/homebrew/bin";
+        let shell = Some("/opt/homebrew/bin:/usr/local/bin");
+        let merged = compose_unix_login_path(inherited, shell);
+        let dirs: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+        assert_eq!(dirs[0], PathBuf::from("/usr/bin"));
+        assert!(dirs.contains(&PathBuf::from("/bin")));
+        assert!(dirs.contains(&PathBuf::from("/usr/local/bin")));
+        assert_eq!(
+            dirs.iter()
+                .filter(|d| *d == &PathBuf::from("/opt/homebrew/bin"))
+                .count(),
+            1,
+            "homebrew listed twice"
+        );
+        assert!(!merged.contains('\0'), "PATH carries an embedded NUL");
+    }
+
+    /// The bug: shell query returns None (hang, fish, no SHELL), process PATH is
+    /// the GUI default, Settings says every CLI is missing. Extras must still
+    /// find whatever is actually installed.
+    #[test]
+    fn installer_dirs_are_searched_when_the_process_path_is_the_gui_default() {
+        let path = compose_unix_login_path(GUI_PATH, None);
+        for cli in ["cursor-agent", "agy", "claude", "copilot", "node"] {
+            let on_disk = extra_unix_path_dirs()
+                .into_iter()
+                .find(|d| d.join(cli).is_file());
+            let found = std::env::split_paths(&path).any(|d| d.join(cli).is_file());
+            assert_eq!(
+                found,
+                on_disk.is_some(),
+                "{cli}: compose(GUI PATH, no shell) disagrees with extras ({on_disk:?})"
+            );
         }
     }
 }

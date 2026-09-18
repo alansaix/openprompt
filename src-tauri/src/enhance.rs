@@ -85,9 +85,9 @@ pub fn status() -> serde_json::Value {
     })
 }
 
-fn engine_on() -> bool {
-    crate::store::read_store()["settings"]["engines"]["ax"].as_bool() != Some(false)
-}
+/// The tray flash when the rewrite is done but could not be typed into the
+/// IDE and waits on the clipboard. The notch matches this string.
+pub const PASTE_TO_APPLY: &str = "Paste to apply";
 
 /// Budget for [`crate::context::enhance_context`]; the client may trim further.
 const CONTEXT_BUDGET: usize = 30_000;
@@ -427,7 +427,7 @@ fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
     }
     let found = crate::context::enhance_context(source, prompt, CONTEXT_BUDGET);
     if let Some((folder, ctx)) = &found {
-        log_err(&format!(
+        crate::paths::log_line(&format!(
             "enhance context from {folder} ({} chars)",
             ctx.chars().count()
         ));
@@ -536,21 +536,9 @@ mod tests {
     }
 }
 
-fn log_err(msg: &str) {
-    use std::io::Write;
-    let p = crate::paths::app_data_dir().join("openprompt.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(p)
-    {
-        let _ = writeln!(f, "{} enhance error: {msg}", crate::store::now_ms());
-    }
-}
-
 /// Enhance the sticky draft and write it back (background thread).
 pub fn run(handle: tauri::AppHandle, mode: Mode) {
-    if !engine_on() {
+    if !crate::store::engine_on("ax") {
         crate::tray::flash(&handle, "Enhance off");
         return;
     }
@@ -576,14 +564,21 @@ pub fn run(handle: tauri::AppHandle, mode: Mode) {
 
         match result {
             Ok(enhanced) => {
-                crate::platform::apply_enhanced(pid, &enhanced);
+                let written = crate::platform::apply_enhanced(pid, &enhanced);
                 if disarm() {
                     crate::tray::refresh(&handle);
                 }
-                crate::tray::flash(&handle, "Enhanced");
+                if written {
+                    crate::tray::flash(&handle, "Enhanced");
+                } else {
+                    crate::paths::log_line(&format!(
+                        "enhance: {source} (pid {pid}) did not come forward; text left on the clipboard"
+                    ));
+                    crate::tray::flash(&handle, PASTE_TO_APPLY);
+                }
             }
             Err(e) => {
-                log_err(&e);
+                crate::paths::log_line(&format!("enhance error: {e}"));
                 crate::tray::flash(&handle, "Enhance failed");
             }
         }

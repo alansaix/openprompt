@@ -220,6 +220,7 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_main_window(app),
+                    "settings" => notch::notch_open(app.clone(), None, None, Some("plan".into())),
                     "quit" => app.exit(0),
                     _ => {}
                 })

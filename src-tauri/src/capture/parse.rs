@@ -163,6 +163,10 @@ mod tests {
             Some("cursor")
         );
         assert_eq!(
+            s("/h/.cursor/projects/Users-x-app/agent-transcripts/deadbeef/deadbeef.jsonl"),
+            Some("cursor")
+        );
+        assert_eq!(
             s("/h/.claude/projects/-Users-x-app/abc.jsonl"),
             Some("claude")
         );

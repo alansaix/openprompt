@@ -84,6 +84,21 @@ pub fn app_data_dir() -> PathBuf {
     .clone()
 }
 
+/// Append one stamped line to `~/.openprompt/openprompt.log`.
+///
+/// The only writer: the same dozen lines used to be pasted into every module
+/// that had something to report, each with its own name.
+pub fn log_line(msg: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(app_data_dir().join("openprompt.log"))
+    {
+        let _ = writeln!(f, "{} {msg}", crate::store::now_ms());
+    }
+}
+
 /// Normalize path separators so source matching works on Windows (`\` → `/`).
 pub fn path_slash(path: &std::path::Path) -> String {
     path.to_string_lossy().replace('\\', "/")

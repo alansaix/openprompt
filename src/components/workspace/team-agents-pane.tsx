@@ -2,7 +2,7 @@ import * as React from 'react';
 import { toast } from 'sonner';
 import { ChevronDownIcon, PlusIcon, XIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { sidebarItemClass } from '@/components/workspace/shared';
+import { sidebarNestedItemClass, sidebarSectionLabelClass } from '@/components/workspace/shared';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -112,11 +112,11 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
         <button
           type="button"
           aria-expanded={open}
-          className="flex min-w-0 items-center gap-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase hover:text-foreground"
+          className={sidebarSectionLabelClass}
           onClick={() => setOpen(v => !v)}
         >
           <ChevronDownIcon
-            className={'size-3 shrink-0 transition-transform' + (open ? '' : ' -rotate-90')}
+            className={'size-3.5 shrink-0 transition-transform' + (open ? '' : ' -rotate-90')}
           />
           Agents
         </button>
@@ -139,19 +139,19 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
       </div>
 
       {open && atLimit && (
-        <p className="px-2 pb-1 text-[11px] text-muted-foreground">
+        <p className="pb-1 pr-2 pl-5 text-[11px] text-muted-foreground">
           {limit} of {limit} used. Upgrade to Pro for unlimited agents.
         </p>
       )}
       {open && (
         <div className="max-h-40 overflow-y-auto">
           {team.length === 0 && pending.length === 0 ? (
-            <p className="px-2 py-1.5 text-xs text-muted-foreground">No agents yet</p>
+            <p className="py-1.5 pr-2 pl-5 text-xs text-muted-foreground">No agents yet</p>
           ) : (
             <ul>
               {team.map(a => (
                 <li key={a.id}>
-                  <div className={cn(sidebarItemClass, 'group relative')}>
+                  <div className={cn(sidebarNestedItemClass, 'group relative')}>
                     <button
                       type="button"
                       className="flex min-w-0 flex-1 items-center gap-2"
@@ -189,7 +189,10 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
                         ? `Your plan keeps up to ${limit} agents per project`
                         : `Create @${name}`
                     }
-                    className={cn(sidebarItemClass, 'text-muted-foreground disabled:opacity-50')}
+                    className={cn(
+                      sidebarNestedItemClass,
+                      'text-muted-foreground disabled:opacity-50'
+                    )}
                     onClick={() => setDraft({ name, description: '', url: '', model: '' })}
                   >
                     <span className="min-w-0 truncate">@{name}</span>

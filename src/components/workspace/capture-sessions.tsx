@@ -8,11 +8,14 @@ export type CaptureSession<T> = { id: string; at: number; label: string; items: 
  * the next capture after that starts a fresh one.
  *
  * Agent Mode prompts are stored in the same table but are not captures: they
- * have a chat of their own, and letting one in would retitle this thread.
+ * have a chat of their own, and letting one in would mix the two lists.
  *
- * Returned as a list because the sidebar renders chat rows; it holds one
- * session, or none before the first capture.
+ * Returned as a list because the sidebar renders it as its own "From IDEs"
+ * section, separate from Recent chats. It holds one session, or none before
+ * the first capture. The chat name is fixed so new captures do not retitle it.
  */
+export const FROM_IDES_CHAT_NAME = 'From IDEs';
+
 export function groupCaptures<T extends Prompt>(prompts: T[]): CaptureSession<T>[] {
   const items = prompts
     .filter(p => p.source.trim().toLowerCase() !== 'agent')
@@ -22,5 +25,5 @@ export function groupCaptures<T extends Prompt>(prompts: T[]): CaptureSession<T>
   if (!first || !last) return [];
   // id from the first capture so it survives new ones; time from the last, the
   // way a chat list shows when it was last active.
-  return [{ id: String(first.at), at: last.at, label: first.text.trim(), items }];
+  return [{ id: String(first.at), at: last.at, label: FROM_IDES_CHAT_NAME, items }];
 }

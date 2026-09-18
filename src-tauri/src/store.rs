@@ -24,12 +24,35 @@ pub fn read_store() -> Value {
         .unwrap_or_else(|| json!({ "projects": [] }))
 }
 
+/// How long a polling loop may go on trusting the last `settings.engines` read.
+const ENGINES_TTL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// `settings.engines.<engine>` - on unless it is set to `false`.
+///
+/// Read from disk at most once a second. The draft watchers and the transcript
+/// reconcile loop ask several times a second between them, and each ask was a
+/// full read and parse of the store; a toggle in Settings still lands within
+/// the second.
+pub fn engine_on(engine: &str) -> bool {
+    static ENGINES: std::sync::Mutex<Option<(std::time::Instant, Value)>> =
+        std::sync::Mutex::new(None);
+    let mut cached = ENGINES.lock().unwrap_or_else(|e| e.into_inner());
+    let engines = match cached.as_ref() {
+        Some((at, v)) if at.elapsed() < ENGINES_TTL => v,
+        _ => {
+            let fresh = read_store()["settings"]["engines"].clone();
+            &cached.insert((std::time::Instant::now(), fresh)).1
+        }
+    };
+    engines[engine].as_bool() != Some(false)
+}
+
 /// Serializes every store mutation in this process.
 static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Read, mutate, and write the store under [`WRITE_LOCK`].
 pub fn update<T>(f: impl FnOnce(&mut Value) -> Result<T, String>) -> Result<T, String> {
-        // Poisoned lock: disk is still whole (atomic rename); recover, don't stall.
+    // Poisoned lock: disk is still whole (atomic rename); recover, don't stall.
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut store = read_store();
     let out = f(&mut store)?;
@@ -49,7 +72,7 @@ fn write_locked(v: &Value) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let body = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
-        // Unique temp + rename: a crash never truncates, writes never share a tmp.
+    // Unique temp + rename: a crash never truncates, writes never share a tmp.
     let tmp = p.with_extension(format!("json.tmp.{}.{}", std::process::id(), tmp_seq()));
     std::fs::write(&tmp, &body).map_err(|e| e.to_string())?;
     let out = std::fs::rename(&tmp, &p).map_err(|e| e.to_string());

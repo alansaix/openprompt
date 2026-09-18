@@ -1,4 +1,67 @@
-//! Shared IDE names / chat-vs-editor label hints for Enhance watchers.
+//! Shared IDE names / chat-vs-editor label hints for Enhance watchers, and the
+//! arming step the three OS watchers feed.
+
+/// How often the watchers look at the focused field.
+pub const TICK: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// A watched IDE in front: its process and where it sits in [`WATCHED`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrontApp {
+    pub pid: i32,
+    idx: usize,
+}
+
+impl FrontApp {
+    /// The `WATCHED` name: "Cursor", "Code"…
+    pub fn name(&self) -> &'static str {
+        WATCHED[self.idx].0
+    }
+
+    /// The prompt-source tag: "cursor", "vscode"…
+    pub fn source(&self) -> &'static str {
+        WATCHED[self.idx].1
+    }
+}
+
+/// The frontmost (pid, process name) resolved to a watched IDE, or None when
+/// something else - including our own tray and popup - is in front.
+pub fn watched_front(front: Option<(i32, String)>) -> Option<FrontApp> {
+    let (pid, name) = front?;
+    let matched = match_watched(&name)?;
+    let idx = WATCHED.iter().position(|(n, _)| *n == matched)?;
+    Some(FrontApp { pid, idx })
+}
+
+/// A draft worth arming Enhance for: read from a chat box, past the minimum,
+/// and not a "/" command palette. Empty when it is none of those.
+pub fn armable<'a>(app_name: &str, label: &str, text: &'a str) -> Option<&'a str> {
+    if !is_prompt_box(app_name, label) {
+        return None;
+    }
+    let text = text.trim();
+    (text.len() >= crate::enhance::MIN_CHARS && !text.starts_with('/')).then_some(text)
+}
+
+/// Arm or disarm Enhance for the focused `(text, label)` of `app`, and rebuild
+/// the tray only when availability flipped. Off while the engine is off.
+pub fn report_draft(handle: &tauri::AppHandle, app: FrontApp, text: &str, label: &str) {
+    let flipped = match armable(app.name(), label, text) {
+        Some(text) if crate::store::engine_on("ax") => {
+            crate::enhance::arm(app.pid, app.source(), text)
+        }
+        _ => crate::enhance::disarm(),
+    };
+    if flipped {
+        crate::tray::refresh(handle);
+    }
+}
+
+/// Drop the armed draft, rebuilding the tray if there was one.
+pub fn disarm(handle: &tauri::AppHandle) {
+    if crate::enhance::disarm() {
+        crate::tray::refresh(handle);
+    }
+}
 
 /// (frontmost process / window name match, source tag)
 pub const WATCHED: [(&str, &str); 6] = [
@@ -13,7 +76,7 @@ pub const WATCHED: [(&str, &str); 6] = [
     ("Code", "vscode"),
 ];
 
-pub const CHAT_HINTS: [&str; 16] = [
+pub const CHAT_HINTS: [&str; 17] = [
     "chat",
     "ask",
     "plan",
@@ -30,10 +93,16 @@ pub const CHAT_HINTS: [&str; 16] = [
     "chat-input",
     "text entry",
     "textarea",
+    "copilot",
 ];
 
+/// The label mark of a Monaco editor surface - Cursor's, VS Code's and
+/// Antigravity's chat boxes included. Its hidden textarea takes an AX / UIA
+/// SetValue without the editor showing it, so those boxes are pasted into.
+pub const MONACO: &str = "monaco";
+
 pub const EDITOR_HINTS: [&str; 7] = [
-    "monaco",
+    MONACO,
     "minimap",
     "terminal",
     "codemirror",
@@ -45,7 +114,14 @@ pub const EDITOR_HINTS: [&str; 7] = [
 
 /// Labels that are a chat box beyond doubt, even where the box is itself a
 /// Monaco editor (VS Code's "Chat Input") and would trip [`EDITOR_HINTS`].
-const CHAT_SURE: [&str; 2] = ["chat input", "chatinput"];
+const CHAT_SURE: [&str; 6] = [
+    "chat input",
+    "chatinput",
+    "prompt input",
+    "promptinput",
+    "@ for context",
+    "inline chat",
+];
 
 /// Claude / Codex Desktop / ChatGPT.app are chat UIs. Cursor / Antigravity /
 /// VS Code still need a chat-hint so the code editor does not arm Enhance.
@@ -54,10 +130,16 @@ pub fn is_prompt_box(app_name: &str, label: &str) -> bool {
     if CHAT_SURE.iter().any(|k| label.contains(k)) {
         return true;
     }
+    // Cursor's agent box is a Monaco surface with a chat hint on the same
+    // node. Rejecting monaco first left Enhance working in Claude and dead
+    // in Cursor / VS Code Copilot / Antigravity.
+    if CHAT_HINTS.iter().any(|k| label.contains(k)) {
+        return true;
+    }
     if EDITOR_HINTS.iter().any(|k| label.contains(k)) {
         return false;
     }
-    is_chat_only(app_name) || CHAT_HINTS.iter().any(|k| label.contains(k))
+    is_chat_only(app_name)
 }
 
 fn is_chat_only(app_name: &str) -> bool {
@@ -82,17 +164,6 @@ pub fn match_watched(front_name: &str) -> Option<&'static str> {
         .map(|(n, _)| *n)
 }
 
-/// The prompt-source tag for a watched app name.
-// Only the Linux AT-SPI watcher calls this; tests use it everywhere.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub fn source_of(app_name: &str) -> &'static str {
-    WATCHED
-        .iter()
-        .find(|(n, _)| n.eq_ignore_ascii_case(app_name))
-        .map(|(_, s)| *s)
-        .unwrap_or("")
-}
-
 /// One line from the Linux AT-SPI helper: `pid \t app \t role+name \t text`,
 /// with newlines in the draft escaped so a turn stays on one line.
 ///
@@ -100,14 +171,14 @@ pub fn source_of(app_name: &str) -> &'static str {
 /// not watch - the draft of a browser or a terminal is not ours to read.
 // Only the Linux AT-SPI watcher calls this; tests use it everywhere.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub fn parse_atspi_line(line: &str) -> Option<(i32, &'static str, String, String)> {
+pub fn parse_atspi_line(line: &str) -> Option<(FrontApp, String, String)> {
     let mut parts = line.splitn(4, '\t');
     let pid: i32 = parts.next()?.trim().parse().ok()?;
-    let app = match_watched(parts.next()?)?;
+    let app = watched_front(Some((pid, parts.next()?.to_string())))?;
     let label = parts.next()?.to_lowercase();
     // Last field, so a tab typed into the draft survives the split.
     let text = parts.next()?.replace("\\n", "\n");
-    Some((pid, app, label, text))
+    Some((app, label, text))
 }
 
 #[cfg(test)]
@@ -116,17 +187,18 @@ mod tests {
 
     #[test]
     fn atspi_lines_split_into_a_watched_app_and_its_draft() {
-        let (pid, app, label, text) =
+        let (app, label, text) =
             parse_atspi_line("4242\tCursor\tTextbox chat-input\tfix login\\nand logout")
                 .expect("a watched app parses");
-        assert_eq!(pid, 4242);
-        assert_eq!(app, "Cursor");
-        assert!(is_prompt_box(app, &label));
+        assert_eq!(app.pid, 4242);
+        assert_eq!(app.name(), "Cursor");
+        assert_eq!(app.source(), "cursor");
+        assert!(is_prompt_box(app.name(), &label));
         assert_eq!(text, "fix login\nand logout");
 
         // The draft is the last field, so a tab in it is not a field break.
         assert_eq!(
-            parse_atspi_line("1\tClaude\tentry\ta\tb").map(|t| t.3),
+            parse_atspi_line("1\tClaude\tentry\ta\tb").map(|t| t.2),
             Some("a\tb".to_string())
         );
         // Someone else's text box, and the helper's idle line.
@@ -145,10 +217,31 @@ mod tests {
         assert_eq!(match_watched("Cursor Helper (Renderer)"), Some("Cursor"));
         assert_eq!(match_watched("Xcode"), None);
         assert_eq!(match_watched("Firefox"), None);
-        assert_eq!(source_of("Code"), "vscode");
-        assert_eq!(source_of("Codex"), "codex");
-        assert_eq!(source_of("ChatGPT"), "codex");
-        assert_eq!(source_of("Nope"), "");
+
+        let front = |name: &str| watched_front(Some((7, name.to_string())));
+        assert_eq!(front("Code").map(|a| a.source()), Some("vscode"));
+        assert_eq!(front("Codex").map(|a| a.source()), Some("codex"));
+        assert_eq!(front("ChatGPT").map(|a| a.source()), Some("codex"));
+        assert_eq!(front("Nope"), None);
+        assert_eq!(watched_front(None), None);
+    }
+
+    #[test]
+    fn a_draft_arms_only_from_a_chat_box_past_the_minimum() {
+        let long = "please fix the login redirect loop";
+        assert_eq!(armable("Cursor", "chat input", long), Some(long));
+        assert_eq!(
+            armable("Cursor", "chat input", &format!("  {long}  ")),
+            Some(long)
+        );
+        // The code editor never arms, however long the selection.
+        assert_eq!(armable("Cursor", "monaco editor", long), None);
+        // Short drafts and "/" palettes stay disarmed.
+        assert_eq!(armable("Claude", "text entry", "hi there"), None);
+        assert_eq!(
+            armable("Claude", "text entry", "/model claude-opus-4"),
+            None
+        );
     }
 
     #[test]
@@ -163,5 +256,15 @@ mod tests {
         assert!(is_prompt_box("Codex", "text field"));
         assert!(!is_prompt_box("ChatGPT", "monaco editor"));
         assert!(!is_prompt_box("Cursor", "monaco editor"));
+        // Cursor's agent/composer box is Monaco. Rejecting monaco before the
+        // chat hint left Enhance armed in Claude and dead in Cursor.
+        assert!(is_prompt_box("Cursor", "Prompt Input monaco-editor"));
+        assert!(is_prompt_box(
+            "Cursor",
+            "Plan, @ for context, / for commands monaco-mouse-cursor-text"
+        ));
+        assert!(is_prompt_box("Cursor", "composer monaco-editor"));
+        assert!(is_prompt_box("Antigravity", "chat-input monaco"));
+        assert!(is_prompt_box("Code", "Copilot Chat Input monaco-editor"));
     }
 }

@@ -1062,7 +1062,6 @@ export type NotchCell = {
   fetchedAt: number;
   note: string;
   state: NotchWorkState;
-  url: string | null;
 };
 export type NotchSession = {
   id: string;

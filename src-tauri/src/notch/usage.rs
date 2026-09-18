@@ -44,8 +44,6 @@ pub struct Cell {
     pub note: String,
     /// attention | running | done | idle, from the sessions.
     pub state: String,
-    /// Where a click on the cell goes.
-    pub url: Option<String>,
 }
 
 struct Reading {
@@ -109,18 +107,6 @@ pub fn weekly(agent: &str, windows: &[Value]) -> Option<usize> {
         ),
         _ => None,
     }
-}
-
-/// Where a click on an agent's cell goes. OpenPrompt's own plan opens in the app.
-fn usage_url(agent: &str) -> Option<&'static str> {
-    Some(match agent {
-        "claude" => "https://claude.ai/settings/usage",
-        "codex" => "https://chatgpt.com/codex/settings/usage",
-        "cursor" => "https://cursor.com/dashboard",
-        "antigravity" => "https://antigravity.google",
-        "copilot" => "https://github.com/settings/copilot",
-        _ => return None,
-    })
 }
 
 fn empty_note(agent: &str) -> &'static str {
@@ -213,7 +199,6 @@ pub fn cells(pick: &[String], sessions: &[super::sessions::Session]) -> Vec<Cell
                 windows,
                 fetched_at,
                 state: super::sessions::state_of(id, sessions).into(),
-                url: usage_url(id).map(str::to_string),
             }
         })
         .collect();

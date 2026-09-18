@@ -701,18 +701,9 @@ pub fn notch_dismiss(id: String) {
     }
 }
 
-/// A click on a cell or a session row.
+/// A click on a session row, or a menu item that opens the app.
 #[tauri::command]
-pub fn notch_open(
-    app: AppHandle,
-    url: Option<String>,
-    project_id: Option<String>,
-    section: Option<String>,
-) {
-    if let Some(url) = url {
-        let _ = crate::commands::open_browser(&url);
-        return;
-    }
+pub fn notch_open(app: AppHandle, project_id: Option<String>, section: Option<String>) {
     crate::show_main_window(&app);
     let payload = serde_json::json!({ "projectId": project_id, "section": section });
     let _ = app.emit_to("main", OPEN_EVENT, payload);
@@ -745,7 +736,7 @@ pub fn on_menu(app: &AppHandle, id: &str) -> bool {
         "notch:refresh" => {
             std::thread::spawn(notch_refresh);
         }
-        "notch:settings" => notch_open(app.clone(), None, None, Some("notch".into())),
+        "notch:settings" => notch_open(app.clone(), None, Some("notch".into())),
         "notch:snooze" => {
             let mut cfg = config();
             cfg.snoozed_until = now_ms() + SNOOZE_MS;

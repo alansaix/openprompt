@@ -549,10 +549,6 @@ export function NotchApp() {
         // The cell's click is the popup's first button.
         const status = snapRef.current?.enhance;
         if (status?.available && !status.busy) void enhanceTrigger('full').catch(() => {});
-      } else if (press.current?.id) {
-        const cell = snapRef.current?.cells.find(c => c.id === press.current?.id);
-        if (cell?.url) void invoke('notch_open', { url: cell.url }).catch(() => {});
-        else if (cell) void invoke('notch_open', { section: 'plan' }).catch(() => {});
       }
       press.current = null;
     };

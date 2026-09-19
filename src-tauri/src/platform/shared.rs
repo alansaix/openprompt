@@ -101,6 +101,12 @@ pub const CHAT_HINTS: [&str; 17] = [
 /// SetValue without the editor showing it, so those boxes are pasted into.
 pub const MONACO: &str = "monaco";
 
+/// The class of the node a Monaco editor focuses once it runs on the
+/// EditContext API, as VS Code now does. Its label no longer says "monaco",
+/// and a UI Automation SetValue on it misses the editor just the same.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const EDIT_CONTEXT: &str = "native-edit-context";
+
 pub const EDITOR_HINTS: [&str; 7] = [
     MONACO,
     "minimap",
@@ -204,6 +210,24 @@ mod tests {
         // Someone else's text box, and the helper's idle line.
         assert!(parse_atspi_line("1\tFirefox\tentry\thello").is_none());
         assert!(parse_atspi_line("").is_none());
+    }
+
+    /// Labels as the Windows watcher builds them from VS Code 1.10x on
+    /// UI Automation: name, then class, lowercased.
+    #[test]
+    fn vscode_on_windows_arms_only_once_it_names_the_chat_box() {
+        let long = "create an ios like calendar with a rest backend";
+        // Screen reader optimized mode on: the chat box says what it is.
+        let chat = "chat input (agent), edit files in your workspace. press enter to send                     out the request. use alt+f1 for chat accessibility help. native-edit-context edit";
+        assert_eq!(armable("Code", chat, long), Some(long));
+        // Off: the same node is an anonymous notice, in the chat and the editor alike.
+        let hidden = "the editor is not accessible at this time. to enable screen reader                       optimized mode, use shift+alt+f1 native-edit-context edit";
+        assert!(hidden.contains(crate::platform::vscode::INACCESSIBLE));
+        assert_eq!(armable("Code", hidden, hidden), None);
+        // The code editor in that mode still never arms.
+        let editor =
+            "editor content;press alt+f1 for accessibility options. native-edit-context edit";
+        assert_eq!(armable("Code", editor, long), None);
     }
 
     #[test]

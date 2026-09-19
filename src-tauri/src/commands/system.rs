@@ -296,6 +296,24 @@ pub fn ax_trusted() -> bool {
     }
 }
 
+/// VS Code's screen reader optimized mode, which Enhance needs to read its
+/// chat box on Windows: `{available, on, blocked}`. See `platform::vscode`.
+#[tauri::command(async)]
+pub fn vscode_a11y_status() -> serde_json::Value {
+    let available = cfg!(windows) && crate::platform::vscode::installed();
+    serde_json::json!({
+        "available": available,
+        "on": available && crate::platform::vscode::is_on(),
+        "blocked": available && crate::platform::vscode::blocked(),
+    })
+}
+
+/// Switch VS Code's screen reader optimized mode on, or back to `auto`.
+#[tauri::command(async)]
+pub fn vscode_set_a11y(on: bool) -> Result<bool, String> {
+    crate::platform::vscode::choose(on)
+}
+
 /// Opens Privacy & Security → Accessibility (macOS only; no-op elsewhere).
 #[tauri::command]
 pub fn open_accessibility_settings(app: tauri::AppHandle) {

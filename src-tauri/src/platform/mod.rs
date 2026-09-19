@@ -2,6 +2,7 @@
 
 mod paste;
 pub mod shared;
+pub mod vscode;
 
 #[cfg(target_os = "linux")]
 pub mod linux;

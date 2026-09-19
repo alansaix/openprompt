@@ -14,6 +14,7 @@
 
 use crate::paths::log_line;
 use crate::platform::shared::{disarm, report_draft, watched_front, TICK};
+use crate::platform::vscode;
 
 /// How far up the ancestors to look for the text element, as macOS walks
 /// `AXParent`: the focused node is often an inner span of the real input.
@@ -135,7 +136,10 @@ pub mod uia {
         let Ok(mut el) = automation.get_focused_element() else {
             return false;
         };
-        if element_label(&el).contains(crate::platform::shared::MONACO) {
+        let label = element_label(&el);
+        if label.contains(crate::platform::shared::MONACO)
+            || label.contains(crate::platform::shared::EDIT_CONTEXT)
+        {
             return false;
         }
         for _ in 0..PARENT_WALK {
@@ -304,8 +308,35 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
             }
 
             match uia::focused_input(&automation, &walker) {
+                // VS Code with screen reader optimized mode off: what reads
+                // as the text is its "not accessible" notice, not a draft.
+                Some((_, label))
+                    if app.source() == "vscode" && label.contains(vscode::INACCESSIBLE) =>
+                {
+                    miss_streak = 0;
+                    if vscode::note_blocked() {
+                        let said = match vscode::enable_automatically() {
+                            Ok(true) => {
+                                "turned on its screen reader optimized mode, as a Mac does".into()
+                            }
+                            Ok(false) => {
+                                "\"Let Enhance read VS Code's chat\" is off in Settings".into()
+                            }
+                            Err(e) => {
+                                format!("could not turn on screen reader optimized mode: {e}")
+                            }
+                        };
+                        log_line(&format!(
+                            "enhance windows: VS Code hid its chat box; {said}"
+                        ));
+                    }
+                    report_draft(&handle, app, "", &label);
+                }
                 Some((text, label)) => {
                     miss_streak = 0;
+                    if app.source() == "vscode" {
+                        vscode::note_readable();
+                    }
                     report_draft(&handle, app, &text, &label);
                 }
                 None => {

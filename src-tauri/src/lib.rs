@@ -154,6 +154,8 @@ pub fn run() {
             commands::legal_accepted,
             commands::ax_trusted,
             commands::open_accessibility_settings,
+            commands::vscode_a11y_status,
+            commands::vscode_set_a11y,
             commands::restart_app,
             commands::enhance_status,
             commands::enhance_trigger,

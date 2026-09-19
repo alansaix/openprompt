@@ -6,6 +6,7 @@ import {
   CircleDotIcon,
   CodeIcon,
   CoinsIcon,
+  CopyIcon,
   EyeIcon,
   FileDiffIcon,
   FilePenIcon,
@@ -18,8 +19,10 @@ import {
   ListTodoIcon,
   MapIcon,
   MessageSquareIcon,
+  PenLineIcon,
   PlusIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
   SearchIcon,
   Settings2Icon,
   SquareIcon,
@@ -48,7 +51,13 @@ import {
   ConversationContent,
   ConversationScrollButton,
 } from '@/components/ai-elements/conversation';
-import { Message, MessageContent, MessageResponse } from '@/components/ai-elements/message';
+import {
+  Message,
+  MessageAction,
+  MessageActions,
+  MessageContent,
+  MessageResponse,
+} from '@/components/ai-elements/message';
 import {
   PromptInput,
   PromptInputBody,
@@ -72,10 +81,12 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
 import { useDraft } from '@/lib/use-draft';
+import { fmtTokens, hasMeasured, measuredLines, measuredSource } from '@/lib/measured-usage';
 import { foldName, mentionAt, unknownMentions, withMentions } from '@/lib/agent-mentions';
 import {
   AgentSettingsView,
@@ -98,6 +109,7 @@ import {
   cancelAgentTask,
   classifyAgentGoal,
   enhanceAgentDraft,
+  cancelEnhanceAgentDraft,
   getAgentContextTask,
   getChanges,
   gitInfo,
@@ -393,6 +405,8 @@ export function AgentModeView({
    * must rewrite the draft, not start the run.
    */
   const pendingEnhance = React.useRef(false);
+  /** The mode that pending Enhance ask was for, so the retry keeps it. */
+  const pendingQuick = React.useRef(false);
 
   React.useEffect(() => {
     setPendingGoal(null);
@@ -429,6 +443,8 @@ export function AgentModeView({
   // Kept across tab switches: leaving the pane must not eat what you typed.
   const [draft, setDraft] = useDraft(`agent:${projectId}`);
   const [enhancing, setEnhancing] = React.useState(false);
+  /** Bumped by each Enhance and by Stop; a reply for an older run is dropped. */
+  const enhanceRun = React.useRef(0);
   // named team agents for this project, and the open @ autocomplete
   const [team, setTeam] = React.useState<TeamAgent[]>([]);
   const [mention, setMention] = React.useState<{ start: number; query: string } | null>(null);
@@ -779,7 +795,7 @@ export function AgentModeView({
       setPendingGoal(null);
       pendingEnhance.current = false;
       if (!goal) return;
-      if (rewrite) await enhanceDraft(goal);
+      if (rewrite) await enhanceDraft(goal, pendingQuick.current);
       else await start(goal, true);
     } catch (e) {
       toast.error(String(e));
@@ -800,7 +816,7 @@ export function AgentModeView({
     setPendingCli(null);
     pendingEnhance.current = false;
     if (rewrite) {
-      await enhanceDraft(pending.goal);
+      await enhanceDraft(pending.goal, pendingQuick.current);
       return;
     }
     if (liveRunning) return;
@@ -888,21 +904,27 @@ export function AgentModeView({
 
   // Same Smart Enhance the tray offers for outside apps, on the in-app draft.
   // `retry` is the text a just-granted permission was asked for.
-  const enhanceDraft = async (retry?: string) => {
+  // Quick Enhance needs no project files, so it skips the permission asks.
+  const enhanceDraft = async (retry?: string, quick = false) => {
     const text = (retry ?? draft).trim();
     if (!text || enhancing) return;
     if (retry) setDraft(text);
-    const granted = await permissionStatus()
-      .then(p => projectIsGranted(p.granted, projectId))
-      .catch(() => false);
+    const granted =
+      quick ||
+      (await permissionStatus()
+        .then(p => projectIsGranted(p.granted, projectId))
+        .catch(() => false));
     if (!granted) {
       pendingEnhance.current = true;
       setPendingGoal(text);
       return;
     }
+    pendingQuick.current = quick;
+    const run = ++enhanceRun.current;
     setEnhancing(true);
     try {
-      const r = await enhanceAgentDraft(projectId, folder, text);
+      const r = await enhanceAgentDraft(projectId, folder, text, quick);
+      if (run !== enhanceRun.current) return; // stopped
       setDraft(
         withMentions(
           text,
@@ -911,6 +933,7 @@ export function AgentModeView({
         )
       );
     } catch (e) {
+      if (run !== enhanceRun.current) return; // stopped: its "Cancelled" is expected
       const key = permissionDeniedKey(e);
       if (key === permissionKey('project', projectId)) {
         pendingEnhance.current = true;
@@ -924,8 +947,15 @@ export function AgentModeView({
       }
       toast.error(String(e));
     } finally {
-      setEnhancing(false);
+      if (run === enhanceRun.current) setEnhancing(false);
     }
+  };
+
+  // The draft stays as it was typed.
+  const stopEnhance = () => {
+    enhanceRun.current++;
+    setEnhancing(false);
+    void cancelEnhanceAgentDraft().catch(() => {});
   };
 
   // Which team agents still match the half-typed @name.
@@ -1159,6 +1189,26 @@ export function AgentModeView({
                   <React.Fragment key={turn.startedAt ?? i}>
                     <Message from="user">
                       <MessageContent>{turn.goal}</MessageContent>
+                      <MessageActions className="-mt-1.5 ml-auto gap-0 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                        <MessageAction
+                          tooltip="Copy prompt"
+                          onClick={() =>
+                            navigator.clipboard
+                              .writeText(turn.goal)
+                              .then(() => toast('Copied to clipboard'))
+                              .catch(() => {})
+                          }
+                        >
+                          <CopyIcon className="size-3.5" />
+                        </MessageAction>
+                        <MessageAction
+                          tooltip="Resubmit"
+                          disabled={starting}
+                          onClick={() => submit({ text: turn.goal, files: [] })}
+                        >
+                          <RotateCcwIcon className="size-3.5" />
+                        </MessageAction>
+                      </MessageActions>
                     </Message>
                     <Message from="assistant">
                       <div className="w-full min-w-0 space-y-3">
@@ -1311,18 +1361,55 @@ export function AgentModeView({
                   onToggle={() => setKindOverride(sendKind === 'chat' ? 'task' : 'chat')}
                 />
                 <div className="ml-auto flex shrink-0 items-center gap-1">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 gap-1.5 px-2 text-sm font-normal text-muted-foreground"
-                    title="Rewrite the draft with project context before running it"
-                    disabled={!draft.trim() || enhancing || liveRunning}
-                    onClick={() => void enhanceDraft()}
-                  >
-                    <SparklesIcon className={cn('size-3.5', enhancing && 'animate-pulse')} />
-                    {enhancing ? 'Enhancing…' : 'Enhance'}
-                  </Button>
+                  {enhancing ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 gap-1.5 px-2 text-sm font-normal text-muted-foreground"
+                      title="Stop enhancing - the draft stays as you typed it"
+                      onClick={stopEnhance}
+                    >
+                      <SparklesIcon className="size-3.5 animate-pulse" />
+                      Enhancing…
+                      <SquareIcon className="size-3 fill-current" />
+                    </Button>
+                  ) : (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 gap-1.5 px-2 text-sm font-normal text-muted-foreground"
+                            title="Rewrite the draft before running it"
+                            disabled={!draft.trim() || liveRunning}
+                          />
+                        }
+                      >
+                        <SparklesIcon className="size-3.5" />
+                        Enhance
+                        <ChevronDownIcon className="size-3 opacity-60" />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-56">
+                        <DropdownMenuItem
+                          title="Rewrite with project context"
+                          onClick={() => void enhanceDraft()}
+                        >
+                          <SparklesIcon className="size-3.5" />
+                          Smart Enhance
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          title="Rewrite from the draft alone - no project context"
+                          onClick={() => void enhanceDraft(undefined, true)}
+                        >
+                          <PenLineIcon className="size-3.5" />
+                          Quick Enhance
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
                   {running && (
                     <Button
                       type="button"
@@ -1512,7 +1599,9 @@ function ChatTurn({ task, stream }: { task: AgentTask; stream?: AgentStream }) {
       ) : null}
       {running && stream && stream.tools.length > 0 && <LiveTools tools={stream.tools} compact />}
       {!running && task.phase === 'error' && task.error && (
-        <p className="text-sm text-destructive">{task.error}</p>
+        <p className="text-sm text-destructive" title={task.error}>
+          {firstSentence(task.error)}
+        </p>
       )}
       {!running && task.phase === 'cancelled' && (
         <p className="text-sm text-muted-foreground">Stopped.</p>
@@ -1654,7 +1743,9 @@ function TaskTurn({
         </div>
       )}
       {!running && task.phase === 'error' && task.error && !showResult && (
-        <p className="text-sm text-destructive">{task.error}</p>
+        <p className="text-sm text-destructive" title={task.error}>
+          {firstSentence(task.error)}
+        </p>
       )}
 
       {/* the planner reading the repo, before there are steps */}
@@ -1820,7 +1911,7 @@ function statusLine(
     if (failedCount) {
       return `${failedCount} of ${task.subtasks.length} step${task.subtasks.length === 1 ? '' : 's'} failed${time}.`;
     }
-    return task.error ?? 'The run failed.';
+    return task.error ? firstSentence(task.error) : 'The run failed.';
   }
   const who = team
     ? `${task.team?.join(', ')}${(task.rounds ?? 0) > 1 ? ` · ${task.rounds} rounds` : ''}`
@@ -1925,6 +2016,8 @@ function SubTaskStep({ subtask: st, stream }: { subtask: AgentSubTask; stream?: 
   const status =
     st.status === 'done' || failed ? 'complete' : st.status === 'running' ? 'active' : 'pending';
   const recovered = st.status === 'done' && st.attempts.length > 0;
+  // A failed attempt while the step still runs is a model switch, not an error.
+  const moving = recovered || st.status === 'running';
   const limitSwitches = st.attempts.filter(a => a.limit).length;
 
   return (
@@ -1953,16 +2046,12 @@ function SubTaskStep({ subtask: st, stream }: { subtask: AgentSubTask; stream?: 
             <ChainOfThoughtSearchResult
               key={i}
               className={cn(
-                recovered
-                  ? 'text-muted-foreground'
-                  : a.limit
-                    ? 'text-amber-600'
-                    : 'text-destructive'
+                moving ? 'text-muted-foreground' : a.limit ? 'text-amber-600' : 'text-destructive'
               )}
               title={a.error}
             >
               {/* the reason, not just "error" — tooltips fail when every agent fails */}
-              {recovered ? 'skipped ' : ''}
+              {moving ? 'switched from ' : ''}
               {label(a.agent)}: {a.limit ? 'usage limit' : firstSentence(a.error)}
             </ChainOfThoughtSearchResult>
           ))}
@@ -2441,12 +2530,6 @@ function UsageBar({ label, usedPercent, resetsAt, used, limit }: AgentUsage['win
   );
 }
 
-function fmtTokens(n: number) {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(n);
-}
-
 /** ~4 characters per token, for saved chats / CLIs that never stored a count. */
 function estimateTokens(text: string) {
   const n = text.length;
@@ -2478,7 +2561,23 @@ function taskTokens(task: AgentTask) {
 }
 
 /** Enough of an error to act on, without wrapping the whole badge row. */
+/**
+ * Transport noise (a proxy's HTML page, a dropped socket, a 5xx) in words a
+ * user can read. The raw text stays in the row's tooltip for debugging.
+ */
+function plainError(err: string): string | null {
+  const e = err.toLowerCase();
+  if (e.includes('<!doctype') || e.includes('<html') || e.includes('non-json body'))
+    return 'The model service turned the request away.';
+  if (e.includes("couldn't reach") || e.includes('timed out') || e.includes('connection'))
+    return "Couldn't reach the model.";
+  if (/http 5\d\d/.test(e)) return 'The model service had a hiccup.';
+  return null;
+}
+
 function firstSentence(err: string) {
+  const plain = plainError(err);
+  if (plain) return plain;
   const one = err.trim().split(/(?<=[.!?])\s/)[0] ?? err;
   return one.length > 120 ? `${one.slice(0, 117)}…` : one;
 }
@@ -2488,12 +2587,7 @@ function UsageCard({ usage: u }: { usage: AgentUsage }) {
   const now = Date.now();
   const exhausted = u.exhaustedUntil != null && u.exhaustedUntil > now;
   const cooling = !exhausted && u.cooldownUntil != null && u.cooldownUntil > now;
-  const hasMeasured =
-    u.measured != null &&
-    (u.measured.tokens5h > 0 ||
-      u.measured.requests5h > 0 ||
-      u.measured.tokens7d > 0 ||
-      u.measured.requests7d > 0);
+  const measured = hasMeasured(u.measured) ? u.measured : null;
   const status = exhausted
     ? `Quota over · ${untilText(u.exhaustedUntil!)}`
     : cooling
@@ -2502,7 +2596,7 @@ function UsageCard({ usage: u }: { usage: AgentUsage }) {
         ? 'Not installed'
         : u.problem
           ? u.problem
-          : u.windows.length === 0 && !hasMeasured
+          : u.windows.length === 0 && !measured
             ? 'No live usage'
             : null;
 
@@ -2536,15 +2630,12 @@ function UsageCard({ usage: u }: { usage: AgentUsage }) {
               <UsageBar key={i} {...w} />
             ))}
           </div>
-        ) : hasMeasured ? (
+        ) : measured ? (
           <div className="space-y-1.5 text-sm font-normal text-muted-foreground">
-            <p>
-              5-hour · {fmtTokens(u.measured!.tokens5h)} tokens · {u.measured!.requests5h} requests
-            </p>
-            <p>
-              Weekly · {fmtTokens(u.measured!.tokens7d)} tokens · {u.measured!.requests7d} requests
-            </p>
-            <p className="text-xs">From session logs</p>
+            {measuredLines(measured).map(line => (
+              <p key={line}>{line}</p>
+            ))}
+            <p className="text-xs">{measuredSource(measured)}</p>
           </div>
         ) : (
           <p
@@ -2558,7 +2649,7 @@ function UsageCard({ usage: u }: { usage: AgentUsage }) {
         )}
       </div>
 
-      {(u.windows.length > 0 || hasMeasured) && status && (
+      {(u.windows.length > 0 || measured) && status && (
         <p
           className={cn(
             'shrink-0 text-sm font-normal text-muted-foreground',

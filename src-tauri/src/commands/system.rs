@@ -341,6 +341,12 @@ pub fn enhance_trigger(app: tauri::AppHandle, mode: String) -> Result<(), String
     Ok(())
 }
 
+/// Stop the running Enhance from the tray popup or the notch.
+#[tauri::command(async)]
+pub fn enhance_cancel(app: tauri::AppHandle) {
+    crate::enhance::cancel(&app);
+}
+
 /// Dismiss the tray enhance popup (blur / escape).
 #[tauri::command(async)]
 pub fn enhance_popup_hide(app: tauri::AppHandle) {

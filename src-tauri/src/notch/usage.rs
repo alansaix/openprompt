@@ -39,6 +39,9 @@ pub struct Cell {
     pub headline: Option<usize>,
     /// Index of the weekly window, for the optional second ring.
     pub weekly: Option<usize>,
+    /// Tokens our own turns spent, for an agent with no provider windows
+    /// (Copilot) - the Agent Usage card's `measured`.
+    pub measured: Option<Value>,
     pub fetched_at: u64,
     /// Why there is nothing to show, when there is nothing.
     pub note: String,
@@ -191,6 +194,11 @@ pub fn cells(pick: &[String], sessions: &[super::sessions::Session]) -> Vec<Cell
                 status: status.into(),
                 headline: headline(id, &windows),
                 weekly: weekly(id, &windows),
+                measured: if windows.is_empty() {
+                    crate::gateway::relay_measured(id)
+                } else {
+                    None
+                },
                 note: if windows.is_empty() {
                     empty_note(id).into()
                 } else {
@@ -275,6 +283,25 @@ mod tests {
             w("Gemini · weekly", 100.0, false),
         ];
         assert_eq!(headline("antigravity", &spent), Some(0));
+    }
+
+    /// The notch carries relay-measured usage in the same shape as Agent Usage.
+    #[test]
+    fn a_cell_carries_measured_usage() {
+        let m = json!({ "tokens5h": 1, "requests5h": 1, "tokens7d": 1, "requests7d": 1 });
+        let cell = Cell {
+            id: "copilot".into(),
+            label: "Copilot".into(),
+            status: "none".into(),
+            windows: vec![],
+            headline: None,
+            weekly: None,
+            measured: Some(m.clone()),
+            fetched_at: 0,
+            note: String::new(),
+            state: "idle".into(),
+        };
+        assert_eq!(serde_json::to_value(&cell).unwrap()["measured"], m);
     }
 
     #[test]

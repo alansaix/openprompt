@@ -1555,6 +1555,8 @@ pub fn prompt(cwd: &str, text: &str) -> Result<String, String> {
                 note_auth_error(id, None);
                 return Ok(out);
             }
+            // Stopped by the user: not a failure, and not a reason to try the next.
+            Err(e) if is_cancel(&e) => return Err(e),
             Err(e) => {
                 let limit = is_limit_error(&e);
                 crate::gateway::record(id, if limit { "limit" } else { "error" });
@@ -1613,6 +1615,7 @@ pub fn oneshot(
     for (i, run) in order.iter().enumerate() {
         match run() {
             Ok(out) => return Ok(out),
+            Err(e) if is_cancel(&e) => return Err(e),
             Err(e) => {
                 if i == 0 && !failover {
                     return Err(e);
@@ -1837,7 +1840,7 @@ fn prompt_agent_within(
         model.as_deref(),
         idle,
     );
-    match (out, model) {
+    let out = match (out, model) {
         // The CLI lists the model but the account cannot run it ("Cannot use this
         // model"): remember that and answer on the CLI's default instead of failing
         // the step. The failing model is skipped by Automatic from now on.
@@ -1850,7 +1853,12 @@ fn prompt_agent_within(
             prompt_agent_on_model(a, &b, cwd, text, budget, task, allow, None, idle)
         }
         (out, _) => out,
+    };
+    // Agents with no provider quota (Copilot) show what our turns spent instead.
+    if let Ok(o) = &out {
+        crate::gateway::record_tokens(a.id, o.input_tokens + o.output_tokens);
     }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]

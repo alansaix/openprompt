@@ -210,10 +210,25 @@ pub fn agent_enhance_draft(
     project_id: String,
     folder: String,
     text: String,
+    // Quick Enhance: the draft alone, no project files.
+    quick: Option<bool>,
 ) -> Result<Value, String> {
     crate::account::sync();
-    let out = crate::enhance::enhance_chat_draft(&project_id, &folder, &text)?;
+    // A Stop pressed earlier must not cancel this one before it starts.
+    crate::acp::clear_abort();
+    let out = if quick.unwrap_or(false) {
+        crate::enhance::enhance_chat_draft_quick(&folder, &text)?
+    } else {
+        crate::enhance::enhance_chat_draft(&project_id, &folder, &text)?
+    };
     Ok(json!({ "text": out }))
+}
+
+/// Stop a composer Enhance. The hosted request cannot be interrupted; the
+/// composer drops its reply instead.
+#[tauri::command(async)]
+pub fn agent_cancel_enhance() {
+    crate::acp::abort_now();
 }
 
 /// Reopen a saved chat as the live one so the next message continues its thread.

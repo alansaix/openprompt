@@ -7,11 +7,12 @@
 import * as React from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Loader2Icon, PenLineIcon } from 'lucide-react';
+import { Loader2Icon, PenLineIcon, SquareIcon } from 'lucide-react';
 
 import {
   NOTCH_EVENT,
   enhanceStatus,
+  enhanceCancel,
   enhanceTrigger,
   notchState,
   type EnhanceStatus,
@@ -22,6 +23,7 @@ import {
   type NotchWorkState,
 } from '@/store';
 
+import { fmtTokens, hasMeasured, measuredLines, measuredSource } from '@/lib/measured-usage';
 import { EnhanceMark } from './enhance-mark';
 import './notch.css';
 
@@ -238,7 +240,16 @@ function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: 
       {stale && cell.fetchedAt > 0 && (
         <div className="notch-sub">Updated {ago(cell.fetchedAt, now)}</div>
       )}
-      {cell.windows.length === 0 ? (
+      {cell.windows.length === 0 && hasMeasured(cell.measured) ? (
+        <div className="notch-win">
+          {measuredLines(cell.measured).map(line => (
+            <div key={line} className="notch-row">
+              <span className="notch-label">{line}</span>
+            </div>
+          ))}
+          <div className="notch-used">{measuredSource(cell.measured)}</div>
+        </div>
+      ) : cell.windows.length === 0 ? (
         <div className="notch-note">{cell.note || 'Waiting for the first reading…'}</div>
       ) : (
         cell.windows.map((w, i) => <WindowBlock key={`${w.label}-${i}`} w={w} now={now} />)
@@ -293,7 +304,13 @@ function EnhanceCell({ phase }: { phase: EnhancePhase }) {
     <div
       className="notch-cell"
       data-cell={ENHANCE_ID}
-      title={phase === 'ready' ? 'Click for Smart Enhance' : undefined}
+      title={
+        phase === 'ready'
+          ? 'Click for Smart Enhance'
+          : phase === 'busy'
+            ? 'Click to stop'
+            : undefined
+      }
     >
       <div className={`notch-ringwrap${phase === 'idle' || phase === 'off' ? ' notch-dim' : ''}`}>
         <svg viewBox="0 0 56 56">
@@ -350,10 +367,19 @@ function EnhanceCard({ initial }: { initial: EnhanceStatus }) {
         <>
           <div className="notch-draft">{status.draft || '…'}</div>
           {status.busy ? (
-            <button type="button" className="notch-btn" disabled>
+            <div className="notch-btn notch-busy">
               <Loader2Icon className="notch-btn-icon notch-spin" />
               Enhancing…
-            </button>
+              <button
+                type="button"
+                className="notch-stop"
+                title="Stop enhancing - the draft stays as you typed it"
+                onClick={() => void enhanceCancel().catch(() => {})}
+              >
+                <SquareIcon className="notch-stop-icon" />
+                Stop
+              </button>
+            </div>
           ) : (
             <>
               <button
@@ -548,7 +574,8 @@ export function NotchApp() {
       } else if (press.current?.id === ENHANCE_ID) {
         // The cell's click is the popup's first button.
         const status = snapRef.current?.enhance;
-        if (status?.available && !status.busy) void enhanceTrigger('full').catch(() => {});
+        if (status?.busy) void enhanceCancel().catch(() => {});
+        else if (status?.available) void enhanceTrigger('full').catch(() => {});
       }
       press.current = null;
     };
@@ -617,7 +644,13 @@ export function NotchApp() {
                   <Glyph id={cell.id} />
                 </div>
               </div>
-              <div className="notch-pct">{head ? `${pctText(head.usedPercent)}%` : '—'}</div>
+              <div className="notch-pct">
+                {head
+                  ? `${pctText(head.usedPercent)}%`
+                  : hasMeasured(cell.measured)
+                    ? fmtTokens(cell.measured.tokens5h)
+                    : '—'}
+              </div>
             </div>
           );
         })}

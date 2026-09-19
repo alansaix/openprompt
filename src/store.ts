@@ -651,13 +651,8 @@ export type AgentUsage = {
   /** What kind of limit this provider meters, e.g. "5-hour + weekly windows". */
   limitKinds: string;
   windows: AgentUsageWindow[];
-  /** Claude fallback when live is unreachable: tokens from local session logs. */
-  measured: {
-    tokens5h: number;
-    requests5h: number;
-    tokens7d: number;
-    requests7d: number;
-  } | null;
+  /** No live gauges: Claude's session logs, or Copilot's turns run through OpenPrompt. */
+  measured: MeasuredUsage | null;
   prompts24h: number;
   prompts7d: number;
   pipelineCalls24h: number;
@@ -846,9 +841,10 @@ export const enhanceTeamAgent = (
   description: string
 ) => invoke<{ text: string }>('enhance_team_agent', { projectId, folder, name, description });
 
-/** Smart Enhance for the Agent Mode composer - returns the rewritten draft. */
-export const enhanceAgentDraft = (projectId: string, folder: string, text: string) =>
-  invoke<{ text: string }>('agent_enhance_draft', { projectId, folder, text });
+/** Smart (project context) or Quick (draft alone) Enhance for the Agent Mode composer. */
+export const enhanceAgentDraft = (projectId: string, folder: string, text: string, quick = false) =>
+  invoke<{ text: string }>('agent_enhance_draft', { projectId, folder, text, quick });
+export const cancelEnhanceAgentDraft = () => invoke<void>('agent_cancel_enhance');
 
 /** rtk (github.com/rtk-ai/rtk): CLI proxy that compresses bash output agents read. */
 export type RtkStatus = {
@@ -942,6 +938,8 @@ export type EnhanceStatus = {
 export const enhanceStatus = () => invoke<EnhanceStatus>('enhance_status');
 export const enhanceTrigger = (mode: 'full' | 'wording') =>
   invoke<void>('enhance_trigger', { mode });
+/** Stop the running tray / notch Enhance; the draft is left as typed. */
+export const enhanceCancel = () => invoke<void>('enhance_cancel');
 export const enhancePopupHide = () => invoke<void>('enhance_popup_hide');
 
 // -- per-project context: instructions + index (prompts/changes + user paths) --
@@ -1049,6 +1047,15 @@ export type NotchWindow = {
   used?: number;
   limit?: number;
 };
+/** Tokens and requests over the last 5 hours / week, when no quota is reported. */
+export type MeasuredUsage = {
+  tokens5h: number;
+  requests5h: number;
+  tokens7d: number;
+  requests7d: number;
+  /** `chats`: our own turns through the agent (Copilot); absent: Claude session logs. */
+  source?: 'chats';
+};
 export type NotchCell = {
   id: string;
   label: string;
@@ -1059,6 +1066,8 @@ export type NotchCell = {
   headline: number | null;
   /** Index of the weekly window, for the optional second ring. */
   weekly: number | null;
+  /** Relay-measured usage when the provider reports no windows (Copilot). */
+  measured: MeasuredUsage | null;
   fetchedAt: number;
   note: string;
   state: NotchWorkState;

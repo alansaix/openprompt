@@ -1,10 +1,16 @@
 import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Loader2Icon, PenLineIcon, SparklesIcon } from 'lucide-react';
+import { Loader2Icon, PenLineIcon, SparklesIcon, SquareIcon } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { enhancePopupHide, enhanceStatus, enhanceTrigger, type EnhanceStatus } from '@/store';
+import {
+  enhanceCancel,
+  enhancePopupHide,
+  enhanceStatus,
+  enhanceTrigger,
+  type EnhanceStatus,
+} from '@/store';
 
 import './App.css';
 
@@ -69,10 +75,20 @@ export function EnhancePopup() {
       {/* Footer: always pinned - never pushed off-screen by a long draft */}
       <div className="shrink-0 space-y-1.5 border-t border-border px-3 py-2">
         {status.busy ? (
-          <Button size="sm" className="h-8 w-full whitespace-normal" disabled>
-            <Loader2Icon className="size-3.5 animate-spin" />
-            Enhancing…
-          </Button>
+          <div className="flex h-8 w-full items-center gap-2 pl-2.5">
+            <Loader2Icon className="size-3.5 shrink-0 animate-spin" />
+            <span className="flex-1 truncate text-xs font-medium">Enhancing…</span>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
+              title="Stop enhancing - the draft stays as you typed it"
+              onClick={() => void enhanceCancel().catch(() => {})}
+            >
+              <SquareIcon className="size-2.5 fill-current" />
+              Stop
+            </Button>
+          </div>
         ) : (
           <>
             <Button

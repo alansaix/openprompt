@@ -1,6 +1,6 @@
 //! Tray "Enhance prompt": hosted API or local agent CLI, then write back.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 /// Show the tray item once a draft reaches this many chars.
@@ -11,6 +11,8 @@ static DRAFT: Mutex<String> = Mutex::new(String::new());
 /// Which IDE the armed draft is in (selects the workspace context file).
 static SOURCE: Mutex<String> = Mutex::new(String::new());
 static BUSY: AtomicBool = AtomicBool::new(false);
+/// Bumped by each run and by Stop; a run that is no longer current drops its result.
+static RUN: AtomicU64 = AtomicU64::new(0);
 
 /// Remember an enhanceable draft and its IDE. True if availability flipped.
 pub fn arm(pid: i32, source: &str, draft: &str) -> bool {
@@ -367,6 +369,32 @@ pub fn enhance_chat_draft(project_id: &str, folder: &str, draft: &str) -> Result
     )
 }
 
+/// Quick Enhance for an Agent Mode draft: no project files, just the draft
+/// plus the project's own instructions - the notch's Quick Enhance, in-app.
+pub fn enhance_chat_draft_quick(folder: &str, draft: &str) -> Result<String, String> {
+    let draft = draft.trim();
+    if draft.is_empty() {
+        return Err("Type a task first.".into());
+    }
+    let rules = crate::context::instructions_for("", Some(folder));
+    let api = || {
+        crate::account::check(crate::account::Op::Wording)?;
+        crate::hosted::enhance(
+            draft,
+            rules.as_deref().unwrap_or_default(),
+            quick_target_words(draft),
+            "wording",
+        )
+    };
+    let cwd = crate::paths::home_dir().to_string_lossy().into_owned();
+    let cli = || crate::acp::prompt(&cwd, &quick_ask_with(draft, rules.as_deref()));
+    let out = strip_fences(&crate::acp::oneshot(crate::acp::enhance_on(), &cli, &api)?);
+    if out.is_empty() {
+        return Err("The rewrite came back empty.".into());
+    }
+    Ok(out)
+}
+
 /// Connected CLI first; hosted API as fallback. `hosted_prompt` is the API mode.
 fn enhance_draft_with(
     project_id: &str,
@@ -536,6 +564,22 @@ mod tests {
     }
 }
 
+/// Stop the running Enhance: the draft is left as typed.
+pub fn cancel(handle: &tauri::AppHandle) {
+    if !BUSY.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    RUN.fetch_add(1, Ordering::SeqCst);
+    // The stop signal is shared with Agent Mode: kill the CLI call only when no
+    // run would go down with it. Otherwise it finishes and is ignored. The
+    // hosted request cannot be interrupted either way.
+    if !crate::agents::running() {
+        crate::acp::abort_now();
+    }
+    crate::paths::log_line("enhance: stopped");
+    crate::tray::flash(handle, "Enhance stopped");
+}
+
 /// Enhance the sticky draft and write it back (background thread).
 pub fn run(handle: tauri::AppHandle, mode: Mode) {
     if !crate::store::engine_on("ax") {
@@ -544,6 +588,11 @@ pub fn run(handle: tauri::AppHandle, mode: Mode) {
     }
     if BUSY.swap(true, Ordering::AcqRel) {
         return;
+    }
+    let run = RUN.fetch_add(1, Ordering::SeqCst) + 1;
+    // A Stop pressed earlier must not cancel this one before it starts.
+    if !crate::agents::running() {
+        crate::acp::clear_abort();
     }
     crate::tray::set_status(&handle, "Enhancing…");
     std::thread::spawn(move || {
@@ -561,6 +610,9 @@ pub fn run(handle: tauri::AppHandle, mode: Mode) {
                 &|| call_api(&draft, &source, mode),
             )
         };
+        if RUN.load(Ordering::SeqCst) != run {
+            return; // stopped - `cancel` already cleared BUSY and the tray
+        }
 
         match result {
             Ok(enhanced) => {

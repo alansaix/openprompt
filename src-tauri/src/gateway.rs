@@ -100,6 +100,63 @@ pub fn record(agent_id: &str, outcome: &str) {
     });
 }
 
+/// Agents whose provider reports no quota: their usage is what our own turns
+/// through the connected CLI spent, measured from this log.
+const RELAY_MEASURED: [&str; 1] = ["copilot"];
+
+/// Record the tokens one of our turns spent on an agent.
+pub fn record_tokens(agent_id: &str, tokens: u64) {
+    if tokens == 0 || !RELAY_MEASURED.contains(&agent_id) {
+        return;
+    }
+    with_log(|log| {
+        push_tokens(&mut log[agent_id], now_ms(), tokens);
+        save_log(log);
+    });
+}
+
+/// Append one turn's tokens to an agent's log entry, keeping a week.
+fn push_tokens(entry: &mut Value, now: u64, tokens: u64) {
+    if !entry.is_object() {
+        *entry = json!({ "calls": [] });
+    }
+    if !entry["tokens"].is_array() {
+        entry["tokens"] = json!([]);
+    }
+    if let Some(rows) = entry["tokens"].as_array_mut() {
+        rows.push(json!([now, tokens]));
+        rows.retain(|r| r[0].as_u64().unwrap_or(0) > now.saturating_sub(WEEK_MS));
+    }
+}
+
+/// Our turns through a relay-measured agent, in the Claude `measured` shape.
+/// `None` for every other agent, or before the first turn.
+pub fn relay_measured(agent_id: &str) -> Option<Value> {
+    if !RELAY_MEASURED.contains(&agent_id) {
+        return None;
+    }
+    let now = now_ms();
+    with_log(|log| measured_of(&log[agent_id]["tokens"], now))
+}
+
+fn measured_of(rows: &Value, now: u64) -> Option<Value> {
+    let rows = rows.as_array()?;
+    let since = |ms: u64| {
+        rows.iter()
+            .filter(|r| r[0].as_u64().unwrap_or(0) > now.saturating_sub(ms))
+            .fold((0u64, 0u64), |(t, n), r| (t + r[1].as_u64().unwrap_or(0), n + 1))
+    };
+    let (t5, r5) = since(5 * 60 * 60 * 1000);
+    let (t7, r7) = since(WEEK_MS);
+    (r7 > 0).then(|| {
+        json!({
+            "tokens5h": t5, "requests5h": r5,
+            "tokens7d": t7, "requests7d": r7,
+            "source": "chats",
+        })
+    })
+}
+
 /// How many calls in a row this agent has failed. Any success resets it.
 fn trailing_errors(entry: &Value) -> usize {
     entry["calls"]
@@ -1260,7 +1317,11 @@ pub fn usage() -> Value {
                     let (plan, windows) = openprompt_usage(&account);
                     (plan, windows, Value::Null)
                 }
-                _ => (None, vec![], Value::Null),
+                _ => (
+                    None,
+                    vec![],
+                    relay_measured(a.id).unwrap_or(Value::Null),
+                ),
             };
             // provider-reported "quota over" - the proactive switch signal
             let exhausted = windows_exhausted_until(&windows);
@@ -1708,6 +1769,27 @@ mod tests {
         assert_eq!(window_label(1_440), "daily");
         assert_eq!(window_label(10_080), "weekly");
         assert_eq!(window_label(43_200), "weekly"); // anything longer reads weekly+
+    }
+
+    /// Copilot reports no quota: its usage is our relay turns, 5-hour and weekly.
+    #[test]
+    fn relay_turns_become_measured_usage() {
+        let now = 30 * DAY_MS;
+        let mut entry = json!({ "calls": [[now, "ok"]] });
+        assert!(measured_of(&entry["tokens"], now).is_none(), "nothing before the first turn");
+        push_tokens(&mut entry, now - 8 * DAY_MS, 999); // older than a week: dropped
+        push_tokens(&mut entry, now - DAY_MS, 300); // this week, not this 5 hours
+        push_tokens(&mut entry, now - 60_000, 1_200);
+        push_tokens(&mut entry, now, 34);
+        assert_eq!(entry["calls"].as_array().map(Vec::len), Some(1), "call log kept");
+        let m = measured_of(&entry["tokens"], now).unwrap();
+        assert_eq!((m["tokens5h"].as_u64(), m["requests5h"].as_u64()), (Some(1_234), Some(2)));
+        assert_eq!((m["tokens7d"].as_u64(), m["requests7d"].as_u64()), (Some(1_534), Some(3)));
+        assert_eq!(m["source"], "chats");
+        // agents with a live provider source keep their own gauges
+        for id in ["claude", "codex", "cursor", "antigravity", "openprompt"] {
+            assert!(relay_measured(id).is_none(), "{id} is not relay-measured");
+        }
     }
 
     /// A limit outcome starts the cooldown; log is bounded to a week.

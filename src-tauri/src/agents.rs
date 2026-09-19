@@ -890,6 +890,11 @@ fn pinned_from(mode: &Value, kind: &str) -> bool {
 const HANDOFF_CHARS: usize = 4000;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Whether an Agent Mode run is in flight.
+pub fn running() -> bool {
+    RUNNING.load(Ordering::SeqCst)
+}
 static CANCEL: AtomicBool = AtomicBool::new(false);
 /// Current (or last finished) task, as the JSON the UI renders.
 static TASK: Mutex<Option<Value>> = Mutex::new(None);

@@ -116,6 +116,11 @@ impl Config {
 static CONFIG: Mutex<Option<Config>> = Mutex::new(None);
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
+/// The app handle, once the notch is set up (it is at startup).
+pub fn app() -> Option<&'static AppHandle> {
+    APP.get()
+}
+
 pub fn config() -> Config {
     let mut guard = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
     guard

@@ -246,8 +246,9 @@ pub mod ax {
         let label = element_label(el);
         let role_ok = matches!(role.as_str(), "AXTextArea" | "AXTextField" | "AXComboBox");
         // Contenteditable may report a generic role but still expose AXValue.
-        let soft_ok = !text.is_empty()
-            && (label.contains("text entry")
+        // An empty one still counts: that is the box after a send, and reading
+        // it as "no field" kept the sent draft armed (Antigravity).
+        let soft_ok = (label.contains("text entry")
                 || label.contains("textarea")
                 || label.contains("text field")
                 || label.contains("message")
@@ -310,10 +311,12 @@ mod cdp {
     use std::time::Duration;
 
     fn connect(port: u16) -> Option<TcpStream> {
-        let s = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(2))
-            .ok()?;
-        s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-        s.set_write_timeout(Some(Duration::from_secs(2))).ok()?;
+        // Localhost answers in milliseconds. At 2 s, one stuck page target
+        // held up every 200 ms watcher tick, so Enhance lagged the typing.
+        let t = Duration::from_millis(300);
+        let s = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), t).ok()?;
+        s.set_read_timeout(Some(t)).ok()?;
+        s.set_write_timeout(Some(t)).ok()?;
         Some(s)
     }
 
@@ -462,8 +465,8 @@ mod cdp {
     e.getAttribute('role') || '',
   ].join(' ').toLowerCase();
   if (/monaco|minimap|terminal|codemirror/.test(label)) return null;
+  // Empty is an answer too: the box after a send, which disarms the old draft.
   const text = (e.innerText || e.textContent || e.value || '').trim();
-  if (!text) return null;
   const chat = e.isContentEditable
     || /message|chat|composer|prompt|aislash|tiptap|prosemirror|editor-content|ask|input/.test(label);
   if (!chat) return null;
@@ -502,10 +505,7 @@ mod cdp {
                 };
                 let text = parsed["text"].as_str().unwrap_or("").to_string();
                 let label = parsed["label"].as_str().unwrap_or("").to_string();
-                if !text.is_empty() {
-                    return Some((text, label));
-                }
-                break;
+                return Some((text, label));
             }
         }
         None

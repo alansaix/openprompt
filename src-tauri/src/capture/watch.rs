@@ -189,6 +189,12 @@ fn handle_path(path: &Path, states: &States) {
             extract_folder(source, path, &v).or_else(|| remembered_folder(path))
         });
         if let Some(text) = extract_prompt(source, &v) {
+            // Sent: stop offering Enhance for it, even if the box still reads stale.
+            if crate::enhance::sent(&text) {
+                if let Some(app) = crate::notch::app() {
+                    crate::tray::refresh(app);
+                }
+            }
             let id = line_dedupe_id(path, &line);
             // No folder on the line → workspace this transcript already proved.
             let folder = extract_folder(source, path, &v)

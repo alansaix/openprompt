@@ -40,6 +40,25 @@ pub fn disarm() -> bool {
     was
 }
 
+/// A prompt the IDE just sent (from its transcript): if it is the armed
+/// draft, the box is empty now - disarm, whatever the focused field reads.
+/// True when availability flipped.
+pub fn sent(prompt: &str) -> bool {
+    let armed = DRAFT.lock().map(|d| d.trim().to_string()).unwrap_or_default();
+    if armed.is_empty() || !is_sent_draft(&armed, prompt) {
+        return false;
+    }
+    disarm()
+}
+
+/// The transcript can wrap or trim what was typed; the start is the tell.
+fn is_sent_draft(armed: &str, prompt: &str) -> bool {
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (armed, prompt) = (norm(armed), norm(prompt));
+    let head: String = armed.chars().take(60).collect();
+    prompt == armed || (!head.is_empty() && prompt.contains(&head))
+}
+
 pub fn available() -> bool {
     ENHANCE_PID.load(Ordering::Relaxed) != 0
 }
@@ -471,6 +490,18 @@ fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sent prompt disarms its draft; a different prompt leaves it armed.
+    #[test]
+    fn a_sent_draft_is_recognised() {
+        assert!(is_sent_draft("fix the login bug", "fix the login bug"));
+        assert!(is_sent_draft("fix the  login\nbug", "fix the login bug"));
+        assert!(is_sent_draft(
+            "fix the login bug",
+            "<ctx>…</ctx> fix the login bug please"
+        ));
+        assert!(!is_sent_draft("fix the login bug", "add a logout button"));
+    }
 
     /// Every Enhance ask, as sent, is dropped by the capture.
     #[test]

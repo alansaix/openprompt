@@ -389,6 +389,61 @@ pub fn activate_pid(pid: i32) {
     }
 }
 
+// -- the notch overlay --------------------------------------------------------
+
+/// Let clicks through the notch window, or take them back, without the window
+/// going invisible.
+///
+/// Win32 only skips a window in hit testing - its webview child included -
+/// when it is both `WS_EX_TRANSPARENT` and `WS_EX_LAYERED`, so tao's
+/// `set_ignore_cursor_events` sets the pair. What it never does is give the
+/// layer any attributes, and a layered window without them composites nothing:
+/// on Windows the notch was on screen, the right size, on the right edge, and
+/// completely invisible, while the same code drew a pill on macOS. A constant
+/// alpha of 255 is what the layer needs; the see-through parts still come from
+/// the DWM blur region tao installs for `transparent: true`.
+///
+/// The extended style is read and written here rather than through tao,
+/// because tao rewrites the whole thing from its own cached flags whenever it
+/// touches the window - showing it again after "Hide notch", say - and that
+/// drops both bits. The pointer watcher calls this every tick, so it grows
+/// them back within one tick and the attributes are re-applied with them.
+pub fn set_click_through(window: &tauri::WebviewWindow, ignore: bool) {
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetLayeredWindowAttributes, GetWindowLongPtrW, SetLayeredWindowAttributes,
+        SetWindowLongPtrW, GWL_EXSTYLE, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, WS_EX_LAYERED,
+        WS_EX_TRANSPARENT,
+    };
+
+    let Ok(hwnd) = window.hwnd() else { return };
+    let (layered, transparent) = (WS_EX_LAYERED.0 as isize, WS_EX_TRANSPARENT.0 as isize);
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        // Layered for its whole life: the flicker of turning it off and on
+        // again would cost the attributes below every time.
+        let next = if ignore {
+            ex | layered | transparent
+        } else {
+            (ex | layered) & !transparent
+        };
+        if next != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
+        // Only when they are missing: re-setting the same attributes asks for
+        // a repaint, and this runs on every tick of the watcher.
+        let mut alpha = 0u8;
+        let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+        let set = GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags))
+            .is_ok()
+            && flags.0 & LWA_ALPHA.0 != 0
+            && alpha == u8::MAX;
+        if !set {
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), u8::MAX, LWA_ALPHA);
+        }
+    }
+}
+
 /// Take the logo out of the main window's title bar, keeping it on the taskbar.
 ///
 /// Beside the title it only ever rendered at 16px, too small to make out, and

@@ -452,6 +452,18 @@ fn cursor_in_hot(rects: &[[f64; 4]], x: f64, y: f64, window: Option<(f64, f64)>)
     false
 }
 
+/// Let clicks through the window, or take them back.
+///
+/// Windows does not go through tao: its overlay styles need a layer with
+/// attributes, and tao's toggle leaves the window invisible without them. See
+/// [`crate::platform::windows::set_click_through`].
+fn set_click_through(w: &tauri::WebviewWindow, ignore: bool) {
+    #[cfg(windows)]
+    crate::platform::windows::set_click_through(w, ignore);
+    #[cfg(not(windows))]
+    let _ = w.set_ignore_cursor_events(ignore);
+}
+
 /// Where the cursor is over the window, in CSS px: `[x, y]`.
 const POINTER_EVENT: &str = "notch-pointer";
 
@@ -474,7 +486,7 @@ fn spawn_pointer_watch(app: AppHandle) {
             // pill still works and the page's own hover events decide the card.
             let (Ok(pos), Ok(cur)) = (w.outer_position(), app.cursor_position()) else {
                 if click_through != Some(false) {
-                    let _ = w.set_ignore_cursor_events(false);
+                    set_click_through(&w, false);
                     click_through = Some(false);
                 }
                 continue;
@@ -486,8 +498,12 @@ fn spawn_pointer_watch(app: AppHandle) {
                 .map(|s| (s.width as f64, s.height as f64));
             let (x, y) = (cur.x - pos.x as f64, cur.y - pos.y as f64);
             let inside = cursor_in_hot(&rects, x, y, size);
-            if click_through != Some(!inside) {
-                let _ = w.set_ignore_cursor_events(!inside);
+            // Windows re-asserts every tick rather than on the change: tao
+            // rewrites the extended style from its own flags whenever it
+            // touches the window, dropping the overlay bits, and a cached
+            // "already applied" would never put them back.
+            if click_through != Some(!inside) || cfg!(windows) {
+                set_click_through(&w, !inside);
                 click_through = Some(!inside);
             }
             feed_pointer(&app, &w, x, y, size, &mut fed);

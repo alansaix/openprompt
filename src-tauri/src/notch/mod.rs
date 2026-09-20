@@ -29,6 +29,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tauri::window::Color;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::store::now_ms;
@@ -115,6 +116,9 @@ impl Config {
 
 static CONFIG: Mutex<Option<Config>> = Mutex::new(None);
 static APP: OnceLock<AppHandle> = OnceLock::new();
+/// The page has painted the pill. Until then the window stays hidden so the
+/// webview's default white fill never flashes on the screen edge.
+static READY: AtomicBool = AtomicBool::new(false);
 
 /// The app handle, once the notch is set up (it is at startup).
 pub fn app() -> Option<&'static AppHandle> {
@@ -248,7 +252,9 @@ pub fn apply(app: &AppHandle) {
                 }
             }
             place(app);
-            show(app);
+            if READY.load(Ordering::Relaxed) {
+                show(app);
+            }
         } else if let Some(w) = app.get_webview_window(LABEL) {
             let _ = w.hide();
             set_hot(vec![], false);
@@ -262,12 +268,15 @@ pub fn apply(app: &AppHandle) {
 }
 
 fn create(app: &AppHandle) -> tauri::Result<()> {
+    READY.store(false, Ordering::Relaxed);
     let scale = config().scale();
     let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .title("OpenPrompt Notch")
         .inner_size(NOTCH_W * scale, NOTCH_H * scale)
         .decorations(false)
         .transparent(true)
+        .background_color(Color(0, 0, 0, 0))
+        .initialization_script("document.documentElement.classList.add('notch-root');")
         .shadow(false)
         .always_on_top(true)
         .visible_on_all_workspaces(true)
@@ -318,7 +327,45 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
         // Enhance write-back types into the IDE right after.
         crate::platform::macos::appkit::deny_key_window(&window);
     }
+    let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
+    schedule_show_fallback(app);
     Ok(())
+}
+
+/// If the page never signals ready (a stuck load), show anyway so the notch
+/// is not missing. Two seconds is past a normal first paint.
+fn schedule_show_fallback(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        if READY.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        if !config().shown() {
+            return;
+        }
+        let shown = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            place(&shown);
+            show(&shown);
+        });
+    });
+}
+
+/// The React notch page has applied its transparent styles and painted.
+#[tauri::command]
+pub fn notch_ready(app: AppHandle) {
+    if READY.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    if !config().shown() {
+        return;
+    }
+    let shown = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        place(&shown);
+        show(&shown);
+    });
 }
 
 fn show(app: &AppHandle) {

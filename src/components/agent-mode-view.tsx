@@ -82,6 +82,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
@@ -99,6 +101,7 @@ import { ToolbarSegment, topBarCellClass } from '@/components/project-picker';
 import { PaneEmpty } from '@/components/workspace/shared';
 import { PERMISSION_COPY, permissionKey } from '@/lib/legal';
 import { PermissionDialog } from '@/components/permission-dialog';
+import { useAgentStatus } from '@/lib/use-agent-status';
 import {
   agentModeStatus,
   grantPermission,
@@ -121,11 +124,13 @@ import {
   TEAM_AGENTS_CHANGED,
   notifyPendingTeamAgents,
   promptAgentSession,
+  setAgentModel,
   setAgentSessionCli,
   setAgentSessionMode,
   AGENT_SESSION_EVENT,
   AGENT_WORK_STAGES,
   DEFAULT_STAGES,
+  type AgentBinding,
   type AgentLiveTool,
   type AgentModeStatus,
   type AgentSession,
@@ -2457,6 +2462,53 @@ function SessionTurn({
   );
 }
 
+const DEFAULT_MODEL = '__default';
+
+/** When Claude's handshake lists no models, these aliases still work. */
+const CLAUDE_MODELS = [
+  { id: 'sonnet', label: 'Sonnet' },
+  { id: 'opus', label: 'Opus' },
+  { id: 'haiku', label: 'Haiku' },
+  { id: 'fable', label: 'Fable' },
+];
+
+function isCliDefaultModel(id?: string | null, name?: string | null) {
+  const a = (id ?? '').trim().toLowerCase();
+  const b = (name ?? '').trim().toLowerCase();
+  return (
+    !a ||
+    a === 'default' ||
+    a === 'auto' ||
+    b === 'default' ||
+    b === 'default model' ||
+    b === 'auto' ||
+    b.startsWith('auto (')
+  );
+}
+
+function bindingFor(
+  roster: ReturnType<typeof useAgentStatus>,
+  id: string
+): Partial<AgentBinding> | null {
+  return (
+    roster?.bindings.find(b => b.agentId === id) ??
+    roster?.agents.find(a => a.id === id)?.binding ??
+    null
+  );
+}
+
+function modelCatalog(cliId: string, binding: Partial<AgentBinding> | null) {
+  const seen = new Set<string>();
+  const out: { id: string; label: string }[] = [];
+  for (const m of binding?.models ?? []) {
+    if (!m.id || isCliDefaultModel(m.id, m.label) || seen.has(m.id)) continue;
+    seen.add(m.id);
+    out.push({ id: m.id, label: m.label || m.id });
+  }
+  if (out.length) return out;
+  return cliId === 'claude' ? CLAUDE_MODELS : [];
+}
+
 function ModeCliChips({
   mode,
   cli,
@@ -2472,6 +2524,17 @@ function ModeCliChips({
   onMode: (mode: AgentSessionMode) => void;
   onCli: (cli: string) => void;
 }) {
+  const roster = useAgentStatus();
+  const current = cli || available[0] || '';
+  const binding = bindingFor(roster, current);
+  const catalog = modelCatalog(current, binding);
+  const pinned = binding?.model?.trim() ?? '';
+  const modelValue = isCliDefaultModel(pinned, pinned) ? DEFAULT_MODEL : pinned;
+  const modelLabel =
+    modelValue === DEFAULT_MODEL
+      ? 'Default'
+      : (catalog.find(m => m.id === pinned)?.label ?? pinned);
+
   return (
     <div className="flex min-w-0 items-center gap-1">
       <button
@@ -2507,7 +2570,7 @@ function ModeCliChips({
               />
             }
           >
-            {label(cli || available[0])}
+            {label(current)}
             <ChevronDownIcon className="size-3 opacity-60" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-44">
@@ -2516,6 +2579,42 @@ function ModeCliChips({
                 {label(id)}
               </DropdownMenuItem>
             ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+      {current && (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={disabled}
+                className="h-6 max-w-[9rem] gap-1 px-2 text-xs font-normal text-muted-foreground"
+                title={`Which ${label(current)} model this chat uses`}
+              />
+            }
+          >
+            <span className="min-w-0 truncate">{modelLabel}</span>
+            <ChevronDownIcon className="size-3 shrink-0 opacity-60" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-max min-w-44 max-w-72">
+            <DropdownMenuRadioGroup
+              value={modelValue}
+              onValueChange={v => {
+                void setAgentModel(current, v === DEFAULT_MODEL ? '' : v).catch(e =>
+                  toast.error(String(e))
+                );
+              }}
+            >
+              <DropdownMenuRadioItem value={DEFAULT_MODEL}>Default</DropdownMenuRadioItem>
+              {catalog.map(m => (
+                <DropdownMenuRadioItem key={m.id} value={m.id}>
+                  {m.label}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
       )}

@@ -1,8 +1,9 @@
-//! Automatic routing: score connected agents for a sub-task, pick a model tier.
+//! Automatic routing leftovers; Agent Mode now fails over in session.rs.
 //!
 //! "Automatic" used to mean "the first agent in a fixed table". It now weighs,
 //! per sub-task: how well an agent fits the kind of work, how much quota it has
 //! left, what it costs, and whether it already carried work this run.
+#![allow(dead_code)]
 
 /// How demanding a sub-task looks: 1 light, 2 normal, 3 heavy.
 pub fn complexity(kind: &str, text: &str) -> u8 {

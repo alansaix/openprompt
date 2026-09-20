@@ -14,6 +14,7 @@ import {
   enhanceStatus,
   enhanceCancel,
   enhanceTrigger,
+  notchReady,
   notchState,
   type EnhanceStatus,
   type NotchCell,
@@ -439,7 +440,11 @@ export function NotchApp() {
     document.documentElement.classList.add('notch-root');
     const noMenu = (e: MouseEvent) => e.preventDefault();
     document.addEventListener('contextmenu', noMenu);
+    const painted = requestAnimationFrame(() => {
+      requestAnimationFrame(() => void notchReady().catch(() => {}));
+    });
     return () => {
+      cancelAnimationFrame(painted);
       document.documentElement.classList.remove('notch-root');
       document.removeEventListener('contextmenu', noMenu);
     };

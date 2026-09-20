@@ -1177,6 +1177,8 @@ export const NOTCH_OPEN_EVENT = 'notch-open';
 export type NotchOpenRequest = { projectId: string | null; section: string | null };
 
 export const notchState = () => invoke<NotchSnapshot>('notch_state');
+/** The notch page has painted; Rust can show the window without a white flash. */
+export const notchReady = () => invoke<void>('notch_ready');
 export const getNotchConfig = () => invoke<NotchConfig>('notch_get_config');
 export const setNotchConfig = (config: NotchConfig) =>
   invoke<NotchConfig>('notch_set_config', { config });

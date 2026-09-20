@@ -64,7 +64,7 @@ mod tests {
         .unwrap();
         // insert() reports whether it stored the row, not its id
         let id = last_prompt_id(&conn);
-        let mut change = |path: &str, before: Option<&str>, after: Option<&str>, reverted: i64| {
+        let change = |path: &str, before: Option<&str>, after: Option<&str>, reverted: i64| {
             conn.execute(
                 "INSERT INTO changes(prompt_id, project_id, folder, path, before, after, reverted)
                  VALUES (?1, 'p1', '/w', ?2, ?3, ?4, ?5)",
@@ -152,11 +152,6 @@ mod tests {
 
     use rusqlite::params;
     use serde_json::json;
-    // the suite predates the split and exercises all four modules' internals
-    use super::bundle::*;
-    use super::file::*;
-    use super::index::*;
-    use super::walk::*;
     use rusqlite::Connection;
 
     /// Materialized files: upsert → list → budget trim → clear.

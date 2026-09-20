@@ -100,17 +100,33 @@ const POPUP_W: f64 = 300.0;
 const POPUP_H: f64 = 236.0;
 
 pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{MenuBuilder, SubmenuBuilder};
+    use tauri::menu::{CheckMenuItem, MenuBuilder, SubmenuBuilder};
     // Open, notch placement, Settings, Quit - enhance lives in the popup panel.
-    let hide = if crate::notch::config().visible {
-        "Hide Notch"
-    } else {
-        "Show Notch"
-    };
+    let cfg = crate::notch::config();
+    let left = cfg.edge == "left";
+    let show = CheckMenuItem::with_id(
+        app,
+        "notch:toggle",
+        "Show Notch",
+        true,
+        cfg.visible,
+        None::<&str>,
+    )?;
+    let pos_left =
+        CheckMenuItem::with_id(app, "notch:left", "Position Left", true, left, None::<&str>)?;
+    let pos_right = CheckMenuItem::with_id(
+        app,
+        "notch:right",
+        "Position Right",
+        true,
+        !left,
+        None::<&str>,
+    )?;
     let notch = SubmenuBuilder::new(app, "Notch Setting")
-        .text("notch:toggle", hide)
-        .text("notch:left", "Position Left")
-        .text("notch:right", "Position Right")
+        .item(&show)
+        .separator()
+        .item(&pos_left)
+        .item(&pos_right)
         .build()?;
     MenuBuilder::new(app)
         .text("open", "Open OpenPrompt")
@@ -274,7 +290,9 @@ fn popup_origin(
     (px, py.clamp(top, (bottom - popup_h).max(top)))
 }
 
-/// Left-click: toggle the enhance popup if armed, else open the main window.
+/// Left-click used to open Enhance or the main window; the tray menu now
+/// opens on left and right click instead.
+#[allow(dead_code)]
 pub fn on_left_click(app: &AppHandle, rect: &Rect) {
     if crate::enhance::available() {
         toggle_popup(app, Some(rect));

@@ -1703,6 +1703,7 @@ fn usage_of(v: &Value) -> (u64, u64) {
 }
 
 /// Answer-sized prompt that may read the repo (Agent Mode planner).
+#[allow(dead_code)]
 pub fn prompt_agent_plan(agent_id: &str, cwd: &str, text: &str) -> Result<PromptOut, String> {
     prompt_agent_within(agent_id, cwd, text, TIMEOUT, false, true, "plan", None)
 }
@@ -1739,6 +1740,7 @@ pub fn prompt_agent_task_readonly(
 /// Budget for a chat reply: silence, not wall-clock. A still-streaming agent
 /// is not killed; Stop cancels. Same ceiling as a work step so a long chat
 /// (a huge ask forced to Chat reply) can finish.
+#[allow(dead_code)]
 pub fn prompt_agent_chat(
     agent_id: &str,
     cwd: &str,

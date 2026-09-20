@@ -11,6 +11,7 @@ import { NotchApp } from './notch/notch-app';
 const root = document.getElementById('root') as HTMLElement;
 const label = getCurrentWebviewWindow().label;
 const isEnhancePopup = label === 'enhance-popup';
+if (label === 'notch') document.documentElement.classList.add('notch-root');
 
 // The usage notch draws its own fixed look - no theme, tooltips or toasts.
 ReactDOM.createRoot(root).render(

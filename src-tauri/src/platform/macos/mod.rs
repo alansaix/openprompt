@@ -248,12 +248,12 @@ pub mod ax {
         // Contenteditable may report a generic role but still expose AXValue.
         // An empty one still counts: that is the box after a send, and reading
         // it as "no field" kept the sent draft armed (Antigravity).
-        let soft_ok = (label.contains("text entry")
-                || label.contains("textarea")
-                || label.contains("text field")
-                || label.contains("message")
-                || label.contains("prosemirror")
-                || label.contains("tiptap"));
+        let soft_ok = label.contains("text entry")
+            || label.contains("textarea")
+            || label.contains("text field")
+            || label.contains("message")
+            || label.contains("prosemirror")
+            || label.contains("tiptap");
         if role_ok || soft_ok {
             Some((text, label))
         } else {

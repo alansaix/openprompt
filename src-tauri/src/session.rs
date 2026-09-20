@@ -408,7 +408,7 @@ fn run_turn(
     let mut winner: Option<crate::acp::PromptOut> = None;
 
     crate::live::begin_session(project_id, session_id, order[0]);
-    for cli in order {
+    'cli: for cli in order {
         if let Ok(mut snap) = load(&conn, session_id) {
             snap["status"] = json!("running");
             snap["cli"] = json!(cli);
@@ -416,36 +416,44 @@ fn run_turn(
             publish(app, &snap);
         }
         crate::live::set_agent(cli);
-        let result = if mode == "plan" {
-            crate::acp::prompt_agent_task_readonly(cli, folder, &ask, kind, None)
-        } else {
-            crate::acp::prompt_agent_task_on(cli, folder, &ask, kind, None)
-        };
-        match result {
-            Ok(out) => {
-                crate::agents::record_success(cli);
-                if cli != row.cli {
-                    let _ = conn.execute(
-                        "UPDATE agent_sessions SET cli = ?1 WHERE id = ?2",
-                        params![cli, session_id],
-                    );
+        let models = family_model_order(cli);
+        let last = models.len().saturating_sub(1);
+        for (i, model) in models.into_iter().enumerate() {
+            let result = if mode == "plan" {
+                crate::acp::prompt_agent_task_readonly(cli, folder, &ask, kind, model.as_deref())
+            } else {
+                crate::acp::prompt_agent_task_on(cli, folder, &ask, kind, model.as_deref())
+            };
+            match result {
+                Ok(out) => {
+                    crate::agents::record_success(cli);
+                    if cli != row.cli {
+                        let _ = conn.execute(
+                            "UPDATE agent_sessions SET cli = ?1 WHERE id = ?2",
+                            params![cli, session_id],
+                        );
+                    }
+                    winner = Some(out);
+                    break 'cli;
                 }
-                winner = Some(out);
-                break;
-            }
-            Err(e) if crate::acp::is_cancel(&e) => {
-                cancelled = true;
-                last_err = e;
-                break;
-            }
-            Err(e) => {
-                crate::agents::record_failure(cli, &e);
-                if !last_err.is_empty() {
-                    last_err.push_str(" / ");
+                Err(e) if crate::acp::is_cancel(&e) => {
+                    cancelled = true;
+                    last_err = e;
+                    break 'cli;
                 }
-                last_err.push_str(&e);
-                if !failover {
-                    break;
+                Err(e) => {
+                    if i == last {
+                        crate::agents::record_failure(cli, &e);
+                    }
+                    if !last_err.is_empty() {
+                        last_err.push_str(" / ");
+                    }
+                    last_err.push_str(&e);
+                    // Stay on this CLI for the rest of the family. Other CLIs
+                    // only when quota failover is on.
+                    if i == last && !failover {
+                        break 'cli;
+                    }
                 }
             }
         }
@@ -786,17 +794,6 @@ fn first_user_text(conn: &rusqlite::Connection, session_id: &str) -> Option<Stri
     Some(text_of(&parts)).filter(|s| !s.is_empty())
 }
 
-fn pick_cli(preferred: &str) -> Result<&'static str, String> {
-    let healthy = crate::agents::healthy_agents();
-    if healthy.is_empty() {
-        return Err("No connected agent can run right now.".into());
-    }
-    if let Some(id) = healthy.iter().copied().find(|id| *id == preferred) {
-        return Ok(id);
-    }
-    Ok(healthy[0])
-}
-
 /// Connected CLIs to try this turn: preferred first, skip exhausted quota,
 /// cooling last. With failover off, only the first of that list runs.
 fn cli_failover_order(
@@ -831,6 +828,73 @@ fn session_failover_on() -> bool {
     crate::store::read_store()["settings"]["agentMode"]["failover"]
         .as_bool()
         .unwrap_or(true)
+}
+
+/// Vendor family a model id or label belongs to. `None` for Auto / Default.
+fn model_family(name: &str) -> Option<&'static str> {
+    let n = name.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
+    if has(&["claude", "sonnet", "opus", "haiku", "fable"]) {
+        Some("claude")
+    } else if has(&["gpt", "o1", "o3", "o4", "codex"]) {
+        Some("openai")
+    } else if n.contains("gemini") {
+        Some("gemini")
+    } else if n.contains("grok") {
+        Some("grok")
+    } else {
+        None
+    }
+}
+
+fn cli_family(cli: &str) -> Option<&'static str> {
+    match cli {
+        "claude" => Some("claude"),
+        "codex" => Some("openai"),
+        _ => None,
+    }
+}
+
+/// Models to try on one CLI: the pinned/default first (`None` lets ACP use
+/// the binding), then other variants in that family (Sonnet → Fable).
+fn family_order(
+    cli: &str,
+    bound: Option<&str>,
+    offered: &[(&str, &str)],
+) -> Vec<Option<String>> {
+    let family = bound.and_then(model_family).or_else(|| cli_family(cli));
+    let mut out = vec![None];
+    let Some(family) = family else {
+        return out;
+    };
+    for (id, label) in offered {
+        if bound == Some(*id) {
+            continue;
+        }
+        if model_family(id) == Some(family) || model_family(label) == Some(family) {
+            out.push(Some((*id).to_string()));
+        }
+    }
+    out
+}
+
+fn family_model_order(cli: &str) -> Vec<Option<String>> {
+    let bound = crate::acp::bound_model(cli);
+    let offered = if crate::acp::is_hosted(cli) {
+        let listed = crate::acp::offered_models(cli);
+        if listed.is_empty() {
+            crate::openprompt_agent::models()
+        } else {
+            listed
+        }
+    } else {
+        crate::acp::offered_models(cli)
+    };
+    let rows: Vec<(&str, &str)> = offered
+        .iter()
+        .map(|(id, label)| (id.as_str(), label.as_str()))
+        .collect();
+    family_order(cli, bound.as_deref(), &rows)
 }
 
 fn normalize_mode(mode: &str) -> Result<&'static str, String> {
@@ -1075,6 +1139,48 @@ mod tests {
             true
         )
         .is_empty());
+    }
+
+    #[test]
+    fn claude_family_covers_sonnet_and_fable() {
+        assert_eq!(model_family("claude-sonnet-4"), Some("claude"));
+        assert_eq!(model_family("claude-fable-5-1-thinking-max"), Some("claude"));
+        assert_eq!(model_family("Sonnet"), Some("claude"));
+        assert_eq!(model_family("Fable"), Some("claude"));
+        assert_eq!(model_family("gpt-5.4"), Some("openai"));
+        assert_eq!(model_family("auto"), None);
+    }
+
+    #[test]
+    fn selected_claude_model_can_use_other_claude_variants() {
+        let offered = [
+            ("gpt-5", "GPT 5"),
+            ("claude-sonnet-4", "Sonnet"),
+            ("claude-fable-5", "Fable"),
+        ];
+        assert_eq!(
+            family_order("cursor", Some("claude-sonnet-4"), &offered),
+            vec![
+                None,
+                Some("claude-fable-5".into()),
+            ]
+        );
+        // Picking the Claude CLI is the whole Claude catalog, selected first.
+        assert_eq!(
+            family_order("claude", Some("claude-sonnet-4"), &offered),
+            vec![None, Some("claude-fable-5".into())]
+        );
+        // No pin on a multi-model CLI stays on that CLI's default only.
+        assert_eq!(family_order("cursor", None, &offered), vec![None]);
+        // The Claude CLI with no pin still offers every Claude variant.
+        assert_eq!(
+            family_order("claude", None, &offered),
+            vec![
+                None,
+                Some("claude-sonnet-4".into()),
+                Some("claude-fable-5".into()),
+            ]
+        );
     }
 
     #[test]

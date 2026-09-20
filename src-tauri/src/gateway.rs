@@ -1195,6 +1195,7 @@ fn limit_kinds(agent_id: &str) -> &'static str {
 /// This agent's share of the last day's pipeline calls across every connected
 /// agent, 0–1. `None` until there are enough calls to mean anything, so a
 /// fresh install routes on fit alone.
+#[allow(dead_code)]
 pub fn recent_share(agent_id: &str) -> Option<f64> {
     const MIN_CALLS: usize = 3;
     let now = now_ms();

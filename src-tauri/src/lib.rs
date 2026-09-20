@@ -168,6 +168,7 @@ pub fn run() {
             commands::enhance_cancel,
             commands::enhance_popup_hide,
             notch::notch_state,
+            notch::notch_ready,
             notch::notch_get_config,
             notch::notch_set_config,
             notch::notch_set_hot,
@@ -227,24 +228,12 @@ pub fn run() {
                 .menu(&menu)
                 .icon(tray::icon_for(app.handle()))
                 .icon_as_template(tray::icon_as_template())
-                .show_menu_on_left_click(false)
+                .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_main_window(app),
                     "settings" => notch::notch_open(app.clone(), None, Some("plan".into())),
                     "quit" => app.exit(0),
                     _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        rect,
-                        ..
-                    } = event
-                    {
-                        tray::on_left_click(tray.app_handle(), &rect);
-                    }
                 });
             tray_b.build(app)?;
             tray::refresh(app.handle());

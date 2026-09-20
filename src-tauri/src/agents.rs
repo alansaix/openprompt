@@ -1,4 +1,6 @@
-//! Agent Mode pipeline: plan → route → execute → failover → viking context.
+//! Agent Mode pipeline leftovers (session.rs is the runner).
+//! Kept for roster/cancel/viking helpers the session still calls.
+#![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

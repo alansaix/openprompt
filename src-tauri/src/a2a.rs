@@ -74,6 +74,7 @@ pub struct Backing {
 static ASSIGN: Mutex<Option<std::collections::HashMap<String, Backing>>> = Mutex::new(None);
 
 /// Stream this member's next turn to the chat as `step` of the task.
+#[allow(dead_code)]
 pub fn watch(name: &str, project_id: &str, task_id: &serde_json::Value, step: u64) {
     let mut g = ASSIGN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(b) = g.as_mut().and_then(|m| m.get_mut(name)) {
@@ -91,6 +92,7 @@ pub fn assign(name: &str, backend: &str, folder: &str, model: Option<&str>) {
 /// Point one agent at the CLI that should run its next turn: on `model` when
 /// its definition (or Automatic) names one, as work of `kind`, and read-only
 /// for a Plan-mode run.
+#[allow(dead_code)]
 pub fn assign_with(
     name: &str,
     backend: &str,
@@ -453,6 +455,7 @@ pub fn card_url(m: &Member, base: &str) -> String {
 
 /// Send one message to `agent_url` inside `context_id`; returns its reply.
 /// Blocking: the pipeline drives it from its own thread.
+#[allow(dead_code)]
 pub fn send(agent_url: &str, context_id: &str, text: &str) -> Result<String, String> {
     let url = agent_url.to_string();
     let context_id = context_id.to_string();
@@ -486,6 +489,7 @@ pub fn send(agent_url: &str, context_id: &str, text: &str) -> Result<String, Str
 }
 
 /// The agent's answer, or its failure, out of a finished task.
+#[allow(dead_code)]
 fn reply_of(t: &Task) -> Result<String, String> {
     let said = text_of(&t.status.message);
     match t.status.state {

@@ -104,13 +104,35 @@ pub const MONACO: &str = "monaco";
 /// The class of the node a Monaco editor focuses once it runs on the
 /// EditContext API, as VS Code now does. Its label no longer says "monaco",
 /// and a UI Automation SetValue on it misses the editor just the same.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub const EDIT_CONTEXT: &str = "native-edit-context";
 
-pub const EDITOR_HINTS: [&str; 7] = [
+/// Accessibility SetValue updates a hidden node, not the composer the user
+/// sees. Those boxes get select-all + paste instead.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+pub fn skip_ax_set(label: &str) -> bool {
+    let label = label.to_lowercase();
+    [
+        MONACO,
+        EDIT_CONTEXT,
+        "prosemirror",
+        "tiptap",
+        "editor-content",
+    ]
+    .iter()
+    .any(|k| label.contains(k))
+}
+
+/// Codex Desktop (ChatGPT.app) is a web composer. AX/UIA SetValue reports
+/// success while the typed prompt stays on screen — same miss as Monaco.
+pub fn paste_writeback(source: &str) -> bool {
+    source.eq_ignore_ascii_case("codex")
+}
+
+pub const EDITOR_HINTS: [&str; 8] = [
     MONACO,
     "minimap",
     "terminal",
+    "xterm",
     "codemirror",
     "suggest-widget",
     "code editor",
@@ -133,6 +155,12 @@ const CHAT_SURE: [&str; 6] = [
 /// VS Code still need a chat-hint so the code editor does not arm Enhance.
 pub fn is_prompt_box(app_name: &str, label: &str) -> bool {
     let label = label.to_lowercase();
+    // Integrated terminal first: its hidden field is `xterm-helper-textarea`,
+    // and "textarea" is also a chat hint. Checking chat hints first armed
+    // Enhance on whatever was typed in the terminal.
+    if is_terminal(&label) {
+        return false;
+    }
     if CHAT_SURE.iter().any(|k| label.contains(k)) {
         return true;
     }
@@ -146,6 +174,10 @@ pub fn is_prompt_box(app_name: &str, label: &str) -> bool {
         return false;
     }
     is_chat_only(app_name)
+}
+
+fn is_terminal(label: &str) -> bool {
+    label.contains("terminal") || label.contains("xterm")
 }
 
 fn is_chat_only(app_name: &str) -> bool {
@@ -290,5 +322,40 @@ mod tests {
         assert!(is_prompt_box("Cursor", "composer monaco-editor"));
         assert!(is_prompt_box("Antigravity", "chat-input monaco"));
         assert!(is_prompt_box("Code", "Copilot Chat Input monaco-editor"));
+    }
+
+    #[test]
+    fn the_integrated_terminal_is_not_a_prompt_box() {
+        let long = "please fix the login redirect loop";
+        // VS Code / Cursor: xterm's hidden textarea is an AXTextArea whose
+        // class contains "textarea", which is also a chat hint.
+        assert!(!is_prompt_box("Cursor", "xterm-helper-textarea"));
+        assert!(!is_prompt_box(
+            "Cursor",
+            "terminal 2, zsh xterm-helper-textarea"
+        ));
+        assert!(!is_prompt_box("Code", "terminal 1 textarea"));
+        assert!(!is_prompt_box("Code", "terminal input text entry"));
+        assert_eq!(
+            armable("Cursor", "xterm-helper-textarea", long),
+            None
+        );
+        assert_eq!(armable("Code", "Terminal 1 text area", long), None);
+        // Chat boxes that mention monaco still arm.
+        assert_eq!(armable("Cursor", "Prompt Input monaco-editor", long), Some(long));
+    }
+
+    #[test]
+    fn web_composers_are_pasted_into_not_setvalue() {
+        assert!(skip_ax_set("Prompt Input monaco-editor"));
+        assert!(skip_ax_set("native-edit-context edit"));
+        assert!(skip_ax_set("message input ProseMirror"));
+        assert!(skip_ax_set("tiptap editor-content"));
+        assert!(!skip_ax_set("text field"));
+        assert!(paste_writeback("codex"));
+        assert!(paste_writeback("Codex"));
+        assert!(!paste_writeback("claude"));
+        assert!(!paste_writeback("cursor"));
+        assert!(!paste_writeback("vscode"));
     }
 }

@@ -28,6 +28,7 @@ export function AgentModePane({
   onSelectChat,
   onContextChanged,
   liveClearKey,
+  forgetChatId,
   showUsage,
   showSettings,
   toolbarRefreshKey,
@@ -42,6 +43,7 @@ export function AgentModePane({
   onSelectChat: (id: string | null) => void;
   onContextChanged?: () => void;
   liveClearKey?: number;
+  forgetChatId?: string | null;
   showUsage?: boolean;
   showSettings?: boolean;
   toolbarRefreshKey?: number;
@@ -58,6 +60,7 @@ export function AgentModePane({
       onSelectChat={onSelectChat}
       onContextChanged={onContextChanged}
       liveClearKey={liveClearKey}
+      forgetChatId={forgetChatId}
       showUsage={showUsage}
       showSettings={showSettings}
       toolbarRefreshKey={toolbarRefreshKey}

@@ -248,6 +248,7 @@ export function ProjectWorkspace({
   const [selectedAgentChatId, setSelectedAgentChatId] = React.useState<string | null>(null);
   const [agentChatsRefresh, setAgentChatsRefresh] = React.useState(0);
   const [agentLiveClearKey, setAgentLiveClearKey] = React.useState(0);
+  const [agentForgetChatId, setAgentForgetChatId] = React.useState<string | null>(null);
   const [agentShowUsage, setAgentShowUsage] = React.useState(false);
   const [agentShowSettings, setAgentShowSettings] = React.useState(false);
   const [agentToolbarRefreshKey, setAgentToolbarRefreshKey] = React.useState(0);
@@ -1378,7 +1379,15 @@ export function ProjectWorkspace({
                 selectedId={selectedAgentChatId}
                 onSelect={selectAgentChat}
                 refreshKey={agentChatsRefresh}
-                onLiveCleared={() => setAgentLiveClearKey(n => n + 1)}
+                onLiveCleared={() => {
+                  setAgentForgetChatId(null);
+                  setAgentLiveClearKey(n => n + 1);
+                }}
+                onDeleted={id => {
+                  setSelectedAgentChatId(cur => (cur === id ? null : cur));
+                  setAgentForgetChatId(id);
+                  setAgentLiveClearKey(n => n + 1);
+                }}
               />
             )}
             <UpdateCard />
@@ -1614,6 +1623,7 @@ export function ProjectWorkspace({
                       onSelectChat={selectAgentChat}
                       onContextChanged={agentContextChanged}
                       liveClearKey={agentLiveClearKey}
+                      forgetChatId={agentForgetChatId}
                       showUsage={agentShowUsage}
                       showSettings={agentShowSettings}
                       toolbarRefreshKey={agentToolbarRefreshKey}

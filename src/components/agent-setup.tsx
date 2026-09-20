@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/select';
 import { PermissionDialog } from '@/components/permission-dialog';
 import { permissionKey } from '@/lib/legal';
+import { useAgentStatus } from '@/lib/use-agent-status';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import {
@@ -38,6 +39,20 @@ import {
 
 const DEFAULT_MODEL = '__default';
 
+/** The CLI's own "use the default" catalog row - same choice as our empty pick. */
+function isCliDefaultOption(o: { value: string; label: string }) {
+  const id = o.value.trim().toLowerCase();
+  const label = o.label.trim().toLowerCase();
+  return (
+    id === 'default' ||
+    id === 'auto' ||
+    label === 'default' ||
+    label === 'default model' ||
+    label === 'auto' ||
+    label.startsWith('auto (')
+  );
+}
+
 /** Portaled so the open list isn’t clipped, and wide enough for long names. */
 export function ModelSelect({
   label,
@@ -56,14 +71,20 @@ export function ModelSelect({
   placeholder?: string;
   className?: string;
 }) {
-  const items = [
-    { value: DEFAULT_MODEL, label: placeholder },
-    ...options.map(o => ({ value: o.value, label: o.label })),
-  ];
+  const seen = new Set<string>();
+  const catalog = options.filter(o => {
+    if (!o.value || o.value === DEFAULT_MODEL || isCliDefaultOption(o)) return false;
+    if (seen.has(o.value)) return false;
+    seen.add(o.value);
+    return true;
+  });
+  const labels: Record<string, string> = { [DEFAULT_MODEL]: placeholder };
+  for (const o of catalog) labels[o.value] = o.label;
+  const current = !value || isCliDefaultOption({ value, label: value }) ? DEFAULT_MODEL : value;
   return (
     <Select
-      items={items}
-      value={value || DEFAULT_MODEL}
+      items={labels}
+      value={current}
       onValueChange={v => onChange(!v || v === DEFAULT_MODEL ? '' : v)}
       disabled={disabled}
       modal={false}
@@ -77,7 +98,7 @@ export function ModelSelect({
         className="z-[80] w-max min-w-(--anchor-width) max-w-[min(28rem,calc(100vw-2rem))] overflow-x-visible"
       >
         <SelectItem value={DEFAULT_MODEL}>{placeholder}</SelectItem>
-        {options.map(o => (
+        {catalog.map(o => (
           <SelectItem key={o.value} value={o.value}>
             {o.label}
           </SelectItem>
@@ -279,13 +300,12 @@ export function AgentSetup({
     }
   };
 
-  // Show the known roster immediately; merge live detect when it arrives.
-  // Onboarding lists all four CLIs; Settings omits hosted OpenPrompt.
+  // Onboarding lists CLIs only. Settings shows OpenPrompt when the plan can connect it.
   const rows: AgentRow[] = (
     compact
       ? KNOWN_CLIS.map(k => status?.agents.find(a => a.id === k.id) ?? placeholderRow(k))
       : (status?.agents ?? KNOWN_CLIS.map(placeholderRow))
-  ).filter(a => a.id !== 'openprompt');
+  ).filter(a => a.id !== 'openprompt' || (!compact && a.command));
 
   return (
     <div className={framed ? 'min-w-0 space-y-3' : 'contents'}>
@@ -315,7 +335,9 @@ export function AgentSetup({
               busy={busy}
               compact={compact}
               padded={framed}
-              onConnect={() => requestConnect(a.id, a.label)}
+              onConnect={() =>
+                a.id === 'openprompt' ? void connect(a.id) : requestConnect(a.id, a.label)
+              }
               onRefresh={() => void refresh(a.id)}
               onDisconnect={() => void disconnect(a.id)}
               onModel={m => void pickModel(a.id, m)}
@@ -374,41 +396,108 @@ export function AgentSetup({
   );
 }
 
-/** Hosted OpenPrompt agent: sign-in is the switch; models live in Build / Test. */
+/** Hosted OpenPrompt agent: Pro Connect / Disconnect, same as a CLI row. */
 /** Billing lives on the website - Stripe Checkout and the portal are hosted redirects. */
 const DASHBOARD_URL = 'https://openprompt.tech/dashboard';
 
-export function OpenPromptAgentPanel({ allowed }: { allowed: boolean }) {
+export function OpenPromptAgentPanel({
+  allowed,
+  pro,
+  onToggled,
+}: {
+  allowed: boolean;
+  /** Notch + this switch are Pro-only. */
+  pro: boolean;
+  onToggled?: () => void;
+}) {
+  const status = useAgentStatus();
+  const connected = status?.agents.find(a => a.id === 'openprompt')?.connected ?? allowed;
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState('');
+
+  const toggle = async (on: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      if (on) {
+        await connectAgent('openprompt');
+        toast('OpenPrompt connected');
+      } else {
+        await disconnectAgent('openprompt');
+        toast('Agent disconnected');
+      }
+      onToggled?.();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const canSwitch = pro && allowed;
+
   return (
-    <div
-      className={cn(
-        'my-1 flex min-w-0 flex-wrap items-center gap-2 rounded-lg border px-3 py-3 sm:gap-3',
-        allowed ? 'border-border bg-muted/40' : 'border-primary/30 bg-primary/5'
-      )}
-    >
-      <div className="min-w-0 flex-1 basis-[min(100%,10rem)]">
-        <p className="flex items-center gap-2 truncate text-sm font-normal leading-relaxed">
-          OpenPrompt
-          {!allowed && (
-            <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-xs font-medium text-primary">
-              Pro
-            </span>
-          )}
-        </p>
-        <p className="truncate text-sm text-muted-foreground">
-          {allowed ? 'Connected · no CLI to install' : 'Included on Pro · no CLI to install'}
-        </p>
+    <div className="min-w-0 space-y-2">
+      <div
+        className={cn(
+          'my-1 flex min-w-0 flex-wrap items-center gap-2 rounded-lg border px-3 py-3 sm:gap-3',
+          canSwitch ? 'border-border bg-muted/40' : 'border-primary/30 bg-primary/5'
+        )}
+      >
+        <div className="min-w-0 flex-1 basis-[min(100%,10rem)]">
+          <p className="flex items-center gap-2 truncate text-sm font-normal leading-relaxed">
+            OpenPrompt
+            {!pro && (
+              <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-xs font-medium text-primary">
+                Pro
+              </span>
+            )}
+          </p>
+          <p className="truncate text-sm text-muted-foreground">
+            {canSwitch
+              ? connected
+                ? 'Connected · no CLI to install'
+                : 'Ready to connect · no CLI to install'
+              : 'Included on Pro · no CLI to install'}
+          </p>
+        </div>
+        {canSwitch ? (
+          connected ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 shrink-0"
+              disabled={busy}
+              onClick={() => void toggle(false)}
+            >
+              {busy ? 'Disconnecting…' : 'Disconnect'}
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              className="h-8 shrink-0"
+              disabled={busy}
+              onClick={() => void toggle(true)}
+            >
+              {busy ? 'Connecting…' : 'Connect'}
+            </Button>
+          )
+        ) : (
+          <Button
+            size="sm"
+            className="h-8 shrink-0 gap-1.5 text-sm"
+            onClick={() => void openUrl(DASHBOARD_URL).catch(() => {})}
+          >
+            Upgrade to Pro
+            <ExternalLinkIcon className="size-3.5" />
+          </Button>
+        )}
       </div>
-      {/* Billing is hosted: the desktop app opens the browser, never takes payment. */}
-      {!allowed && (
-        <Button
-          size="sm"
-          className="h-8 shrink-0 gap-1.5 text-sm"
-          onClick={() => void openUrl(DASHBOARD_URL).catch(() => {})}
-        >
-          Upgrade to Pro
-          <ExternalLinkIcon className="size-3.5" />
-        </Button>
+      {error && (
+        <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+          {error}
+        </p>
       )}
     </div>
   );
@@ -595,11 +684,11 @@ function AgentLine({
           options={models.map(m => ({ value: m.id, label: m.label }))}
         />
       )}
-      {hosted ? null : binding ? (
+      {binding ? (
         <div className="flex shrink-0 gap-1.5">
           {/* Settings only, except on a row that is signed out: there this is the
               only way back to a working connection, so the clutter earns itself. */}
-          {(!compact || needsSignIn) && (
+          {!hosted && (!compact || needsSignIn) && (
             <Button
               variant={needsSignIn ? 'default' : 'outline'}
               size="sm"
@@ -619,9 +708,15 @@ function AgentLine({
         <Button
           className="relative shrink-0 overflow-hidden transition-colors"
           size="sm"
-          // Nothing to connect to until the CLI is on this machine.
+          // Hosted: sign in. CLI: the binary has to be on this machine.
           disabled={!!busy || !agent.command}
-          title={agent.command ? undefined : 'Run the install command below first'}
+          title={
+            agent.command
+              ? undefined
+              : hosted
+                ? 'Sign in to OpenPrompt first'
+                : 'Run the install command below first'
+          }
           onClick={onConnect}
         >
           <span className="invisible" aria-hidden>

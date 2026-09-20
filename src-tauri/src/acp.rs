@@ -616,10 +616,10 @@ fn hosted_binding() -> Value {
     })
 }
 
-/// Stored CLIs plus the hosted agent when the plan includes it.
+/// Stored CLIs plus the hosted agent when the plan includes it and it is on.
 fn bindings() -> Vec<Value> {
     let mut list = stored_bindings();
-    if crate::openprompt_agent::available() {
+    if crate::openprompt_agent::connected() {
         list.insert(0, hosted_binding());
     }
     list
@@ -1397,7 +1397,7 @@ fn connect(command: &str, cwd: &Path) -> Result<(Conn, i64, Value), String> {
 
 /// Run the handshake for one agent and report what it offered.
 pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, String> {
-    // Hosted agent: signed in is the connection; model is an account setting.
+    // Hosted agent: signed in is required; Connect persists the on/off switch.
     if agent_id.is_some_and(is_hosted) {
         if !crate::openprompt_agent::available() {
             return Err(
@@ -1585,7 +1585,7 @@ pub fn oneshot(
     api: &dyn Fn() -> Result<String, String>,
 ) -> Result<String, String> {
     let hosted_id = crate::openprompt_agent::AGENT_ID;
-    let hosted_ok = crate::openprompt_agent::available();
+    let hosted_ok = crate::openprompt_agent::connected();
     let settings = crate::store::read_store()["settings"].clone();
     let mode = &settings["agentMode"];
     let failover = mode["failover"].as_bool().unwrap_or(true);
@@ -2434,7 +2434,7 @@ fn cursor_tool_call(ev: &Value) {
     let title = match kind {
         "execute" => args["command"]
             .as_str()
-            .map(|c| format!("Run `{}`", crate::agents::truncate_chars(c.trim(), 80)))
+            .map(|c| format!("Run `{}`", c.trim()))
             .unwrap_or_else(|| "Run a command".into()),
         "search" => {
             let what = args["pattern"]

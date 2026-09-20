@@ -32,19 +32,23 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
 /// clipboard rather than typed: ⌘A/⌘V go to whatever is in front, and with the
 /// IDE not there that was a browser or a chat window, while the tray still
 /// said "Enhanced".
-pub fn apply_enhanced(pid: i32, text: &str) -> bool {
+pub fn apply_enhanced(pid: i32, text: &str, source: &str) -> bool {
     if !bring_forward(pid) {
         paste::copy_text(text);
         return false;
     }
     std::thread::sleep(SETTLE);
-    #[cfg(target_os = "macos")]
-    if macos::ax::set_focused_value(pid, text) {
-        return true;
-    }
-    #[cfg(target_os = "windows")]
-    if self::windows::set_focused_value(text) {
-        return true;
+    // Codex Desktop's composer reports AX/UIA SetValue as set while the typed
+    // prompt stays on screen. Select-all + paste is what actually replaces it.
+    if !shared::paste_writeback(source) {
+        #[cfg(target_os = "macos")]
+        if macos::ax::set_focused_value(pid, text) {
+            return true;
+        }
+        #[cfg(target_os = "windows")]
+        if self::windows::set_focused_value(text) {
+            return true;
+        }
     }
     paste::paste_replace(text);
     true

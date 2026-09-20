@@ -29,8 +29,9 @@ import {
   deleteAgentContextTask,
   newAgentChat,
   renameAgentContextTask,
+  AGENT_SESSION_EVENT,
   type AgentContextItem,
-  type AgentTask,
+  type AgentSession,
 } from '@/store';
 
 type Props = {
@@ -42,6 +43,8 @@ type Props = {
   refreshKey?: number;
   /** After a successful New chat, so the live pane can drop the last run. */
   onLiveCleared?: () => void;
+  /** After a saved chat is removed, so the open pane can drop that transcript. */
+  onDeleted?: (id: string) => void;
   /** Pane switches (Git, Notes) listed under New chat. */
   actions?: React.ReactNode;
   /** Rendered between the pane switches and the chat history. */
@@ -132,7 +135,7 @@ function ChatRow({
   const [editing, setEditing] = React.useState(false);
   const [draft, setDraft] = React.useState(title);
   const canRename = !!onRename && !renameDisabled;
-  const hasActions = (onDelete && !deleteDisabled) || canRename;
+  const hasActions = !!onDelete || !!onRename;
 
   const startRename = () => {
     if (!canRename) return;
@@ -239,7 +242,7 @@ function ChatRow({
           type="button"
           title={deleteTitle}
           disabled={deleteDisabled}
-          className="absolute top-1.5 right-1.5 flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-0"
+          className="absolute top-1.5 right-1.5 flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100 disabled:pointer-events-none group-hover:disabled:opacity-40 focus-visible:disabled:opacity-40"
           onClick={e => {
             e.stopPropagation();
             onDelete();
@@ -264,10 +267,11 @@ export function AgentChatsPane({
   onSelectCapture,
   onDeleteCapture,
   onLiveCleared,
+  onDeleted,
 }: Props) {
   const [items, setItems] = React.useState<AgentContextItem[]>([]);
-  /** In-flight task, shown as a live row until a transcript is saved. */
-  const [live, setLive] = React.useState<AgentTask | null>(null);
+  /** In-flight session, shown as a live row until it is in the saved list. */
+  const [live, setLive] = React.useState<AgentSession | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [clearAllOpen, setClearAllOpen] = React.useState(false);
   const [deleteTarget, setDeleteTarget] = React.useState<AgentContextItem | null>(null);
@@ -280,7 +284,11 @@ export function AgentChatsPane({
     return agentModeStatus(projectId, false)
       .then(s => {
         setItems(s.contextItems ?? []);
-        setLive(s.running && s.task?.projectId === projectId ? s.task : null);
+        setLive(
+          s.session && s.session.projectId === projectId && s.session.status === 'running'
+            ? s.session
+            : null
+        );
       })
       .catch(e => toast.error(String(e)))
       .finally(() => setLoading(false));
@@ -293,14 +301,11 @@ export function AgentChatsPane({
   // Same pipeline stream as the conversation — live row appears as the run starts.
   React.useEffect(() => {
     let alive = true;
-    const un = listen<AgentTask>('agent-pipeline', e => {
+    const un = listen<AgentSession>(AGENT_SESSION_EVENT, e => {
       if (!alive || e.payload.projectId !== projectId) return;
-      const phase = e.payload.phase;
-      const saved = phase === 'done' || phase === 'error';
-      // Stopped runs stay on the live row until they are in the list (and in
-      // the window until New chat). Finished ones move to the saved list.
+      const saved = e.payload.status !== 'running';
       setLive(saved ? null : e.payload);
-      if (saved || phase === 'cancelled') void load();
+      if (saved) void load();
     });
     return () => {
       alive = false;
@@ -315,6 +320,7 @@ export function AgentChatsPane({
       toast(`Cleared ${r.cleared} context file(s)`);
       setClearAllOpen(false);
       onSelect(null);
+      onLiveCleared?.();
       await load();
     } catch (e) {
       toast.error(String(e));
@@ -328,8 +334,9 @@ export function AgentChatsPane({
     try {
       await deleteAgentContextTask(projectId, item.id);
       toast('Removed saved chat');
-      // Keep the transcript in the chat window until New chat.
       setDeleteTarget(null);
+      if (selectedId === item.id) onSelect(null);
+      onDeleted?.(item.id);
       await load();
     } catch (e) {
       toast.error(String(e));
@@ -369,14 +376,8 @@ export function AgentChatsPane({
     })();
   };
 
-  const liveLabel = (task: AgentTask) =>
-    task.phase === 'planning'
-      ? 'Planning…'
-      : task.phase === 'cancelled'
-        ? 'Stopped'
-        : task.mode === 'chat'
-          ? 'Replying…'
-          : 'Running…';
+  const liveLabel = (session: AgentSession) =>
+    session.status === 'cancelled' ? 'Stopped' : session.mode === 'plan' ? 'Planning…' : 'Running…';
 
   const viewingCapture = !!captureSelectedId;
 
@@ -457,13 +458,24 @@ export function AgentChatsPane({
           <div className="flex flex-col gap-1">
             {live && !liveIsSaved && (
               <ChatRow
-                title={chatTitle(live.goal)}
-                at={live.startedAt || Date.now()}
-                goal={live.goal}
-                team={live.team}
+                title={live.title || 'New chat'}
+                at={live.updatedAt || Date.now()}
+                goal={live.title}
                 active={selectedId === null && !viewingCapture}
                 subtitle={liveLabel(live)}
                 onClick={() => onSelect(null)}
+                onDelete={() =>
+                  setDeleteTarget({
+                    id: live.id,
+                    at: live.updatedAt,
+                    goal: live.title,
+                    title: live.title,
+                  })
+                }
+                deleteDisabled={busy || live.status === 'running'}
+                deleteTitle={
+                  live.status === 'running' ? 'This chat is running' : 'Delete this saved chat'
+                }
               />
             )}
             {loading && items.length === 0 && !live ? (
@@ -477,27 +489,25 @@ export function AgentChatsPane({
                 const isLive = item.id === liveId;
                 const active =
                   !viewingCapture && (isLive ? selectedId === null : selectedId === item.id);
-                const running =
-                  isLive && live && (live.phase === 'planning' || live.phase === 'running');
+                const running = isLive && live && live.status === 'running';
                 return (
                   <ChatRow
                     key={item.id}
                     title={item.title || chatTitle(item.goal)}
                     at={item.at}
                     goal={item.goal}
-                    team={isLive ? live?.team : undefined}
                     active={active}
                     subtitle={
                       running && live
                         ? liveLabel(live)
-                        : isLive && live?.phase === 'cancelled'
+                        : isLive && live?.status === 'cancelled'
                           ? 'Stopped'
                           : undefined
                     }
                     onClick={() => onSelect(isLive ? null : item.id)}
                     onDelete={() => setDeleteTarget(item)}
-                    deleteDisabled={busy || isLive}
-                    deleteTitle={isLive ? 'This chat is running' : 'Delete this saved chat'}
+                    deleteDisabled={busy || running}
+                    deleteTitle={running ? 'This chat is running' : 'Delete this saved chat'}
                     onRename={title => void renameOne(item, title)}
                     renameDisabled={busy}
                   />

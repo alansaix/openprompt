@@ -462,10 +462,9 @@ pub fn hook(ev: &super::hooks::HookEvent) -> bool {
 
 /// An Agent Mode run changed phase - the payload the pipeline publishes.
 pub fn pipeline(task: &Value) {
-    let Some(id) = task["id"].as_i64() else {
+    let Some(key) = run_key(task) else {
         return;
     };
-    let key = format!("openprompt-{id}");
     let now = now_ms();
     let phase = task["phase"].as_str().unwrap_or("");
     let project_id = task["projectId"].as_str().map(str::to_string);
@@ -532,6 +531,14 @@ pub fn pipeline(task: &Value) {
     });
     if changed {
         crate::notch::broadcast();
+    }
+}
+
+fn run_key(task: &Value) -> Option<String> {
+    match &task["id"] {
+        Value::Number(n) => n.as_i64().map(|id| format!("openprompt-{id}")),
+        Value::String(id) if !id.is_empty() => Some(format!("openprompt-{id}")),
+        _ => None,
     }
 }
 
@@ -1055,5 +1062,29 @@ mod tests {
         let (t, pid) = title_for("claude", Some("/Users/me/code/my-app"), "3fa2beef");
         assert_eq!((t.as_str(), pid), ("my-app · 3fa2", None));
         assert_eq!(title_for("codex", None, "3fa2beef").0, "Codex · 3fa2");
+    }
+
+    /// Agent Mode sessions identify themselves with a string id, not the old
+    /// pipeline's integer. That run still has to light the CLI it is using.
+    #[test]
+    fn a_session_shaped_run_lights_the_cli_on_the_notch() {
+        let id = format!("sess-notch-{}", std::process::id());
+        let key = format!("openprompt-{id}");
+        pipeline(&serde_json::json!({
+            "id": id,
+            "phase": "running",
+            "goal": "add a button",
+            "startedAt": 1,
+            "subtasks": [{"status": "running", "agent": "claude", "title": "Build"}]
+        }));
+        let run = with(|e| e.runs.get(&key).cloned());
+        let run = run.expect("string-id Agent Mode run should appear on the notch");
+        assert_eq!(run.state, RUNNING);
+        assert_eq!(run.agents, vec!["claude".to_string()]);
+        assert_eq!(state_of("claude", std::slice::from_ref(&run)), RUNNING);
+        assert_eq!(state_of("openprompt", std::slice::from_ref(&run)), RUNNING);
+        with(|e| {
+            e.runs.remove(&key);
+        });
     }
 }

@@ -129,16 +129,25 @@ pub fn scan(conn: &Connection, folder: &str) -> Result<usize, String> {
     Ok(n)
 }
 
-/// Newest prompt for a workspace folder (edits attribute to it).
+/// Newest open prompt for a workspace folder (edits attribute to it).
 // ponytail: two agents in the same folder both land on the newest prompt.
 fn latest_prompt(conn: &Connection, folder: &str) -> Result<Option<i64>, String> {
     conn.query_row(
-        "SELECT id FROM prompts WHERE folder = ?1 ORDER BY at DESC, id DESC LIMIT 1",
+        "SELECT id FROM prompts WHERE folder = ?1 AND COALESCE(sealed, 0) = 0
+         ORDER BY at DESC, id DESC LIMIT 1",
         [folder],
         |r| r.get(0),
     )
     .optional()
     .map_err(err)
+}
+
+/// Stop attributing later folder scans to this prompt. Agent Mode calls this
+/// after the turn's own scan, so the chat's file list stays that turn's edits.
+pub fn seal_prompt(conn: &Connection, prompt_id: i64) -> Result<(), String> {
+    conn.execute("UPDATE prompts SET sealed = 1 WHERE id = ?1", [prompt_id])
+        .map_err(err)?;
+    Ok(())
 }
 
 /// Watched folder containing `abs_path` (longest prefix).
@@ -162,7 +171,8 @@ fn prompt_for_edit(
 ) -> Result<Option<i64>, String> {
     let located: Option<(i64, i64)> = conn
         .query_row(
-            "SELECT id, at FROM prompts WHERE folder = ?1 ORDER BY at DESC, id DESC LIMIT 1",
+            "SELECT id, at FROM prompts WHERE folder = ?1 AND COALESCE(sealed, 0) = 0
+             ORDER BY at DESC, id DESC LIMIT 1",
             [folder],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -996,6 +1006,33 @@ mod tests {
         assert!(!active_change_paths(&conn, "p1").contains(&b));
         assert!(reconcile_project_changes(&conn, "p1").unwrap() >= 1);
         assert_eq!(reconcile_project_changes(&conn, "p1").unwrap(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A finished Agent Mode turn must not keep collecting every later dirty
+    /// file in the folder. Scan, then seal: only files from that turn stay.
+    #[test]
+    fn sealed_prompt_keeps_only_its_own_edits() {
+        let (conn, dir) = setup("seal");
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("keep.md"), "a").unwrap();
+        std::fs::write(dir.join("noise.md"), "n").unwrap();
+        scan(&conn, &folder).unwrap();
+
+        crate::db::insert(&conn, "p1", "edit keep", "agent", 1, None, Some(&folder)).unwrap();
+        let id = conn.last_insert_rowid();
+        std::fs::write(dir.join("keep.md"), "b").unwrap();
+        assert_eq!(scan(&conn, &folder).unwrap(), 1);
+        seal_prompt(&conn, id).unwrap();
+
+        std::fs::write(dir.join("noise.md"), "later").unwrap();
+        std::fs::write(dir.join("other.md"), "new").unwrap();
+        assert_eq!(scan(&conn, &folder).unwrap(), 0);
+        let c = changes_for_prompt(&conn, id);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0]["path"], "keep.md");
+        assert_eq!(latest_prompt(&conn, &folder).unwrap(), None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

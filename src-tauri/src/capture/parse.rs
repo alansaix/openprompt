@@ -117,6 +117,8 @@ fn is_generated(t: &str) -> bool {
         || t.contains(crate::agents::COORDINATOR_ASK_HEAD)
         || t.contains(crate::agents::CHAT_ASK_MARK)
         || t.contains(crate::a2a::A2A_ASK_HEAD)
+        || t.contains(crate::session::SESSION_BUILD_ASK_HEAD)
+        || t.contains(crate::session::SESSION_PLAN_ASK_HEAD)
 }
 
 /// The user turn a parsed JSONL object carries, before any filtering - the
@@ -248,6 +250,38 @@ mod tests {
                          "content": [{ "type": "input_text", "text": "fix the login bug" }] }
         });
         assert!(extract_prompt("codex", &dup).is_none());
+        // Codex Desktop / IDE: typed text is item_completed UserMessage, not user_message
+        let desktop = serde_json::json!({
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "item": {
+                    "type": "UserMessage",
+                    "content": [{ "type": "text", "text": "hello\n" }]
+                }
+            }
+        });
+        assert_eq!(
+            extract_prompt("codex", &desktop).as_deref(),
+            Some("hello")
+        );
+        assert!(extract_prompt(
+            "codex",
+            &serde_json::json!({
+                "type": "event_msg",
+                "payload": {
+                    "type": "item_completed",
+                    "item": {
+                        "type": "UserMessage",
+                        "content": [{
+                            "type": "text",
+                            "text": "<environment_context>\ncwd: /w</environment_context>"
+                        }]
+                    }
+                }
+            })
+        )
+        .is_none());
     }
 
     /// Codex `patch_apply_end` carries a typed change per file.
@@ -550,6 +584,9 @@ mod tests {
                 "{} \"QA\". Do only the part your role covers.",
                 crate::a2a::A2A_ASK_HEAD
             ),
+            // Agent Mode session asks (Plan/Build) as session::assemble_prompt builds them
+            "You are working in /Users/shan/Documents/GitHub/testrepo. Build mode: you may read, edit, and run commands to complete the request.\n\n## Conversation\n## Message\nhello\n".to_string(),
+            "You are working in /tmp/repo. Plan mode: investigate and answer. Do not create, edit, or delete any file. Read-only commands are fine.\n\n## Conversation\n## Message\nhello\n".to_string(),
         ];
         for source in ["claude", "codex", "cursor", "antigravity", "vscode"] {
             for ask in &asks {
@@ -629,6 +666,16 @@ mod tests {
              ## Message\nhi\n",
             crate::agents::CHAT_ASK_MARK
         )));
+        // Agent Mode session ask that the connected CLI logs as a user turn
+        assert!(dropped(
+            "You are working in /tmp/repo. Build mode: you may read, edit, and run \
+             commands to complete the request.\n\n## Conversation\n## Message\nhello\n"
+        ));
+        assert!(dropped(
+            "You are working in /tmp/repo. Plan mode: investigate and answer. \
+             Do not create, edit, or delete any file. Read-only commands are fine.\n\n\
+             ## Conversation\n## Message\nhello\n"
+        ));
         // transcript control markers, both spellings
         assert!(dropped("[Request interrupted by user]"));
         assert!(dropped("[Request interrupted by user for tool use]"));
@@ -637,6 +684,11 @@ mod tests {
         assert_eq!(
             extract_prompt("claude", &user_turn("write a commit for this and push")).unwrap(),
             "write a commit for this and push"
+        );
+        // …and a real IDE prompt that mentions the working folder is not our ask
+        assert_eq!(
+            extract_prompt("claude", &user_turn("You are working in this repo. hello")).unwrap(),
+            "You are working in this repo. hello"
         );
     }
 }

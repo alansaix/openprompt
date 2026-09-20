@@ -137,9 +137,7 @@ pub mod uia {
             return false;
         };
         let label = element_label(&el);
-        if label.contains(crate::platform::shared::MONACO)
-            || label.contains(crate::platform::shared::EDIT_CONTEXT)
-        {
+        if crate::platform::shared::skip_ax_set(&label) {
             return false;
         }
         for _ in 0..PARENT_WALK {

@@ -647,7 +647,7 @@ pub fn run(handle: tauri::AppHandle, mode: Mode) {
 
         match result {
             Ok(enhanced) => {
-                let written = crate::platform::apply_enhanced(pid, &enhanced);
+                let written = crate::platform::apply_enhanced(pid, &enhanced, &source);
                 if disarm() {
                     crate::tray::refresh(&handle);
                 }

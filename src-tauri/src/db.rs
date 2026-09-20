@@ -53,7 +53,10 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
             source TEXT NOT NULL,
             at INTEGER NOT NULL,
             dedupe_id TEXT UNIQUE,
-            favorite INTEGER NOT NULL DEFAULT 0
+            favorite INTEGER NOT NULL DEFAULT 0,
+            -- 1 = a finished Agent Mode turn; later folder scans must not
+            -- keep attaching unrelated dirty files to it.
+            sealed INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS prompts_project_at ON prompts(project_id, at);
         CREATE INDEX IF NOT EXISTS prompts_at ON prompts(at);
@@ -171,7 +174,29 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         );
         -- names are the @mention key, so they must be unique inside a project
         CREATE UNIQUE INDEX IF NOT EXISTS team_agents_project_name
-            ON team_agents(project_id, name COLLATE NOCASE);",
+            ON team_agents(project_id, name COLLATE NOCASE);
+        CREATE TABLE IF NOT EXISTS agent_sessions(
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            folder TEXT NOT NULL,
+            title TEXT NOT NULL,
+            mode TEXT NOT NULL DEFAULT 'build',
+            cli TEXT NOT NULL DEFAULT '',
+            prompt_id TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS agent_sessions_project
+            ON agent_sessions(project_id, updated_at DESC);
+        CREATE TABLE IF NOT EXISTS agent_messages(
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            parts TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS agent_messages_session
+            ON agent_messages(session_id, created_at);",
     )
     .map_err(err)?;
     // Existing context_files rows get chunked so retrieval does not go dark.
@@ -261,6 +286,23 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         }
         conn.pragma_update(None, "user_version", 6).map_err(err)?;
     }
+    if version < 7 {
+        // Agent Mode Plan/Build session asks landed in every IDE transcript as
+        // user turns before capture knew their markers.
+        for head in [
+            crate::session::SESSION_BUILD_ASK_HEAD,
+            crate::session::SESSION_PLAN_ASK_HEAD,
+        ] {
+            let pat = format!("%{head}%");
+            let _ = conn.execute(
+                "DELETE FROM changes WHERE prompt_id IN
+                     (SELECT id FROM prompts WHERE text LIKE ?1)",
+                [&pat],
+            );
+            let _ = conn.execute("DELETE FROM prompts WHERE text LIKE ?1", [&pat]);
+        }
+        conn.pragma_update(None, "user_version", 7).map_err(err)?;
+    }
     // older DBs: add columns; errors mean they already exist
     let _ = conn.execute(
         "ALTER TABLE prompts ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0",
@@ -282,6 +324,17 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
     // Branch/SHA the prompt was typed on; NULL for older rows and non-repos.
     let _ = conn.execute("ALTER TABLE prompts ADD COLUMN branch TEXT", []);
     let _ = conn.execute("ALTER TABLE prompts ADD COLUMN commit_sha TEXT", []);
+    let _ = conn.execute("ALTER TABLE agent_sessions ADD COLUMN prompt_id TEXT", []);
+    let _ = conn.execute(
+        "ALTER TABLE prompts ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    if version < 8 {
+        // Finished Agent Mode turns used to keep collecting later dirty files
+        // in the folder. Close the ones already stored.
+        let _ = conn.execute("UPDATE prompts SET sealed = 1 WHERE source = 'agent'", []);
+        conn.pragma_update(None, "user_version", 8).map_err(err)?;
+    }
     Ok(())
 }
 

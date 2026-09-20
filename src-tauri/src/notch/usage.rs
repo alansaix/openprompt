@@ -125,8 +125,8 @@ fn empty_note(agent: &str) -> &'static str {
 }
 
 /// Agents that get a cell: the connected roster, as the usage panel shows it,
-/// or what is installed when nothing is connected yet. OpenPrompt's own agent
-/// needs no CLI, so it is always there.
+/// or what is installed when nothing is connected yet. OpenPrompt's own
+/// agent is Pro-only and follows the same on/off switch as a connected CLI.
 pub fn roster() -> Vec<&'static str> {
     let connected = crate::acp::available_agent_ids();
     let pool = if connected.is_empty() {
@@ -134,10 +134,24 @@ pub fn roster() -> Vec<&'static str> {
     } else {
         connected
     };
+    roster_of(
+        &pool,
+        crate::account::is_pro(&crate::account::snapshot(false)),
+        crate::openprompt_agent::enabled(),
+    )
+}
+
+fn roster_of(pool: &[&str], pro: bool, openprompt_on: bool) -> Vec<&'static str> {
     AGENT_IDS
         .iter()
         .copied()
-        .filter(|id| *id == "openprompt" || pool.contains(id))
+        .filter(|id| {
+            if *id == "openprompt" {
+                pro && openprompt_on
+            } else {
+                pool.contains(id)
+            }
+        })
         .collect()
 }
 
@@ -308,5 +322,18 @@ mod tests {
     fn nothing_read_is_no_headline() {
         assert_eq!(headline("copilot", &[]), None);
         assert_eq!(headline("openprompt", &[w("6-hour", 5.0, false)]), Some(0));
+    }
+
+    #[test]
+    fn openprompt_ring_is_only_on_the_notch_for_pro_when_on() {
+        assert_eq!(roster_of(&["claude"], false, true), vec!["claude"]);
+        assert_eq!(roster_of(&["claude"], true, false), vec!["claude"]);
+        assert_eq!(
+            roster_of(&["claude"], true, true),
+            vec!["claude", "openprompt"]
+        );
+        assert_eq!(roster_of(&[], true, true), vec!["openprompt"]);
+        assert!(roster_of(&[], false, true).is_empty());
+        assert!(roster_of(&[], true, false).is_empty());
     }
 }

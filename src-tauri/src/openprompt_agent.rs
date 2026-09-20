@@ -520,7 +520,7 @@ pub fn run(
     ))
 }
 
-/// True if signed in and the plan includes this agent. No Connect step.
+/// True if signed in and the plan includes this agent.
 pub fn available() -> bool {
     crate::auth::id_token().is_some() && crate::account::openprompt_agent_allowed()
 }
@@ -531,6 +531,34 @@ pub fn available() -> bool {
 pub fn available_cached() -> bool {
     crate::auth::status()["signedIn"].as_bool() == Some(true)
         && crate::account::openprompt_agent_allowed_cached()
+}
+
+/// User switch, same as Disconnect on a CLI. Missing = on, so Pro accounts
+/// that never toggled it keep the hosted agent in Agent Mode and on the notch.
+pub fn enabled() -> bool {
+    crate::store::read_store()["settings"]["agentMode"]["openprompt"]
+        .as_bool()
+        .unwrap_or(true)
+}
+
+/// Signed in, on a plan that includes it, and not switched off.
+pub fn connected() -> bool {
+    available() && enabled()
+}
+
+/// Connect or disconnect the hosted agent. Nothing to install; this is the switch.
+pub fn set_enabled(on: bool) -> Result<(), String> {
+    crate::store::update(|store| {
+        let mut mode = if store["settings"]["agentMode"].is_object() {
+            store["settings"]["agentMode"].clone()
+        } else {
+            json!({})
+        };
+        mode["openprompt"] = json!(on);
+        store["settings"]["agentMode"] = mode;
+        Ok(())
+    })?;
+    Ok(())
 }
 
 /// The account's per-mode model choice plus the catalog, straight from the API.

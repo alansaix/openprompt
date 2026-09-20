@@ -276,10 +276,9 @@ pub mod ax {
 
     /// Try to replace the focused field's value via the AX API.
     ///
-    /// Not for Monaco boxes (Cursor, VS Code and Antigravity chat): they type
-    /// through a hidden textarea, so AXValue lands in that textarea, reads back
-    /// as set, and the editor never shows a character of it. Those go through
-    /// the paste, which Monaco handles like any other ⌘V.
+    /// Not for Monaco / ProseMirror / TipTap composers: SetValue lands on a
+    /// hidden or inner node, reads back as set, and the chat box still shows
+    /// the old prompt. Those go through select-all + paste.
     pub fn set_focused_value(pid: i32, text: &str) -> bool {
         let Some(app) = app_element(pid) else {
             return false;
@@ -287,7 +286,7 @@ pub mod ax {
         let Some(focused) = attr(&app, "AXFocusedUIElement") else {
             return false;
         };
-        if element_label(&focused).contains(crate::platform::shared::MONACO) {
+        if crate::platform::shared::skip_ax_set(&element_label(&focused)) {
             return false;
         }
         let value = CFString::new(text);

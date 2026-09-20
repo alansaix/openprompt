@@ -26,6 +26,7 @@ mod proc;
 mod router;
 mod rtk;
 mod secrets;
+mod session;
 mod store;
 mod track;
 mod tray;
@@ -119,6 +120,11 @@ pub fn run() {
             commands::acp_set_model,
             commands::agent_mode_status,
             commands::agent_run_task,
+            commands::agent_session_prompt,
+            commands::agent_session_list,
+            commands::agent_session_get,
+            commands::agent_session_set_mode,
+            commands::agent_session_set_cli,
             commands::agent_classify_goal,
             commands::agent_cancel_task,
             commands::agent_cancel_enhance,

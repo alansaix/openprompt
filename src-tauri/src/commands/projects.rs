@@ -374,12 +374,16 @@ pub fn scan_project(id: String) -> Result<Value, String> {
 pub fn get_changes(prompt_id: String) -> Result<Vec<Value>, String> {
     let id: i64 = prompt_id.parse().map_err(|_| "Bad prompt id".to_string())?;
     let conn = crate::db::open()?;
-    let folder: Option<Option<String>> = conn
-        .query_row("SELECT folder FROM prompts WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })
+    let row: Option<(Option<String>, i64)> = conn
+        .query_row(
+            "SELECT folder, COALESCE(sealed, 0) FROM prompts WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .ok();
-    if let Some(Some(f)) = folder {
+    // A sealed Agent Mode turn is frozen; scanning would dump later dirty
+    // files onto whichever prompt is still open.
+    if let Some((Some(f), 0)) = row {
         let _ = crate::track::scan(&conn, &f);
     }
     Ok(crate::track::changes_for_prompt(&conn, id))

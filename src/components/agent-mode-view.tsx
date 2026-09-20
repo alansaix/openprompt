@@ -105,15 +105,14 @@ import {
   permissionStatus,
   ACCOUNT_EVENT,
   AGENT_HEALTH_EVENT,
+  AGENT_STATUS_CHANGED,
   AGENT_STREAM_EVENT,
   cancelAgentTask,
-  classifyAgentGoal,
   enhanceAgentDraft,
   cancelEnhanceAgentDraft,
-  getAgentContextTask,
+  getAgentSession,
   getChanges,
   gitInfo,
-  resumeAgentChat,
   rtkDisable,
   rtkEnable,
   rtkStatus,
@@ -121,12 +120,17 @@ import {
   saveTeamAgent,
   TEAM_AGENTS_CHANGED,
   notifyPendingTeamAgents,
-  runAgentTask,
+  promptAgentSession,
+  setAgentSessionCli,
+  setAgentSessionMode,
+  AGENT_SESSION_EVENT,
   AGENT_WORK_STAGES,
   DEFAULT_STAGES,
-  modeOfStages,
   type AgentLiveTool,
   type AgentModeStatus,
+  type AgentSession,
+  type AgentSessionMessage,
+  type AgentSessionMode,
   type AgentStream,
   type AgentSubTask,
   type AgentTask,
@@ -366,6 +370,8 @@ type AgentModeViewProps = {
   onContextChanged?: () => void;
   /** Bumped when the sidebar New chat button clears the live task. */
   liveClearKey?: number;
+  /** When set with liveClearKey, only drop this session instead of the whole live pane. */
+  forgetChatId?: string | null;
   showUsage?: boolean;
   showSettings?: boolean;
   /** Bumped when the top-bar refresh button runs. */
@@ -387,6 +393,7 @@ export function AgentModeView({
   onSelectChat,
   onContextChanged,
   liveClearKey = 0,
+  forgetChatId = null,
   showUsage: showUsageProp,
   showSettings: showSettingsProp,
   toolbarRefreshKey = 0,
@@ -416,23 +423,18 @@ export function AgentModeView({
   const [status, setStatus] = React.useState<AgentModeStatus | null>(
     () => statusCache.get(projectId) ?? null
   );
-  const [liveTask, setLiveTask] = React.useState<AgentTask | null>(null);
-  /** What the running steps are doing right now - text, tools, files. */
-  const [streams, setStreams] = React.useState<Streams>({});
+  const [liveSession, setLiveSession] = React.useState<AgentSession | null>(null);
+  const [liveStream, setLiveStream] = React.useState<AgentStream | null>(null);
   /**
    * Messages sent while a task runs. They are not lost and not interleaved
    * with the run: each starts as the next turn when the current one ends.
    */
   const [queue, setQueue] = React.useState<string[]>([]);
-  /** Whether the draft reads as chat or as a task - what Send will do. */
-  const [kindHint, setKindHint] = React.useState<'chat' | 'task' | null>(null);
-  /** The stages the draft would run through, read from the text like `kindHint`. */
-  const [stageHint, setStageHint] = React.useState<AgentWorkStage[]>([]);
-  /** The user's say over the hint, for this message only. */
-  const [kindOverride, setKindOverride] = React.useState<'chat' | 'task' | null>(null);
-  const [savedTask, setSavedTask] = React.useState<AgentTask | null>(null);
+  const [mode, setMode] = React.useState<AgentSessionMode>('build');
+  const [cli, setCli] = React.useState<string>('');
+  const [savedSession, setSavedSession] = React.useState<AgentSession | null>(null);
   const [loadingSaved, setLoadingSaved] = React.useState(false);
-  /** Which saved chat `savedTask` holds, so a re-run doesn't refetch it. */
+  /** Which saved chat `savedSession` holds, so a re-run doesn't refetch it. */
   const loadedChat = React.useRef<string | null>(null);
   const [starting, setStarting] = React.useState(false);
   const showUsage = showUsageProp ?? false;
@@ -456,13 +458,12 @@ export function AgentModeView({
   const modelOptions = useAgentModelOptions();
 
   const viewingSaved = selectedChatId !== null;
-  const task = viewingSaved ? savedTask : liveTask;
-  // Optimistic send, dropped once a live task exists so the bubble isn't duplicated.
-  const pendingSend = !viewingSaved && !liveTask ? optimisticGoal : null;
+  const session = viewingSaved ? savedSession : liveSession;
+  const pendingSend = !viewingSaved && !liveSession ? optimisticGoal : null;
 
   React.useEffect(() => {
-    if (liveTask) setOptimisticGoal(null);
-  }, [liveTask]);
+    if (liveSession) setOptimisticGoal(null);
+  }, [liveSession]);
 
   const loadTeam = React.useCallback(() => {
     return listTeamAgents(projectId)
@@ -533,14 +534,13 @@ export function AgentModeView({
         .then(s => {
           statusCache.set(projectId, s);
           setStatus(s);
-          // adopt the backend's live task unless it belongs to another project
-          setLiveTask(t => {
-            const next = s.task && s.task.projectId === projectId ? s.task : null;
-            if (next) return next;
-            // Keep the local task while a run is in flight; else honor New chat.
-            if (s.running && t && t.projectId === projectId) return t;
-            return null;
-          });
+          if (s.session && s.session.projectId === projectId) {
+            setLiveSession(s.session);
+          } else {
+            setLiveSession(cur =>
+              cur && cur.projectId === projectId && cur.status === 'running' ? cur : null
+            );
+          }
         })
         .catch(e => toast.error(String(e)));
     },
@@ -562,63 +562,55 @@ export function AgentModeView({
 
   React.useEffect(() => {
     if (!liveClearKey) return;
-    setLiveTask(null);
-    setStreams({});
-    setQueue([]);
-    setDraft('');
-  }, [liveClearKey]);
-
-  // What Send will do with the draft, asked of the same rule the backend
-  // applies - shown in the composer so chat and work are told apart before,
-  // not after. Debounced: it is a keystroke-time question.
-  React.useEffect(() => {
-    const text = draft.trim();
-    if (!text) {
-      setKindHint(null);
-      setStageHint([]);
-      setKindOverride(null);
+    if (forgetChatId) {
+      setLiveSession(cur => {
+        if (cur?.id !== forgetChatId) return cur;
+        setQueue([]);
+        return null;
+      });
+      setSavedSession(cur => (cur?.id === forgetChatId ? null : cur));
+      setLiveStream(s => (s?.sessionId === forgetChatId ? null : s));
+      if (loadedChat.current === `${projectId}:${forgetChatId}`) loadedChat.current = null;
       return;
     }
-    let alive = true;
-    const t = window.setTimeout(() => {
-      classifyAgentGoal(text)
-        .then(r => {
-          if (!alive) return;
-          setKindHint(r.chat ? 'chat' : 'task');
-          setStageHint(r.stages);
-        })
-        .catch(() => alive && setKindHint(null));
-    }, 150);
-    return () => {
-      alive = false;
-      window.clearTimeout(t);
-    };
-  }, [draft]);
+    setLiveSession(null);
+    setLiveStream(null);
+    setQueue([]);
+    setDraft('');
+  }, [liveClearKey, forgetChatId, projectId]);
+
+  // Plan / Build and CLI follow the open session, else the last pick / first connected.
+  React.useEffect(() => {
+    if (session?.mode) setMode(session.mode);
+    if (session?.cli) setCli(session.cli);
+  }, [session?.id, session?.mode, session?.cli]);
+
+  React.useEffect(() => {
+    const ids = status?.available ?? [];
+    if (!ids.length) return;
+    if (!cli || !ids.includes(cli)) setCli(ids[0]);
+  }, [cli, status?.available]);
 
   React.useEffect(() => {
     if (!selectedChatId) {
       loadedChat.current = null;
-      setSavedTask(null);
+      setSavedSession(null);
       setLoadingSaved(false);
       return;
     }
-    // Already on screen: re-running this must not blank the chat behind a
-    // spinner, whatever made the effect fire again.
     if (loadedChat.current === `${projectId}:${selectedChatId}`) return;
     let alive = true;
     setLoadingSaved(true);
-    getAgentContextTask(projectId, selectedChatId)
+    getAgentSession(selectedChatId)
       .then(t => {
         if (alive) {
           loadedChat.current = `${projectId}:${selectedChatId}`;
-          setSavedTask(t);
+          setSavedSession(t);
         }
       })
       .catch(e => {
         if (alive) {
           toast.error(String(e));
-          // A chat we already have on screen (deleted from the list, or a
-          // briefly missing file) stays until New chat.
           if (loadedChat.current !== `${projectId}:${selectedChatId}`) onSelectChat(null);
         }
       })
@@ -631,51 +623,48 @@ export function AgentModeView({
   }, [projectId, selectedChatId, onSelectChat]);
 
   React.useEffect(() => {
-    if (!liveTask || pendingGoal || pendingCli) return;
-    pendingEnhance.current = false; // a failed run, not a rewrite
+    if (!liveSession || pendingGoal || pendingCli) return;
+    pendingEnhance.current = false;
     const texts = [
-      liveTask.error,
-      ...liveTask.subtasks.flatMap(st => st.attempts.map(a => a.error)),
-      ...liveTask.messages.filter(m => m.kind === 'error').map(m => m.text),
+      liveSession.error,
+      ...liveSession.messages.flatMap(m =>
+        m.parts
+          .filter((p): p is { type: 'error'; text: string } => p.type === 'error')
+          .map(p => p.text)
+      ),
     ];
     for (const text of texts) {
       if (!text) continue;
       const key = permissionDeniedKey(text);
       if (!key) continue;
       if (key === permissionKey('project', projectId)) {
-        setPendingGoal(liveTask.goal);
+        const goal = liveSession.messages.filter(m => m.role === 'user').at(-1);
+        const userText = goal?.parts.find(p => p.type === 'text');
+        setPendingGoal(userText && userText.type === 'text' ? userText.text : '');
         return;
       }
       if (key.startsWith('cli:')) {
-        setPendingCli({ id: key.slice(4), goal: liveTask.goal });
+        const goal = liveSession.messages.filter(m => m.role === 'user').at(-1);
+        const userText = goal?.parts.find(p => p.type === 'text');
+        setPendingCli({
+          id: key.slice(4),
+          goal: userText && userText.type === 'text' ? userText.text : '',
+        });
         return;
       }
     }
-  }, [liveTask, pendingGoal, pendingCli, projectId]);
+  }, [liveSession, pendingGoal, pendingCli, projectId]);
 
   React.useEffect(() => {
     let alive = true;
-    const un = listen<AgentTask>('agent-pipeline', e => {
+    const un = listen<AgentSession>(AGENT_SESSION_EVENT, e => {
       if (!alive || e.payload.projectId !== projectId) return;
-      const t = e.payload;
-      setLiveTask(t);
-      const finished = t.phase !== 'planning' && t.phase !== 'running';
-      // A step's result replaces its live view; a finished run drops them all.
-      setStreams(prev => {
-        let next: Streams | null = null;
-        for (const key of Object.keys(prev)) {
-          const s = prev[key];
-          if (s.taskId !== t.id) continue;
-          const st = t.subtasks.find(x => x.id === s.step);
-          const stale = finished || (s.step !== 0 && st?.status !== 'running');
-          if (!stale) continue;
-          next ??= { ...prev };
-          delete next[key];
-        }
-        return next ?? prev;
-      });
-      // a finished run changes the persisted context - refresh status + sidebar
+      const next = e.payload;
+      setLiveSession(next);
+      if (selectedChatId && next.id === selectedChatId) setSavedSession(next);
+      const finished = next.status !== 'running';
       if (finished) {
+        setLiveStream(s => (s?.sessionId === next.id ? null : s));
         void loadStatus();
         onContextChanged?.();
       }
@@ -684,14 +673,26 @@ export function AgentModeView({
       alive = false;
       un.then(f => f());
     };
-  }, [projectId, loadStatus, onContextChanged]);
+  }, [projectId, selectedChatId, loadStatus, onContextChanged]);
 
   React.useEffect(() => {
     let alive = true;
     const un = listen<AgentStream>(AGENT_STREAM_EVENT, e => {
       if (!alive || e.payload.projectId !== projectId) return;
       const s = e.payload;
-      setStreams(prev => ({ ...prev, [streamKey(s.taskId, s.step)]: s }));
+      if (!s.sessionId) return;
+      setLiveStream(cur => {
+        if (cur && cur.sessionId === s.sessionId && s.text.length < cur.text.length && !s.done) {
+          return {
+            ...s,
+            text: cur.text,
+            tools: s.tools.length >= cur.tools.length ? s.tools : cur.tools,
+            files: s.files.length >= cur.files.length ? s.files : cur.files,
+            todos: s.todos.length >= cur.todos.length ? s.todos : cur.todos,
+          };
+        }
+        return s;
+      });
     });
     return () => {
       alive = false;
@@ -701,11 +702,14 @@ export function AgentModeView({
 
   React.useEffect(() => {
     let alive = true;
-    const un = listen(AGENT_HEALTH_EVENT, () => {
+    const onStatus = () => {
       if (alive) void loadStatus(false);
-    });
+    };
+    window.addEventListener(AGENT_STATUS_CHANGED, onStatus);
+    const un = listen(AGENT_HEALTH_EVENT, onStatus);
     return () => {
       alive = false;
+      window.removeEventListener(AGENT_STATUS_CHANGED, onStatus);
       un.then(f => f());
     };
   }, [loadStatus]);
@@ -721,37 +725,25 @@ export function AgentModeView({
     };
   }, [loadStatus]);
 
-  const liveRunning = liveTask?.phase === 'planning' || liveTask?.phase === 'running';
-  const running = !viewingSaved && liveRunning;
+  const liveRunning = liveSession?.status === 'running';
+  const running = liveRunning && (!viewingSaved || liveSession?.id === selectedChatId);
   const available = status?.available ?? [];
-  // Until the first status answer nobody knows what is connected; the composer
-  // must not sit greyed out meanwhile - typing is never the thing to block.
   const statusLoading = status === null;
-  // While a task runs, Send queues the message for when it ends.
   const canRun = (statusLoading || available.length > 0) && !!folder && !starting;
-  // Same vertical slot as the sidebar's "No saved chats yet" (h-11 New chat bar + py-16).
   const showIdleEmpty =
     available.length > 0 &&
-    !task &&
+    !session &&
     !pendingSend &&
     queue.length === 0 &&
     !(viewingSaved && loadingSaved);
-  // What Send does with this draft: the user's pick, else the backend's read.
-  const sendKind: 'chat' | 'task' = kindOverride ?? kindHint ?? 'task';
 
-  /**
-   * Start after the project grant; ask if missing rather than let the backend
-   * refuse. `chat` is the user's explicit pick; `null` lets the backend read
-   * the message (a replay after a permission grant, a queued message).
-   */
-  const start = async (goal: string, justGranted = false, chat: boolean | null = null) => {
+  const start = async (goal: string, justGranted = false) => {
     pendingEnhance.current = false;
     if (!projectId || !folder) {
       toast.error('Choose a project first - Agent Mode works inside one project’s folders.');
       setDraft(goal);
       return;
     }
-    // Re-read so a leftover grant from the last project cannot skip the ask.
     if (!justGranted) {
       const ok = await permissionStatus()
         .then(p => projectIsGranted(p.granted, projectId))
@@ -762,11 +754,11 @@ export function AgentModeView({
       }
     }
     setStarting(true);
-    // Show the prompt immediately so planning delay does not look like a drop.
     setOptimisticGoal(goal);
     try {
-      // stages: none named - the backend reads them from the message
-      await runAgentTask(projectId, folder, goal, undefined, chat);
+      const sid = viewingSaved ? selectedChatId : liveSession?.id;
+      const started = await promptAgentSession(projectId, folder, goal, sid, mode, cli || null);
+      if (started.sessionId && viewingSaved) onSelectChat(started.sessionId);
     } catch (e) {
       setOptimisticGoal(null);
       const key = permissionDeniedKey(e);
@@ -779,7 +771,6 @@ export function AgentModeView({
         return;
       }
       toast.error(String(e));
-      // The run never started, so give the text back rather than losing it.
       setDraft(goal);
     } finally {
       setStarting(false);
@@ -823,29 +814,9 @@ export function AgentModeView({
     await start(pending.goal);
   };
 
-  /** Reopen a saved transcript as the live chat so a follow-up appends to it. */
-  const resumeChat = React.useCallback(
-    async (taskId: string) => {
-      if (liveRunning) {
-        toast.error('Stop the running task before continuing another chat.');
-        return false;
-      }
-      try {
-        setLiveTask(await resumeAgentChat(projectId, folder, taskId));
-        onSelectChat(null);
-        return true;
-      } catch (e) {
-        toast.error(String(e));
-        return false;
-      }
-    },
-    [liveRunning, projectId, folder, onSelectChat]
-  );
-
   const submit = (message: PromptInputMessage) => {
     const goal = message.text.trim();
     if (!goal || starting) return;
-    // The box is always typeable; what cannot happen is said here, on Send.
     if (!statusLoading && available.length === 0) {
       toast.error('No agent is connected - connect one to send this.');
       return;
@@ -854,16 +825,9 @@ export function AgentModeView({
       toast.error('Link a folder to this project first - the agents run inside it.');
       return;
     }
-    // The user's pick for this message, if they overrode the read.
-    const chat = kindOverride === null ? null : kindOverride === 'chat';
-    // Empty the composer now; `start` restores the text if the run never begins.
     setDraft('');
-    setKindOverride(null);
-    // Mid-run: the message waits its turn rather than being refused. It shows
-    // in the chat as queued and starts the moment the current task ends.
     if (liveRunning) {
-      if (viewingSaved) {
-        // A queued message joins the running chat, not this one - say so.
+      if (viewingSaved && liveSession && liveSession.id !== selectedChatId) {
         toast.error('A task is running - wait for it to finish before continuing another chat.');
         setDraft(goal);
         return;
@@ -873,16 +837,8 @@ export function AgentModeView({
       return;
     }
     void (async () => {
-      // Sending from a saved chat continues that thread, rather than opening a
-      // new one behind the user's back.
-      if (viewingSaved && selectedChatId) {
-        const ok = await resumeChat(selectedChatId);
-        if (!ok) return;
-      }
-      // The IDE capture thread has no composer of its own; a message here is an
-      // agent run, so leave that thread to show it.
       if (captureOnly) onSelectChat(null);
-      await start(goal, false, chat);
+      await start(goal, false);
     })();
   };
 
@@ -1182,49 +1138,30 @@ export function AgentModeView({
                 </Message>
                 <QueuedMessages queue={queue} onRemove={unqueue} />
               </>
-            ) : task ? (
+            ) : session ? (
               <>
-                {/* A chat is its turns: earlier ones first, this run last. */}
-                {[...(task.history ?? []), task].map((turn, i, all) => (
-                  <React.Fragment key={turn.startedAt ?? i}>
-                    <Message from="user">
-                      <MessageContent>{turn.goal}</MessageContent>
-                      <MessageActions className="-mt-1.5 ml-auto gap-0 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                        <MessageAction
-                          tooltip="Copy prompt"
-                          onClick={() =>
-                            navigator.clipboard
-                              .writeText(turn.goal)
-                              .then(() => toast('Copied to clipboard'))
-                              .catch(() => {})
-                          }
-                        >
-                          <CopyIcon className="size-3.5" />
-                        </MessageAction>
-                        <MessageAction
-                          tooltip="Resubmit"
-                          disabled={starting}
-                          onClick={() => submit({ text: turn.goal, files: [] })}
-                        >
-                          <RotateCcwIcon className="size-3.5" />
-                        </MessageAction>
-                      </MessageActions>
-                    </Message>
-                    <Message from="assistant">
-                      <div className="w-full min-w-0 space-y-3">
-                        <PipelineTurn
-                          task={turn}
-                          saved={viewingSaved}
-                          // only the turn in flight has a live view and a repo to watch
-                          streams={i === all.length - 1 && !viewingSaved ? streams : undefined}
-                          folder={i === all.length - 1 && !viewingSaved ? folder : undefined}
-                        />
-                      </div>
-                    </Message>
-                  </React.Fragment>
-                ))}
-                {/* a follow-up on its way to the backend, before its first event */}
-                {!viewingSaved && optimisticGoal && !liveRunning && (
+                {sessionTurns(session.messages).map((turn, i, all) => {
+                  const last = i === all.length - 1;
+                  const running =
+                    last &&
+                    session.status === 'running' &&
+                    (!viewingSaved || liveSession?.id === session.id);
+                  return (
+                    <SessionTurn
+                      key={turn.user.id}
+                      session={session}
+                      turn={turn}
+                      last={last}
+                      running={running}
+                      saved={viewingSaved}
+                      starting={starting}
+                      live={running && liveStream?.sessionId === session.id ? liveStream : null}
+                      folder={last && !viewingSaved ? folder : undefined}
+                      onResubmit={text => submit({ text, files: [] })}
+                    />
+                  );
+                })}
+                {!viewingSaved && optimisticGoal && session.status !== 'running' && (
                   <>
                     <Message from="user">
                       <MessageContent>{optimisticGoal}</MessageContent>
@@ -1249,11 +1186,10 @@ export function AgentModeView({
                 </PaneEmpty>
               </div>
             ) : (
-              // mt-11 matches the sidebar New chat bar so the titles share a row.
               <div className="mt-11">
                 <PaneEmpty
-                  title="Run a task with all your agents"
-                  description="Describe a task below - agents plan, split, and run it together."
+                  title="Start a chat"
+                  description="Ask a question or describe work. Plan answers without editing; Build can change files."
                 />
               </div>
             )}
@@ -1342,23 +1278,32 @@ export function AgentModeView({
                       : !folder
                         ? 'Link a folder to this project - the agents run inside it.'
                         : liveRunning && !viewingSaved
-                          ? 'Ask or add something - it is sent when this task finishes.'
+                          ? 'Ask or add something - it is sent when this turn finishes.'
                           : viewingSaved
                             ? 'Reply to continue this chat…'
-                            : team.length > 0
-                              ? 'Ask anything, describe a task, or @mention agents to work as a team.'
-                              : 'Ask anything, or describe a task - it is planned, built and checked as needed.'
+                            : mode === 'plan'
+                              ? 'Ask anything - Plan mode answers without editing files.'
+                              : 'Ask anything, or describe work to build in this project.'
                   }
                   readOnly={enhancing}
                 />
               </PromptInputBody>
               <PromptInputFooter>
-                <SendKindChip
-                  kind={sendKind}
-                  stages={stageHint}
-                  overridden={kindOverride !== null}
-                  visible={!!draft.trim()}
-                  onToggle={() => setKindOverride(sendKind === 'chat' ? 'task' : 'chat')}
+                <ModeCliChips
+                  mode={mode}
+                  cli={cli}
+                  available={available}
+                  disabled={liveRunning}
+                  onMode={next => {
+                    setMode(next);
+                    const id = session?.id;
+                    if (id) void setAgentSessionMode(id, next).catch(e => toast.error(String(e)));
+                  }}
+                  onCli={next => {
+                    setCli(next);
+                    const id = session?.id;
+                    if (id) void setAgentSessionCli(id, next).catch(e => toast.error(String(e)));
+                  }}
                 />
                 <div className="ml-auto flex shrink-0 items-center gap-1">
                   {enhancing ? (
@@ -1428,10 +1373,10 @@ export function AgentModeView({
                     disabled={!canRun || !draft.trim()}
                     title={
                       liveRunning
-                        ? 'Send - it waits for the running task to finish'
-                        : sendKind === 'chat'
-                          ? 'Send - answered in chat'
-                          : `Send - ${stageLabel(stageHint)}`
+                        ? 'Send - it waits for the running turn to finish'
+                        : mode === 'plan'
+                          ? 'Send - Plan (no file edits)'
+                          : 'Send - Build'
                     }
                   />
                 </div>
@@ -1475,7 +1420,7 @@ export function AgentModeView({
 }
 
 /** "Plan · Build" - the stages a task would run through, as words. */
-function stageLabel(stages: readonly AgentWorkStage[]): string {
+export function stageLabel(stages: readonly AgentWorkStage[]): string {
   const list = stages.length ? stages : DEFAULT_STAGES;
   return list.map(s => AGENT_WORK_STAGES.find(m => m.id === s)?.label ?? s).join(' · ');
 }
@@ -1555,7 +1500,7 @@ function MentionMenu({
  * result the user came for expanded, and everything else - steps, messages,
  * tokens, file changes - folded under it.
  */
-function PipelineTurn({
+export function PipelineTurn({
   task,
   saved = false,
   streams,
@@ -1677,33 +1622,28 @@ function TaskTurn({
     <>
       {/* one line: what kind of run, who did it, where it stands */}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
-        <Badge variant="outline" className="h-5 gap-1 rounded-sm px-1.5 text-xs font-medium">
-          <ModeIcon className="size-3" />
-          {team ? `${modeLabel} · team` : modeLabel}
-        </Badge>
         {running ? (
-          <Shimmer>
-            {task.phase === 'planning'
-              ? mode === 'plan'
-                ? 'Reading the repo…'
-                : 'Planning…'
-              : team
-                ? `Round ${task.rounds ?? 1} · ${
-                    activity ??
-                    (task.subtasks
-                      .filter(st => st.status === 'running')
-                      .map(st => st.title)
-                      .join(', ') ||
-                      'working')
-                  }`
-                : `Step ${Math.min(done.length + 1, task.subtasks.length)} of ${task.subtasks.length}${
-                    activity ? ` · ${activity}` : ''
-                  }`}
+          <Shimmer className="text-sm">
+            {`${modeLabel}${
+              activity
+                ? ` · ${activity}`
+                : task.phase === 'planning'
+                  ? mode === 'plan'
+                    ? ' · reading…'
+                    : ' · planning…'
+                  : ''
+            }`}
           </Shimmer>
         ) : (
-          <span className={cn(task.phase === 'error' && 'text-destructive')}>
-            {statusLine(task, mode, team, done.length, failed.length, seconds, saved)}
-          </span>
+          <>
+            <Badge variant="outline" className="h-5 gap-1 rounded-sm px-1.5 text-sm font-normal">
+              <ModeIcon className="size-3" />
+              {team ? `${modeLabel} · team` : modeLabel}
+            </Badge>
+            <span className={cn(task.phase === 'error' && 'text-destructive')}>
+              {statusLine(task, mode, team, done.length, failed.length, seconds, saved)}
+            </span>
+          </>
         )}
       </div>
 
@@ -1732,7 +1672,7 @@ function TaskTurn({
             <p className="text-sm leading-relaxed">{task.summary}</p>
           ) : (
             <MessageResponse className="min-w-0 overflow-x-auto break-words [&_[data-streamdown=code-block]]:my-3">
-              {mode === 'plan' || team ? result.output : lastRoundOf(result.output)}
+              {team ? lastRoundOf(result.output) : result.output}
             </MessageResponse>
           )}
           {!team && task.subtasks.length > 1 && (
@@ -1755,7 +1695,7 @@ function TaskTurn({
           .map(s => <LiveStep key="planner" stream={s} tools title="Planning" />)}
 
       {/* the steps - who did what, on which model, and any switches */}
-      {task.subtasks.length > 0 && (
+      {!(running && !team && task.subtasks.length <= 1) && task.subtasks.length > 0 && (
         <ChainOfThought open={stepsOpen} onOpenChange={setStepsOpen}>
           <ChainOfThoughtHeader>
             {team
@@ -1807,6 +1747,7 @@ function TaskTurn({
             <LiveStep
               key={s.step}
               stream={s}
+              tools={running && !team && task.subtasks.length <= 1}
               title={
                 team || task.subtasks.length > 1
                   ? (task.subtasks.find(st => st.id === s.step)?.title ?? `Step ${s.step}`)
@@ -1836,11 +1777,9 @@ function TaskTurn({
             </Task>
           ))}
 
-      {/* the working tree as the run touches it, then the per-file diff once it ends */}
-      {folder && !saved && (
-        <GitContext folder={folder} running={running} startedAt={task.startedAt} />
-      )}
-      <TaskChanges promptId={task.promptId} running={running} />
+      {/* live git view only while running; finished turns use TaskChanges */}
+      {folder && !saved && running && <GitContext folder={folder} startedAt={task.startedAt} />}
+      <TaskChanges promptId={task.promptId} running={running} files={task.files} />
 
       {/* the rest: tokens and the agent-to-agent channel */}
       {!running && (channel.length > 0 || totalTok > 0) && (
@@ -1939,11 +1878,18 @@ function lastRoundOf(output: string) {
 }
 
 /**
- * Files this run wrote - the same per-prompt diff the workspace shows for an
- * IDE-captured prompt, since an Agent Mode goal is stored as a prompt too.
+ * Files this run wrote. Loaded once the run stops; the prompt is sealed so a
+ * later folder scan cannot attach unrelated dirty files.
  */
-// ponytail: loaded once the run stops; `get_changes` rescans the folder itself.
-function TaskChanges({ promptId, running }: { promptId?: string | null; running: boolean }) {
+function TaskChanges({
+  promptId,
+  running,
+  files,
+}: {
+  promptId?: string | null;
+  running: boolean;
+  files?: string[];
+}) {
   const [changes, setChanges] = React.useState<FileChange[] | null>(null);
   const [open, setOpen] = React.useState(false);
   const [openId, setOpenId] = React.useState<string | null>(null);
@@ -1961,20 +1907,24 @@ function TaskChanges({ promptId, running }: { promptId?: string | null; running:
 
   // Nothing changed is the common case for Plan and Test - say it in one line.
   if (!changes) return null;
-  if (changes.length === 0) {
-    return <p className="text-xs text-muted-foreground">No files changed.</p>;
+  const shown =
+    files && files.length > 0
+      ? changes.filter(c => files.some(f => fileMatchesTurn(c.path, f)))
+      : changes;
+  if (shown.length === 0) {
+    return <p className="text-sm text-muted-foreground">No files changed.</p>;
   }
-  const reverted = changes.filter(c => c.reverted).length;
+  const reverted = shown.filter(c => c.reverted).length;
   return (
     <Task open={open} onOpenChange={setOpen}>
       <TaskTrigger
-        title={`${changes.length} file${changes.length === 1 ? '' : 's'} changed${
+        title={`${shown.length} file${shown.length === 1 ? '' : 's'} changed${
           reverted ? ` · ${reverted} reverted` : ''
         }`}
       />
       <TaskContent>
         <div className="overflow-hidden rounded-lg border bg-card">
-          {changes.map(c => (
+          {shown.map(c => (
             <div key={c.id} className="border-b last:border-b-0">
               <button
                 type="button"
@@ -2093,7 +2043,7 @@ function LiveTools({ tools, compact = false }: { tools: AgentLiveTool[]; compact
   const shown = compact ? tools.slice(-4) : tools;
   const hidden = tools.length - shown.length;
   return (
-    <div className="space-y-0.5 text-xs">
+    <div className="space-y-0.5 text-sm text-muted-foreground">
       {hidden > 0 && (
         <p className="text-muted-foreground/70">
           {hidden} earlier tool call{hidden === 1 ? '' : 's'}
@@ -2106,16 +2056,18 @@ function LiveTools({ tools, compact = false }: { tools: AgentLiveTool[]; compact
           <div
             key={t.id}
             className={cn(
-              'flex items-center gap-1.5 text-muted-foreground',
+              'flex items-start gap-1.5 text-muted-foreground',
               t.status === 'error' && 'text-destructive'
             )}
-            title={t.path ?? undefined}
+            title={t.path || t.title || undefined}
           >
-            <Icon className="size-3 shrink-0" />
+            <Icon className="mt-0.5 size-3 shrink-0" />
             {t.status === 'running' ? (
-              <Shimmer className="min-w-0 truncate text-xs">{text}</Shimmer>
+              <Shimmer as="span" className="min-w-0 break-all text-sm">
+                {text}
+              </Shimmer>
             ) : (
-              <span className="min-w-0 truncate">{text}</span>
+              <span className="min-w-0 break-all whitespace-pre-wrap">{text}</span>
             )}
           </div>
         );
@@ -2148,12 +2100,12 @@ function LiveStep({
   return (
     <div className="min-w-0 space-y-2 rounded-lg border border-dashed bg-card/50 px-3 py-2">
       {title && (
-        <p className="text-xs font-medium text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           {title} · {label(stream.agent)}
         </p>
       )}
       {todos.length > 0 && (
-        <ul className="space-y-0.5 text-xs">
+        <ul className="space-y-0.5 text-sm">
           {todos.map((t, i) => (
             <li
               key={i}
@@ -2187,17 +2139,12 @@ function LiveStep({
       )}
       {tools && stream.tools.length > 0 && <LiveTools tools={stream.tools} compact />}
       {stream.files.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1">
-          <FilePenIcon className="size-3 text-muted-foreground" />
+        <div className="flex flex-wrap items-start gap-x-2 gap-y-1 text-sm text-muted-foreground">
+          <FilePenIcon className="mt-0.5 size-3.5 shrink-0" />
           {stream.files.map(f => (
-            <Badge
-              key={f}
-              variant="outline"
-              className="h-5 max-w-64 truncate rounded-sm px-1.5 text-xs font-normal"
-              title={f}
-            >
+            <span key={f} className="min-w-0 break-all" title={f}>
               {f}
-            </Badge>
+            </span>
           ))}
         </div>
       )}
@@ -2206,20 +2153,10 @@ function LiveStep({
 }
 
 /**
- * The repository as the run touches it: branch, and the working-tree files
- * that changed since this turn started, polled while it runs and settled once
- * it ends. This is the Git view's data, in the chat, so an edit is seen the
- * moment it lands rather than in the diff after the run.
+ * The repository as the run touches it: branch, and files that became dirty
+ * after this turn started. Finished turns use TaskChanges instead.
  */
-function GitContext({
-  folder,
-  running,
-  startedAt,
-}: {
-  folder: string;
-  running: boolean;
-  startedAt: number;
-}) {
+function GitContext({ folder, startedAt }: { folder: string; startedAt: number }) {
   const [info, setInfo] = React.useState<GitInfo | null>(null);
   // the tree as it was when the turn began - what was already dirty is not the run's
   const baseline = React.useRef<Set<string> | null>(null);
@@ -2236,44 +2173,37 @@ function GitContext({
         })
         .catch(() => {});
     void poll();
-    if (!running) return;
     const t = window.setInterval(poll, 2500);
     return () => {
       alive = false;
       window.clearInterval(t);
     };
     // startedAt: a new turn is a new baseline
-  }, [folder, running, startedAt]);
+  }, [folder, startedAt]);
 
   if (!info?.isRepo) return null;
   const since = info.files.filter(f => !baseline.current?.has(f.path));
   const touched = since.length;
   return (
-    <div className="space-y-1 text-xs text-muted-foreground">
+    <div className="space-y-1 text-sm text-muted-foreground">
       <button
         type="button"
         className="flex items-center gap-1.5 hover:text-foreground"
         onClick={() => setOpen(o => !o)}
-        title={`${info.changed} uncommitted file${info.changed === 1 ? '' : 's'} in the working tree`}
+        title={
+          touched
+            ? `${touched} file${touched === 1 ? '' : 's'} changed so far this turn`
+            : 'No files changed yet this turn'
+        }
         disabled={touched === 0}
       >
         <GitBranchIcon className="size-3.5" />
         <span>{info.branch ?? 'detached'}</span>
         <span>·</span>
         {touched > 0 ? (
-          running ? (
-            <Shimmer className="text-xs">{`${touched} file${touched === 1 ? '' : 's'} changed so far`}</Shimmer>
-          ) : (
-            <span>
-              {touched} file{touched === 1 ? '' : 's'} changed this turn
-            </span>
-          )
-        ) : running ? (
-          <span>no files changed yet</span>
+          <Shimmer className="text-sm">{`${touched} file${touched === 1 ? '' : 's'} changed so far`}</Shimmer>
         ) : (
-          <span>
-            {info.changed} uncommitted file{info.changed === 1 ? '' : 's'}
-          </span>
+          <span>no files changed yet</span>
         )}
         {touched > 0 && (
           <ChevronDownIcon className={cn('size-3 transition-transform', open && 'rotate-180')} />
@@ -2335,50 +2265,261 @@ function QueuedMessages({ queue, onRemove }: { queue: string[]; onRemove: (i: nu
   );
 }
 
-/**
- * What Send will do with the draft: answer in chat, or run as a task. The read
- * is the backend's; one click flips it for this message.
- */
-function SendKindChip({
-  kind,
-  stages,
-  overridden,
-  visible,
-  onToggle,
+function userText(message: AgentSessionMessage) {
+  return message.parts
+    .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+    .map(p => p.text)
+    .join('\n');
+}
+
+function sessionTurns(messages: AgentSessionMessage[]) {
+  const turns: { user: AgentSessionMessage; assistant: AgentSessionMessage | null }[] = [];
+  let pending: AgentSessionMessage | null = null;
+  for (const m of messages) {
+    if (m.role === 'user') {
+      if (pending) turns.push({ user: pending, assistant: null });
+      pending = m;
+    } else if (m.role === 'assistant' && pending) {
+      turns.push({ user: pending, assistant: m });
+      pending = null;
+    }
+  }
+  if (pending) turns.push({ user: pending, assistant: null });
+  return turns;
+}
+
+function turnTaskId(sessionId: string, messageId: string) {
+  let h = 0;
+  const s = `${sessionId}:${messageId}`;
+  for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0;
+  return Math.abs(h) || 1;
+}
+
+function turnPromptId(
+  session: AgentSession,
+  turn: { assistant: AgentSessionMessage | null },
+  last: boolean
+) {
+  const part = turn.assistant?.parts.find(
+    (p): p is { type: 'prompt'; id: string } => p.type === 'prompt' && !!p.id
+  );
+  if (part?.id) return part.id;
+  return last ? (session.promptId ?? null) : null;
+}
+
+function turnEditPaths(message: AgentSessionMessage | null) {
+  if (!message) return [];
+  const out: string[] = [];
+  for (const p of message.parts) {
+    if (p.type !== 'tool' || !p.path) continue;
+    if (p.kind !== 'edit' && p.kind !== 'delete' && p.kind !== 'move') continue;
+    if (!out.includes(p.path)) out.push(p.path);
+  }
+  return out;
+}
+
+function fileMatchesTurn(changePath: string, toolPath: string) {
+  const a = changePath.replaceAll('\\', '/');
+  const b = toolPath.replaceAll('\\', '/');
+  return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+}
+
+function toAgentTask(
+  session: AgentSession,
+  turn: { user: AgentSessionMessage; assistant: AgentSessionMessage | null },
+  running: boolean,
+  last: boolean
+): AgentTask {
+  const goal = userText(turn.user);
+  const output = turn.assistant ? userText(turn.assistant) : '';
+  const errPart = turn.assistant?.parts.find(
+    (p): p is { type: 'error'; text: string } => p.type === 'error'
+  );
+  const error =
+    errPart?.text && errPart.text !== 'Stopped.'
+      ? errPart.text
+      : session.status === 'error' && running === false
+        ? session.error
+        : null;
+  const cancelled = !running && (session.status === 'cancelled' || errPart?.text === 'Stopped.');
+  const mode: AgentWorkMode = session.mode === 'plan' ? 'plan' : 'build';
+  const phase: AgentTask['phase'] = running
+    ? 'running'
+    : cancelled
+      ? 'cancelled'
+      : error
+        ? 'error'
+        : 'done';
+  const title = goal.trim().split(/\s+/).slice(0, 8).join(' ') || 'Reply';
+  return {
+    id: turnTaskId(session.id, turn.assistant?.id ?? turn.user.id),
+    projectId: session.projectId,
+    folder: session.folder,
+    goal,
+    mode,
+    stages: [mode],
+    plan: null,
+    promptId: turnPromptId(session, turn, last),
+    files: turnEditPaths(turn.assistant),
+    phase,
+    planner: session.cli,
+    startedAt: turn.user.createdAt,
+    finishedAt: running ? null : (turn.assistant?.createdAt ?? session.updatedAt),
+    subtasks: [
+      {
+        id: 1,
+        title,
+        kind: mode === 'plan' ? 'plan' : 'code',
+        instruction: goal,
+        agent: session.cli,
+        status: running ? 'running' : error ? 'failed' : cancelled ? 'failed' : 'done',
+        // Keep empty while live so PipelineTurn streams through LiveStep.
+        output: running ? '' : output,
+        attempts:
+          error && !cancelled
+            ? [
+                {
+                  agent: session.cli,
+                  error,
+                  limit: false,
+                  at: turn.assistant?.createdAt ?? session.updatedAt,
+                },
+              ]
+            : [],
+      },
+    ],
+    messages: [],
+    contextUri: '',
+    error,
+  };
+}
+
+function liveAsStream(taskId: number, live: AgentStream): AgentStream {
+  return { ...live, taskId, step: 1 };
+}
+
+function SessionTurn({
+  session,
+  turn,
+  last,
+  running,
+  saved,
+  starting,
+  live,
+  folder,
+  onResubmit,
 }: {
-  kind: 'chat' | 'task';
-  /** The stages the task would run through, read from the text. */
-  stages: readonly AgentWorkStage[];
-  overridden: boolean;
-  visible: boolean;
-  onToggle: () => void;
+  session: AgentSession;
+  turn: { user: AgentSessionMessage; assistant: AgentSessionMessage | null };
+  last: boolean;
+  running: boolean;
+  saved: boolean;
+  starting: boolean;
+  live: AgentStream | null;
+  folder?: string;
+  onResubmit: (text: string) => void;
 }) {
-  if (!visible) return null;
-  const chat = kind === 'chat';
-  const Icon = chat
-    ? MessageSquareIcon
-    : MODE_ICONS[modeOfStages(stages.length ? stages : DEFAULT_STAGES)];
+  const text = userText(turn.user);
+  const task = toAgentTask(session, turn, running, last);
+  const streams: Streams | undefined =
+    running && live ? { [streamKey(task.id, 1)]: liveAsStream(task.id, live) } : undefined;
   return (
-    <button
-      type="button"
-      className={cn(
-        'flex h-6 shrink-0 items-center gap-1 rounded-sm border px-2 text-xs transition-colors hover:text-foreground',
-        chat
-          ? 'border-primary/30 bg-primary/5 text-primary hover:bg-primary/10'
-          : 'text-muted-foreground'
+    <>
+      <Message from="user">
+        <MessageContent>{text}</MessageContent>
+        <MessageActions className="-mt-1.5 ml-auto gap-0 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+          <MessageAction
+            tooltip="Copy prompt"
+            onClick={() =>
+              navigator.clipboard
+                .writeText(text)
+                .then(() => toast('Copied to clipboard'))
+                .catch(() => {})
+            }
+          >
+            <CopyIcon className="size-3.5" />
+          </MessageAction>
+          <MessageAction tooltip="Resubmit" disabled={starting} onClick={() => onResubmit(text)}>
+            <RotateCcwIcon className="size-3.5" />
+          </MessageAction>
+        </MessageActions>
+      </Message>
+      <Message from="assistant">
+        <div className="w-full min-w-0 space-y-3">
+          {turn.assistant || running ? (
+            <PipelineTurn task={task} saved={saved} streams={streams} folder={folder} />
+          ) : (
+            <Shimmer className="text-sm">Starting…</Shimmer>
+          )}
+        </div>
+      </Message>
+    </>
+  );
+}
+
+function ModeCliChips({
+  mode,
+  cli,
+  available,
+  disabled,
+  onMode,
+  onCli,
+}: {
+  mode: AgentSessionMode;
+  cli: string;
+  available: string[];
+  disabled: boolean;
+  onMode: (mode: AgentSessionMode) => void;
+  onCli: (cli: string) => void;
+}) {
+  return (
+    <div className="flex min-w-0 items-center gap-1">
+      <button
+        type="button"
+        disabled={disabled}
+        className={cn(
+          'flex h-6 shrink-0 items-center gap-1 rounded-sm border px-2 text-xs transition-colors hover:text-foreground disabled:opacity-50',
+          mode === 'plan'
+            ? 'border-primary/30 bg-primary/5 text-primary hover:bg-primary/10'
+            : 'text-muted-foreground'
+        )}
+        title={
+          mode === 'plan'
+            ? 'Plan mode: the agent answers without editing files. Click for Build.'
+            : 'Build mode: the agent may edit files. Click for Plan.'
+        }
+        onClick={() => onMode(mode === 'plan' ? 'build' : 'plan')}
+      >
+        {mode === 'plan' ? <MapIcon className="size-3" /> : <HammerIcon className="size-3" />}
+        {mode === 'plan' ? 'Plan' : 'Build'}
+      </button>
+      {available.length > 0 && (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={disabled}
+                className="h-6 gap-1 px-2 text-xs font-normal text-muted-foreground"
+                title="Which connected CLI runs this chat"
+              />
+            }
+          >
+            {label(cli || available[0])}
+            <ChevronDownIcon className="size-3 opacity-60" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-44">
+            {available.map(id => (
+              <DropdownMenuItem key={id} onClick={() => onCli(id)}>
+                {label(id)}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
       )}
-      title={
-        chat
-          ? 'This reads as conversation: one agent answers, nothing is planned or built. Click to run it as a task instead.'
-          : `This reads as a task and runs through ${stageLabel(stages)} - read from what you wrote. Click to answer it in chat instead.`
-      }
-      aria-pressed={overridden}
-      onClick={onToggle}
-    >
-      <Icon className="size-3" />
-      {chat ? 'Chat reply' : stageLabel(stages)}
-      {overridden ? <span className="opacity-60">· yours</span> : null}
-    </button>
+    </div>
   );
 }
 

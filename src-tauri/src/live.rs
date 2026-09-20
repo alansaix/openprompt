@@ -43,14 +43,42 @@ thread_local! {
 
 /// Start streaming a step. `step` is the sub-task id the UI keys on.
 pub fn begin(project_id: &str, task_id: &Value, step: u64, agent: &str) {
+    begin_with(
+        json!({
+            "projectId": project_id,
+            "taskId": task_id,
+            "step": step,
+            "agent": agent,
+        }),
+    );
+}
+
+/// Same sink, keyed by an Agent Mode session so the chat can overlay live parts.
+pub fn begin_session(project_id: &str, session_id: &str, agent: &str) {
+    begin_with(json!({
+        "projectId": project_id,
+        "taskId": 0,
+        "sessionId": session_id,
+        "step": 1,
+        "agent": agent,
+    }));
+}
+
+/// Point the live view at another CLI without wiping the text already streamed.
+pub fn set_agent(agent: &str) {
+    with(|l| {
+        if l.head["agent"] != agent {
+            l.head["agent"] = json!(agent);
+            l.dirty = true;
+            l.emit(true, false);
+        }
+    });
+}
+
+fn begin_with(head: Value) {
     SINK.with(|s| {
         *s.borrow_mut() = Some(Live {
-            head: json!({
-                "projectId": project_id,
-                "taskId": task_id,
-                "step": step,
-                "agent": agent,
-            }),
+            head,
             text: String::new(),
             tools: Vec::new(),
             files: Vec::new(),
@@ -59,6 +87,22 @@ pub fn begin(project_id: &str, task_id: &Value, step: u64, agent: &str) {
             dirty: false,
         });
     });
+}
+
+/// The in-flight snapshot, if this thread has a live step. Does not emit.
+pub fn snapshot() -> Option<Value> {
+    SINK.with(|s| {
+        s.borrow().as_ref().map(|l| {
+            json!({
+                "text": l.text,
+                "tools": l.tools,
+                "files": l.files,
+                "todos": l.todos,
+                "agent": l.head["agent"],
+                "sessionId": l.head["sessionId"],
+            })
+        })
+    })
 }
 
 /// The step is over: one last snapshot flagged `done`, then nothing more.
@@ -98,7 +142,7 @@ pub fn text(delta: &str) {
             while !l.text.is_char_boundary(at) {
                 at += 1;
             }
-            l.text = l.text[at..].to_string();
+            l.text = format!("…\n{}", &l.text[at..]);
         }
         l.dirty = true;
         l.emit(false, false);
@@ -108,11 +152,16 @@ pub fn text(delta: &str) {
 /// Replace the text so far (protocols that upsert the whole message).
 pub fn set_text(full: &str) {
     with(|l| {
-        if l.text != full {
-            l.text = full.to_string();
-            l.dirty = true;
-            l.emit(false, false);
+        if l.text == full {
+            return;
         }
+        // A shorter upsert is a rewind of deltas we already showed; keep them.
+        if !l.text.is_empty() && l.text.starts_with(full) {
+            return;
+        }
+        l.text = full.to_string();
+        l.dirty = true;
+        l.emit(false, false);
     });
 }
 
@@ -268,5 +317,34 @@ mod tests {
         std::thread::spawn(|| assert!(!active())).join().unwrap();
         end();
         assert!(!active());
+    }
+
+    #[test]
+    fn set_agent_keeps_streamed_text() {
+        begin_session("p", "s1", "claude");
+        text("hello");
+        set_agent("cursor");
+        SINK.with(|s| {
+            let l = s.borrow();
+            let l = l.as_ref().unwrap();
+            assert_eq!(l.text, "hello");
+            assert_eq!(l.head["agent"], "cursor");
+        });
+        end();
+    }
+
+    #[test]
+    fn set_text_does_not_rewind_a_longer_stream() {
+        begin_session("p", "s1", "claude");
+        text("hello world");
+        set_text("hello");
+        SINK.with(|s| {
+            assert_eq!(s.borrow().as_ref().unwrap().text, "hello world");
+        });
+        set_text("hello world!");
+        SINK.with(|s| {
+            assert_eq!(s.borrow().as_ref().unwrap().text, "hello world!");
+        });
+        end();
     }
 }

@@ -11,6 +11,20 @@ pub fn acp_status() -> Value {
 /// Add or refresh one agent: ACP handshake, then persist.
 #[tauri::command(async)]
 pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value, String> {
+    // Hosted agent: sign-in is the handshake; this flag is the Connect switch.
+    if agent
+        .as_deref()
+        .is_some_and(|id| crate::acp::is_hosted(id.trim()))
+    {
+        if !crate::openprompt_agent::available() {
+            return Err(
+                "Sign in to OpenPrompt first - the OpenPrompt agent runs on your account.".into(),
+            );
+        }
+        crate::openprompt_agent::set_enabled(true)?;
+        crate::notch::notch_refresh();
+        return Ok(crate::acp::detect_fresh());
+    }
     // Connecting a CLI is a permission, not a preference.
     if let Some(id) = agent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         crate::permissions::require(
@@ -20,10 +34,6 @@ pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value,
     }
     let binding = crate::acp::check(agent.as_deref(), command.as_deref())?;
     let id = binding["agentId"].as_str().unwrap_or("").to_string();
-    // Hosted agent follows the plan; nothing to persist.
-    if crate::acp::is_hosted(&id) {
-        return Ok(crate::acp::detect_fresh());
-    }
     crate::store::update(|store| {
         let mut list = current_agents(store);
         if let Some(i) = list
@@ -58,6 +68,8 @@ pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value,
 #[tauri::command(async)]
 pub fn acp_unbind(agent: Option<String>) -> Result<Value, String> {
     if agent.as_deref().is_some_and(crate::acp::is_hosted) {
+        crate::openprompt_agent::set_enabled(false)?;
+        crate::notch::notch_refresh();
         return Ok(crate::acp::detect_fresh());
     }
     crate::store::update(|store| {
@@ -127,11 +139,8 @@ pub fn agent_mode_status(project_id: String, refresh: Option<bool>) -> Value {
     crate::agents::status(&project_id)
 }
 
-/// Start a pipeline run; progress streams on `agent-pipeline`.
-/// `stages` is the composer's Plan / Build / Test pick (default from settings:
-/// Plan and Build).
-/// `chat` forces a conversational reply (true) or a task (false); omitted, the
-/// message decides - see `agent_classify_goal`.
+/// Start a session turn; progress streams on `agent-session`.
+/// `stages` / `chat` are ignored: Agent Mode is Plan or Build on one CLI.
 #[tauri::command(async)]
 pub fn agent_run_task(
     app: tauri::AppHandle,
@@ -142,8 +151,55 @@ pub fn agent_run_task(
     chat: Option<bool>,
 ) -> Result<Value, String> {
     crate::account::sync();
-    crate::agents::start(app, project_id, folder, goal, stages, chat)?;
-    Ok(json!({ "started": true }))
+    let mode = if chat == Some(true) {
+        Some("plan".into())
+    } else if stages
+        .as_ref()
+        .is_some_and(|s| s.iter().any(|x| x.eq_ignore_ascii_case("plan"))
+            && !s.iter().any(|x| x.eq_ignore_ascii_case("build")))
+    {
+        Some("plan".into())
+    } else {
+        Some("build".into())
+    };
+    crate::session::prompt(app, project_id, folder, goal, None, mode, None)
+}
+
+/// Send a message in an Agent Mode session (creates one when `session_id` is empty).
+#[tauri::command(async)]
+pub fn agent_session_prompt(
+    app: tauri::AppHandle,
+    project_id: String,
+    folder: String,
+    text: String,
+    session_id: Option<String>,
+    mode: Option<String>,
+    cli: Option<String>,
+) -> Result<Value, String> {
+    crate::account::sync();
+    crate::session::prompt(app, project_id, folder, text, session_id, mode, cli)
+}
+
+#[tauri::command(async)]
+pub fn agent_session_list(project_id: String) -> Result<Vec<Value>, String> {
+    crate::session::list(&project_id)
+}
+
+#[tauri::command(async)]
+pub fn agent_session_get(session_id: String) -> Result<Value, String> {
+    crate::session::get(&session_id)
+}
+
+#[tauri::command(async)]
+pub fn agent_session_set_mode(session_id: String, mode: String) -> Result<Value, String> {
+    crate::session::set_mode(&session_id, &mode)?;
+    crate::session::get(&session_id)
+}
+
+#[tauri::command(async)]
+pub fn agent_session_set_cli(session_id: String, cli: String) -> Result<Value, String> {
+    crate::session::set_cli(&session_id, &cli)?;
+    crate::session::get(&session_id)
 }
 
 /// Whether a message would be answered as chat or run as a task, and which
@@ -157,51 +213,66 @@ pub fn agent_classify_goal(goal: String) -> Value {
     })
 }
 
-/// Stop the pipeline at the next sub-task boundary.
+/// Stop the in-flight Agent Mode turn.
 #[tauri::command(async)]
 pub fn agent_cancel_task() -> Value {
+    crate::session::cancel();
     crate::agents::cancel();
     json!({ "cancelled": true })
 }
 
-/// Forget the project's persisted agent context (the viking:// session tree).
+/// Forget the project's persisted agent chats.
 #[tauri::command(async)]
 pub fn agent_clear_context(project_id: String) -> Result<Value, String> {
-    let cleared = crate::agents::clear_context(&project_id)?;
-    Ok(json!({ "cleared": cleared }))
+    let sessions = crate::session::clear_project(&project_id)?;
+    let viking = crate::agents::clear_context(&project_id).unwrap_or(0);
+    Ok(json!({ "cleared": sessions + viking }))
 }
 
-/// Drop one saved agent task from the project's context store.
+/// Drop one saved agent chat.
 #[tauri::command(async)]
 pub fn agent_delete_context_task(project_id: String, task_id: String) -> Result<Value, String> {
-    let ts: i64 = task_id
-        .parse()
-        .map_err(|_| "Invalid task id.".to_string())?;
-    crate::agents::delete_context_task(&project_id, ts)?;
+    let _ = project_id;
+    crate::session::delete(&task_id)?;
     Ok(json!({ "deleted": true }))
 }
 
-/// Rename one saved chat; an empty title goes back to the goal-based one.
+/// Rename one saved chat; an empty title goes back to the first message.
 #[tauri::command(async)]
 pub fn agent_rename_context_task(
     project_id: String,
     task_id: String,
     title: String,
 ) -> Result<Value, String> {
-    let ts: i64 = task_id
-        .parse()
-        .map_err(|_| "Invalid task id.".to_string())?;
-    let title = crate::agents::rename_context_task(&project_id, ts, &title)?;
+    let _ = project_id;
+    let title = crate::session::rename(&task_id, &title)?;
     Ok(json!({ "title": title }))
 }
 
-/// Load one saved task so Agent Mode can show that chat in the detail pane.
+/// Load one saved session so Agent Mode can show that chat in the detail pane.
 #[tauri::command(async)]
 pub fn agent_get_context_task(project_id: String, task_id: String) -> Result<Value, String> {
-    let ts: i64 = task_id
-        .parse()
-        .map_err(|_| "Invalid task id.".to_string())?;
-    crate::agents::get_context_task(&project_id, ts)
+    let _ = project_id;
+    crate::session::get(&task_id)
+}
+
+/// Reopen a saved chat as the live one so the next message continues its thread.
+#[tauri::command(async)]
+pub fn agent_resume_chat(
+    project_id: String,
+    folder: String,
+    task_id: String,
+) -> Result<Value, String> {
+    let _ = folder;
+    crate::session::resume(&project_id, &task_id)
+}
+
+/// New chat: drop the in-memory session pointer; saved chats stay.
+#[tauri::command(async)]
+pub fn agent_new_chat() -> Result<Value, String> {
+    crate::session::new_chat()?;
+    let _ = crate::agents::new_chat();
+    Ok(json!({ "cleared": true }))
 }
 
 /// Rewrite an Agent Mode composer draft (in-app Smart Enhance).
@@ -229,26 +300,6 @@ pub fn agent_enhance_draft(
 #[tauri::command(async)]
 pub fn agent_cancel_enhance() {
     crate::acp::abort_now();
-}
-
-/// Reopen a saved chat as the live one so the next message continues its thread.
-#[tauri::command(async)]
-pub fn agent_resume_chat(
-    project_id: String,
-    folder: String,
-    task_id: String,
-) -> Result<Value, String> {
-    let ts: i64 = task_id
-        .parse()
-        .map_err(|_| "Invalid task id.".to_string())?;
-    crate::agents::resume_chat(&project_id, &folder, ts)
-}
-
-/// New chat: drop the in-memory task; persisted OpenViking context stays.
-#[tauri::command(async)]
-pub fn agent_new_chat() -> Result<Value, String> {
-    crate::agents::new_chat()?;
-    Ok(json!({ "cleared": true }))
 }
 
 // ---- Team agents: named roles the composer @mentions (see crate::db) ----

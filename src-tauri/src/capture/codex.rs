@@ -24,17 +24,25 @@ fn is_injected(t: &str) -> bool {
     .any(|tag| t.starts_with(tag))
 }
 
-/// Read `event_msg` only; the same turn also appears as a `response_item`.
+/// User turns from `event_msg`: legacy `user_message`, or Desktop `item_completed`.
 pub fn prompt(line: &Value) -> Option<String> {
     if line["type"].as_str() != Some("event_msg") {
         return None;
     }
     let p = &line["payload"];
-    if p["type"].as_str() != Some("user_message") {
-        return None;
+    let t = match p["type"].as_str() {
+        Some("user_message") => p["message"].as_str()?.to_string(),
+        Some("item_completed") if p["item"]["type"].as_str() == Some("UserMessage") => {
+            super::parse::text_from_content(&p["item"]["content"])
+        }
+        _ => return None,
+    };
+    let t = t.trim();
+    if t.is_empty() || is_injected(t) {
+        None
+    } else {
+        Some(t.to_string())
     }
-    let t = p["message"].as_str()?;
-    (!is_injected(t)).then(|| t.to_string())
 }
 
 /// The workspace lives on the rollout's first line (`session_meta.cwd`), not

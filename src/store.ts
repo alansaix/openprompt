@@ -97,6 +97,11 @@ export type AgentModeSettings = {
    * spreads to connected CLIs. Missing = on.
    */
   preferOpenPrompt?: boolean;
+  /**
+   * Hosted OpenPrompt agent in Agent Mode and on the notch. Missing = on.
+   * Pro can Connect / Disconnect it like a CLI.
+   */
+  openprompt?: boolean;
 };
 export type AgentBinding = {
   /** The validated command, e.g. `npx -y @agentclientprotocol/claude-agent-acp`. */
@@ -607,6 +612,8 @@ export type AgentTask = {
   summary?: string;
   /** Prompt row this turn was stored as; its file changes are the turn's diff. */
   promptId?: string | null;
+  /** Edit/delete/move paths this turn's tools reported, when the CLI named them. */
+  files?: string[];
   /** Earlier turns of this chat, oldest first. The task itself is the last one. */
   history?: AgentTask[];
   phase: 'planning' | 'running' | 'done' | 'error' | 'cancelled';
@@ -669,11 +676,77 @@ export type AgentContextItem = {
   goal: string;
   /** Name the user gave this chat; null means it is titled by its goal. */
   title?: string | null;
+  mode?: 'plan' | 'build';
+  cli?: string;
 };
+
+export type AgentSessionMode = 'plan' | 'build';
+export type AgentSessionStatus = 'idle' | 'running' | 'error' | 'cancelled';
+export type AgentSessionPart =
+  | { type: 'text'; text: string }
+  | {
+      type: 'tool';
+      id: string;
+      kind:
+        'read' | 'edit' | 'delete' | 'move' | 'search' | 'execute' | 'think' | 'fetch' | 'other';
+      title: string;
+      path: string | null;
+      status: string;
+    }
+  | { type: 'todo'; text: string; status: string }
+  | { type: 'error'; text: string }
+  | { type: 'prompt'; id: string };
+export type AgentSessionMessage = {
+  id: string;
+  role: 'user' | 'assistant';
+  parts: AgentSessionPart[];
+  createdAt: number;
+};
+export type AgentSession = {
+  id: string;
+  projectId: string;
+  folder: string;
+  title: string;
+  mode: AgentSessionMode;
+  cli: string;
+  status: AgentSessionStatus;
+  error: string | null;
+  promptId?: string | null;
+  createdAt: number;
+  updatedAt: number;
+  messages: AgentSessionMessage[];
+};
+export const AGENT_SESSION_EVENT = 'agent-session';
+
+export const promptAgentSession = (
+  projectId: string,
+  folder: string,
+  text: string,
+  sessionId?: string | null,
+  mode?: AgentSessionMode | null,
+  cli?: string | null
+) =>
+  invoke<{ started: boolean; sessionId: string }>('agent_session_prompt', {
+    projectId,
+    folder,
+    text,
+    sessionId: sessionId ?? null,
+    mode: mode ?? null,
+    cli: cli ?? null,
+  });
+export const listAgentSessions = (projectId: string) =>
+  invoke<AgentContextItem[]>('agent_session_list', { projectId });
+export const getAgentSession = (sessionId: string) =>
+  invoke<AgentSession>('agent_session_get', { sessionId });
+export const setAgentSessionMode = (sessionId: string, mode: AgentSessionMode) =>
+  invoke<AgentSession>('agent_session_set_mode', { sessionId, mode });
+export const setAgentSessionCli = (sessionId: string, cli: string) =>
+  invoke<AgentSession>('agent_session_set_cli', { sessionId, cli });
 
 export type AgentModeStatus = {
   running: boolean;
   task: AgentTask | null;
+  session?: AgentSession | null;
   /** Agent ids installed on this machine - the pipeline's roster. */
   available: string[];
   /** Sub-task kind → agent preference order (first installed wins). */
@@ -693,9 +766,8 @@ export type AgentModeStatus = {
 export const agentModeStatus = (projectId: string, refresh = false) =>
   invoke<AgentModeStatus>('agent_mode_status', { projectId, refresh });
 /**
- * Start a run. Progress streams on the `agent-pipeline` event; the step in
- * flight streams on `agent-stream`. `chat` forces a conversational reply
- * (true) or a task (false); omitted, the backend reads the message.
+ * Start a run. Agent Mode sends one connected CLI a Plan or Build turn.
+ * Prefer `promptAgentSession`. `chat: true` is Plan; otherwise Build.
  */
 export const runAgentTask = (
   projectId: string,
@@ -736,6 +808,7 @@ export type AgentLiveTodo = { text: string; status: 'pending' | 'running' | 'don
 export type AgentStream = {
   projectId: string;
   taskId: number;
+  sessionId?: string;
   /** Sub-task id (1-based); 0 is a team run's coordinator. */
   step: number;
   agent: string;
@@ -756,12 +829,12 @@ export const deleteAgentContextTask = (projectId: string, taskId: string) =>
 /** Rename a saved chat. An empty title reverts to the goal-based one. */
 export const renameAgentContextTask = (projectId: string, taskId: string, title: string) =>
   invoke<{ title: string | null }>('agent_rename_context_task', { projectId, taskId, title });
-/** Load one saved viking task as an AgentTask for the chat detail view. */
+/** Load one saved session as the chat detail view. */
 export const getAgentContextTask = (projectId: string, taskId: string) =>
-  invoke<AgentTask>('agent_get_context_task', { projectId, taskId });
+  invoke<AgentSession>('agent_get_context_task', { projectId, taskId });
 /** Reopen a saved chat as the live one, so the next message continues its thread. */
 export const resumeAgentChat = (projectId: string, folder: string, taskId: string) =>
-  invoke<AgentTask>('agent_resume_chat', { projectId, folder, taskId });
+  invoke<AgentSession>('agent_resume_chat', { projectId, folder, taskId });
 /** Clear the in-memory task. Viking context is kept; fails while a task runs. */
 export const newAgentChat = () => invoke<{ cleared: boolean }>('agent_new_chat');
 /** A named agent ("Frontend Developer") the composer can @mention. Per project. */

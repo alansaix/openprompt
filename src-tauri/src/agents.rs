@@ -1489,7 +1489,7 @@ fn publish(app: &tauri::AppHandle, task: &Value) {
 }
 
 /// Agents this machine may start. Disk-only CLIs without a `cli:` grant fail.
-fn runnable_agents() -> Vec<&'static str> {
+pub(crate) fn runnable_agents() -> Vec<&'static str> {
     crate::acp::available_agent_ids()
         .into_iter()
         .filter(|id| crate::acp::is_hosted(id) || crate::permissions::granted(&format!("cli:{id}")))
@@ -1501,7 +1501,7 @@ fn runnable_agents() -> Vec<&'static str> {
 /// sent to one of those only fails after its whole budget - for Antigravity
 /// signed out, a five-minute timeout per step - so they sit the run out until
 /// the problem is fixed and Refresh clears it.
-fn healthy_agents() -> Vec<&'static str> {
+pub(crate) fn healthy_agents() -> Vec<&'static str> {
     runnable_agents()
         .into_iter()
         .filter(|id| crate::acp::problem_of(id).is_none())
@@ -1511,7 +1511,7 @@ fn healthy_agents() -> Vec<&'static str> {
 /// Book a failed attempt: the gateway learns the outcome for cooldowns, and a
 /// sign-in error is kept on the binding so the next run sees it before it
 /// starts. Returns whether the failure was a usage limit.
-fn record_failure(id: &str, e: &str) -> bool {
+pub(crate) fn record_failure(id: &str, e: &str) -> bool {
     let limit = crate::acp::is_limit_error(e);
     crate::gateway::record(id, if limit { "limit" } else { "error" });
     if !limit && crate::acp::is_auth_error(e) {
@@ -1521,7 +1521,7 @@ fn record_failure(id: &str, e: &str) -> bool {
 }
 
 /// A step that worked clears whatever was recorded against the agent.
-fn record_success(id: &str) {
+pub(crate) fn record_success(id: &str) {
     crate::gateway::record(id, "ok");
     crate::acp::note_auth_error(id, None);
     crate::acp::note_problem(id, None);
@@ -1537,19 +1537,11 @@ pub fn status(project_id: &str) -> Value {
         .map(|(k, r)| json!({ "kind": k, "agents": r.to_vec() }))
         .collect();
     let dir = viking_session_dir(project_id);
-    let tasks_stored = std::fs::read_dir(&dir)
-        .map(|d| {
-            d.flatten()
-                .filter(|e| {
-                    let n = e.file_name().to_string_lossy().into_owned();
-                    n.starts_with("task-") && n.ends_with(".md")
-                })
-                .count()
-        })
-        .unwrap_or(0);
+    let sessions = crate::session::list(project_id).unwrap_or_default();
     json!({
-        "running": RUNNING.load(Ordering::SeqCst),
+        "running": crate::session::running() || RUNNING.load(Ordering::SeqCst),
         "task": TASK.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        "session": crate::session::live_snapshot(),
         "available": available,
         "routes": routes,
         "stages": STAGES,
@@ -1558,8 +1550,8 @@ pub fn status(project_id: &str) -> Value {
             // per-agent plan, windows, activity, cooldown (see crate::gateway)
         "usage": crate::gateway::usage(),
         "contextUri": viking_uri(project_id),
-        "contextTasks": tasks_stored,
-        "contextItems": list_context_tasks(project_id),
+        "contextTasks": sessions.len(),
+        "contextItems": sessions,
         "contextAbstract": std::fs::read_to_string(dir.join(".abstract.md")).unwrap_or_default(),
     })
 }
@@ -2952,6 +2944,17 @@ fn finish(app: &tauri::AppHandle, mut task: Value, phase: &str, error: Option<St
     task["finishedAt"] = json!(now_ms());
     if let Some(e) = error {
         task["error"] = json!(e);
+    }
+    if let (Some(folder), Some(id)) = (
+        task["folder"].as_str(),
+        task["promptId"]
+            .as_str()
+            .and_then(|s| s.parse::<i64>().ok()),
+    ) {
+        if let Ok(conn) = crate::db::open() {
+            let _ = crate::track::scan(&conn, folder);
+            let _ = crate::track::seal_prompt(&conn, id);
+        }
     }
     // Stopped and crashed runs still belong in the chat list, so New chat is
     // what leaves them, not the stop itself.

@@ -23,8 +23,6 @@ import {
   openpromptAgentConfig,
   saveSettings,
   SETTINGS_CHANGED,
-  setAgentModel,
-  setOpenpromptAgentModels,
   a2aEndpoints,
   enhanceTeamAgent,
   listTeamAgents,
@@ -39,7 +37,7 @@ import {
 import { useAgentStatus } from '@/lib/use-agent-status';
 import { cn } from '@/lib/utils';
 
-/** Agent Mode only: connections, usage, Build / Test models, quota failover. */
+/** Agent Mode: connections, usage, and quota failover. Plan/Build and CLI are on the chat. */
 export function AgentSettingsView({
   settings: settingsProp,
   projectId,
@@ -57,8 +55,6 @@ export function AgentSettingsView({
   const [settings, setSettings] = useState<Settings | undefined>(settingsProp);
   const mode = settings?.agentMode ?? {};
   const [account, setAccount] = useState<AccountState | null>(null);
-  const status = useAgentStatus();
-  const [hostedModels, setHostedModels] = useState<BedrockModelRow[]>([]);
 
   useEffect(() => {
     if (settingsProp) {
@@ -91,16 +87,8 @@ export function AgentSettingsView({
 
   const pro = account?.tier === 'pro';
   const allowed = pro || !!account?.agent?.available || (account?.agent?.limit ?? 0) > 0;
-
-  useEffect(() => {
-    if (!allowed) {
-      setHostedModels([]);
-      return;
-    }
-    openpromptAgentConfig()
-      .then(c => setHostedModels(c.models))
-      .catch(() => {});
-  }, [allowed]);
+  const status = useAgentStatus();
+  const hostedOn = allowed && (status?.agents.find(a => a.id === 'openprompt')?.connected ?? true);
 
   const save = async (patch: Settings['agentMode']) => {
     try {
@@ -113,111 +101,49 @@ export function AgentSettingsView({
     }
   };
 
-  const connected = (status?.agents ?? []).filter(a => a.connected && a.id !== 'openprompt');
-
   return (
     <div className={cn(settingsPageClass, className)}>
       <Card>
         <CardHeader className="-mt-(--card-spacing) border-b bg-muted pt-(--card-spacing)">
           <CardTitle className={settingsCardTitleClass}>Agents</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            Connect coding-agent CLIs in Settings \u2192 Agent CLIs. They run unmetered, on your own
-            account.
+            Connect coding-agent CLIs in Settings \u2192 Agent CLIs. Plan or Build, and which CLI
+            runs, are chosen on the chat. They run unmetered, on your own account.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 pt-(--card-spacing)">
           {/* Hide the 0/0 bar on Free — the hosted agent is not on that plan. */}
           {account?.agent && account.agent.limit > 0 ? <AgentMeter agent={account.agent} /> : null}
           <div className="min-w-0 space-y-1">
-            <OpenPromptAgentPanel allowed={allowed} />
+            <OpenPromptAgentPanel
+              allowed={allowed}
+              pro={pro}
+              onToggled={() => {
+                void getStore().then(s => {
+                  setSettings(s.settings);
+                  onSaved?.(s);
+                });
+              }}
+            />
             <div className="min-w-0 divide-y">
               <FeatureToggle
                 id="prefer-openprompt"
                 label="Prioritize OpenPrompt"
                 description="Lean towards the hosted agent while it has quota. Off, connected CLIs and the hosted agent compete on fit and cost alone."
-                on={allowed && mode.preferOpenPrompt !== false}
-                disabled={!allowed}
+                on={hostedOn && mode.preferOpenPrompt !== false}
+                disabled={!hostedOn}
                 onChange={v => void save({ preferOpenPrompt: v })}
+              />
+              <FeatureToggle
+                id="agent-failover"
+                label="Continue when quota runs out"
+                description="Hand the turn to the next connected CLI instead of stopping."
+                on={mode.failover !== false}
+                onChange={v => void save({ failover: v })}
               />
             </div>
           </div>
           {projectId ? <TeamAgentsCard projectId={projectId} /> : null}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="-mt-(--card-spacing) border-b bg-muted pt-(--card-spacing)">
-          <CardTitle className={settingsCardTitleClass}>Modes and models</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            A run works through Plan, Build and Test in order: Plan reads and proposes, Build
-            changes code, Test verifies. Which stages a message runs is read from the message - a
-            request for a plan is only planned, a one-line fix is only built, a request to check is
-            only tested. On Automatic each step goes to the connected agent and model that fit it
-            best - cheaper models for small steps, stronger ones for hard steps, and whichever
-            provider has quota left. A change here steers the next run.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="pt-(--card-spacing)">
-          <div className="min-w-0 divide-y">
-            {/* Plan is its own stage: it reads the repo and decides what the
-                sub-tasks are, which is a different job from writing them. */}
-            <RoleRow
-              title="Plan"
-              detail="Reads the repo, writes the plan and splits Build runs into steps. Never edits."
-              agents={connected}
-              includeOpenPrompt={allowed}
-              hostedModels={hostedModels}
-              value={mode.planAgent ?? ''}
-              onChange={v => void pickRole(v, 'planAgent', save)}
-            />
-            <RoleRow
-              title="Build"
-              detail="Writes the code for each step. Pin a model to skip the automatic pick."
-              agents={connected}
-              includeOpenPrompt={allowed}
-              hostedModels={hostedModels}
-              value={mode.build ?? ''}
-              onChange={v => void pickRole(v, 'build', save)}
-            />
-            <RoleRow
-              title="Test"
-              detail="Runs the checks and reports pass or fail, after Build or on its own."
-              agents={connected}
-              includeOpenPrompt={allowed}
-              hostedModels={hostedModels}
-              value={mode.testAgent ?? ''}
-              onChange={v => void pickRole(v, 'testAgent', save)}
-            />
-            <FeatureToggle
-              id="agent-failover"
-              label="Continue when quota runs out"
-              description="Hand the step to the next best connected agent instead of stopping."
-              on={mode.failover !== false}
-              onChange={v => void save({ failover: v })}
-            />
-            <div className="flex items-center justify-between gap-4 py-3">
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <p className="text-sm leading-none font-normal">Team rounds</p>
-                <p className="text-sm leading-relaxed text-muted-foreground">
-                  How many times @mentioned agents can go back and forth before the run stops. A
-                  coordinator ends it earlier once the goal is reached.
-                </p>
-              </div>
-              <Input
-                type="number"
-                min={1}
-                max={8}
-                aria-label="Team rounds"
-                className="h-8 w-20 shrink-0"
-                defaultValue={mode.teamRounds ?? 3}
-                key={mode.teamRounds ?? 3}
-                onBlur={e => {
-                  const n = Math.max(1, Math.min(8, Math.round(Number(e.target.value) || 3)));
-                  if (n !== (mode.teamRounds ?? 3)) void save({ teamRounds: n });
-                }}
-              />
-            </div>
-          </div>
         </CardContent>
       </Card>
 
@@ -243,7 +169,10 @@ export function useAgentModelOptions() {
   }, []);
 
   const pro = account?.tier === 'pro';
-  const includeOpenPrompt = pro || !!account?.agent?.available || (account?.agent?.limit ?? 0) > 0;
+  const hostedOn = !!status?.agents.find(a => a.id === 'openprompt')?.connected;
+  const includeOpenPrompt =
+    (pro || !!account?.agent?.available || (account?.agent?.limit ?? 0) > 0) &&
+    (status ? hostedOn : true);
 
   useEffect(() => {
     if (!includeOpenPrompt) {
@@ -436,73 +365,6 @@ export function TeamAgentForm({
           {enhancing ? 'Enhancing…' : 'Enhance'}
         </Button>
       </div>
-    </div>
-  );
-}
-
-async function pickRole(
-  value: string,
-  key: 'planAgent' | 'build' | 'testAgent',
-  save: (patch: Settings['agentMode']) => Promise<void>
-) {
-  const i = value.indexOf(':');
-  const agent = i < 0 ? value : value.slice(0, i);
-  const model = i < 0 ? '' : value.slice(i + 1);
-  await save({ [key]: value });
-  try {
-    if (agent === 'openprompt' && model) {
-      // The hosted agent keeps plan/code/test as separate model slots, and each
-      // stage owns exactly one of them — Build no longer writes Plan's.
-      const slots: Record<string, string> =
-        key === 'testAgent'
-          ? { test: model }
-          : key === 'planAgent'
-            ? { plan: model }
-            : { code: model };
-      await setOpenpromptAgentModels(slots);
-    } else if (agent && model) {
-      await setAgentModel(agent, model);
-    }
-  } catch (e) {
-    toast.error(String(e));
-  }
-}
-
-function RoleRow({
-  title,
-  detail,
-  agents,
-  includeOpenPrompt,
-  hostedModels,
-  value,
-  onChange,
-  placeholder = 'Automatic',
-}: {
-  title: string;
-  detail: string;
-  agents: AgentRow[];
-  includeOpenPrompt: boolean;
-  hostedModels: BedrockModelRow[];
-  value: string;
-  onChange: (v: string) => void;
-  /** What an empty pick means here — not always "Automatic". */
-  placeholder?: string;
-}) {
-  const options = agentOptions(agents, includeOpenPrompt, hostedModels);
-  const selected = selectedValue(value, agents, options);
-  return (
-    <div className="flex items-center justify-between gap-4 py-3">
-      <div className="min-w-0 flex-1 space-y-0.5">
-        <p className="text-sm leading-none font-normal">{title}</p>
-        <p className="text-sm leading-relaxed text-muted-foreground">{detail}</p>
-      </div>
-      <ModelSelect
-        label={title}
-        value={selected}
-        onChange={onChange}
-        placeholder={placeholder}
-        options={options}
-      />
     </div>
   );
 }

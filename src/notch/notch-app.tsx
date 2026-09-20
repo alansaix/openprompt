@@ -150,7 +150,7 @@ function Ring({ cell, weeklyRing }: { cell: NotchCell; weeklyRing: string }) {
   const r = weeklyRing === 'inside' ? 16 : 31;
   return (
     <svg viewBox="0 0 56 56">
-      <circle cx="28" cy="28" r="22" fill="#2a2a2a" />
+      <circle cx="28" cy="28" r="22" fill="#111" />
       <circle cx="28" cy="28" r="25" fill="none" stroke={TRACK} strokeWidth="5" />
       {head && arc(25, head.usedPercent / 100, tone(head.usedPercent / 100), 5)}
       {weekShown && week && (
@@ -315,7 +315,7 @@ function EnhanceCell({ phase }: { phase: EnhancePhase }) {
     >
       <div className={`notch-ringwrap${phase === 'idle' || phase === 'off' ? ' notch-dim' : ''}`}>
         <svg viewBox="0 0 56 56">
-          <circle cx="28" cy="28" r="22" fill="#2a2a2a" />
+          <circle cx="28" cy="28" r="22" fill="#111" />
           <circle cx="28" cy="28" r="25" fill="none" stroke={TRACK} strokeWidth="5" />
           {full && arc(25, 1, phase === 'failed' ? CRIT : AMPLE, 5)}
           {phase === 'busy' && <g className="notch-arc-spin">{arc(19, 0.28, INK, 2.5)}</g>}

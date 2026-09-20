@@ -489,7 +489,7 @@ export function AgentChatsPane({
                 const isLive = item.id === liveId;
                 const active =
                   !viewingCapture && (isLive ? selectedId === null : selectedId === item.id);
-                const running = isLive && live && live.status === 'running';
+                const running = Boolean(isLive && live && live.status === 'running');
                 return (
                   <ChatRow
                     key={item.id}

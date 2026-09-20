@@ -125,6 +125,45 @@ html.notch-root #root {
   );
 }
 
+.notch-pill.min {
+  --fillet: 14px;
+  width: 52px;
+  padding: 10px 0;
+  gap: 0;
+  cursor: pointer;
+}
+.notch-winbtns {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.notch-winbtn {
+  display: flex;
+  width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: #1f1f1f;
+  color: #c8c8c8;
+  cursor: pointer;
+}
+.notch-winbtn:hover:not(:disabled) {
+  background: #2a2a2a;
+  color: #fff;
+}
+.notch-winbtn:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+.notch-winbtn svg {
+  width: 12px;
+  height: 12px;
+}
+
 .notch-cell {
   display: flex;
   flex-direction: column;

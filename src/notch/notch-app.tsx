@@ -7,7 +7,7 @@
 import * as React from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Loader2Icon, PenLineIcon, SquareIcon } from 'lucide-react';
+import { Loader2Icon, MinusIcon, PenLineIcon, SquareIcon } from 'lucide-react';
 
 import {
   NOTCH_EVENT,
@@ -16,6 +16,7 @@ import {
   enhanceTrigger,
   notchReady,
   notchState,
+  setNotchConfig,
   type EnhanceStatus,
   type NotchCell,
   type NotchSession,
@@ -576,6 +577,8 @@ export function NotchApp() {
       if (e.button !== 0) return;
       if (dragging.current) {
         void invoke('notch_drag_end').catch(() => {});
+      } else if (snapRef.current?.config.minimized && press.current) {
+        void setNotchConfig({ ...snapRef.current.config, minimized: false }).catch(() => {});
       } else if (press.current?.id === ENHANCE_ID) {
         // The cell's click is the popup's first button.
         const status = snapRef.current?.enhance;
@@ -598,13 +601,19 @@ export function NotchApp() {
 
   if (!snap) return null;
 
+  const minimized = !!snap.config.minimized;
+  const setMinimized = (next: boolean) => {
+    if (next) setHoverId(null);
+    void setNotchConfig({ ...snap.config, minimized: next }).catch(() => {});
+  };
+
   return (
     <div
       className="notch"
       data-edge={snap.config.edge === 'left' ? 'left' : 'right'}
-      style={{ transform: scale === 1 ? undefined : `scale(${scale})` }}
+      style={{ transform: minimized || scale === 1 ? undefined : `scale(${scale})` }}
     >
-      {(hovered || enhanceOpen) && (
+      {!minimized && (hovered || enhanceOpen) && (
         <>
           <div ref={cardRef} className="notch-card">
             {hovered ? (
@@ -618,7 +627,7 @@ export function NotchApp() {
       )}
       <div
         ref={pillRef}
-        className="notch-pill"
+        className={`notch-pill${minimized ? ' min' : ''}`}
         onMouseDown={e => {
           if (e.button !== 0) return;
           const cell = (e.target as HTMLElement).closest<HTMLElement>('[data-cell]');
@@ -634,31 +643,50 @@ export function NotchApp() {
           void invoke('notch_menu').catch(() => {});
         }}
       >
-        <EnhanceCell phase={phase} />
-        {cells.map(cell => {
-          const head = cell.headline != null ? cell.windows[cell.headline] : undefined;
-          const stale =
-            cell.status === 'stale' || (cell.fetchedAt > 0 && now - cell.fetchedAt > 10 * 60_000);
-          return (
-            <div key={cell.id} className="notch-cell" data-cell={cell.id}>
-              <div className={`notch-ringwrap${stale ? ' notch-dim' : ''}`}>
-                <Ring cell={cell} weeklyRing={snap.config.weeklyRing} />
-                <div
-                  className={`notch-glyph${head && head.usedPercent >= 100 ? ' notch-dim' : ''}`}
-                >
-                  <Glyph id={cell.id} />
+        {minimized ? (
+          <img className="notch-mark brand" src="/logo-mark.png" alt="" title="Open notch" />
+        ) : (
+          <>
+            <EnhanceCell phase={phase} />
+            {cells.map(cell => {
+              const head = cell.headline != null ? cell.windows[cell.headline] : undefined;
+              const stale =
+                cell.status === 'stale' ||
+                (cell.fetchedAt > 0 && now - cell.fetchedAt > 10 * 60_000);
+              return (
+                <div key={cell.id} className="notch-cell" data-cell={cell.id}>
+                  <div className={`notch-ringwrap${stale ? ' notch-dim' : ''}`}>
+                    <Ring cell={cell} weeklyRing={snap.config.weeklyRing} />
+                    <div
+                      className={`notch-glyph${head && head.usedPercent >= 100 ? ' notch-dim' : ''}`}
+                    >
+                      <Glyph id={cell.id} />
+                    </div>
+                  </div>
+                  <div className="notch-pct">
+                    {head
+                      ? `${pctText(head.usedPercent)}%`
+                      : hasMeasured(cell.measured)
+                        ? fmtTokens(cell.measured.tokens5h)
+                        : '—'}
+                  </div>
                 </div>
-              </div>
-              <div className="notch-pct">
-                {head
-                  ? `${pctText(head.usedPercent)}%`
-                  : hasMeasured(cell.measured)
-                    ? fmtTokens(cell.measured.tokens5h)
-                    : '—'}
-              </div>
-            </div>
-          );
-        })}
+              );
+            })}
+          </>
+        )}
+        {!minimized && (
+          <div className="notch-winbtns" onMouseDown={e => e.stopPropagation()}>
+            <button
+              type="button"
+              className="notch-winbtn"
+              title="Minimize"
+              onClick={() => setMinimized(true)}
+            >
+              <MinusIcon />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

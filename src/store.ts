@@ -1109,6 +1109,8 @@ export type NotchConfig = {
   agents: string[];
   /** "Hide for 1 hour" - epoch ms, 0 when not hidden. */
   snoozedUntil: number;
+  /** Collapsed to a tab, like a minimized window. */
+  minimized?: boolean;
 };
 export type NotchWorkState = 'attention' | 'running' | 'done' | 'idle';
 export type NotchWindow = {

@@ -64,6 +64,9 @@ pub struct Config {
     pub agents: Vec<String>,
     /// "Hide for 1 hour" - epoch ms, 0 when not hidden.
     pub snoozed_until: u64,
+    /// Collapsed to a tab, like a minimized window. Missing = open.
+    #[serde(default)]
+    pub minimized: bool,
 }
 
 impl Default for Config {
@@ -77,6 +80,7 @@ impl Default for Config {
             weekly_ring: "off".into(),
             agents: vec![],
             snoozed_until: 0,
+            minimized: false,
         }
     }
 }
@@ -721,6 +725,10 @@ pub fn notch_set_config(app: AppHandle, config: Config) -> Result<Config, String
     if next.visible && !before.visible {
         next.snoozed_until = 0;
     }
+    // A size pick is meant to show the full pill at that size, not the tab.
+    if next.size != before.size {
+        next.minimized = false;
+    }
     let saved = save_config(next)?;
     if saved.visible && !before.visible {
         spawn_usage_poll_once(true);
@@ -782,16 +790,34 @@ pub fn notch_menu(app: AppHandle) {
     let Some(w) = app.get_webview_window(LABEL) else {
         return;
     };
-    let menu = tauri::menu::MenuBuilder::new(&app)
-        .text("notch:open", "Open OpenPrompt")
-        .text("notch:refresh", "Refresh usage now")
-        .text("notch:settings", "Notch settings…")
-        .separator()
-        .text("notch:snooze", "Hide for 1 hour")
-        .text("notch:hide", "Hide notch")
-        .separator()
-        .text("notch:quit", "Quit OpenPrompt")
-        .build();
+    let cfg = config();
+    let size = cfg.size.as_str();
+    let check = |id: &str, text: &str, on: bool| {
+        tauri::menu::CheckMenuItem::with_id(&app, id, text, true, on, None::<&str>)
+    };
+    let menu = (|| {
+        let min = check("notch:min", "Min", size == "small")?;
+        let mid = check(
+            "notch:medium",
+            "Medium",
+            size == "medium" || !["small", "large"].contains(&size),
+        )?;
+        let max = check("notch:max", "Max", size == "large")?;
+        tauri::menu::MenuBuilder::new(&app)
+            .text("notch:open", "Open OpenPrompt")
+            .text("notch:refresh", "Refresh usage now")
+            .text("notch:settings", "Notch settings…")
+            .separator()
+            .item(&min)
+            .item(&mid)
+            .item(&max)
+            .separator()
+            .text("notch:snooze", "Hide for 1 hour")
+            .text("notch:hide", "Hide notch")
+            .separator()
+            .text("notch:quit", "Quit OpenPrompt")
+            .build()
+    })();
     if let Ok(menu) = menu {
         let _ = w.popup_menu(&menu);
     }
@@ -829,6 +855,21 @@ pub fn on_menu(app: &AppHandle, id: &str) -> bool {
             let mut cfg = config();
             if cfg.edge != edge {
                 cfg.edge = edge.into();
+                if save_config(cfg).is_ok() {
+                    apply(app);
+                }
+            }
+        }
+        "notch:min" | "notch:medium" | "notch:max" => {
+            let size = match id {
+                "notch:min" => "small",
+                "notch:max" => "large",
+                _ => "medium",
+            };
+            let mut cfg = config();
+            if cfg.size != size || cfg.minimized {
+                cfg.size = size.into();
+                cfg.minimized = false;
                 if save_config(cfg).is_ok() {
                     apply(app);
                 }
@@ -957,6 +998,7 @@ mod tests {
         assert_eq!(cfg.edge, "right");
         assert_eq!(cfg.y, 1.0);
         assert_eq!(cfg.agents, vec!["claude".to_string()]);
+        assert!(!cfg.minimized);
         assert!(!Config::default().visible, "opt-in");
         assert_eq!(Config::default().edge, "right");
     }

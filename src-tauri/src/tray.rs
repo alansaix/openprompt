@@ -122,11 +122,28 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
         !left,
         None::<&str>,
     )?;
+    let size = cfg.size.as_str();
+    let size_min =
+        CheckMenuItem::with_id(app, "notch:min", "Min", true, size == "small", None::<&str>)?;
+    let size_mid = CheckMenuItem::with_id(
+        app,
+        "notch:medium",
+        "Medium",
+        true,
+        size == "medium" || !["small", "large"].contains(&size),
+        None::<&str>,
+    )?;
+    let size_max =
+        CheckMenuItem::with_id(app, "notch:max", "Max", true, size == "large", None::<&str>)?;
     let notch = SubmenuBuilder::new(app, "Notch Setting")
         .item(&show)
         .separator()
         .item(&pos_left)
         .item(&pos_right)
+        .separator()
+        .item(&size_min)
+        .item(&size_mid)
+        .item(&size_max)
         .build()?;
     MenuBuilder::new(app)
         .text("open", "Open OpenPrompt")

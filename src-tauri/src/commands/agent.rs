@@ -232,9 +232,16 @@ pub fn agent_clear_context(project_id: String) -> Result<Value, String> {
 /// Drop one saved agent chat.
 #[tauri::command(async)]
 pub fn agent_delete_context_task(project_id: String, task_id: String) -> Result<Value, String> {
-    let _ = project_id;
-    crate::session::delete(&task_id)?;
-    Ok(json!({ "deleted": true }))
+    match crate::session::delete(&task_id) {
+        Ok(()) => Ok(json!({ "deleted": true })),
+        Err(e) => {
+            let id: i64 = task_id
+                .parse()
+                .map_err(|_| e.clone())?;
+            crate::agents::delete_context_task(&project_id, id)?;
+            Ok(json!({ "deleted": true }))
+        }
+    }
 }
 
 /// Rename one saved chat; an empty title goes back to the first message.

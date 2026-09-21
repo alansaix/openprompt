@@ -11,7 +11,7 @@ use std::time::Duration;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::Value;
 
-use super::parse::{extract_folder, extract_prompt, source_for};
+use super::parse::{extract_folder, extract_prompt, source_for, turn_closing, turn_ended};
 use crate::paths::{app_data_dir, log_line, transcript_roots};
 use crate::store::{self, read_store};
 
@@ -207,10 +207,56 @@ fn handle_path(path: &Path, states: &States) {
                 )),
                 Err(e) => log_line(&format!("disk capture source={source} err={e}")),
             }
-            continue; // a line is a user turn or a tool result, never both
+            // Copilot appends the request only after the reply — edits are on this line.
+            record_edits(source, path, &v);
+            if source == "vscode" {
+                settle_folder(source, folder.as_deref());
+            }
+            continue;
         }
         record_edits(source, path, &v);
+        note_turn(source, path, &v, folder_hint(source, path, &v).as_deref());
         note_folder_mention(source, path, &line);
+    }
+}
+
+fn folder_hint(source: &str, path: &Path, line: &Value) -> Option<String> {
+    extract_folder(source, path, line)
+        .or_else(|| remembered_folder(path))
+        .or_else(|| folder_from_history(path))
+}
+
+fn settle_folder(source: &str, folder: Option<&str>) {
+    let Some(folder) = folder else {
+        return;
+    };
+    let Ok(conn) = crate::db::open() else {
+        return;
+    };
+    if let Err(e) = crate::track::end_turn_in_folder(&conn, folder, source) {
+        log_line(&format!("turn end source={source} err={e}"));
+    } else {
+        crate::commands::mark_dirty(
+            &crate::store::project_for_folder(&read_store(), folder).unwrap_or_default(),
+        );
+    }
+}
+
+fn note_turn(source: &str, path: &Path, line: &Value, folder: Option<&str>) {
+    let Some(folder) = folder
+        .map(str::to_string)
+        .or_else(|| remembered_folder(path))
+    else {
+        return;
+    };
+    if turn_ended(source, line) {
+        settle_folder(source, Some(&folder));
+        return;
+    }
+    if turn_closing(source, line) {
+        if let Some(project) = crate::store::project_for_folder(&read_store(), &folder) {
+            crate::track::note_turn_closing(&project, source);
+        }
     }
 }
 
@@ -270,6 +316,13 @@ fn watch_root(watcher: &mut RecommendedWatcher, root: &Path) {
 fn reconcile(states: &States) {
     if !engine_on() {
         return;
+    }
+    if let Ok(conn) = crate::db::open() {
+        if let Ok(n) = crate::track::flush_turns(&conn) {
+            if n > 0 {
+                log_line(&format!("turn quiet-sealed {n}"));
+            }
+        }
     }
     for root in transcript_roots() {
         if !root.exists() {

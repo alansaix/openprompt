@@ -11,11 +11,13 @@ import {
   FileText,
   FilterIcon,
   FolderIcon,
+  InboxIcon,
   WaypointsIcon,
   LockIcon,
   MoreHorizontalIcon,
   PlusIcon,
   RefreshCwIcon,
+  Trash2Icon,
   UploadIcon,
 } from 'lucide-react';
 import {
@@ -63,7 +65,7 @@ import { AgentModeToolbar } from '@/components/agent-mode-view';
 import { AgentChatsPane } from '@/components/workspace/agent-chats-pane';
 import { ConnectionsNav } from '@/components/workspace/connections-nav';
 import { TeamAgentsPane } from '@/components/workspace/team-agents-pane';
-import { groupCaptures } from '@/components/workspace/capture-sessions';
+import { CAPTURES_PANE_NAME, groupCaptures } from '@/components/workspace/capture-sessions';
 import { ChangesPane } from '@/components/workspace/changes-pane';
 import {
   AgentModePane,
@@ -246,6 +248,7 @@ export function ProjectWorkspace({
   const [noteTitle, setNoteTitle] = React.useState('');
   const [notesRefresh, setNotesRefresh] = React.useState(0);
   const [selectedAgentChatId, setSelectedAgentChatId] = React.useState<string | null>(null);
+  const [viewingCaptures, setViewingCaptures] = React.useState(false);
   const [agentChatsRefresh, setAgentChatsRefresh] = React.useState(0);
   const [agentLiveClearKey, setAgentLiveClearKey] = React.useState(0);
   const [agentForgetChatId, setAgentForgetChatId] = React.useState<string | null>(null);
@@ -358,7 +361,7 @@ export function ProjectWorkspace({
   }, []);
 
   React.useEffect(() => {
-    setCaptureSessionId(null);
+    setViewingCaptures(false);
   }, [project.id]);
 
   React.useEffect(() => {
@@ -375,7 +378,7 @@ export function ProjectWorkspace({
   // on every tick, reloading the open chat behind a spinner each time.
   const selectAgentChat = React.useCallback((id: string | null) => {
     setSelectedAgentChatId(id);
-    setCaptureSessionId(null);
+    setViewingCaptures(false);
     setPane('chat');
   }, []);
   const agentContextChanged = React.useCallback(() => setAgentChatsRefresh(n => n + 1), []);
@@ -413,6 +416,7 @@ export function ProjectWorkspace({
   const gitOpen = pane === 'git';
   const togglePane = (next: 'git' | 'notes') => setPane(p => (p === next ? 'chat' : next));
   const notesOpen = pane === 'notes';
+  const capturesOpen = viewingCaptures && !gitOpen && !notesOpen;
 
   React.useEffect(() => {
     setOpenPath('');
@@ -533,15 +537,11 @@ export function ProjectWorkspace({
       .catch(() => setPromptChanges([]));
   }, [promptId]);
 
-  /** The one standing IDE capture chat (none before the first capture). */
+  /** The one standing IDE capture thread (none before the first capture). */
   const captureSessions = React.useMemo(() => groupCaptures(allPrompts), [allPrompts]);
-  const [captureSessionId, setCaptureSessionId] = React.useState<string | null>(null);
   const [confirmCaptureDelete, setConfirmCaptureDelete] = React.useState<string | null>(null);
-  /**
-   * Only when its row is picked. The IDE thread is a chat beside the agent
-   * chats, so it must not ride along on top of whichever one is open.
-   */
-  const activeSession = captureSessions.find(x => x.id === captureSessionId) ?? null;
+  /** Only while Captures is the open pane, so it does not sit on top of a chat. */
+  const activeSession = viewingCaptures ? (captureSessions[0] ?? null) : null;
 
   /** The session's captures, narrowed by the filter - the session list stays whole. */
   const shownIds = React.useMemo(() => new Set(prompts.map(p => p.id)), [prompts]);
@@ -807,81 +807,82 @@ export function ProjectWorkspace({
         .join(' · ')
     : 'Filter';
 
+  const captureCount = captureSessions[0]?.items.length ?? 0;
+  const captureFilterButton = (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            variant={captureFilterOn ? 'default' : 'outline'}
+            size="sm"
+            className="h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
+            aria-label="Filter captured prompts"
+            title="Filter captured prompts"
+          />
+        }
+      >
+        <FilterIcon className="size-3.5 shrink-0" />
+        {captureFilterLabel}
+        <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-60">
+        <div className="p-1">
+          <Input
+            className="h-7 text-xs"
+            placeholder="Search prompts"
+            value={query}
+            autoFocus
+            // the menu's own typeahead would otherwise eat every keystroke
+            onKeyDown={e => e.stopPropagation()}
+            onChange={e => onQuery(e.target.value)}
+          />
+        </div>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Source</DropdownMenuLabel>
+          {SOURCE_OPTIONS.map(o => (
+            <DropdownMenuItem
+              key={o}
+              onClick={() => onSourceFilter(o)}
+              className={sourceFilter === o ? 'font-medium' : ''}
+            >
+              <SourceMark source={o} />
+              <span className="min-w-0 flex-1 truncate">{SOURCE_LABELS[o]}</span>
+              {sourceFilter === o && <CheckIcon className="size-3.5 shrink-0" />}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Sort</DropdownMenuLabel>
+          {SORT_OPTIONS.map(o => (
+            <DropdownMenuItem
+              key={o}
+              onClick={() => onDateSort(o)}
+              className={dateSort === o ? 'font-medium' : ''}
+            >
+              <span className="min-w-0 flex-1 truncate">{SORT_LABELS[o]}</span>
+              {dateSort === o && <CheckIcon className="size-3.5 shrink-0" />}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => onFavOnly(!favOnly)}>
+          <span className="min-w-0 flex-1 truncate">Favourites only</span>
+          {favOnly && <CheckIcon className="size-3.5 shrink-0" />}
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={scanning} onClick={onRescan}>
+          <RefreshCwIcon className={`size-3.5 shrink-0 ${scanning ? 'animate-spin' : ''}`} />
+          {scanning ? 'Checking…' : 'Check for file changes'}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
   /** IDE captures as conversation turns - the same thread, never a second window. */
   const idePromptTurns =
     locked || !activeSession ? null : (
       <>
-        {/* Filters what this thread shows, so it lives with the thread. */}
-        <div className="flex items-center justify-end">
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  variant={captureFilterOn ? 'default' : 'outline'}
-                  size="sm"
-                  className="h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
-                  aria-label="Filter captured prompts"
-                  title="Filter captured prompts"
-                />
-              }
-            >
-              <FilterIcon className="size-3.5 shrink-0" />
-              {captureFilterLabel}
-              <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-60">
-              <div className="p-1">
-                <Input
-                  className="h-7 text-xs"
-                  placeholder="Search prompts"
-                  value={query}
-                  autoFocus
-                  // the menu's own typeahead would otherwise eat every keystroke
-                  onKeyDown={e => e.stopPropagation()}
-                  onChange={e => onQuery(e.target.value)}
-                />
-              </div>
-              <DropdownMenuSeparator />
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>Source</DropdownMenuLabel>
-                {SOURCE_OPTIONS.map(o => (
-                  <DropdownMenuItem
-                    key={o}
-                    onClick={() => onSourceFilter(o)}
-                    className={sourceFilter === o ? 'font-medium' : ''}
-                  >
-                    <SourceMark source={o} />
-                    <span className="min-w-0 flex-1 truncate">{SOURCE_LABELS[o]}</span>
-                    {sourceFilter === o && <CheckIcon className="size-3.5 shrink-0" />}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>Sort</DropdownMenuLabel>
-                {SORT_OPTIONS.map(o => (
-                  <DropdownMenuItem
-                    key={o}
-                    onClick={() => onDateSort(o)}
-                    className={dateSort === o ? 'font-medium' : ''}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{SORT_LABELS[o]}</span>
-                    {dateSort === o && <CheckIcon className="size-3.5 shrink-0" />}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => onFavOnly(!favOnly)}>
-                <span className="min-w-0 flex-1 truncate">Favourites only</span>
-                {favOnly && <CheckIcon className="size-3.5 shrink-0" />}
-              </DropdownMenuItem>
-              <DropdownMenuItem disabled={scanning} onClick={onRescan}>
-                <RefreshCwIcon className={`size-3.5 shrink-0 ${scanning ? 'animate-spin' : ''}`} />
-                {scanning ? 'Checking…' : 'Check for file changes'}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
         {ideTurnOrder.length === 0 && (
           <p className="text-xs text-muted-foreground">No captures match this filter.</p>
         )}
@@ -1266,7 +1267,7 @@ export function ProjectWorkspace({
                 </ToolbarSegmentCell>
               ) : null}
             </div>
-            {pane === 'chat' && !locked && (
+            {pane === 'chat' && !viewingCaptures && !locked && (
               <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 <ConnectionsNav onOpenSettings={onOpenAgentSettings} />
                 <AgentModeToolbar
@@ -1327,19 +1328,7 @@ export function ProjectWorkspace({
                 beforeList={
                   <TeamAgentsPane projectId={project.id} folder={folder || folders[0] || ''} />
                 }
-                captures={captureSessions.map(x => ({
-                  id: x.id,
-                  at: x.at,
-                  label: x.label,
-                  count: x.items.length,
-                }))}
-                captureSelectedId={activeSession?.id ?? null}
-                onSelectCapture={id => {
-                  setCaptureSessionId(id);
-                  setSelectedAgentChatId(null);
-                  setPane('chat');
-                }}
-                onDeleteCapture={row => setConfirmCaptureDelete(row.id)}
+                captureSelected={capturesOpen}
                 actions={
                   <>
                     <button
@@ -1372,6 +1361,37 @@ export function ProjectWorkspace({
                     >
                       <FileText className="size-4 shrink-0 opacity-70" />
                       <span className="min-w-0 flex-1 truncate">Notes</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={capturesOpen}
+                      className={cn(
+                        sidebarItemClass,
+                        capturesOpen && 'bg-sidebar-accent hover:bg-sidebar-accent'
+                      )}
+                      title={
+                        capturesOpen
+                          ? 'Hide captures'
+                          : 'Prompts captured from Cursor, Claude, and other IDEs'
+                      }
+                      onClick={() => {
+                        if (capturesOpen) {
+                          setViewingCaptures(false);
+                          setPane('chat');
+                        } else {
+                          setViewingCaptures(true);
+                          setSelectedAgentChatId(null);
+                          setPane('chat');
+                        }
+                      }}
+                    >
+                      <InboxIcon className="size-4 shrink-0 opacity-70" />
+                      <span className="min-w-0 flex-1 truncate">{CAPTURES_PANE_NAME}</span>
+                      {captureCount > 0 ? (
+                        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                          {captureCount}
+                        </span>
+                      ) : null}
                     </button>
                   </>
                 }
@@ -1609,27 +1629,65 @@ export function ProjectWorkspace({
                 </div>
               </div>
             ) : (
-              <div className="flex min-h-0 min-w-0 flex-1 items-stretch">
-                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                  <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                    <AgentModePane
-                      idePrompts={idePromptTurns}
-                      captureOnly={activeSession !== null}
-                      onOpenAgentSettings={onOpenAgentSettings}
-                      projectId={project.id}
-                      projectName={project.name}
-                      folder={folder || folders[0] || ''}
-                      selectedChatId={selectedAgentChatId}
-                      onSelectChat={selectAgentChat}
-                      onContextChanged={agentContextChanged}
-                      liveClearKey={agentLiveClearKey}
-                      forgetChatId={agentForgetChatId}
-                      showUsage={agentShowUsage}
-                      showSettings={agentShowSettings}
-                      toolbarRefreshKey={agentToolbarRefreshKey}
-                    />
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                {viewingCaptures && (
+                  <div className="flex h-11 shrink-0 flex-nowrap items-center gap-2 border-b bg-card px-3">
+                    {activeSession ? (
+                      <>
+                        {captureFilterButton}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="ml-auto h-7 gap-1.5 rounded-sm px-2 text-sm font-normal text-muted-foreground hover:text-destructive"
+                          title="Delete all captures"
+                          onClick={() => setConfirmCaptureDelete(activeSession.id)}
+                        >
+                          <Trash2Icon className="size-3.5" />
+                          Delete
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 gap-1.5 rounded-sm px-2 text-sm font-normal"
+                        disabled={scanning}
+                        onClick={onRescan}
+                      >
+                        <RefreshCwIcon className={`size-3.5 ${scanning ? 'animate-spin' : ''}`} />
+                        {scanning ? 'Checking…' : 'Check for prompts'}
+                      </Button>
+                    )}
                   </div>
-                </div>
+                )}
+                {viewingCaptures && !activeSession ? (
+                  <PaneEmpty
+                    title="No captures yet"
+                    description="Prompts you send in Cursor, Claude, VS Code, Codex, and Antigravity show up here."
+                  >
+                    <Button variant="outline" size="sm" disabled={scanning} onClick={onRescan}>
+                      <RefreshCwIcon className={`size-3.5 ${scanning ? 'animate-spin' : ''}`} />
+                      {scanning ? 'Checking…' : 'Check for prompts'}
+                    </Button>
+                  </PaneEmpty>
+                ) : (
+                  <AgentModePane
+                    idePrompts={idePromptTurns}
+                    captureOnly={viewingCaptures}
+                    onOpenAgentSettings={onOpenAgentSettings}
+                    projectId={project.id}
+                    projectName={project.name}
+                    folder={folder || folders[0] || ''}
+                    selectedChatId={selectedAgentChatId}
+                    onSelectChat={selectAgentChat}
+                    onContextChanged={agentContextChanged}
+                    liveClearKey={agentLiveClearKey}
+                    forgetChatId={agentForgetChatId}
+                    showUsage={agentShowUsage}
+                    showSettings={agentShowSettings}
+                    toolbarRefreshKey={agentToolbarRefreshKey}
+                  />
+                )}
               </div>
             )}
           </div>
@@ -1641,10 +1699,11 @@ export function ProjectWorkspace({
         >
           <AlertDialogContent className="data-[size=default]:sm:max-w-md">
             <AlertDialogHeader>
-              <AlertDialogTitle>Delete this capture session?</AlertDialogTitle>
+              <AlertDialogTitle>Delete all captures?</AlertDialogTitle>
               <AlertDialogDescription>
-                Removes the prompts it captured and the file changes recorded against them. The
-                files themselves are untouched, but you can no longer revert those prompts.
+                Removes the prompts captured from your IDEs and the file changes recorded against
+                them. The files themselves are untouched, but you can no longer revert those
+                prompts.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -1658,10 +1717,9 @@ export function ProjectWorkspace({
                   if (!target) return;
                   deletePrompts(target.items.map(x => x.id))
                     .then(() => {
-                      setCaptureSessionId(null);
                       setSelectedPrompt(null);
                       onPromptReverted();
-                      toast('Capture session deleted');
+                      toast('Captures deleted');
                     })
                     .catch(e => toast.error(String(e)));
                 }}

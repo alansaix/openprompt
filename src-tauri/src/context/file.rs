@@ -227,16 +227,28 @@ pub fn sync_ide_files(project_id: &str, write: bool) -> Result<Value, String> {
     Ok(json!({ "folders": folders, "written": written, "failed": failed }))
 }
 
-/// Refresh the context file in every folder of the project.
+fn context_file_present(folder: &str) -> bool {
+    let root = std::path::Path::new(folder);
+    root.join(CONTEXT_FILE).is_file() || root.join(LEGACY_CONTEXT_FILE).is_file()
+}
+
+/// Refresh the context file in every folder that already has one.
 pub fn refresh_context_file_if_present(project_id: &str) -> Option<Value> {
     let store = read_store();
     if !settings(&store, project_id).1 {
         return None;
     }
+    let folders: Vec<String> = crate::store::project_folders(&store, project_id)
+        .into_iter()
+        .filter(|f| context_file_present(f))
+        .collect();
+    if folders.is_empty() {
+        return None;
+    }
     let digest = ide_digest(project_id).ok()?;
     let mut written = vec![];
     // Keep the context file current in every folder; Enhance reads it.
-    for folder in crate::store::project_folders(&store, project_id) {
+    for folder in folders {
         if let Ok(files) = write_context_file(std::path::Path::new(&folder), Some(&digest)) {
             written.extend(files.into_iter().map(|f| format!("{folder}/{f}")));
         }

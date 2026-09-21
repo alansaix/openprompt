@@ -98,7 +98,7 @@ import {
 } from '@/components/agent-settings-view';
 import { FileDiff } from '@/components/diff-sheet';
 import { ToolbarSegment, topBarCellClass } from '@/components/project-picker';
-import { PaneEmpty } from '@/components/workspace/shared';
+import { groupFileChanges, PaneEmpty } from '@/components/workspace/shared';
 import { PERMISSION_COPY, permissionKey } from '@/lib/legal';
 import { PermissionDialog } from '@/components/permission-dialog';
 import { useAgentStatus } from '@/lib/use-agent-status';
@@ -1256,7 +1256,7 @@ export function AgentModeView({
         </div>
       )}
 
-      {/* Hidden on From IDEs (read-only capture). Stays on saved chats so sending continues them. */}
+      {/* Hidden on Captures (read-only). Stays on saved chats so sending continues them. */}
       {!captureOnly && (
         <div className="shrink-0 bg-background p-3">
           <div className="relative mx-auto w-full max-w-3xl">
@@ -1928,28 +1928,38 @@ function TaskChanges({
         }`}
       />
       <TaskContent>
-        <div className="overflow-hidden rounded-lg border bg-card">
-          {shown.map(c => (
-            <div key={c.id} className="border-b last:border-b-0">
-              <button
-                type="button"
-                className={cn(
-                  'flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-muted/80',
-                  openId === c.id && 'bg-row-selected'
-                )}
-                onClick={() => setOpenId(id => (id === c.id ? null : c.id))}
-              >
-                <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate font-normal">{c.path}</span>
-                {c.reverted ? (
-                  <span className="shrink-0 text-xs text-muted-foreground">reverted</span>
-                ) : null}
-              </button>
-              {openId === c.id ? (
-                <div className="overflow-x-auto border-t bg-diff-canvas">
-                  <FileDiff change={c} />
-                </div>
+        <div className="space-y-3">
+          {groupFileChanges(shown).map(group => (
+            <div
+              key={group.folder ?? 'files'}
+              className="overflow-hidden rounded-lg border bg-card"
+            >
+              {group.label ? (
+                <p className="border-b px-3 py-1.5 text-xs text-muted-foreground">{group.label}</p>
               ) : null}
+              {group.items.map(c => (
+                <div key={c.id} className="border-b last:border-b-0">
+                  <button
+                    type="button"
+                    className={cn(
+                      'flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-muted/80',
+                      openId === c.id && 'bg-row-selected'
+                    )}
+                    onClick={() => setOpenId(id => (id === c.id ? null : c.id))}
+                  >
+                    <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate font-normal">{c.path}</span>
+                    {c.reverted ? (
+                      <span className="shrink-0 text-xs text-muted-foreground">reverted</span>
+                    ) : null}
+                  </button>
+                  {openId === c.id ? (
+                    <div className="overflow-x-auto border-t bg-diff-canvas">
+                      <FileDiff change={c} />
+                    </div>
+                  ) : null}
+                </div>
+              ))}
             </div>
           ))}
         </div>

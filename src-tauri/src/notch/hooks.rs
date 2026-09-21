@@ -111,6 +111,29 @@ pub struct HookEvent {
     pub tool_name: String,
 }
 
+fn settle_hook_turn(ev: &HookEvent) {
+    if ev.cwd.is_empty() {
+        return;
+    }
+    let source =
+        crate::capture::parse::source_for(Path::new(&ev.transcript_path)).unwrap_or("claude");
+    match ev.state.as_str() {
+        "running" => {
+            if let Some(pid) =
+                crate::store::project_for_folder(&crate::store::read_store(), &ev.cwd)
+            {
+                crate::track::note_turn_tools(&pid, source);
+            }
+        }
+        "done" => {
+            if let Ok(conn) = crate::db::open() {
+                let _ = crate::track::end_turn_in_folder(&conn, &ev.cwd, source);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn parse(raw: &str) -> Option<(u64, HookEvent)> {
     let v: Value = serde_json::from_str(raw).ok()?;
     let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
@@ -161,8 +184,11 @@ pub fn spawn() {
                 let Some((at, ev)) = parse(&raw) else {
                     continue;
                 };
-                if apply && at + REPLAY_MS >= started {
-                    changed |= super::sessions::hook(&ev);
+                if at + REPLAY_MS >= started {
+                    settle_hook_turn(&ev);
+                    if apply {
+                        changed |= super::sessions::hook(&ev);
+                    }
                 }
             }
             if changed {

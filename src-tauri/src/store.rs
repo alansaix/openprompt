@@ -239,11 +239,18 @@ pub fn capture_prompt_deduped(
     };
 
     let conn = crate::db::open()?;
-    // Attribute pending edits to the previous prompt before this one becomes newest.
-    if let Some(f) = folder {
+    // Seal the previous turn without importing later hand edits.
+    if project != UNASSIGNED {
+        let _ = crate::track::close_open_prompts(&conn, &project);
+    } else if let Some(f) = folder {
         let _ = crate::track::scan(&conn, f);
     }
     if crate::db::insert(&conn, &project, text, source, now_ms(), dedupe_id, folder)? {
+        if project != UNASSIGNED {
+            let id = conn.last_insert_rowid();
+            let _ = crate::track::begin_prompt(&conn, &project, id);
+            crate::track::watch_turn(&project, source, id);
+        }
         // Work log in the context file needs a refresh.
         crate::commands::mark_dirty(&project);
         Ok(if project == UNASSIGNED {

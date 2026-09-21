@@ -70,7 +70,12 @@ pub fn remove_context_files(
 ) -> Result<Value, String> {
     if clear == Some(true) {
         let n = crate::context::clear(&crate::db::open()?, &project_id)?;
-        return Ok(json!({ "cleared": n, "started": false }));
+        // Same click also takes OpenPrompt.context.mdc out of the project folders.
+        let written = crate::context::sync_ide_files(&project_id, false)
+            .ok()
+            .and_then(|v| v["written"].as_array().map(|a| a.len()))
+            .unwrap_or(0);
+        return Ok(json!({ "cleared": n, "written": written, "started": false }));
     }
     start_index_job(app, project_id, IndexAction::Remove(paths))
 }
@@ -140,7 +145,7 @@ fn start_index_job(
                 IndexAction::Sync => {
                     let mut out =
                         crate::context::reindex(&crate::db::open()?, &project_id, Some(&mut send))?;
-                    if let Some(w) = crate::context::refresh_context_file_if_present(&project_id) {
+                    if let Ok(w) = crate::context::sync_ide_files(&project_id, true) {
                         out["contextFile"] = w;
                     }
                     Ok(out)

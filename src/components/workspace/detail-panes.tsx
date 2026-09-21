@@ -16,7 +16,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { AgentModeView } from '@/components/agent-mode-view';
 import { FileDiff } from '@/components/diff-sheet';
-import { PaneEmpty } from '@/components/workspace/shared';
+import { groupFileChanges, PaneEmpty } from '@/components/workspace/shared';
 import { type FileChange, type GitCommit, type Prompt } from '@/store';
 
 /** Agent Mode fills the right pane; the left sidebar lists saved chats. */
@@ -266,30 +266,39 @@ export function PromptDiffPane({
               </p>
             ) : (
               <div className="space-y-5">
-                <div className="overflow-hidden border bg-card">
-                  {changes.map(c => {
-                    const { added, removed } = deltas.get(c.id) ?? lineDelta(c);
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        className={
-                          'flex w-full items-center gap-2 border-b py-2 pr-3 pl-3 text-left text-sm last:border-b-0 hover:bg-muted/80'
-                        }
-                        onClick={() => setOpenId(c.id)}
-                      >
-                        <span className="min-w-0 flex-1 truncate font-normal leading-relaxed">
-                          {c.path}
-                          {c.reverted ? (
-                            <span className="ml-2 text-xs text-muted-foreground">reverted</span>
-                          ) : null}
-                        </span>
-                        <span className="ml-auto shrink-0 text-xs text-diff-add-fg">+{added}</span>
-                        <span className="shrink-0 text-xs text-diff-del-fg">-{removed}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+                {groupFileChanges(changes).map(group => (
+                  <div key={group.folder ?? 'files'} className="overflow-hidden border bg-card">
+                    {group.label ? (
+                      <p className="border-b px-3 py-1.5 text-xs text-muted-foreground">
+                        {group.label}
+                      </p>
+                    ) : null}
+                    {group.items.map(c => {
+                      const { added, removed } = deltas.get(c.id) ?? lineDelta(c);
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          className={
+                            'flex w-full items-center gap-2 border-b py-2 pr-3 pl-3 text-left text-sm last:border-b-0 hover:bg-muted/80'
+                          }
+                          onClick={() => setOpenId(c.id)}
+                        >
+                          <span className="min-w-0 flex-1 truncate font-normal leading-relaxed">
+                            {c.path}
+                            {c.reverted ? (
+                              <span className="ml-2 text-xs text-muted-foreground">reverted</span>
+                            ) : null}
+                          </span>
+                          <span className="ml-auto shrink-0 text-xs text-diff-add-fg">
+                            +{added}
+                          </span>
+                          <span className="shrink-0 text-xs text-diff-del-fg">-{removed}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
                 <p className="text-sm text-muted-foreground">
                   Select a file to see line changes from this prompt.
                 </p>

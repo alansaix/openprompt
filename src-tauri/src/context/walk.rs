@@ -114,6 +114,22 @@ pub(super) fn collect_tree(root: &Path) -> Vec<(String, String)> {
     out
 }
 
+fn push_virtual(
+    files: &mut Vec<(String, String)>,
+    seen: &mut std::collections::HashSet<String>,
+    on_progress: &mut Option<&mut dyn FnMut(Value)>,
+    batch: Vec<(String, String)>,
+    step: &str,
+) {
+    let n = batch.len();
+    for (i, (path, text)) in batch.into_iter().enumerate() {
+        if seen.insert(path.clone()) {
+            files.push((path.clone(), text));
+        }
+        emit_progress(on_progress, "indexing", i + 1, n, &path, step);
+    }
+}
+
 /// Emit index progress, throttled (first, last, every 25th tick).
 fn emit_progress(
     on_progress: &mut Option<&mut dyn FnMut(Value)>,
@@ -209,22 +225,25 @@ pub fn reindex(
         }
     }
 
-    // Agent Mode transcripts, stored under viking:// URIs.
-    let agent_tasks = crate::agents::viking_task_files(project_id);
-    let agent_count = agent_tasks.len();
-    for (i, (path, text)) in agent_tasks.into_iter().enumerate() {
-        if seen.insert(path.clone()) {
-            files.push((path.clone(), text));
-        }
-        emit_progress(
-            &mut on_progress,
-            "indexing",
-            i + 1,
-            agent_count,
-            &path,
-            "agent",
-        );
-    }
+    let chats = super::index::chat_files(conn, project_id);
+    let viking = crate::agents::viking_task_files(project_id);
+    let agent_count = chats.len() + viking.len();
+    push_virtual(
+        &mut files,
+        &mut seen,
+        &mut on_progress,
+        super::index::prompt_files(conn, project_id),
+        "saved",
+    );
+    push_virtual(
+        &mut files,
+        &mut seen,
+        &mut on_progress,
+        super::index::note_files(conn, project_id),
+        "notes",
+    );
+    push_virtual(&mut files, &mut seen, &mut on_progress, chats, "chats");
+    push_virtual(&mut files, &mut seen, &mut on_progress, viking, "agent");
 
     // One short transaction for the write.
     let total = files.len();

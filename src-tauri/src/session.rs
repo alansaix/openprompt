@@ -132,19 +132,36 @@ pub fn delete(session_id: &str) -> Result<(), String> {
         return Err("Stop the running task before deleting this chat.".into());
     }
     let conn = crate::db::open()?;
+    let project_id: String = conn
+        .query_row(
+            "SELECT project_id FROM agent_sessions WHERE id = ?1",
+            params![session_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)?
+        .ok_or_else(|| "Chat not found.".to_string())?;
     conn.execute(
         "DELETE FROM agent_messages WHERE session_id = ?1",
         params![session_id],
     )
     .map_err(err)?;
-    conn.execute("DELETE FROM agent_sessions WHERE id = ?1", params![session_id])
-        .map_err(err)?;
+    conn.execute(
+        "DELETE FROM agent_sessions WHERE id = ?1",
+        params![session_id],
+    )
+    .map_err(err)?;
     if live_lock()
         .as_ref()
         .is_some_and(|l| l.session_id == session_id)
     {
         *live_lock() = None;
     }
+    crate::context::forget_indexed(
+        &conn,
+        &project_id,
+        &[crate::context::chat_path(&session_id)],
+    );
     Ok(())
 }
 
@@ -205,6 +222,16 @@ pub fn clear_project(project_id: &str) -> Result<usize, String> {
             |r| r.get(0),
         )
         .unwrap_or(0);
+    let chats: Vec<String> = conn
+        .prepare("SELECT id FROM agent_sessions WHERE project_id = ?1")
+        .and_then(|mut st| {
+            let rows = st.query_map(params![project_id], |r| r.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<String>, _>>()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|id| crate::context::chat_path(&id))
+        .collect();
     conn.execute(
         "DELETE FROM agent_messages WHERE session_id IN
          (SELECT id FROM agent_sessions WHERE project_id = ?1)",
@@ -222,6 +249,7 @@ pub fn clear_project(project_id: &str) -> Result<usize, String> {
     {
         *live_lock() = None;
     }
+    crate::context::forget_indexed(&conn, project_id, &chats);
     Ok(n)
 }
 
@@ -388,16 +416,26 @@ fn run_turn(
 
     let mut prompt_id = Value::Null;
     if mode == "build" {
-        let _ = crate::track::scan(&conn, folder);
-        if crate::db::insert(&conn, project_id, goal, "agent", now_ms(), None, Some(folder))
-            .unwrap_or(false)
+        let _ = crate::track::close_open_prompts(&conn, project_id);
+        if crate::db::insert(
+            &conn,
+            project_id,
+            goal,
+            "agent",
+            now_ms(),
+            None,
+            Some(folder),
+        )
+        .unwrap_or(false)
         {
-            let id = conn.last_insert_rowid().to_string();
+            let id = conn.last_insert_rowid();
+            let _ = crate::track::begin_prompt(&conn, project_id, id);
+            let id_s = id.to_string();
             let _ = conn.execute(
                 "UPDATE agent_sessions SET prompt_id = ?1 WHERE id = ?2",
-                params![id, session_id],
+                params![id_s, session_id],
             );
-            prompt_id = json!(id);
+            prompt_id = json!(id_s);
             crate::commands::mark_dirty(project_id);
         }
     }
@@ -460,7 +498,7 @@ fn run_turn(
     }
     let live = crate::live::snapshot().unwrap_or_else(|| json!({}));
     crate::live::end();
-    settle_prompt_files(&conn, folder, &prompt_id);
+    settle_prompt_files(&conn, project_id, &prompt_id, &live);
 
     match winner {
         Some(out) => {
@@ -499,16 +537,30 @@ fn run_turn(
             }
         }
     }
+    crate::commands::scan::mark_dirty(project_id);
 }
 
-/// Record this turn's disk diffs, then close the prompt so a later scan of the
-/// folder cannot dump unrelated dirty files onto the chat.
-fn settle_prompt_files(conn: &rusqlite::Connection, folder: &str, prompt_id: &Value) {
+/// Record this turn's tool-touched files, then close the prompt so later
+/// hand edits stay on the Git tab instead of this capture.
+fn settle_prompt_files(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    prompt_id: &Value,
+    live: &Value,
+) {
     let Some(id) = prompt_id.as_str().and_then(|s| s.parse::<i64>().ok()) else {
         return;
     };
-    let _ = crate::track::scan(conn, folder);
-    let _ = crate::track::seal_prompt(conn, id);
+    let files: Vec<String> = live["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    if !files.is_empty() {
+        let _ = crate::track::record_paths(conn, project_id, id, &files);
+    }
+    let _ = crate::track::settle_prompt(conn, project_id, id);
 }
 
 fn fail(app: &tauri::AppHandle, session_id: &str, assistant_id: &str, e: &str) {
@@ -857,11 +909,7 @@ fn cli_family(cli: &str) -> Option<&'static str> {
 
 /// Models to try on one CLI: the pinned/default first (`None` lets ACP use
 /// the binding), then other variants in that family (Sonnet → Fable).
-fn family_order(
-    cli: &str,
-    bound: Option<&str>,
-    offered: &[(&str, &str)],
-) -> Vec<Option<String>> {
+fn family_order(cli: &str, bound: Option<&str>, offered: &[(&str, &str)]) -> Vec<Option<String>> {
     let family = bound.and_then(model_family).or_else(|| cli_family(cli));
     let mut out = vec![None];
     let Some(family) = family else {
@@ -1144,7 +1192,10 @@ mod tests {
     #[test]
     fn claude_family_covers_sonnet_and_fable() {
         assert_eq!(model_family("claude-sonnet-4"), Some("claude"));
-        assert_eq!(model_family("claude-fable-5-1-thinking-max"), Some("claude"));
+        assert_eq!(
+            model_family("claude-fable-5-1-thinking-max"),
+            Some("claude")
+        );
         assert_eq!(model_family("Sonnet"), Some("claude"));
         assert_eq!(model_family("Fable"), Some("claude"));
         assert_eq!(model_family("gpt-5.4"), Some("openai"));
@@ -1160,10 +1211,7 @@ mod tests {
         ];
         assert_eq!(
             family_order("cursor", Some("claude-sonnet-4"), &offered),
-            vec![
-                None,
-                Some("claude-fable-5".into()),
-            ]
+            vec![None, Some("claude-fable-5".into()),]
         );
         // Picking the Claude CLI is the whole Claude catalog, selected first.
         assert_eq!(

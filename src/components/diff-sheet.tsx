@@ -28,6 +28,7 @@ import {
   type GitProject,
   type Prompt,
 } from '@/store';
+import { folderBasename } from '@/components/workspace/shared';
 
 type Line = {
   type: 'ctx' | 'add' | 'del' | 'gap';
@@ -243,6 +244,7 @@ const DiffRow = React.memo(function DiffRow({ line }: { line: Line }) {
 
 type DiffChange = {
   path: string;
+  folder?: string | null;
   before?: string | null;
   after?: string | null;
   reverted?: boolean;
@@ -354,7 +356,7 @@ export function FileDiff({
     <div className="shrink-0 overflow-hidden border-b border-border bg-diff-canvas">
       <div className="flex items-center gap-2 border-b border-border bg-diff-panel px-3 py-2.5">
         <span className="min-w-0 truncate text-sm font-normal leading-relaxed text-foreground">
-          {change.path}
+          {change.folder ? `${folderBasename(change.folder)}/${change.path}` : change.path}
         </span>
         {!isImage && !isBinary ? (
           <Badge
@@ -656,8 +658,8 @@ export function DiffSheet({
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
           {changes.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No file changes recorded for this prompt. Changes are tracked from the folder your IDE
-              was editing when the prompt was captured - send a prompt from Cursor/Claude first.
+              No file changes recorded for this prompt. Changes are tracked across every folder
+              added to this project.
             </p>
           ) : (
             changes.map(c => (

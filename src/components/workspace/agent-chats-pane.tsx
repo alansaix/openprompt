@@ -45,19 +45,13 @@ type Props = {
   onLiveCleared?: () => void;
   /** After a saved chat is removed, so the open pane can drop that transcript. */
   onDeleted?: (id: string) => void;
-  /** Pane switches (Git, Notes) listed under New chat. */
+  /** Pane switches (Git, Notes, Captures) listed under New chat. */
   actions?: React.ReactNode;
   /** Rendered between the pane switches and the chat history. */
   beforeList?: React.ReactNode;
-  /** IDE capture sessions — their own section, not mixed into Recent chats. */
-  captures?: CaptureRow[];
-  captureSelectedId?: string | null;
-  onSelectCapture?: (id: string) => void;
-  onDeleteCapture?: (row: CaptureRow) => void;
+  /** Captures is selected in the sidebar — don't highlight the live chat. */
+  captureSelected?: boolean;
 };
-
-/** A capture session shown in the chat list. Not a saved run - nothing to delete. */
-export type CaptureRow = { id: string; at: number; label: string; count: number };
 
 function chatWhen(at: number) {
   const d = new Date(at);
@@ -262,10 +256,7 @@ export function AgentChatsPane({
   refreshKey = 0,
   actions,
   beforeList,
-  captures = [],
-  captureSelectedId = null,
-  onSelectCapture,
-  onDeleteCapture,
+  captureSelected = false,
   onLiveCleared,
   onDeleted,
 }: Props) {
@@ -277,7 +268,6 @@ export function AgentChatsPane({
   const [deleteTarget, setDeleteTarget] = React.useState<AgentContextItem | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [chatsOpen, setChatsOpen] = React.useState(true);
-  const [capturesOpen, setCapturesOpen] = React.useState(true);
 
   const load = React.useCallback(() => {
     setLoading(true);
@@ -379,8 +369,6 @@ export function AgentChatsPane({
   const liveLabel = (session: AgentSession) =>
     session.status === 'cancelled' ? 'Stopped' : session.mode === 'plan' ? 'Planning…' : 'Running…';
 
-  const viewingCapture = !!captureSelectedId;
-
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-sidebar px-2 pt-2 text-sidebar-foreground">
       <div className="flex shrink-0 flex-col gap-1">
@@ -397,34 +385,6 @@ export function AgentChatsPane({
       </div>
 
       {beforeList}
-
-      {captures.length > 0 && (
-        <div className="shrink-0 pt-1">
-          <div className="flex h-7 items-center gap-1 px-2">
-            <SectionToggle open={capturesOpen} onToggle={() => setCapturesOpen(v => !v)}>
-              From IDEs
-            </SectionToggle>
-          </div>
-          {capturesOpen && (
-            <div className="max-h-40 overflow-y-auto">
-              <div className="flex flex-col gap-1">
-                {captures.map(c => (
-                  <ChatRow
-                    key={`capture-${c.id}`}
-                    title={c.label}
-                    at={c.at}
-                    active={captureSelectedId === c.id}
-                    subtitle={`${c.count} prompt${c.count === 1 ? '' : 's'}`}
-                    onClick={() => onSelectCapture?.(c.id)}
-                    onDelete={() => onDeleteCapture?.(c)}
-                    deleteTitle="Delete this capture session"
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
 
       <div className="mt-1 flex h-7 shrink-0 items-center gap-1 px-2">
         <SectionToggle open={chatsOpen} onToggle={() => setChatsOpen(v => !v)}>
@@ -461,7 +421,7 @@ export function AgentChatsPane({
                 title={live.title || 'New chat'}
                 at={live.updatedAt || Date.now()}
                 goal={live.title}
-                active={selectedId === null && !viewingCapture}
+                active={selectedId === null && !captureSelected}
                 subtitle={liveLabel(live)}
                 onClick={() => onSelect(null)}
                 onDelete={() =>
@@ -488,7 +448,7 @@ export function AgentChatsPane({
                 // to it, not to the transcript it had before this turn started.
                 const isLive = item.id === liveId;
                 const active =
-                  !viewingCapture && (isLive ? selectedId === null : selectedId === item.id);
+                  !captureSelected && (isLive ? selectedId === null : selectedId === item.id);
                 const running = Boolean(isLive && live && live.status === 'running');
                 return (
                   <ChatRow

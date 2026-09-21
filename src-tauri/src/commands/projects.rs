@@ -134,7 +134,7 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
     })?;
     if let Ok(conn) = crate::db::open() {
         for f in crate::store::project_folders(&read_store(), &id) {
-            let _ = crate::track::scan(&conn, &f); // seed the change baseline
+            let _ = crate::track::scan_in_project(&conn, &f, &id); // seed the change baseline
         }
     }
     // Folder choice is the grant; record it so Settings can revoke it.
@@ -206,7 +206,7 @@ pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, St
     })?;
     if let Ok(conn) = crate::db::open() {
         for f in &folders {
-            let _ = crate::track::scan(&conn, f);
+            let _ = crate::track::scan_in_project(&conn, f, &id);
         }
     }
     mark_dirty(&id); // the folder set changed, so the index and context did too
@@ -265,7 +265,14 @@ pub fn delete_prompts(ids: Vec<String>) -> Result<Value, String> {
             projects.insert(pid);
         }
     }
+    let drop: Vec<String> = parsed
+        .iter()
+        .map(|id| crate::context::prompt_path(*id))
+        .collect();
     crate::db::delete_prompts(&conn, &parsed)?;
+    for project_id in &projects {
+        crate::context::forget_indexed(&conn, project_id, &drop);
+    }
     // The store keeps a recent copy of each project's prompts; drop them there too.
     crate::store::update(|store| {
         for p in store["projects"].as_array_mut().ok_or("corrupt store")? {
@@ -343,7 +350,7 @@ pub fn set_project_active(id: String, active: bool) -> Result<Value, String> {
     if active {
         if let Ok(conn) = crate::db::open() {
             for f in crate::store::project_folders(&read_store(), &id) {
-                let _ = crate::track::scan(&conn, &f);
+                let _ = crate::track::scan_in_project(&conn, &f, &id);
             }
         }
         mark_dirty(&id); // catch up on whatever happened while it was paused
@@ -363,8 +370,8 @@ pub fn scan_project(id: String) -> Result<Value, String> {
     if folders.is_empty() {
         return Err("No project folders to scan - add a folder to a project first.".into());
     }
-    for f in folders {
-        let _ = crate::track::scan(&conn, &f);
+    for f in &folders {
+        let _ = crate::track::scan_in_project(&conn, f, &id);
     }
     Ok(get_store())
 }
@@ -374,17 +381,17 @@ pub fn scan_project(id: String) -> Result<Value, String> {
 pub fn get_changes(prompt_id: String) -> Result<Vec<Value>, String> {
     let id: i64 = prompt_id.parse().map_err(|_| "Bad prompt id".to_string())?;
     let conn = crate::db::open()?;
-    let row: Option<(Option<String>, i64)> = conn
+    let row: Option<(String, i64)> = conn
         .query_row(
-            "SELECT folder, COALESCE(sealed, 0) FROM prompts WHERE id = ?1",
+            "SELECT project_id, COALESCE(sealed, 0) FROM prompts WHERE id = ?1",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .ok();
     // A sealed Agent Mode turn is frozen; scanning would dump later dirty
     // files onto whichever prompt is still open.
-    if let Some((Some(f), 0)) = row {
-        let _ = crate::track::scan(&conn, &f);
+    if let Some((project_id, 0)) = row {
+        let _ = crate::track::scan_project(&conn, &project_id);
     }
     Ok(crate::track::changes_for_prompt(&conn, id))
 }

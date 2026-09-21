@@ -1810,8 +1810,8 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
     // captured prompt's.
     let mut prompt_id = Value::Null;
     if let Ok(conn) = crate::db::open() {
-        // edits already on disk belong to the previous prompt of this folder
-        let _ = crate::track::scan(&conn, folder);
+        // edits already on disk belong to the previous prompt of this project
+        let _ = crate::track::close_open_prompts(&conn, project_id);
         if crate::db::insert(
             &conn,
             project_id,
@@ -1823,7 +1823,9 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
         )
         .unwrap_or(false)
         {
-            prompt_id = json!(conn.last_insert_rowid().to_string());
+            let id = conn.last_insert_rowid();
+            let _ = crate::track::begin_prompt(&conn, project_id, id);
+            prompt_id = json!(id.to_string());
             crate::commands::mark_dirty(project_id);
         }
     }
@@ -2005,10 +2007,16 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
 }
 
 /// Shared tail of every run: attribute the edits, persist to viking, finish.
-fn commit_and_finish(app: &tauri::AppHandle, mut task: Value, folder: &str, project_id: &str) {
+fn commit_and_finish(app: &tauri::AppHandle, mut task: Value, _folder: &str, project_id: &str) {
     // Attribute sub-task edits now so the diff is on screen when the run ends.
     if let Ok(conn) = crate::db::open() {
-        if crate::track::scan(&conn, folder).unwrap_or(0) > 0 {
+        if let Some(id) = task["promptId"]
+            .as_str()
+            .and_then(|s| s.parse::<i64>().ok())
+        {
+            let _ = crate::track::settle_prompt(&conn, project_id, id);
+            crate::commands::scan::mark_dirty(project_id);
+        } else if crate::track::scan_project(&conn, project_id).unwrap_or(0) > 0 {
             crate::commands::scan::mark_dirty(project_id);
         }
     }
@@ -2947,15 +2955,14 @@ fn finish(app: &tauri::AppHandle, mut task: Value, phase: &str, error: Option<St
     if let Some(e) = error {
         task["error"] = json!(e);
     }
-    if let (Some(folder), Some(id)) = (
-        task["folder"].as_str(),
+    if let (Some(project_id), Some(id)) = (
+        task["projectId"].as_str(),
         task["promptId"]
             .as_str()
             .and_then(|s| s.parse::<i64>().ok()),
     ) {
         if let Ok(conn) = crate::db::open() {
-            let _ = crate::track::scan(&conn, folder);
-            let _ = crate::track::seal_prompt(&conn, id);
+            let _ = crate::track::settle_prompt(&conn, project_id, id);
         }
     }
     // Stopped and crashed runs still belong in the chat list, so New chat is

@@ -88,6 +88,57 @@ pub fn extract_folder(source: &str, path: &std::path::Path, line: &Value) -> Opt
     }
 }
 
+fn content_has_tool(content: &Value) -> bool {
+    content.as_array().is_some_and(|parts| {
+        parts
+            .iter()
+            .any(|p| matches!(p["type"].as_str(), Some("tool_use") | Some("tool_call")))
+    })
+}
+
+/// True when this line says the assistant turn is finished (not the next user prompt).
+pub fn turn_ended(source: &str, line: &Value) -> bool {
+    match source {
+        "cursor" => line["type"].as_str() == Some("turn_ended"),
+        "codex" => {
+            line["type"].as_str() == Some("event_msg")
+                && matches!(
+                    line["payload"]["type"].as_str(),
+                    Some("task_complete") | Some("turn_aborted")
+                )
+        }
+        "claude" => {
+            line["type"].as_str() == Some("result")
+                || line["stop_reason"].as_str() == Some("end_turn")
+                || line["message"]["stop_reason"].as_str() == Some("end_turn")
+        }
+        _ => false,
+    }
+}
+
+/// Assistant text with no tool call — the turn is winding down.
+pub fn turn_closing(source: &str, line: &Value) -> bool {
+    match source {
+        "cursor" => {
+            line["role"].as_str() == Some("assistant")
+                && !content_has_tool(&line["message"]["content"])
+        }
+        "claude" => {
+            line["type"].as_str() == Some("assistant")
+                && !content_has_tool(&line["message"]["content"])
+        }
+        "codex" => {
+            let p = &line["payload"];
+            match (line["type"].as_str(), p["type"].as_str()) {
+                (Some("event_msg"), Some("agent_message")) => true,
+                (Some("response_item"), Some("message")) => p["role"].as_str() == Some("assistant"),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 /// File operations the agent reported in this line.
 // ponytail: shell-driven changes and Cursor ApplyPatch leave no usable record.
 pub fn extract_edits(source: &str, line: &Value) -> Vec<Edit> {
@@ -261,10 +312,7 @@ mod tests {
                 }
             }
         });
-        assert_eq!(
-            extract_prompt("codex", &desktop).as_deref(),
-            Some("hello")
-        );
+        assert_eq!(extract_prompt("codex", &desktop).as_deref(), Some("hello"));
         assert!(extract_prompt(
             "codex",
             &serde_json::json!({
@@ -690,5 +738,49 @@ mod tests {
             extract_prompt("claude", &user_turn("You are working in this repo. hello")).unwrap(),
             "You are working in this repo. hello"
         );
+    }
+
+    #[test]
+    fn turn_end_and_closing_per_source() {
+        assert!(turn_ended(
+            "cursor",
+            &serde_json::json!({ "type": "turn_ended" })
+        ));
+        assert!(!turn_ended(
+            "cursor",
+            &serde_json::json!({ "role": "assistant", "message": { "content": [] } })
+        ));
+        assert!(turn_ended(
+            "codex",
+            &serde_json::json!({
+                "type": "event_msg",
+                "payload": { "type": "task_complete" }
+            })
+        ));
+        assert!(turn_ended(
+            "claude",
+            &serde_json::json!({ "type": "result" })
+        ));
+        assert!(turn_closing(
+            "cursor",
+            &serde_json::json!({
+                "role": "assistant",
+                "message": { "content": [{ "type": "text", "text": "hi" }] }
+            })
+        ));
+        assert!(!turn_closing(
+            "cursor",
+            &serde_json::json!({
+                "role": "assistant",
+                "message": { "content": [{ "type": "tool_use", "name": "Write" }] }
+            })
+        ));
+        assert!(turn_closing(
+            "claude",
+            &serde_json::json!({
+                "type": "assistant",
+                "message": { "content": [{ "type": "text", "text": "done" }] }
+            })
+        ));
     }
 }

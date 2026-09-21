@@ -33,6 +33,8 @@ pub fn create_note(project_id: String) -> Result<Value, String> {
 pub fn save_note(id: String, title: String, delta: String, text: String) -> Result<Value, String> {
     let note = crate::db::save_note(&crate::db::open()?, parse_id(&id)?, &title, &delta, &text)?;
     if let Some(pid) = note["projectId"].as_str() {
+        let nid = parse_id(&id)?;
+        sync_note_index(pid, nid, &title, &text);
         refresh(pid);
     }
     Ok(note)
@@ -42,6 +44,9 @@ pub fn save_note(id: String, title: String, delta: String, text: String) -> Resu
 pub fn rename_note(id: String, title: String) -> Result<Value, String> {
     let note = crate::db::rename_note(&crate::db::open()?, parse_id(&id)?, &title)?;
     if let Some(pid) = note["projectId"].as_str() {
+        let nid = parse_id(&id)?;
+        let text = note["text"].as_str().unwrap_or("");
+        sync_note_index(pid, nid, &title, text);
         refresh(pid);
     }
     Ok(note)
@@ -57,7 +62,25 @@ pub fn delete_note(id: String) -> Result<(), String> {
         .to_string();
     crate::db::delete_note(&conn, id)?;
     if !pid.is_empty() {
-        refresh(&pid);
+        crate::context::forget_indexed(&conn, &pid, &[crate::context::note_path(id)]);
     }
     Ok(())
+}
+
+fn sync_note_index(project_id: &str, id: i64, title: &str, text: &str) {
+    let Ok(conn) = crate::db::open() else {
+        return;
+    };
+    let path = crate::context::note_path(id);
+    if text.trim().is_empty() {
+        crate::context::forget_indexed(&conn, project_id, &[path]);
+        return;
+    }
+    let heading = if title.trim().is_empty() {
+        "Untitled"
+    } else {
+        title.trim()
+    };
+    let _ = crate::context::upsert(&conn, project_id, &path, &format!("# {heading}\n{text}\n"));
+    crate::commands::scan::mark_dirty(project_id);
 }

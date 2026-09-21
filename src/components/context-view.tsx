@@ -3,7 +3,6 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
-  FileCheck2Icon,
   FileIcon,
   FileTextIcon,
   FolderIcon,
@@ -16,6 +15,16 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -49,7 +58,6 @@ import {
   setProjectFolders,
   setProjectContext,
   syncContext,
-  syncIdeContext,
   type GitProject,
   type IndexProgress,
   type IndexResult,
@@ -70,13 +78,12 @@ import {
 const textareaClass =
   'min-h-32 w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
 
-type ProjectSettingsNavId = 'folders' | 'instructions' | 'index' | 'file';
+type ProjectSettingsNavId = 'folders' | 'instructions' | 'index';
 
 const PROJECT_SETTINGS_NAV: { id: ProjectSettingsNavId; label: string; icon: LucideIcon }[] = [
   { id: 'folders', label: 'Folders', icon: FolderIcon },
   { id: 'instructions', label: 'Instructions', icon: FileTextIcon },
   { id: 'index', label: 'Index', icon: LayersIcon },
-  { id: 'file', label: 'Context file', icon: FileCheck2Icon },
 ];
 
 function reportSkipped(skipped: SkippedFile[] | undefined) {
@@ -151,6 +158,7 @@ export function ContextView({
   const [progress, setProgress] = useState<ProgressState | null>(null);
   const [dropping, setDropping] = useState(false);
   const [section, setSection] = useState<ProjectSettingsNavId>('folders');
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   // Folders are the routing key: save to the backend, not local state.
   const folders = projectFolders(project);
@@ -326,7 +334,9 @@ export function ContextView({
   const changeFileCount = ctx?.changeFileCount ?? 0;
   const fileCount = ctx?.fileCount ?? 0;
   const agentTaskCount = ctx?.agentTaskCount ?? 0;
-  const hasIndex = promptCount > 0 || paths.length > 0 || fileCount > 0;
+  const noteCount = ctx?.noteCount ?? 0;
+  const hasIndex =
+    promptCount > 0 || paths.length > 0 || fileCount > 0 || noteCount > 0 || agentTaskCount > 0;
 
   return (
     <SidebarProvider
@@ -500,10 +510,14 @@ export function ContextView({
           {section === 'index' && (
             <Card>
               <CardHeader className="border-b">
-                <CardTitle className={settingsCardTitleClass}>Project index</CardTitle>
+                <CardTitle className={settingsCardTitleClass}>Index</CardTitle>
                 <CardDescription className={settingsCardDescriptionClass}>
-                  Indexes saved prompts, project code, prompt-attributed changes, agent chat
-                  transcripts, and paths you add. Sync picks up new prompts and refreshes files.
+                  Indexes saved prompts, notes, chats, project files, and paths you add. Sync
+                  rebuilds that set and writes{' '}
+                  <code className="rounded bg-muted px-1 py-0.5 text-sm">
+                    OpenPrompt.context.mdc
+                  </code>{' '}
+                  into the folders. Delete index clears both.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3 pt-(--card-spacing)">
@@ -538,8 +552,13 @@ export function ContextView({
                         <span>· {changeFileCount.toLocaleString()} change files</span>
                         <span>· {fileCount.toLocaleString()} files</span>
                         {agentTaskCount > 0 && (
-                          <span title="Agent Mode task transcripts folded into this index">
-                            · {agentTaskCount.toLocaleString()} agent tasks
+                          <span title="Agent Mode chats folded into this index">
+                            · {agentTaskCount.toLocaleString()} chats
+                          </span>
+                        )}
+                        {noteCount > 0 && (
+                          <span title="Project notes folded into this index">
+                            · {noteCount.toLocaleString()} notes
                           </span>
                         )}
                         {!enabled ? <span>· paused</span> : null}
@@ -560,7 +579,7 @@ export function ContextView({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-nowrap items-center gap-2 overflow-x-auto [&>*]:shrink-0">
                   <DropdownMenu>
                     <DropdownMenuTrigger
                       render={<Button disabled={busy} title="Add folder or files to the index" />}
@@ -582,7 +601,7 @@ export function ContextView({
                   <Button
                     variant="outline"
                     disabled={busy}
-                    title="Pick up new prompts and refresh path contents"
+                    title="Rebuild the index and write OpenPrompt.context.mdc into the project folders"
                     onClick={() => void startJob(() => syncContext(project.id), 'Synced')}
                   >
                     <RefreshCwIcon className={busy && progress ? 'animate-spin' : undefined} />
@@ -591,18 +610,9 @@ export function ContextView({
                   <Button
                     variant="ghost"
                     className="text-destructive hover:text-destructive"
-                    disabled={busy || (!hasIndex && paths.length === 0)}
-                    title="Clear user paths and indexed file contents"
-                    onClick={async () => {
-                      try {
-                        await removeContextFiles(project.id, [], true);
-                        onStore(await getStore());
-                        await load();
-                        toast('Index deleted');
-                      } catch (e) {
-                        toast.error(String(e));
-                      }
-                    }}
+                    disabled={busy}
+                    title="Clear the index and remove OpenPrompt.context.mdc from the project folders"
+                    onClick={() => setConfirmDelete(true)}
                   >
                     <Trash2Icon />
                     Delete index
@@ -646,78 +656,51 @@ export function ContextView({
               </CardContent>
             </Card>
           )}
-
-          {section === 'file' && (
-            <Card>
-              <CardHeader className="border-b">
-                <CardTitle className={settingsCardTitleClass}>Project context file</CardTitle>
-                <CardDescription className={settingsCardDescriptionClass}>
-                  Writes instructions, prompts, and indexed paths to{' '}
-                  <code className="rounded bg-muted px-1 py-0.5 text-sm">
-                    OpenPrompt.context.mdc
-                  </code>{' '}
-                  so other IDEs can read them. Sync keeps the file current.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3 pt-(--card-spacing)">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    disabled={busy}
-                    title="Write OpenPrompt.context.mdc into the project folder"
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        const r = await syncIdeContext(project.id, true);
-                        const n = r.folders.length;
-                        toast(
-                          r.written.length
-                            ? `Wrote context file${n > 1 ? `s to ${n} folders` : ''}`
-                            : 'Already up to date'
-                        );
-                      } catch (e) {
-                        toast.error(String(e));
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                  >
-                    <FileCheck2Icon />
-                    Write to project
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    className="text-destructive hover:text-destructive"
-                    disabled={busy}
-                    title="Delete OpenPrompt.context.mdc from the project folder"
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        const r = await syncIdeContext(project.id, false);
-                        toast(
-                          r.written.length
-                            ? `Removed ${r.written.length} context file${r.written.length === 1 ? '' : 's'}`
-                            : 'Nothing to remove'
-                        );
-                      } catch (e) {
-                        toast.error(String(e));
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                  >
-                    <Trash2Icon />
-                    Remove from project
-                  </Button>
-                </div>
-                <p className={settingsBodyTextClass}>
-                  Uses the folder from your latest IDE prompt. IDEs pick the file up from the
-                  project folder — no extra connection.
-                </p>
-              </CardContent>
-            </Card>
-          )}
         </div>
       </SidebarInset>
+      <AlertDialog
+        open={confirmDelete}
+        onOpenChange={open => !busy && !open && setConfirmDelete(false)}
+      >
+        <AlertDialogContent className="data-[size=default]:sm:max-w-md">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this index?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Clears indexed prompts, notes, chats, and added paths, and removes{' '}
+              <code className="rounded bg-muted px-1 py-0.5 text-sm">OpenPrompt.context.mdc</code>{' '}
+              from the project folders. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-9" disabled={busy}>
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              className="h-9 bg-destructive text-white hover:bg-destructive/90"
+              disabled={busy}
+              onClick={e => {
+                e.preventDefault();
+                void (async () => {
+                  setBusy(true);
+                  try {
+                    await removeContextFiles(project.id, [], true);
+                    onStore(await getStore());
+                    await load();
+                    setConfirmDelete(false);
+                    toast('Index deleted');
+                  } catch (err) {
+                    toast.error(String(err));
+                  } finally {
+                    setBusy(false);
+                  }
+                })();
+              }}
+            >
+              {busy ? 'Deleting…' : 'Delete index'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </SidebarProvider>
   );
 }

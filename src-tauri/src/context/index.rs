@@ -45,12 +45,7 @@ pub(super) fn read_text(p: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "not a text file".to_string())
 }
 
-pub(super) fn upsert(
-    conn: &Connection,
-    project_id: &str,
-    path: &str,
-    text: &str,
-) -> Result<(), String> {
+pub fn upsert(conn: &Connection, project_id: &str, path: &str, text: &str) -> Result<(), String> {
     conn.execute(
         "INSERT OR REPLACE INTO context_files(project_id, path, content, at)
          VALUES (?1, ?2, ?3, ?4)",
@@ -104,6 +99,146 @@ pub(super) fn prompt_count(conn: &Connection, project_id: &str) -> usize {
     .unwrap_or(0) as usize
 }
 
+pub fn prompt_path(id: i64) -> String {
+    format!("openprompt://prompt/{id}")
+}
+
+pub fn note_path(id: i64) -> String {
+    format!("openprompt://note/{id}")
+}
+
+pub fn chat_path(id: &str) -> String {
+    format!("openprompt://chat/{id}")
+}
+
+fn count_where(conn: &Connection, sql: &str, project_id: &str) -> usize {
+    conn.query_row(sql, [project_id], |r| r.get::<_, i64>(0))
+        .unwrap_or(0) as usize
+}
+
+/// Saved prompt text, newest first, as virtual index files.
+pub(super) fn prompt_files(conn: &Connection, project_id: &str) -> Vec<(String, String)> {
+    conn.prepare("SELECT id, text FROM prompts WHERE project_id = ?1 ORDER BY at DESC, id DESC")
+        .and_then(|mut st| {
+            let rows = st.query_map([project_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            Ok(rows
+                .filter_map(|row| row.ok())
+                .filter(|(_, text)| !text.trim().is_empty())
+                .map(|(id, text)| (prompt_path(id), text))
+                .collect())
+        })
+        .unwrap_or_default()
+}
+
+/// Notes with a body, newest first, as virtual index files.
+pub(super) fn note_files(conn: &Connection, project_id: &str) -> Vec<(String, String)> {
+    conn.prepare(
+        "SELECT id, title, text FROM notes
+         WHERE project_id = ?1 ORDER BY updated_at DESC, id DESC",
+    )
+    .and_then(|mut st| {
+        let rows = st.query_map([project_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        Ok(rows
+            .filter_map(|row| row.ok())
+            .filter_map(|(id, title, text)| {
+                let text = text.trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let heading = if title.trim().is_empty() {
+                    "Untitled"
+                } else {
+                    title.trim()
+                };
+                Some((note_path(id), format!("# {heading}\n{text}\n")))
+            })
+            .collect())
+    })
+    .unwrap_or_default()
+}
+
+fn parts_text(parts: &str) -> String {
+    let v: Value = serde_json::from_str(parts).unwrap_or_else(|_| json!([]));
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["type"].as_str() == Some("text"))
+        .filter_map(|p| p["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Agent Mode chats as virtual index files (newest 20).
+pub(super) fn chat_files(conn: &Connection, project_id: &str) -> Vec<(String, String)> {
+    let sessions: Vec<(String, String)> = conn
+        .prepare(
+            "SELECT id, title FROM agent_sessions
+             WHERE project_id = ?1 ORDER BY updated_at DESC LIMIT 20",
+        )
+        .and_then(|mut st| {
+            let rows = st.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect()
+        })
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for (id, title) in sessions {
+        let messages: Vec<(String, String)> = conn
+            .prepare(
+                "SELECT role, parts FROM agent_messages
+                 WHERE session_id = ?1 ORDER BY created_at, id",
+            )
+            .and_then(|mut st| {
+                let rows = st.query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect()
+            })
+            .unwrap_or_default();
+        let mut body = format!("# {title}\n");
+        let mut any = false;
+        for (role, parts) in messages {
+            let text = parts_text(&parts);
+            if text.trim().is_empty() {
+                continue;
+            }
+            any = true;
+            body.push_str(&format!("\n## {role}\n{text}\n"));
+        }
+        if any {
+            out.push((chat_path(&id), body));
+        }
+    }
+    out
+}
+
+/// Drop specific index rows (FTS triggers follow). Used when the user deletes
+/// a prompt, note, or chat so Enhance stops seeing it without a full rebuild.
+pub fn drop_paths(conn: &Connection, project_id: &str, paths: &[String]) -> Result<usize, String> {
+    let mut n = 0;
+    for path in paths {
+        if path.is_empty() {
+            continue;
+        }
+        let _ = conn.execute(
+            "DELETE FROM context_chunks WHERE project_id = ?1 AND path = ?2",
+            params![project_id, path],
+        );
+        n += conn
+            .execute(
+                "DELETE FROM context_files WHERE project_id = ?1 AND path = ?2",
+                params![project_id, path],
+            )
+            .map_err(err)?;
+    }
+    Ok(n)
+}
+
 /// Summary the Context panel shows: prompts, user paths, materialized files.
 pub fn summary(conn: &Connection, store: &Value, project_id: &str) -> Value {
     let roots = user_paths(store, project_id);
@@ -119,10 +254,16 @@ pub fn summary(conn: &Connection, store: &Value, project_id: &str) -> Value {
     json!({
         "promptCount": prompt_count(conn, project_id),
         "changeFileCount": prompt_change_paths(conn, project_id).len(),
+        "noteCount": count_where(
+            conn,
+            "SELECT COUNT(*) FROM notes WHERE project_id = ?1 AND TRIM(text) != ''",
+            project_id,
+        ),
         "paths": paths,
         "fileCount": list(conn, project_id).len(),
-        // Agent Mode transcripts folded into the same universal index
-        "agentTaskCount": crate::agents::viking_task_files(project_id).len(),
+        // Agent Mode transcripts (SQLite chats + leftover viking files)
+        "agentTaskCount": chat_files(conn, project_id).len()
+            + crate::agents::viking_task_files(project_id).len(),
     })
 }
 

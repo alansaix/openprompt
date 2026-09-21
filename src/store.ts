@@ -1024,9 +1024,10 @@ export type ProjectContext = {
   indexOn: boolean;
   promptCount: number;
   changeFileCount: number;
+  noteCount: number;
   paths: IndexPath[];
   fileCount: number;
-  /** Agent Mode transcripts folded into the same universal index. */
+  /** Agent Mode chats folded into the same universal index. */
   agentTaskCount: number;
 };
 /** A path we couldn't add, with the reason shown to the user. */

@@ -1,64 +1,105 @@
-//! Per-prompt file-change tracking against a per-folder baseline.
+//! Per-prompt file-change tracking. Mini-git snapshots the tree when a prompt
+//! begins and when that same turn ends — not when the next prompt starts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{LazyLock, Mutex};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::capture::parse::{Change, Edit};
+use crate::prompt_git::{self, list_text_files};
+
+/// Abandoned IDE prompts (no turn-end seen) seal after this so later hand
+/// edits stay on the Git tab.
+const ATTR_WINDOW_MS: u64 = 10 * 60 * 1000;
+/// Quiet after the assistant's last text before we treat the turn as finished.
+const TURN_QUIET_MS: u64 = 2_500;
+/// How often a still-working turn refreshes its mini-git file list.
+const WORK_SYNC_MS: u64 = 3_000;
+
+struct OpenTurn {
+    prompt_id: i64,
+    last_ms: u64,
+    last_sync_ms: u64,
+    saw_tools: bool,
+    closing: bool,
+}
+
+static OPEN_TURNS: LazyLock<Mutex<HashMap<(String, String), OpenTurn>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-// ponytail: text files <512KB in SQLite; hash+blob if projects get huge.
-const MAX_FILE_BYTES: u64 = 512 * 1024;
-const SKIP_DIRS: [&str; 3] = ["node_modules", "target", "dist"];
-
 /// Walk `root` → (relative path, content). Skips hidden, SKIP_DIRS, binary, oversized.
 fn list_files(root: &Path) -> Vec<(String, String)> {
-    let mut out = vec![];
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
-                continue;
-            }
-            let p = e.path();
-            let Ok(ft) = e.file_type() else { continue };
-            if ft.is_dir() {
-                if !SKIP_DIRS.contains(&name.as_str()) {
-                    stack.push(p);
-                }
-            } else if ft.is_file() {
-                if e.metadata().map(|m| m.len()).unwrap_or(u64::MAX) > MAX_FILE_BYTES {
-                    continue;
-                }
-                let Ok(bytes) = std::fs::read(&p) else {
-                    continue;
-                };
-                let Ok(text) = String::from_utf8(bytes) else {
-                    continue; // binary
-                };
-                let rel = p
-                    .strip_prefix(root)
-                    .unwrap_or(&p)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                out.push((rel, text));
-            }
-        }
-    }
-    out
+    list_text_files(root)
 }
 
-/// Diff `folder` against its baseline and attribute changes to the newest prompt.
+/// Diff `folder` against its baseline. Updates the snapshot only — disk walks
+/// never attach files to a capture. A prompt owns files from its own tools
+/// and from the mini-git window that starts and ends with that turn.
 pub fn scan(conn: &Connection, folder: &str) -> Result<usize, String> {
+    let project = project_id_for_folder(conn, folder);
+    scan_folder(conn, folder, project.as_deref())
+}
+
+/// Same walk as [`scan`], pinned to a project so sibling folders share one prompt.
+pub fn scan_in_project(conn: &Connection, folder: &str, project_id: &str) -> Result<usize, String> {
+    scan_folder(conn, folder, Some(project_id))
+}
+
+/// Scan every folder the project watches (or any folder already on its prompts).
+pub fn scan_project(conn: &Connection, project_id: &str) -> Result<usize, String> {
+    if project_id.is_empty() {
+        return Ok(0);
+    }
+    let mut n = 0;
+    for f in folders_for_project(conn, project_id) {
+        n += scan_folder(conn, &f, Some(project_id))?;
+    }
+    Ok(n)
+}
+
+fn folders_for_project(conn: &Connection, project_id: &str) -> Vec<String> {
+    let mut folders = crate::store::project_folders(&crate::store::read_store(), project_id);
+    if folders.is_empty() {
+        folders = conn
+            .prepare(
+                "SELECT DISTINCT folder FROM prompts WHERE project_id = ?1 AND folder IS NOT NULL
+                 UNION
+                 SELECT DISTINCT folder FROM changes WHERE project_id = ?1 AND folder IS NOT NULL",
+            )
+            .and_then(|mut st| {
+                let rows = st.query_map([project_id], |r| r.get::<_, String>(0))?;
+                rows.collect()
+            })
+            .unwrap_or_default();
+    }
+    folders
+}
+
+fn project_id_for_folder(conn: &Connection, folder: &str) -> Option<String> {
+    crate::store::project_for_folder(&crate::store::read_store(), folder).or_else(|| {
+        conn.query_row(
+            "SELECT project_id FROM prompts WHERE folder = ?1 ORDER BY at DESC, id DESC LIMIT 1",
+            [folder],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    })
+}
+
+fn scan_folder(
+    conn: &Connection,
+    folder: &str,
+    _project_id: Option<&str>,
+) -> Result<usize, String> {
     let root = Path::new(folder);
     if !root.is_dir() {
         return Err(format!("Folder not found: {folder}"));
@@ -71,10 +112,8 @@ pub fn scan(conn: &Connection, folder: &str) -> Result<usize, String> {
         .map_err(err)?
         .filter_map(Result::ok)
         .collect();
-    let latest = latest_prompt(conn, folder)?;
-    // ponytail: an empty baseline means "never scanned" - a genuinely empty folder
-    // just skips attribution once more.
-    let attribute = !baseline.is_empty() && latest.is_some();
+    // Empty baseline = first visit; seed it without treating the tree as new files.
+    let seeded = !baseline.is_empty();
 
     let mut n = 0;
     conn.execute_batch("BEGIN").map_err(err)?;
@@ -84,15 +123,7 @@ pub fn scan(conn: &Connection, folder: &str) -> Result<usize, String> {
             if before.as_deref() == Some(content.as_str()) {
                 continue;
             }
-            if attribute {
-                record(
-                    conn,
-                    latest.unwrap(),
-                    folder,
-                    path,
-                    before.as_deref(),
-                    Some(content),
-                )?;
+            if seeded {
                 n += 1;
             }
             conn.execute(
@@ -101,14 +132,11 @@ pub fn scan(conn: &Connection, folder: &str) -> Result<usize, String> {
             )
             .map_err(err)?;
         }
-        // whatever is left in the baseline no longer exists on disk = deleted
-        for (path, before) in baseline {
-            // Transcript edits include dotfiles; don't treat those as deletions.
+        for (path, _) in baseline {
             if root.join(&path).exists() {
                 continue;
             }
-            if attribute {
-                record(conn, latest.unwrap(), folder, &path, Some(&before), None)?;
+            if seeded {
                 n += 1;
             }
             conn.execute(
@@ -129,9 +157,24 @@ pub fn scan(conn: &Connection, folder: &str) -> Result<usize, String> {
     Ok(n)
 }
 
-/// Newest open prompt for a workspace folder (edits attribute to it).
-// ponytail: two agents in the same folder both land on the newest prompt.
-fn latest_prompt(conn: &Connection, folder: &str) -> Result<Option<i64>, String> {
+/// Newest open prompt for this project (edits in any of its folders land here).
+fn latest_prompt(
+    conn: &Connection,
+    folder: &str,
+    project_id: Option<&str>,
+) -> Result<Option<i64>, String> {
+    if let Some(pid) = project_id.filter(|s| !s.is_empty()) {
+        return conn
+            .query_row(
+                "SELECT id FROM prompts
+                 WHERE project_id = ?1 AND COALESCE(sealed, 0) = 0 AND folder IS NOT NULL
+                 ORDER BY at DESC, id DESC LIMIT 1",
+                [pid],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err);
+    }
     conn.query_row(
         "SELECT id FROM prompts WHERE folder = ?1 AND COALESCE(sealed, 0) = 0
          ORDER BY at DESC, id DESC LIMIT 1",
@@ -148,6 +191,394 @@ pub fn seal_prompt(conn: &Connection, prompt_id: i64) -> Result<(), String> {
     conn.execute("UPDATE prompts SET sealed = 1 WHERE id = ?1", [prompt_id])
         .map_err(err)?;
     Ok(())
+}
+
+/// Seal leftover open prompts without importing later hand edits. Call before
+/// inserting the next prompt — the previous turn should already have settled.
+pub fn close_open_prompts(conn: &Connection, project_id: &str) -> Result<(), String> {
+    if project_id.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i64> = conn
+        .prepare("SELECT id FROM prompts WHERE project_id = ?1 AND COALESCE(sealed, 0) = 0")
+        .map_err(err)?
+        .query_map([project_id], |r| r.get(0))
+        .map_err(err)?
+        .filter_map(Result::ok)
+        .collect();
+    for id in ids {
+        finish_prompt(conn, project_id, id, false)?;
+    }
+    forget_project_turns(project_id);
+    Ok(())
+}
+
+/// Close IDE captures that have been open past the attribution window so
+/// later hand edits stay on the Git tab. Agent Mode turns seal themselves.
+pub fn seal_idle_prompts(conn: &Connection) -> Result<usize, String> {
+    let cutoff = crate::store::now_ms().saturating_sub(ATTR_WINDOW_MS) as i64;
+    conn.execute(
+        "UPDATE prompts SET sealed = 1
+         WHERE COALESCE(sealed, 0) = 0 AND source != 'agent' AND at < ?1",
+        [cutoff],
+    )
+    .map_err(err)
+}
+
+/// Snapshot all project folders as this prompt's starting tree (mini-git before).
+pub fn begin_prompt(conn: &Connection, project_id: &str, prompt_id: i64) -> Result<(), String> {
+    if project_id.is_empty() {
+        return Ok(());
+    }
+    let folders = folders_for_project(conn, project_id);
+    if folders.is_empty() {
+        return Ok(());
+    }
+    match prompt_git::commit_snapshot(project_id, &folders) {
+        Ok(sha) => {
+            conn.execute(
+                "UPDATE prompts SET before_sha = ?1 WHERE id = ?2",
+                params![sha, prompt_id],
+            )
+            .map_err(err)?;
+        }
+        Err(e) => crate::paths::log_line(&format!("mini-git begin {project_id}: {e}")),
+    }
+    Ok(())
+}
+
+/// Diff the mini-git window (begin → now), merge into `changes`, then seal.
+/// The tree between those two snapshots is this turn — call when it ends.
+pub fn settle_prompt(conn: &Connection, project_id: &str, prompt_id: i64) -> Result<(), String> {
+    finish_prompt(conn, project_id, prompt_id, true)
+}
+
+fn prompt_is_sealed(conn: &Connection, prompt_id: i64) -> bool {
+    conn.query_row(
+        "SELECT COALESCE(sealed, 0) FROM prompts WHERE id = ?1",
+        [prompt_id],
+        |r| r.get::<_, i64>(0),
+    )
+    .ok()
+    .is_some_and(|s| s != 0)
+}
+
+fn finish_prompt(
+    conn: &Connection,
+    project_id: &str,
+    prompt_id: i64,
+    import_tree: bool,
+) -> Result<(), String> {
+    if prompt_is_sealed(conn, prompt_id) {
+        forget_prompt_turn(prompt_id);
+        return Ok(());
+    }
+    let _ = scan_project(conn, project_id);
+    apply_minigit(conn, project_id, prompt_id, import_tree);
+    forget_prompt_turn(prompt_id);
+    seal_prompt(conn, prompt_id)?;
+    crate::commands::scan::mark_dirty(project_id);
+    Ok(())
+}
+
+fn apply_minigit(conn: &Connection, project_id: &str, prompt_id: i64, import_tree: bool) {
+    let folders = folders_for_project(conn, project_id);
+    if project_id.is_empty() || folders.is_empty() {
+        return;
+    }
+    match prompt_git::commit_snapshot(project_id, &folders) {
+        Ok(after) => {
+            let _ = conn.execute(
+                "UPDATE prompts SET after_sha = ?1 WHERE id = ?2",
+                params![after, prompt_id],
+            );
+            let before: Option<String> = conn
+                .query_row(
+                    "SELECT before_sha FROM prompts WHERE id = ?1",
+                    [prompt_id],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .unwrap_or(None);
+            let Some(before) = before else {
+                return;
+            };
+            let Ok(diffs) = prompt_git::diff_snapshots(project_id, &before, &after) else {
+                return;
+            };
+            let known = change_keys(conn, prompt_id);
+            for d in diffs {
+                if !import_tree && !known.contains(&(d.folder.clone(), d.path.clone())) {
+                    continue;
+                }
+                let _ = record(
+                    conn,
+                    prompt_id,
+                    &d.folder,
+                    &d.path,
+                    d.before.as_deref(),
+                    d.after.as_deref(),
+                );
+            }
+        }
+        Err(e) => crate::paths::log_line(&format!("mini-git settle {project_id}: {e}")),
+    }
+}
+
+fn with_turns<T>(f: impl FnOnce(&mut HashMap<(String, String), OpenTurn>) -> T) -> T {
+    let mut g = OPEN_TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut g)
+}
+
+fn forget_prompt_turn(prompt_id: i64) {
+    with_turns(|m| m.retain(|_, t| t.prompt_id != prompt_id));
+}
+
+fn forget_project_turns(project_id: &str) {
+    with_turns(|m| m.retain(|(pid, _), _| pid != project_id));
+}
+
+/// Start watching this IDE turn so it can seal when the assistant finishes.
+pub fn watch_turn(project_id: &str, source: &str, prompt_id: i64) {
+    if project_id.is_empty() || source == "agent" {
+        return;
+    }
+    let now = crate::store::now_ms();
+    with_turns(|m| {
+        m.insert(
+            (project_id.to_string(), source.to_string()),
+            OpenTurn {
+                prompt_id,
+                last_ms: now,
+                last_sync_ms: 0,
+                saw_tools: false,
+                closing: false,
+            },
+        );
+    });
+}
+
+fn watch_turn_if_absent(project_id: &str, source: &str, prompt_id: i64) {
+    if project_id.is_empty() || source == "agent" {
+        return;
+    }
+    let now = crate::store::now_ms();
+    with_turns(|m| {
+        m.entry((project_id.to_string(), source.to_string()))
+            .or_insert(OpenTurn {
+                prompt_id,
+                last_ms: now,
+                last_sync_ms: 0,
+                saw_tools: false,
+                closing: false,
+            });
+    });
+}
+
+/// A transcript tool line — keep the turn open and remember it changed files.
+pub fn note_turn_tools(project_id: &str, source: &str) {
+    if project_id.is_empty() || source == "agent" {
+        return;
+    }
+    let now = crate::store::now_ms();
+    with_turns(|m| {
+        if let Some(t) = m.get_mut(&(project_id.to_string(), source.to_string())) {
+            t.saw_tools = true;
+            t.closing = false;
+            t.last_ms = now;
+        }
+    });
+}
+
+/// Assistant text after tools (or a reply with no tools) — the turn is ending.
+pub fn note_turn_closing(project_id: &str, source: &str) {
+    if project_id.is_empty() || source == "agent" {
+        return;
+    }
+    let now = crate::store::now_ms();
+    with_turns(|m| {
+        if let Some(t) = m.get_mut(&(project_id.to_string(), source.to_string())) {
+            t.closing = true;
+            t.last_ms = now;
+        }
+    });
+}
+
+/// The IDE marked this turn finished. Import the mini-git window and seal.
+pub fn end_turn(conn: &Connection, project_id: &str, source: &str) -> Result<(), String> {
+    if project_id.is_empty() {
+        return Ok(());
+    }
+    let prompt_id = with_turns(|m| {
+        m.remove(&(project_id.to_string(), source.to_string()))
+            .map(|t| t.prompt_id)
+    });
+    let Some(prompt_id) = prompt_id.or_else(|| latest_unsealed_of_source(conn, project_id, source))
+    else {
+        return Ok(());
+    };
+    finish_prompt(conn, project_id, prompt_id, true)
+}
+
+/// [`end_turn`] from a workspace folder (hooks / transcripts).
+pub fn end_turn_in_folder(conn: &Connection, folder: &str, source: &str) -> Result<(), String> {
+    let Some(pid) = project_id_for_folder(conn, folder) else {
+        return Ok(());
+    };
+    end_turn(conn, &pid, source)
+}
+
+fn latest_unsealed_of_source(conn: &Connection, project_id: &str, source: &str) -> Option<i64> {
+    conn.query_row(
+        "SELECT id FROM prompts
+         WHERE project_id = ?1 AND source = ?2 AND COALESCE(sealed, 0) = 0
+         ORDER BY at DESC, id DESC LIMIT 1",
+        params![project_id, source],
+        |r| r.get(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+/// Seal IDE turns that have been quiet after their last assistant text.
+/// While a turn is still writing, refresh its mini-git file list.
+pub fn flush_turns(conn: &Connection) -> Result<usize, String> {
+    let now = crate::store::now_ms();
+    let working: Vec<(String, i64)> = with_turns(|m| {
+        let mut out = vec![];
+        for ((pid, _), t) in m.iter_mut() {
+            if t.saw_tools && !t.closing && now.saturating_sub(t.last_sync_ms) >= WORK_SYNC_MS {
+                t.last_sync_ms = now;
+                out.push((pid.clone(), t.prompt_id));
+            }
+        }
+        out
+    });
+    for (project_id, prompt_id) in working {
+        if !prompt_is_sealed(conn, prompt_id) {
+            apply_minigit(conn, &project_id, prompt_id, true);
+        }
+    }
+    let due: Vec<(String, i64, bool)> = with_turns(|m| {
+        let keys: Vec<_> = m
+            .iter()
+            .filter(|(_, t)| t.closing && now.saturating_sub(t.last_ms) >= TURN_QUIET_MS)
+            .map(|(k, t)| (k.clone(), t.prompt_id, t.saw_tools))
+            .collect();
+        for (k, _, _) in &keys {
+            m.remove(k);
+        }
+        keys.into_iter()
+            .map(|((pid, _), prompt_id, saw_tools)| (pid, prompt_id, saw_tools))
+            .collect()
+    });
+    let n = due.len();
+    for (project_id, prompt_id, saw_tools) in due {
+        finish_prompt(conn, &project_id, prompt_id, saw_tools)?;
+    }
+    Ok(n)
+}
+
+fn change_keys(conn: &Connection, prompt_id: i64) -> HashSet<(String, String)> {
+    conn.prepare("SELECT folder, path FROM changes WHERE prompt_id = ?1 AND reverted = 0")
+        .and_then(|mut st| {
+            let rows = st.query_map([prompt_id], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    r.get::<_, String>(1)?,
+                ))
+            })?;
+            Ok(rows
+                .filter_map(Result::ok)
+                .filter(|(folder, _)| !folder.is_empty())
+                .collect())
+        })
+        .unwrap_or_default()
+}
+
+/// Record tool-reported file paths on a prompt (Agent Mode live files).
+pub fn record_paths(
+    conn: &Connection,
+    project_id: &str,
+    prompt_id: i64,
+    paths: &[String],
+) -> Result<usize, String> {
+    if paths.is_empty() {
+        return Ok(0);
+    }
+    let store = crate::store::read_store();
+    let folders = folders_for_project(conn, project_id);
+    let mut n = 0;
+    for raw in paths {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let Some((folder, rel)) = resolve_tracked_path(&store, &folders, raw) else {
+            continue;
+        };
+        let abs = Path::new(&folder).join(&rel);
+        let after = std::fs::read_to_string(&abs).ok();
+        let before: Option<String> = conn
+            .query_row(
+                "SELECT content FROM baseline WHERE folder = ?1 AND path = ?2",
+                params![folder, rel],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        if before.as_deref() == after.as_deref() {
+            continue;
+        }
+        record(
+            conn,
+            prompt_id,
+            &folder,
+            &rel,
+            before.as_deref(),
+            after.as_deref(),
+        )?;
+        match &after {
+            Some(text) => {
+                conn.execute(
+                    "INSERT OR REPLACE INTO baseline(folder, path, content) VALUES (?1, ?2, ?3)",
+                    params![folder, rel, text],
+                )
+                .map_err(err)?;
+            }
+            None => {
+                conn.execute(
+                    "DELETE FROM baseline WHERE folder = ?1 AND path = ?2",
+                    params![folder, rel],
+                )
+                .map_err(err)?;
+            }
+        }
+        n += 1;
+    }
+    Ok(n)
+}
+
+fn resolve_tracked_path(store: &Value, folders: &[String], raw: &str) -> Option<(String, String)> {
+    let p = Path::new(raw);
+    if p.is_absolute() {
+        let folder = folder_for_path(store, raw)?;
+        let rel = Path::new(raw)
+            .strip_prefix(&folder)
+            .ok()?
+            .to_string_lossy()
+            .replace('\\', "/");
+        return Some((folder, rel));
+    }
+    let rel = raw.replace('\\', "/").trim_start_matches('/').to_string();
+    folders.iter().find_map(|folder| {
+        let abs = Path::new(folder).join(&rel);
+        if abs.exists() {
+            Some((folder.clone(), rel.clone()))
+        } else {
+            None
+        }
+    })
 }
 
 /// Watched folder containing `abs_path` (longest prefix).
@@ -169,15 +600,26 @@ fn prompt_for_edit(
     project_id: &str,
     source: &str,
 ) -> Result<Option<i64>, String> {
-    let located: Option<(i64, i64)> = conn
-        .query_row(
+    let located: Option<(i64, i64)> = if project_id.is_empty() {
+        conn.query_row(
             "SELECT id, at FROM prompts WHERE folder = ?1 AND COALESCE(sealed, 0) = 0
              ORDER BY at DESC, id DESC LIMIT 1",
             [folder],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
-        .map_err(err)?;
+        .map_err(err)?
+    } else {
+        conn.query_row(
+            "SELECT id, at FROM prompts
+             WHERE project_id = ?1 AND COALESCE(sealed, 0) = 0 AND folder IS NOT NULL
+             ORDER BY at DESC, id DESC LIMIT 1",
+            [project_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(err)?
+    };
     let cutoff = crate::store::now_ms().saturating_sub(10 * 60 * 1000);
     let unlocated: Option<(i64, i64)> = conn
         .query_row(
@@ -259,6 +701,7 @@ pub fn record_edit(
     let Some(prompt_id) = prompt_for_edit(conn, folder, project_id, source)? else {
         return Ok(()); // no prompt to attribute this to
     };
+    watch_turn_if_absent(project_id, source, prompt_id);
     let (before, after) = match &edit.change {
         Change::Write(content) => (base, Some(content.clone())),
         Change::Delete => (
@@ -299,6 +742,7 @@ pub fn record_edit(
         before.as_deref(),
         after.as_deref(),
     )?;
+    note_turn_tools(project_id, source);
     match &after {
         Some(a) => conn.execute(
             "INSERT OR REPLACE INTO baseline(folder, path, content) VALUES (?1, ?2, ?3)",
@@ -324,8 +768,9 @@ fn record(
 ) -> Result<(), String> {
     let existing: Option<i64> = conn
         .query_row(
-            "SELECT id FROM changes WHERE prompt_id = ?1 AND path = ?2 AND reverted = 0",
-            params![prompt_id, path],
+            "SELECT id FROM changes
+             WHERE prompt_id = ?1 AND folder = ?2 AND path = ?3 AND reverted = 0",
+            params![prompt_id, folder, path],
             |r| r.get(0),
         )
         .optional()
@@ -459,7 +904,7 @@ pub fn active_change_paths(conn: &Connection, project_id: &str) -> Vec<String> {
 pub fn changes_for_prompt(conn: &Connection, prompt_id: i64) -> Vec<Value> {
     conn.prepare(
         "SELECT id, path, before, after, reverted, folder FROM changes
-         WHERE prompt_id = ?1 ORDER BY path",
+         WHERE prompt_id = ?1 ORDER BY folder, path",
     )
     .and_then(|mut st| {
         let rows = st.query_map([prompt_id], |r| {
@@ -477,35 +922,35 @@ pub fn changes_for_prompt(conn: &Connection, prompt_id: i64) -> Vec<Value> {
     .unwrap_or_default()
 }
 
-type ChangeRow = (i64, String, Option<String>, Option<String>);
+type ChangeRow = (i64, String, String, Option<String>, Option<String>);
 
-/// Undo one prompt's changes in `folder`.
+/// Undo one prompt's changes in whichever folder each file belongs to.
 pub fn revert_prompt(conn: &Connection, folder: &str, prompt_id: i64) -> Result<Value, String> {
     let rows: Vec<ChangeRow> = conn
         .prepare(
-            "SELECT id, path, before, after FROM changes
+            "SELECT id, COALESCE(folder, ?2), path, before, after FROM changes
              WHERE prompt_id = ?1 AND reverted = 0",
         )
         .map_err(err)?
-        .query_map([prompt_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        .query_map(params![prompt_id, folder], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })
         .map_err(err)?
         .filter_map(Result::ok)
         .collect();
-    revert_rows(conn, folder, rows)
+    revert_rows(conn, rows)
 }
 
 /// Undo one file change; same disk-must-match guard as [`revert_prompt`].
 pub fn revert_change(conn: &Connection, folder: &str, change_id: i64) -> Result<Value, String> {
     let rows: Vec<ChangeRow> = conn
         .prepare(
-            "SELECT id, path, before, after FROM changes
+            "SELECT id, COALESCE(folder, ?2), path, before, after FROM changes
              WHERE id = ?1 AND reverted = 0",
         )
         .map_err(err)?
-        .query_map([change_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        .query_map(params![change_id, folder], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })
         .map_err(err)?
         .filter_map(Result::ok)
@@ -513,22 +958,21 @@ pub fn revert_change(conn: &Connection, folder: &str, change_id: i64) -> Result<
     if rows.is_empty() {
         return Err("Change not found or already reverted".into());
     }
-    revert_rows(conn, folder, rows)
+    revert_rows(conn, rows)
 }
 
-/// Restore each row's `before`, roll the baseline, mark reverted.
-fn revert_rows(conn: &Connection, folder: &str, rows: Vec<ChangeRow>) -> Result<Value, String> {
-    let root = Path::new(folder);
+/// Restore each row's `before` in its own folder, roll the baseline, mark reverted.
+fn revert_rows(conn: &Connection, rows: Vec<ChangeRow>) -> Result<Value, String> {
     let mut reverted = vec![];
     let mut skipped = vec![];
-    for (id, path, before, after) in rows {
+    for (id, folder, path, before, after) in rows {
         if path.contains("..") {
-            skipped.push(path); // paths come from our own walk; ".." means a tampered DB
+            skipped.push(path);
             continue;
         }
-        let file = root.join(&path);
+        let file = Path::new(&folder).join(&path);
         if std::fs::read_to_string(&file).ok() != after {
-            skipped.push(path); // touched since this prompt - leave it be
+            skipped.push(path);
             continue;
         }
         match &before {
@@ -571,6 +1015,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         (conn, dir)
+    }
+
+    fn write_recorded(conn: &Connection, folder: &str, rel: &str, after: &str) {
+        let abs = Path::new(folder).join(rel);
+        let before = std::fs::read_to_string(&abs).ok();
+        if let Some(parent) = abs.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(&abs, after).unwrap();
+        record_edit(
+            conn,
+            folder,
+            "p1",
+            "cursor",
+            &Edit {
+                path: abs.to_string_lossy().into_owned(),
+                before,
+                change: Change::Write(after.to_string()),
+            },
+        )
+        .unwrap();
     }
 
     /// Chat-only sessions never re-home unassigned prompts.
@@ -771,7 +1236,7 @@ mod tests {
         let p = &crate::db::recent_prompts(&conn, "p1", 5)[0];
         assert_eq!(p["changes"], 0);
         let id = p["id"].as_str().unwrap().parse::<i64>().unwrap();
-        assert_eq!(latest_prompt(&conn, &folder).unwrap(), Some(id));
+        assert_eq!(latest_prompt(&conn, &folder, Some("p1")).unwrap(), Some(id));
 
         // now that the folder is tracked, edits attribute normally
         std::fs::write(&abs, "three").unwrap();
@@ -837,7 +1302,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(latest_prompt(&conn, &folder).unwrap(), None); // not adopted
+        assert_eq!(latest_prompt(&conn, &folder, Some("p1")).unwrap(), None); // not adopted
         assert_eq!(crate::db::recent_prompts(&conn, "p1", 5)[0]["changes"], 0);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -852,9 +1317,8 @@ mod tests {
         std::fs::write(dir.join("b.md"), "b1").unwrap();
         scan(&conn, &folder).unwrap(); // seed
         crate::db::insert(&conn, "p1", "edit both", "cursor", 1, None, Some(&folder)).unwrap();
-        std::fs::write(dir.join("a.md"), "a2").unwrap();
-        std::fs::write(dir.join("b.md"), "b2").unwrap();
-        assert_eq!(scan(&conn, &folder).unwrap(), 2);
+        write_recorded(&conn, &folder, "a.md", "a2");
+        write_recorded(&conn, &folder, "b.md", "b2");
 
         let id = crate::db::recent_prompts(&conn, "p1", 1)[0]["id"]
             .as_str()
@@ -894,14 +1358,11 @@ mod tests {
         // seed baseline (no prompts yet → nothing attributed)
         assert_eq!(scan(&conn, &folder).unwrap(), 0);
 
-        // Scan before each insert so pending edits land on the prompt that caused them.
         ins("change file01 to file 04", 1);
-        std::fs::write(dir.join("file01.md"), "file 04").unwrap();
-        assert_eq!(scan(&conn, &folder).unwrap(), 1);
+        write_recorded(&conn, &folder, "file01.md", "file 04");
         ins("change file02 to file 05", 2);
-        std::fs::write(dir.join("file02.md"), "file 05").unwrap();
-        std::fs::write(dir.join("extra.md"), "new file").unwrap();
-        assert_eq!(scan(&conn, &folder).unwrap(), 2);
+        write_recorded(&conn, &folder, "file02.md", "file 05");
+        write_recorded(&conn, &folder, "extra.md", "new file");
 
         let prompts = crate::db::recent_prompts(&conn, "p1", 10);
         let (id1, id2) = (
@@ -943,8 +1404,8 @@ mod tests {
             "later edit"
         );
 
-        // Same-prompt edit then edit-back drops the change row.
-        assert_eq!(scan(&conn, &folder).unwrap(), 1); // "later edit" attributed
+        // Hand edits are not attributed to the open prompt.
+        assert!(scan(&conn, &folder).unwrap() >= 1);
         std::fs::write(dir.join("file01.md"), "file 04").unwrap();
         scan(&conn, &folder).unwrap();
         let c2 = changes_for_prompt(&conn, id2);
@@ -952,9 +1413,20 @@ mod tests {
             .iter()
             .all(|c| c["reverted"] == true || c["path"] != "file01.md"));
 
-        // file deletion is tracked and revertable
+        // file deletion is tracked when the prompt's tool reports it
         std::fs::remove_file(dir.join("file03.md")).unwrap();
-        assert_eq!(scan(&conn, &folder).unwrap(), 1);
+        record_edit(
+            &conn,
+            &folder,
+            "p1",
+            "cursor",
+            &Edit {
+                path: dir.join("file03.md").to_string_lossy().into_owned(),
+                before: Some("file 03".into()),
+                change: Change::Delete,
+            },
+        )
+        .unwrap();
         let c2 = changes_for_prompt(&conn, id2);
         let del = c2.iter().find(|c| c["path"] == "file03.md").unwrap();
         assert_eq!(del["after"], Value::Null);
@@ -978,8 +1450,7 @@ mod tests {
         std::fs::write(dir.join("a.md"), "v1").unwrap();
         scan(&conn, &folder).unwrap();
         crate::db::insert(&conn, "p1", "edit a", "cursor", 1, None, Some(&folder)).unwrap();
-        std::fs::write(dir.join("a.md"), "v2").unwrap();
-        assert_eq!(scan(&conn, &folder).unwrap(), 1);
+        write_recorded(&conn, &folder, "a.md", "v2");
         assert_eq!(active_change_paths(&conn, "p1").len(), 1);
 
         // edited again by hand: superseded - still the project's file, not reverted
@@ -998,8 +1469,7 @@ mod tests {
         // gone drops out of the index either way
         scan(&conn, &folder).unwrap(); // absorb the hand edits above
         crate::db::insert(&conn, "p1", "add b", "cursor", 2, None, Some(&folder)).unwrap();
-        std::fs::write(dir.join("b.md"), "new").unwrap();
-        scan(&conn, &folder).unwrap();
+        write_recorded(&conn, &folder, "b.md", "new");
         let b = dir.join("b.md").to_string_lossy().into_owned();
         assert!(active_change_paths(&conn, "p1").contains(&b));
         std::fs::remove_file(dir.join("b.md")).unwrap();
@@ -1022,18 +1492,154 @@ mod tests {
 
         crate::db::insert(&conn, "p1", "edit keep", "agent", 1, None, Some(&folder)).unwrap();
         let id = conn.last_insert_rowid();
-        std::fs::write(dir.join("keep.md"), "b").unwrap();
-        assert_eq!(scan(&conn, &folder).unwrap(), 1);
+        write_recorded(&conn, &folder, "keep.md", "b");
         seal_prompt(&conn, id).unwrap();
 
         std::fs::write(dir.join("noise.md"), "later").unwrap();
         std::fs::write(dir.join("other.md"), "new").unwrap();
-        assert_eq!(scan(&conn, &folder).unwrap(), 0);
+        scan(&conn, &folder).unwrap();
         let c = changes_for_prompt(&conn, id);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0]["path"], "keep.md");
-        assert_eq!(latest_prompt(&conn, &folder).unwrap(), None);
+        assert_eq!(latest_prompt(&conn, &folder, Some("p1")).unwrap(), None);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One prompt in a project with two folders records (and reverts) both trees.
+    #[test]
+    fn one_prompt_tracks_every_project_folder() {
+        let (conn, dir_a) = setup("multi-a");
+        let dir_b = std::env::temp_dir().join(format!("track-test-{}-multi-b", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir_b);
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let a = dir_a.to_string_lossy().into_owned();
+        let b = dir_b.to_string_lossy().into_owned();
+
+        std::fs::write(dir_a.join("src.ts"), "a0").unwrap();
+        std::fs::write(dir_b.join("src.ts"), "b0").unwrap();
+        scan_in_project(&conn, &a, "p1").unwrap();
+        scan_in_project(&conn, &b, "p1").unwrap();
+
+        crate::db::insert(&conn, "p1", "edit both", "cursor", 1, None, Some(&a)).unwrap();
+        let id = conn.last_insert_rowid();
+        write_recorded(&conn, &a, "src.ts", "a1");
+        write_recorded(&conn, &b, "src.ts", "b1");
+
+        let mut cs = changes_for_prompt(&conn, id);
+        cs.sort_by(|x, y| x["folder"].as_str().cmp(&y["folder"].as_str()));
+        assert_eq!(cs.len(), 2);
+        assert_eq!(cs[0]["path"], "src.ts");
+        assert_eq!(cs[1]["path"], "src.ts");
+        assert_ne!(cs[0]["folder"], cs[1]["folder"]);
+
+        let r = revert_prompt(&conn, &a, id).unwrap();
+        assert_eq!(r["reverted"].as_array().unwrap().len(), 2);
+        assert_eq!(std::fs::read_to_string(dir_a.join("src.ts")).unwrap(), "a0");
+        assert_eq!(std::fs::read_to_string(dir_b.join("src.ts")).unwrap(), "b0");
+
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+    }
+
+    /// A hand edit after a prompt is git-tab work, not a capture file change.
+    #[test]
+    fn scan_does_not_attribute_hand_edits() {
+        let (conn, dir) = setup("hand");
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("keep.md"), "a").unwrap();
+        scan(&conn, &folder).unwrap();
+        crate::db::insert(&conn, "p1", "only keep", "cursor", 1, None, Some(&folder)).unwrap();
+        let id = conn.last_insert_rowid();
+        write_recorded(&conn, &folder, "keep.md", "b");
+
+        std::fs::write(dir.join("manual.md"), "typed by hand").unwrap();
+        assert!(scan(&conn, &folder).unwrap() >= 1);
+        let c = changes_for_prompt(&conn, id);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0]["path"], "keep.md");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A "hello" that never wrote files must not own later hand edits, even if
+    /// those land before the next prompt (late close does not import the tree).
+    #[test]
+    fn hello_prompt_does_not_take_hand_edits() {
+        let (conn, dir) = setup("hello");
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("keep.md"), "a").unwrap();
+        scan(&conn, &folder).unwrap();
+        crate::db::insert(&conn, "p-hello", "hello", "cursor", 1, None, Some(&folder)).unwrap();
+        let id = conn.last_insert_rowid();
+        begin_prompt(&conn, "p-hello", id).unwrap();
+        watch_turn("p-hello", "cursor", id);
+
+        std::fs::write(dir.join("manual.md"), "typed by hand").unwrap();
+        close_open_prompts(&conn, "p-hello").unwrap();
+        assert!(changes_for_prompt(&conn, id).is_empty());
+        assert!(prompt_is_sealed(&conn, id));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        prompt_git::drop_repo("p-hello");
+    }
+
+    /// When the IDE turn actually ends, mini-git owns files changed in that
+    /// window — including writes the transcript never named.
+    #[test]
+    fn turn_end_imports_minigit_window() {
+        let (conn, dir) = setup("turn-end");
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("keep.md"), "a").unwrap();
+        scan(&conn, &folder).unwrap();
+        crate::db::insert(
+            &conn,
+            "p-turn-end",
+            "edit keep",
+            "cursor",
+            1,
+            None,
+            Some(&folder),
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        begin_prompt(&conn, "p-turn-end", id).unwrap();
+        watch_turn("p-turn-end", "cursor", id);
+
+        std::fs::write(dir.join("keep.md"), "b").unwrap();
+        end_turn(&conn, "p-turn-end", "cursor").unwrap();
+        let c = changes_for_prompt(&conn, id);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0]["path"], "keep.md");
+        assert_eq!(c[0]["after"], "b");
+        assert!(prompt_is_sealed(&conn, id));
+
+        std::fs::write(dir.join("later.md"), "after the turn").unwrap();
+        scan(&conn, &folder).unwrap();
+        assert_eq!(changes_for_prompt(&conn, id).len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        prompt_git::drop_repo("p-turn-end");
+    }
+
+    /// Quiet after a no-tool reply seals without importing the tree, so a
+    /// "hello" plus an immediate hand edit still stays empty.
+    #[test]
+    fn quiet_hello_does_not_import_tree() {
+        let (conn, dir) = setup("quiet-hello");
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("keep.md"), "a").unwrap();
+        scan(&conn, &folder).unwrap();
+        crate::db::insert(&conn, "p-quiet", "hello", "cursor", 1, None, Some(&folder)).unwrap();
+        let id = conn.last_insert_rowid();
+        begin_prompt(&conn, "p-quiet", id).unwrap();
+        watch_turn("p-quiet", "cursor", id);
+        note_turn_closing("p-quiet", "cursor");
+        std::fs::write(dir.join("manual.md"), "typed by hand").unwrap();
+        finish_prompt(&conn, "p-quiet", id, false).unwrap();
+        assert!(changes_for_prompt(&conn, id).is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+        prompt_git::drop_repo("p-quiet");
     }
 }

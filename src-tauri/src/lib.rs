@@ -23,6 +23,7 @@ mod paths;
 mod permissions;
 mod platform;
 mod proc;
+mod prompt_git;
 mod router;
 mod rtk;
 mod secrets;

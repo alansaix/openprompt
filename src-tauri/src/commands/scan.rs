@@ -16,10 +16,11 @@ pub fn spawn_scan_loop() {
         };
         for (folder, project) in crate::store::all_watched_folders(&store) {
             // files moved in a watched folder → that project's index is stale
-            if crate::track::scan(&conn, &folder).unwrap_or(0) > 0 {
+            if crate::track::scan_in_project(&conn, &folder, &project).unwrap_or(0) > 0 {
                 mark_dirty(&project);
             }
         }
+        let _ = crate::track::seal_idle_prompts(&conn);
         crate::store::purge_unassigned(&conn);
         gc_orphans(&conn, &store);
         sync_locked_indexes(&conn, &store);

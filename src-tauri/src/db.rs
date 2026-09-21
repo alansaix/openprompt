@@ -56,7 +56,10 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
             favorite INTEGER NOT NULL DEFAULT 0,
             -- 1 = a finished Agent Mode turn; later folder scans must not
             -- keep attaching unrelated dirty files to it.
-            sealed INTEGER NOT NULL DEFAULT 0
+            sealed INTEGER NOT NULL DEFAULT 0,
+            -- mini-git SHAs for this prompt's before/after tree (see prompt_git.rs)
+            before_sha TEXT,
+            after_sha TEXT
         );
         CREATE INDEX IF NOT EXISTS prompts_project_at ON prompts(project_id, at);
         CREATE INDEX IF NOT EXISTS prompts_at ON prompts(at);
@@ -91,6 +94,8 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
             reverted INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS changes_prompt ON changes(prompt_id);
+        CREATE INDEX IF NOT EXISTS changes_prompt_folder_path
+            ON changes(prompt_id, folder, path);
         -- files the user indexed into a project's context (see context.rs);
         -- one row per (project, absolute path), refreshed by a context sync
         CREATE TABLE IF NOT EXISTS context_files(
@@ -121,16 +126,13 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
                 VALUES (new.rowid, new.path, new.content);
         END;
         -- ~50-line chunks of the same files, so retrieval ranks the relevant
-        -- part of a big file instead of its first N chars. `embedding` is a
-        -- leftover from the removed vector arm - kept so existing databases
-        -- open without a migration; nothing writes or reads it anymore.
+        -- part of a big file instead of its first N chars.
         CREATE TABLE IF NOT EXISTS context_chunks(
             id INTEGER PRIMARY KEY,
             project_id TEXT NOT NULL,
             path TEXT NOT NULL,
             seq INTEGER NOT NULL,
-            content TEXT NOT NULL,
-            embedding BLOB
+            content TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS context_chunks_project ON context_chunks(project_id, path);
         CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
@@ -329,11 +331,25 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         "ALTER TABLE prompts ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0",
         [],
     );
+    let _ = conn.execute("ALTER TABLE prompts ADD COLUMN before_sha TEXT", []);
+    let _ = conn.execute("ALTER TABLE prompts ADD COLUMN after_sha TEXT", []);
     if version < 8 {
         // Finished Agent Mode turns used to keep collecting later dirty files
         // in the folder. Close the ones already stored.
         let _ = conn.execute("UPDATE prompts SET sealed = 1 WHERE source = 'agent'", []);
         conn.pragma_update(None, "user_version", 8).map_err(err)?;
+    }
+    if version < 9 {
+        let _ = conn.execute("ALTER TABLE prompts ADD COLUMN before_sha TEXT", []);
+        let _ = conn.execute("ALTER TABLE prompts ADD COLUMN after_sha TEXT", []);
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS changes_prompt_folder_path
+             ON changes(prompt_id, folder, path)",
+            [],
+        );
+        // leftover vector column; ignore if this SQLite cannot drop it
+        let _ = conn.execute("ALTER TABLE context_chunks DROP COLUMN embedding", []);
+        conn.pragma_update(None, "user_version", 9).map_err(err)?;
     }
     Ok(())
 }
@@ -726,6 +742,7 @@ pub fn delete_project_data(conn: &Connection, project_id: &str, folders: &[Strin
             .execute("DELETE FROM baseline WHERE folder = ?1", [f])
             .unwrap_or(0);
     }
+    crate::prompt_git::drop_repo(project_id);
     rows
 }
 

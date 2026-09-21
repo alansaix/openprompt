@@ -14,6 +14,14 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+/// Drop index rows for deleted prompts/notes/chats and refresh the context file
+/// if one is already on disk. The scan loop still does a full rebuild.
+pub fn forget_indexed(conn: &rusqlite::Connection, project_id: &str, paths: &[String]) {
+    let _ = drop_paths(conn, project_id, paths);
+    crate::commands::scan::mark_dirty(project_id);
+    let _ = refresh_context_file_if_present(project_id);
+}
+
 // ponytail: whole files as SQLite text, like track.rs; hash+blob if a monorepo is indexed.
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 
@@ -151,8 +159,8 @@ mod tests {
     }
 
     use rusqlite::params;
-    use serde_json::json;
     use rusqlite::Connection;
+    use serde_json::json;
 
     /// Materialized files: upsert → list → budget trim → clear.
     #[test]
@@ -548,5 +556,71 @@ mod tests {
 
         crate::db::delete_note(&conn, filled_id).unwrap();
         assert_eq!(render_notes(&conn, "p1"), "");
+    }
+
+    /// Prompts, notes, and chats land in the index; deleting each drops its row.
+    #[test]
+    fn deleting_user_data_drops_index_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let pid = "idx-del";
+
+        crate::db::insert(&conn, pid, "fix the login", "cursor", 1, None, None).unwrap();
+        let prompt_id = last_prompt_id(&conn);
+        let note = crate::db::create_note(&conn, pid).unwrap();
+        let note_id: i64 = note["id"].as_str().unwrap().parse().unwrap();
+        crate::db::save_note(&conn, note_id, "Todo", "{}", "ship the notes tab").unwrap();
+        conn.execute(
+            "INSERT INTO agent_sessions(id, project_id, folder, title, mode, cli, created_at, updated_at)
+             VALUES ('s1', ?1, '/w', 'login chat', 'build', 'claude', 1, 1)",
+            [pid],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO agent_messages(id, session_id, role, parts, created_at)
+             VALUES ('m1', 's1', 'user', ?1, 1)",
+            [json!([{"type":"text","text":"fix login"}]).to_string()],
+        )
+        .unwrap();
+
+        reindex(&conn, pid, None).unwrap();
+        let paths: Vec<String> = list(&conn, pid)
+            .into_iter()
+            .filter_map(|v| v["path"].as_str().map(str::to_string))
+            .collect();
+        assert!(
+            paths.iter().any(|p| p == &prompt_path(prompt_id)),
+            "prompt missing from {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p == &note_path(note_id)),
+            "note missing from {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p == &chat_path("s1")),
+            "chat missing from {paths:?}"
+        );
+
+        crate::db::delete_prompts(&conn, &[prompt_id]).unwrap();
+        crate::db::delete_note(&conn, note_id).unwrap();
+        conn.execute("DELETE FROM agent_messages WHERE session_id = 's1'", [])
+            .unwrap();
+        conn.execute("DELETE FROM agent_sessions WHERE id = 's1'", [])
+            .unwrap();
+        drop_paths(
+            &conn,
+            pid,
+            &[prompt_path(prompt_id), note_path(note_id), chat_path("s1")],
+        )
+        .unwrap();
+
+        let left: Vec<String> = list(&conn, pid)
+            .into_iter()
+            .filter_map(|v| v["path"].as_str().map(str::to_string))
+            .collect();
+        assert!(
+            !left.iter().any(|p| p.starts_with("openprompt://")),
+            "stale index rows: {left:?}"
+        );
     }
 }

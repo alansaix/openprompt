@@ -104,6 +104,27 @@ export function sourceMeta(source: string) {
   return SOURCE_META[key] ?? { label: source || 'Unknown', logo: '' };
 }
 
+export function folderBasename(path: string) {
+  return path.split(/[/\\]/).filter(Boolean).pop() || path;
+}
+
+/** Group prompt file changes by workspace folder when more than one is present. */
+export function groupFileChanges<T extends { folder?: string | null }>(
+  changes: T[]
+): { folder: string | null; label: string | null; items: T[] }[] {
+  const keys = [...new Set(changes.map(c => c.folder || ''))];
+  const multi = keys.filter(Boolean).length > 1;
+  if (!multi) return [{ folder: null, label: null, items: changes }];
+  return keys
+    .slice()
+    .sort()
+    .map(folder => ({
+      folder: folder || null,
+      label: folder ? folderBasename(folder) : 'Other folder',
+      items: changes.filter(c => (c.folder || '') === folder),
+    }));
+}
+
 /**
  * Sidebar row box. A transparent border is always on so hover fill and the
  * selected outline swap in place instead of changing the item's size.
@@ -111,7 +132,7 @@ export function sourceMeta(source: string) {
 export const sidebarItemClass =
   'flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-left text-sm hover:bg-sidebar-accent/60';
 
-/** Agents / From IDEs / Recent chats — same type size as Git and Notes. */
+/** Agents / Recent chats — same type size as Git, Notes, and Captures. */
 export const sidebarSectionLabelClass =
   'flex min-w-0 items-center gap-1 text-sm text-muted-foreground hover:text-foreground';
 

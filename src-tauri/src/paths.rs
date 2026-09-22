@@ -122,6 +122,72 @@ pub fn plain(path: &str) -> String {
     path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
 }
 
+/// Same folder, one spelling: no `\\?\`, `/` separators, no trailing slash,
+/// lowercase drive letter. Mini-git and transcript edits use this so
+/// `C:\proj`, `C:/proj`, and `\\?\C:\proj\` are one tree.
+pub fn folder_key(path: &str) -> String {
+    let s = plain(path).replace('\\', "/");
+    let s = s.trim_end_matches('/').to_string();
+    if let Some((d, rest)) = s.split_once(':') {
+        if d.len() == 1 && d.chars().all(|c| c.is_ascii_alphabetic()) {
+            return format!("{}:{rest}", d.to_ascii_lowercase());
+        }
+    }
+    s
+}
+
+/// Relative path of `path` inside `folder` (`/` separators).
+/// Absolute paths must sit under `folder`. Relative paths are returned as-is
+/// (Windows IDEs often report `src/a.ts` instead of `C:\proj\src\a.ts`).
+pub fn relative_to(folder: &str, path: &str) -> Option<String> {
+    let folder = folder_key(folder);
+    let raw = plain(path).replace('\\', "/");
+    let absolute = Path::new(&raw).is_absolute() || raw.starts_with('/');
+    if absolute {
+        let path = folder_key(&raw);
+        let rel = path.strip_prefix(&folder)?;
+        let rel = rel.trim_start_matches('/');
+        if rel.is_empty() || rel.split('/').any(|s| s == "..") {
+            return None;
+        }
+        return Some(rel.to_string());
+    }
+    let rel = raw.trim_start_matches('/');
+    if rel.is_empty() || Path::new(rel).is_absolute() || rel.split('/').any(|s| s == "..") {
+        return None;
+    }
+    Some(rel.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_to_accepts_relative_and_slash_variants() {
+        assert_eq!(
+            relative_to("/Users/a/p", "/Users/a/p/src/a.ts").as_deref(),
+            Some("src/a.ts")
+        );
+        assert_eq!(
+            relative_to("/Users/a/p", "src/a.ts").as_deref(),
+            Some("src/a.ts")
+        );
+        assert_eq!(relative_to("/Users/a/p", "/tmp/other.ts"), None);
+        if cfg!(windows) {
+            assert_eq!(
+                relative_to(r"C:\Users\a\p", r"C:/Users/a/p/src/a.ts").as_deref(),
+                Some("src/a.ts")
+            );
+            assert_eq!(folder_key(r"\\?\C:\Users\a\p\"), "c:/Users/a/p");
+            assert_eq!(
+                folder_key(r"C:\Users\a\p"),
+                folder_key(r"C:/Users/a/p/")
+            );
+        }
+    }
+}
+
 /// Transcript roots shared by Cursor / Claude / Antigravity / Codex / VS Code on every OS.
 pub fn transcript_roots() -> Vec<PathBuf> {
     let h = home_dir();

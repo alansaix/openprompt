@@ -561,16 +561,12 @@ pub fn record_paths(
 
 fn resolve_tracked_path(store: &Value, folders: &[String], raw: &str) -> Option<(String, String)> {
     let p = Path::new(raw);
-    if p.is_absolute() {
+    if p.is_absolute() || raw.starts_with('/') {
         let folder = folder_for_path(store, raw)?;
-        let rel = Path::new(raw)
-            .strip_prefix(&folder)
-            .ok()?
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = crate::paths::relative_to(&folder, raw)?;
         return Some((folder, rel));
     }
-    let rel = raw.replace('\\', "/").trim_start_matches('/').to_string();
+    let rel = crate::paths::relative_to("", raw)?;
     folders.iter().find_map(|folder| {
         let abs = Path::new(folder).join(&rel);
         if abs.exists() {
@@ -673,10 +669,9 @@ pub fn record_edit(
     source: &str,
     edit: &Edit,
 ) -> Result<(), String> {
-    let Ok(rel) = Path::new(&edit.path).strip_prefix(folder) else {
+    let Some(rel) = crate::paths::relative_to(folder, &edit.path) else {
         return Ok(()); // agent touched a file outside the workspace
     };
-    let rel = rel.to_string_lossy().replace('\\', "/");
     // Read the baseline before applying this edit.
     let base: Option<String> = conn
         .query_row(
@@ -1195,6 +1190,38 @@ mod tests {
         );
         assert!(!dir.join("sub/b.md").exists());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Cursor/Codex on Windows often send `src/a.ts`, not `C:\proj\src\a.ts`.
+    #[test]
+    fn transcript_edit_accepts_relative_path() {
+        let (conn, dir) = setup("rel-path");
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("a.md"), "one").unwrap();
+        scan(&conn, &folder).unwrap();
+        crate::db::insert(&conn, "p1", "edit a", "cursor", 1, None, Some(&folder)).unwrap();
+        record_edit(
+            &conn,
+            &folder,
+            "p1",
+            "cursor",
+            &Edit {
+                path: "a.md".into(),
+                before: Some("one".into()),
+                change: Change::Write("two".into()),
+            },
+        )
+        .unwrap();
+        let id = crate::db::recent_prompts(&conn, "p1", 10)[0]["id"]
+            .as_str()
+            .unwrap()
+            .parse::<i64>()
+            .unwrap();
+        let c = changes_for_prompt(&conn, id);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0]["path"], "a.md");
+        assert_eq!(c[0]["after"], "two");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

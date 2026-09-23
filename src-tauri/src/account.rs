@@ -22,7 +22,7 @@ const FREE_PROJECT_LIMIT: u64 = 5;
 /// Named agents a free project may define. Mirrors FREE_TEAM_AGENTS on the site.
 const FREE_TEAM_AGENT_LIMIT: u64 = 3;
 
-/// Free-plan OpenPrompt-agent allowance (Pro-only). Server enforces.
+/// Free-plan OpenPrompt-agent allowance. Pro and Team include the agent; the server enforces.
 const FREE_AGENT_TOKENS: u64 = 0;
 
 static CACHE: Mutex<Option<(u64, Value)>> = Mutex::new(None);
@@ -336,7 +336,7 @@ fn agent_allowed_in(snap: &Value) -> bool {
     if snap["stale"].as_bool() == Some(true) {
         return true;
     }
-    if is_pro(snap) {
+    if is_pro(snap) || snap["tier"].as_str() == Some("team") {
         return true;
     }
     snap["agent"]["available"].as_bool() == Some(true)
@@ -501,5 +501,20 @@ mod tests {
             "stale": false,
         });
         assert!(verdict(&ok, Op::Commit).is_ok());
+    }
+
+    #[test]
+    fn pro_and_team_both_include_the_hosted_agent() {
+        assert!(agent_allowed_in(&json!({ "tier": "pro", "stale": false })));
+        assert!(agent_allowed_in(&json!({
+            "tier": "team",
+            "stale": false,
+            "agent": { "available": false, "limit": 0 }
+        })));
+        assert!(!agent_allowed_in(&json!({
+            "tier": "free",
+            "stale": false,
+            "agent": { "available": false, "limit": 0 }
+        })));
     }
 }

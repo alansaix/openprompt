@@ -199,10 +199,14 @@ fn run_command(root: &Path, cmd: &str) -> Result<String, String> {
     use std::process::Stdio;
 
     let shell = if cfg!(windows) { "cmd" } else { "sh" };
-    let flag = if cfg!(windows) { "/C" } else { "-c" };
     let mut command = crate::proc::command(shell);
+    // `/D` skips AutoRun, which is another way a console window appears.
+    if cfg!(windows) {
+        command.args(["/D", "/C", cmd]);
+    } else {
+        command.args(["-c", cmd]);
+    }
     command
-        .args([flag, cmd])
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -241,14 +241,18 @@ pub fn capture_prompt_deduped(
     let conn = crate::db::open()?;
     // Seal the previous turn without importing later hand edits.
     if project != UNASSIGNED {
-        let _ = crate::track::close_open_prompts(&conn, &project);
+        let _ = crate::track::close_open_source(&conn, &project, source);
     } else if let Some(f) = folder {
         let _ = crate::track::scan(&conn, f);
     }
     if crate::db::insert(&conn, &project, text, source, now_ms(), dedupe_id, folder)? {
         if project != UNASSIGNED {
             let id = conn.last_insert_rowid();
-            let _ = crate::track::begin_prompt(&conn, &project, id);
+            let _ = if source == "vscode" {
+                crate::track::begin_prompt_late(&conn, &project, id)
+            } else {
+                crate::track::begin_prompt(&conn, &project, id)
+            };
             crate::track::watch_turn(&project, source, id);
         }
         // Work log in the context file needs a refresh.

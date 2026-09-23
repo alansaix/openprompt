@@ -51,13 +51,7 @@ function formatLine(text: string, attrs?: Record<string, unknown>): string {
 
 function EmptyNote() {
   return (
-    // mt-11 matches the sidebar New note bar so the titles share a row.
-    <div className="mt-11">
-      <PaneEmpty
-        title="No note selected"
-        description="Create a note for todos or project context."
-      />
-    </div>
+    <PaneEmpty title="No note selected" description="Create a note for todos or project context." />
   );
 }
 

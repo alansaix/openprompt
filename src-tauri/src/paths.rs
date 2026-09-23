@@ -180,10 +180,7 @@ mod tests {
                 Some("src/a.ts")
             );
             assert_eq!(folder_key(r"\\?\C:\Users\a\p\"), "c:/Users/a/p");
-            assert_eq!(
-                folder_key(r"C:\Users\a\p"),
-                folder_key(r"C:/Users/a/p/")
-            );
+            assert_eq!(folder_key(r"C:\Users\a\p"), folder_key(r"C:/Users/a/p/"));
         }
     }
 }

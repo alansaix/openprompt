@@ -17,6 +17,8 @@ import {
   MoreHorizontalIcon,
   PlusIcon,
   RefreshCwIcon,
+  SearchIcon,
+  StarIcon,
   Trash2Icon,
   UploadIcon,
 } from 'lucide-react';
@@ -53,6 +55,7 @@ import {
   ResizableToolbarSegment,
   ToolbarSegment,
   ToolbarSegmentCell,
+  topBarCellClass,
   useToolbarGitSegmentWidths,
   useWorkspaceSidebarWidth,
   useGitFilesWidth,
@@ -363,6 +366,11 @@ export function ProjectWorkspace({
   React.useEffect(() => {
     setViewingCaptures(false);
   }, [project.id]);
+
+  React.useEffect(() => {
+    if (viewingCaptures) setAgentShowSettings(false);
+    else setAgentShowUsage(false);
+  }, [viewingCaptures]);
 
   React.useEffect(() => {
     setSelectedPrompt(null);
@@ -793,96 +801,24 @@ export function ProjectWorkspace({
       })
     );
 
-  /** A filter that is doing something should look like it is. */
-  const captureFilterOn =
-    query.trim() !== '' || favOnly || sourceFilter !== 'all' || dateSort !== 'newest';
-  const captureFilterLabel = captureFilterOn
-    ? [
-        sourceFilter !== 'all' ? SOURCE_LABELS[sourceFilter] : null,
-        favOnly ? 'Favourites' : null,
-        dateSort !== 'newest' ? SORT_LABELS[dateSort] : null,
-        query.trim() ? `“${query.trim()}”` : null,
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : 'Filter';
-
   const captureCount = captureSessions[0]?.items.length ?? 0;
-  const captureFilterButton = (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            variant={captureFilterOn ? 'default' : 'outline'}
-            size="sm"
-            className="h-7 shrink-0 gap-1.5 rounded-sm px-2 text-sm font-normal"
-            aria-label="Filter captured prompts"
-            title="Filter captured prompts"
-          />
-        }
-      >
-        <FilterIcon className="size-3.5 shrink-0" />
-        {captureFilterLabel}
-        <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-60">
-        <div className="p-1">
-          <Input
-            className="h-7 text-xs"
-            placeholder="Search prompts"
-            value={query}
-            autoFocus
-            // the menu's own typeahead would otherwise eat every keystroke
-            onKeyDown={e => e.stopPropagation()}
-            onChange={e => onQuery(e.target.value)}
-          />
-        </div>
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>Source</DropdownMenuLabel>
-          {SOURCE_OPTIONS.map(o => (
-            <DropdownMenuItem
-              key={o}
-              onClick={() => onSourceFilter(o)}
-              className={sourceFilter === o ? 'font-medium' : ''}
-            >
-              <SourceMark source={o} />
-              <span className="min-w-0 flex-1 truncate">{SOURCE_LABELS[o]}</span>
-              {sourceFilter === o && <CheckIcon className="size-3.5 shrink-0" />}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>Sort</DropdownMenuLabel>
-          {SORT_OPTIONS.map(o => (
-            <DropdownMenuItem
-              key={o}
-              onClick={() => onDateSort(o)}
-              className={dateSort === o ? 'font-medium' : ''}
-            >
-              <span className="min-w-0 flex-1 truncate">{SORT_LABELS[o]}</span>
-              {dateSort === o && <CheckIcon className="size-3.5 shrink-0" />}
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => onFavOnly(!favOnly)}>
-          <span className="min-w-0 flex-1 truncate">Favourites only</span>
-          {favOnly && <CheckIcon className="size-3.5 shrink-0" />}
-        </DropdownMenuItem>
-        <DropdownMenuItem disabled={scanning} onClick={onRescan}>
-          <RefreshCwIcon className={`size-3.5 shrink-0 ${scanning ? 'animate-spin' : ''}`} />
-          {scanning ? 'Checking…' : 'Check for file changes'}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
 
   /** IDE captures as conversation turns - the same thread, never a second window. */
   const idePromptTurns =
     locked || !activeSession ? null : (
       <>
+        <div className="flex justify-end">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1.5 rounded-sm px-2 text-sm font-normal text-muted-foreground hover:text-destructive"
+            title="Delete all captures"
+            onClick={() => setConfirmCaptureDelete(activeSession.id)}
+          >
+            <Trash2Icon className="size-3.5" />
+            Delete
+          </Button>
+        </div>
         {ideTurnOrder.length === 0 && (
           <p className="text-xs text-muted-foreground">No captures match this filter.</p>
         )}
@@ -1267,23 +1203,218 @@ export function ProjectWorkspace({
                 </ToolbarSegmentCell>
               ) : null}
             </div>
-            {pane === 'chat' && !viewingCaptures && !locked && (
+            {notesOpen && !locked && (
               <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                <ConnectionsNav onOpenSettings={onOpenAgentSettings} />
-                <AgentModeToolbar
-                  projectId={project.id}
-                  showUsage={agentShowUsage}
-                  showSettings={agentShowSettings}
-                  onToggleUsage={() => {
-                    setAgentShowUsage(v => !v);
-                    setAgentShowSettings(false);
-                  }}
-                  onToggleSettings={() => {
-                    setAgentShowSettings(v => !v);
-                    setAgentShowUsage(false);
-                  }}
-                  onRefresh={() => setAgentToolbarRefreshKey(n => n + 1)}
-                />
+                {/* Sits over the note list and shares its width. */}
+                <ResizableToolbarSegment
+                  segmentWidth={notesListWidth}
+                  onResizePointerDown={onNotesListResize}
+                >
+                  <button
+                    type="button"
+                    className="h-full w-full border-r-0 text-left outline-none transition-colors hover:bg-muted/80"
+                    title="New note"
+                    onClick={() => void createAndSelectNote()}
+                  >
+                    <ToolbarSegment compact label="New note" className="pointer-events-none w-full">
+                      <PlusIcon className="size-4 shrink-0 opacity-70" />
+                      New note
+                    </ToolbarSegment>
+                  </button>
+                </ResizableToolbarSegment>
+              </div>
+            )}
+            {pane === 'chat' && !locked && (
+              <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                {viewingCaptures ? (
+                  <>
+                    <ConnectionsNav showAgents={false} onOpenSettings={onOpenAgentSettings} />
+                    <AgentModeToolbar
+                      projectId={project.id}
+                      showUsage={agentShowUsage}
+                      showSettings={false}
+                      showSettingsToggle={false}
+                      showRefresh={false}
+                      onToggleUsage={() => {
+                        setAgentShowUsage(v => !v);
+                        setAgentShowSettings(false);
+                      }}
+                      onToggleSettings={() => {}}
+                      onRefresh={() => {}}
+                    />
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <button
+                            type="button"
+                            className={cn(
+                              topBarCellClass,
+                              sourceFilter !== 'all' && 'bg-row-selected hover:bg-row-selected'
+                            )}
+                            title="Filter by source"
+                          />
+                        }
+                      >
+                        <ToolbarSegment
+                          compact
+                          label="Source"
+                          active={sourceFilter !== 'all'}
+                          className="pointer-events-none"
+                        >
+                          <SourceMark source={sourceFilter} />
+                          <span className="min-w-0 truncate">
+                            {sourceFilter === 'all' ? 'Sources' : SOURCE_LABELS[sourceFilter]}
+                          </span>
+                          <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
+                        </ToolbarSegment>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" className="w-56">
+                        {SOURCE_OPTIONS.map(o => (
+                          <DropdownMenuItem
+                            key={o}
+                            onClick={() => onSourceFilter(o)}
+                            className={sourceFilter === o ? 'font-medium' : ''}
+                          >
+                            <SourceMark source={o} />
+                            <span className="min-w-0 flex-1 truncate">{SOURCE_LABELS[o]}</span>
+                            {sourceFilter === o && <CheckIcon className="size-3.5 shrink-0" />}
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <button
+                            type="button"
+                            className={cn(
+                              topBarCellClass,
+                              dateSort !== 'newest' && 'bg-row-selected hover:bg-row-selected'
+                            )}
+                            title="Sort captures"
+                          />
+                        }
+                      >
+                        <ToolbarSegment
+                          compact
+                          label="Sort"
+                          active={dateSort !== 'newest'}
+                          className="pointer-events-none"
+                        >
+                          <span className="min-w-0 truncate">{SORT_LABELS[dateSort]}</span>
+                          <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
+                        </ToolbarSegment>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" className="w-44">
+                        {SORT_OPTIONS.map(o => (
+                          <DropdownMenuItem
+                            key={o}
+                            onClick={() => onDateSort(o)}
+                            className={dateSort === o ? 'font-medium' : ''}
+                          >
+                            <span className="min-w-0 flex-1 truncate">{SORT_LABELS[o]}</span>
+                            {dateSort === o && <CheckIcon className="size-3.5 shrink-0" />}
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <button
+                            type="button"
+                            className={cn(
+                              topBarCellClass,
+                              query.trim() !== '' && 'bg-row-selected hover:bg-row-selected'
+                            )}
+                            title="Search captures"
+                          />
+                        }
+                      >
+                        <ToolbarSegment
+                          compact
+                          label="Search"
+                          active={query.trim() !== ''}
+                          className="pointer-events-none"
+                        >
+                          <SearchIcon className="size-4 shrink-0 opacity-70" />
+                        </ToolbarSegment>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" className="w-60">
+                        <div className="p-1">
+                          <Input
+                            className="h-7 text-xs"
+                            placeholder="Search prompts"
+                            value={query}
+                            autoFocus
+                            onKeyDown={e => e.stopPropagation()}
+                            onChange={e => onQuery(e.target.value)}
+                          />
+                        </div>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                    <button
+                      type="button"
+                      className={cn(
+                        topBarCellClass,
+                        favOnly && 'bg-row-selected hover:bg-row-selected'
+                      )}
+                      title={favOnly ? 'Show all captures' : 'Show favourites only'}
+                      aria-pressed={favOnly}
+                      onClick={() => onFavOnly(!favOnly)}
+                    >
+                      <ToolbarSegment
+                        compact
+                        label="Favourites"
+                        active={favOnly}
+                        className="pointer-events-none"
+                      >
+                        <StarIcon
+                          className={cn(
+                            'size-4 shrink-0',
+                            favOnly ? 'fill-yellow-400 text-yellow-400' : 'opacity-70'
+                          )}
+                        />
+                      </ToolbarSegment>
+                    </button>
+                    <button
+                      type="button"
+                      className={topBarCellClass}
+                      title="Check for file changes"
+                      disabled={scanning}
+                      onClick={onRescan}
+                    >
+                      <ToolbarSegment
+                        compact
+                        label="Check for file changes"
+                        className="pointer-events-none"
+                      >
+                        <RefreshCwIcon
+                          className={cn('size-4 opacity-70', scanning && 'animate-spin')}
+                        />
+                      </ToolbarSegment>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <ConnectionsNav showIdes={false} onOpenSettings={onOpenAgentSettings} />
+                    <AgentModeToolbar
+                      projectId={project.id}
+                      showUsage={agentShowUsage}
+                      showSettings={agentShowSettings}
+                      showUsageToggle={false}
+                      onToggleUsage={() => {
+                        setAgentShowUsage(v => !v);
+                        setAgentShowSettings(false);
+                      }}
+                      onToggleSettings={() => {
+                        setAgentShowSettings(v => !v);
+                        setAgentShowUsage(false);
+                      }}
+                      onRefresh={() => setAgentToolbarRefreshKey(n => n + 1)}
+                    />
+                  </>
+                )}
               </div>
             )}
             {/* ml-auto: the roster and git chrome come and go, this cluster never moves. */}
@@ -1333,37 +1464,6 @@ export function ProjectWorkspace({
                   <>
                     <button
                       type="button"
-                      aria-pressed={gitOpen}
-                      className={cn(
-                        sidebarItemClass,
-                        gitOpen && 'bg-sidebar-accent hover:bg-sidebar-accent'
-                      )}
-                      title={gitOpen ? 'Hide changes' : 'Changes and history'}
-                      onClick={() => togglePane('git')}
-                    >
-                      <GitBranchIcon className="size-4 shrink-0 opacity-70" />
-                      <span className="min-w-0 flex-1 truncate">Git</span>
-                      {isRepo && files.length > 0 ? (
-                        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                          {files.length}
-                        </span>
-                      ) : null}
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={notesOpen}
-                      className={cn(
-                        sidebarItemClass,
-                        notesOpen && 'bg-sidebar-accent hover:bg-sidebar-accent'
-                      )}
-                      title={notesOpen ? 'Hide notes' : 'Project notes'}
-                      onClick={() => togglePane('notes')}
-                    >
-                      <FileText className="size-4 shrink-0 opacity-70" />
-                      <span className="min-w-0 flex-1 truncate">Notes</span>
-                    </button>
-                    <button
-                      type="button"
                       aria-pressed={capturesOpen}
                       className={cn(
                         sidebarItemClass,
@@ -1392,6 +1492,37 @@ export function ProjectWorkspace({
                           {captureCount}
                         </span>
                       ) : null}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={gitOpen}
+                      className={cn(
+                        sidebarItemClass,
+                        gitOpen && 'bg-sidebar-accent hover:bg-sidebar-accent'
+                      )}
+                      title={gitOpen ? 'Hide changes' : 'Changes and history'}
+                      onClick={() => togglePane('git')}
+                    >
+                      <GitBranchIcon className="size-4 shrink-0 opacity-70" />
+                      <span className="min-w-0 flex-1 truncate">Git</span>
+                      {isRepo && files.length > 0 ? (
+                        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                          {files.length}
+                        </span>
+                      ) : null}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={notesOpen}
+                      className={cn(
+                        sidebarItemClass,
+                        notesOpen && 'bg-sidebar-accent hover:bg-sidebar-accent'
+                      )}
+                      title={notesOpen ? 'Hide notes' : 'Project notes'}
+                      onClick={() => togglePane('notes')}
+                    >
+                      <FileText className="size-4 shrink-0 opacity-70" />
+                      <span className="min-w-0 flex-1 truncate">Notes</span>
                     </button>
                   </>
                 }
@@ -1425,270 +1556,257 @@ export function ProjectWorkspace({
           <div className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex">
             {locked ? (
               <LockedProject project={project} onDelete={onDeleteProject} />
-            ) : pane === 'prompt' && selectedPrompt ? (
-              <div className="flex min-h-0 flex-1 flex-col">
-                <div className="flex h-11 shrink-0 items-center gap-2 border-b bg-card px-2">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 gap-1.5 px-2 text-sm font-normal text-muted-foreground"
-                    onClick={() => setPane('chat')}
+            ) : (
+              <>
+                {pane === 'prompt' && selectedPrompt ? (
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    <div className="flex h-11 shrink-0 items-center gap-2 border-b bg-card px-2">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 gap-1.5 px-2 text-sm font-normal text-muted-foreground"
+                        onClick={() => setPane('chat')}
+                      >
+                        ← Back to chat
+                      </Button>
+                      <SourceMark
+                        source={(selectedPrompt.source || '').trim().toLowerCase() as SourceFilter}
+                      />
+                      <span className="min-w-0 truncate text-sm">
+                        {sourceMeta(selectedPrompt.source).label}
+                      </span>
+                    </div>
+                    <PromptDiffPane
+                      prompt={selectedPrompt}
+                      changes={promptChanges}
+                      busy={promptBusy}
+                      onCopy={() =>
+                        navigator.clipboard
+                          .writeText(selectedPrompt.text)
+                          .then(() => toast('Copied to clipboard'))
+                          .catch(() => {})
+                      }
+                      onRevert={revertSelectedPrompt}
+                      onDiscardFile={revertPromptFile}
+                    />
+                  </div>
+                ) : notesOpen ? (
+                  <div
+                    className="flex min-h-0 flex-1 items-stretch"
+                    style={{ '--notes-list-width': `${notesListWidth}px` } as React.CSSProperties}
                   >
-                    ← Back to chat
-                  </Button>
-                  <SourceMark
-                    source={(selectedPrompt.source || '').trim().toLowerCase() as SourceFilter}
-                  />
-                  <span className="min-w-0 truncate text-sm">
-                    {sourceMeta(selectedPrompt.source).label}
-                  </span>
-                </div>
-                <PromptDiffPane
-                  prompt={selectedPrompt}
-                  changes={promptChanges}
-                  busy={promptBusy}
-                  onCopy={() =>
-                    navigator.clipboard
-                      .writeText(selectedPrompt.text)
-                      .then(() => toast('Copied to clipboard'))
-                      .catch(() => {})
-                  }
-                  onRevert={revertSelectedPrompt}
-                  onDiscardFile={revertPromptFile}
-                />
-              </div>
-            ) : notesOpen ? (
-              <div
-                className="flex min-h-0 flex-1 items-stretch"
-                style={{ '--notes-list-width': `${notesListWidth}px` } as React.CSSProperties}
-              >
-                {/* Note list - drag its right edge to resize. */}
-                <div className="relative flex w-full min-w-0 shrink-0 flex-col overflow-hidden border-r sm:w-[var(--notes-list-width)]">
-                  <div
-                    role="separator"
-                    aria-orientation="vertical"
-                    aria-label="Resize note list"
-                    title="Drag to resize"
-                    className="absolute top-0 right-0 z-20 hidden h-full w-1.5 cursor-col-resize touch-none hover:bg-primary/25 active:bg-primary/40 sm:block"
-                    onPointerDown={onNotesListResize}
-                  />
-                  <NotesPane
-                    projectId={project.id}
-                    selectedId={selectedNoteId}
-                    onSelect={setSelectedNoteId}
-                    onCreate={() => void createAndSelectNote()}
-                    onRenamed={(id, title) => {
-                      if (id === selectedNoteId) setNoteTitle(title);
-                    }}
-                    refreshKey={notesRefresh}
-                  />
-                </div>
-                <div className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex">
-                  <NoteEditor
-                    noteId={selectedNoteId}
-                    title={noteTitle}
-                    onTitle={setNoteTitle}
-                    onMissing={() => {
-                      setSelectedNoteId(null);
-                      setNoteTitle('');
-                      setNotesRefresh(k => k + 1);
-                    }}
-                    onSaved={() => setNotesRefresh(k => k + 1)}
-                  />
-                </div>
-              </div>
-            ) : gitOpen ? (
-              <div
-                className="flex min-h-0 flex-1 items-stretch"
-                style={{ '--git-files-width': `${gitFilesWidth}px` } as React.CSSProperties}
-              >
-                {/* File list - drag its right edge, or the toolbar cell above, to resize. */}
-                <div className="relative flex w-full min-w-0 shrink-0 flex-col overflow-hidden border-r sm:w-[var(--git-files-width)]">
-                  <div
-                    role="separator"
-                    aria-orientation="vertical"
-                    aria-label="Resize file list"
-                    title="Drag to resize"
-                    className="absolute top-0 right-0 z-20 hidden h-full w-1.5 cursor-col-resize touch-none hover:bg-primary/25 active:bg-primary/40 sm:block"
-                    onPointerDown={onGitFilesResize}
-                  />
-                  <div className="flex h-11 shrink-0 flex-nowrap items-stretch border-b bg-card">
-                    {tabBtn('changes', `Changes${files.length ? ` (${files.length})` : ''}`)}
-                    {tabBtn('history', `History${commits.length ? ` (${commits.length})` : ''}`)}
-                  </div>
-                  <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                    {tab === 'changes' ? (
-                      <ChangesPane
-                        files={files}
-                        staged={staged}
-                        unstaged={unstaged}
-                        selected={selected}
-                        unticked={unticked}
-                        setUnticked={setUnticked}
-                        openPath={openPath}
-                        onOpenPath={setOpenPath}
-                        summary={summary}
-                        onSummary={setSummary}
-                        description={description}
-                        onDescription={setDescription}
-                        branch={branch}
-                        busy={busy}
-                        onCommit={commit}
-                        onGenerate={generateMessage}
-                        onDiscard={() => setConfirmDiscard(selected)}
-                        stashes={info?.stashes ?? 0}
-                        onStash={() =>
-                          run('stash', () => gitAction(folder, 'stash'), 'Changes stashed')
-                        }
-                        onStashPop={() =>
-                          run('stash-pop', () => gitAction(folder, 'stash-pop'), 'Stash restored')
-                        }
-                        isRepo={isRepo}
-                        hasFolder={folders.length > 0}
-                        onInitRepo={() =>
-                          run('init', () => gitInitExisting(folder), 'Repository initialized')
-                        }
-                        missing={folderMissing}
-                        folder={folder}
-                        onManageFolders={() => onOpenContext(project.id)}
-                        onFileMenu={openFileMenu}
-                        onHoverPath={path => prefetchDiff(null, path)}
-                        amend={amend}
-                        onCancelAmend={() => setAmend(false)}
+                    {/* Note list - drag its right edge to resize. */}
+                    <div className="relative flex w-full min-w-0 shrink-0 flex-col overflow-hidden border-r sm:w-[var(--notes-list-width)]">
+                      <div
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label="Resize note list"
+                        title="Drag to resize"
+                        className="absolute top-0 right-0 z-20 hidden h-full w-1.5 cursor-col-resize touch-none hover:bg-primary/25 active:bg-primary/40 sm:block"
+                        onPointerDown={onNotesListResize}
                       />
-                    ) : (
-                      <HistoryPane
-                        commits={commits}
-                        openHash={openCommit?.hash ?? ''}
-                        onSelect={setOpenCommit}
-                        onMenu={openCommitMenu}
+                      <NotesPane
+                        projectId={project.id}
+                        selectedId={selectedNoteId}
+                        onSelect={setSelectedNoteId}
+                        onCreate={() => void createAndSelectNote()}
+                        onRenamed={(id, title) => {
+                          if (id === selectedNoteId) setNoteTitle(title);
+                        }}
+                        refreshKey={notesRefresh}
                       />
-                    )}
+                    </div>
+                    <div className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex">
+                      <NoteEditor
+                        noteId={selectedNoteId}
+                        title={noteTitle}
+                        onTitle={setNoteTitle}
+                        onMissing={() => {
+                          setSelectedNoteId(null);
+                          setNoteTitle('');
+                          setNotesRefresh(k => k + 1);
+                        }}
+                        onSaved={() => setNotesRefresh(k => k + 1)}
+                      />
+                    </div>
                   </div>
-                </div>
-                <div className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex">
-                  {tab === 'changes' ? (
-                    diff ? (
-                      <div className="min-h-0 flex-1 overflow-y-auto bg-diff-canvas">
-                        <FileDiff key={diff.path} change={diff} />
+                ) : gitOpen ? (
+                  <div
+                    className="flex min-h-0 flex-1 items-stretch"
+                    style={{ '--git-files-width': `${gitFilesWidth}px` } as React.CSSProperties}
+                  >
+                    {/* File list - drag its right edge, or the toolbar cell above, to resize. */}
+                    <div className="relative flex w-full min-w-0 shrink-0 flex-col overflow-hidden border-r sm:w-[var(--git-files-width)]">
+                      <div
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label="Resize file list"
+                        title="Drag to resize"
+                        className="absolute top-0 right-0 z-20 hidden h-full w-1.5 cursor-col-resize touch-none hover:bg-primary/25 active:bg-primary/40 sm:block"
+                        onPointerDown={onGitFilesResize}
+                      />
+                      <div className="flex h-11 shrink-0 flex-nowrap items-stretch border-b bg-card">
+                        {tabBtn('changes', `Changes${files.length ? ` (${files.length})` : ''}`)}
+                        {tabBtn(
+                          'history',
+                          `History${commits.length ? ` (${commits.length})` : ''}`
+                        )}
                       </div>
-                    ) : (
-                      // Tab bar (h-11) + select-all toolbar (h-9) so the title shares a row
-                      // with the sidebar's "No local changes".
-                      <div className="mt-11">
-                        <div className="h-9" aria-hidden />
-                        <PaneEmpty
-                          title={files.length === 0 ? 'No local changes' : 'No file selected'}
-                          description={
-                            files.length === 0
-                              ? 'There are no uncommitted changes in this repository.'
-                              : 'Select a file to see what changed since the last commit.'
-                          }
-                        />
-                      </div>
-                    )
-                  ) : openCommit && openPath ? (
-                    <div className="flex min-h-0 flex-1 flex-col bg-diff-canvas">
-                      <div className="flex shrink-0 items-center gap-2 border-b bg-diff-panel px-3 py-2.5">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-8 shrink-0 px-2 text-sm font-normal"
-                          onClick={() => {
-                            setOpenPath('');
-                            setDiff(null);
-                          }}
-                        >
-                          ← {openCommit.short}
-                        </Button>
-                        <span className="min-w-0 truncate text-sm font-normal leading-relaxed text-muted-foreground">
-                          {openPath}
-                        </span>
-                      </div>
-                      <div className="min-h-0 flex-1 overflow-y-auto">
-                        {diff ? (
-                          <FileDiff key={diff.path} change={diff} />
-                        ) : diffLoading ? (
-                          <p className="px-4 pt-4 text-sm text-muted-foreground">Loading diff…</p>
+                      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                        {tab === 'changes' ? (
+                          <ChangesPane
+                            files={files}
+                            staged={staged}
+                            unstaged={unstaged}
+                            selected={selected}
+                            unticked={unticked}
+                            setUnticked={setUnticked}
+                            openPath={openPath}
+                            onOpenPath={setOpenPath}
+                            summary={summary}
+                            onSummary={setSummary}
+                            description={description}
+                            onDescription={setDescription}
+                            branch={branch}
+                            busy={busy}
+                            onCommit={commit}
+                            onGenerate={generateMessage}
+                            onDiscard={() => setConfirmDiscard(selected)}
+                            stashes={info?.stashes ?? 0}
+                            onStash={() =>
+                              run('stash', () => gitAction(folder, 'stash'), 'Changes stashed')
+                            }
+                            onStashPop={() =>
+                              run(
+                                'stash-pop',
+                                () => gitAction(folder, 'stash-pop'),
+                                'Stash restored'
+                              )
+                            }
+                            isRepo={isRepo}
+                            hasFolder={folders.length > 0}
+                            onInitRepo={() =>
+                              run('init', () => gitInitExisting(folder), 'Repository initialized')
+                            }
+                            missing={folderMissing}
+                            folder={folder}
+                            onManageFolders={() => onOpenContext(project.id)}
+                            onFileMenu={openFileMenu}
+                            onHoverPath={path => prefetchDiff(null, path)}
+                            amend={amend}
+                            onCancelAmend={() => setAmend(false)}
+                          />
                         ) : (
-                          <p className="px-4 pt-4 text-sm text-muted-foreground">
-                            Could not load changes for this file.
-                          </p>
+                          <HistoryPane
+                            commits={commits}
+                            openHash={openCommit?.hash ?? ''}
+                            onSelect={setOpenCommit}
+                            onMenu={openCommitMenu}
+                          />
                         )}
                       </div>
                     </div>
-                  ) : (
-                    <CommitDetailPane
-                      commit={openCommit}
-                      openPath={openPath}
-                      onOpenPath={setOpenPath}
-                      onHoverPath={path => openCommit && prefetchDiff(openCommit.hash, path)}
-                      hasCommits={commits.length > 0}
-                    />
+                    <div className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex">
+                      {tab === 'changes' ? (
+                        diff ? (
+                          <div className="min-h-0 flex-1 overflow-y-auto bg-diff-canvas">
+                            <FileDiff key={diff.path} change={diff} />
+                          </div>
+                        ) : (
+                          // Tab bar (h-11) + select-all toolbar (h-9) so the title shares a row
+                          // with the sidebar's "No local changes".
+                          <div className="mt-11">
+                            <div className="h-9" aria-hidden />
+                            <PaneEmpty
+                              title={files.length === 0 ? 'No local changes' : 'No file selected'}
+                              description={
+                                files.length === 0
+                                  ? 'There are no uncommitted changes in this repository.'
+                                  : 'Select a file to see what changed since the last commit.'
+                              }
+                            />
+                          </div>
+                        )
+                      ) : openCommit && openPath ? (
+                        <div className="flex min-h-0 flex-1 flex-col bg-diff-canvas">
+                          <div className="flex shrink-0 items-center gap-2 border-b bg-diff-panel px-3 py-2.5">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-8 shrink-0 px-2 text-sm font-normal"
+                              onClick={() => {
+                                setOpenPath('');
+                                setDiff(null);
+                              }}
+                            >
+                              ← {openCommit.short}
+                            </Button>
+                            <span className="min-w-0 truncate text-sm font-normal leading-relaxed text-muted-foreground">
+                              {openPath}
+                            </span>
+                          </div>
+                          <div className="min-h-0 flex-1 overflow-y-auto">
+                            {diff ? (
+                              <FileDiff key={diff.path} change={diff} />
+                            ) : diffLoading ? (
+                              <p className="px-4 pt-4 text-sm text-muted-foreground">
+                                Loading diff…
+                              </p>
+                            ) : (
+                              <p className="px-4 pt-4 text-sm text-muted-foreground">
+                                Could not load changes for this file.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <CommitDetailPane
+                          commit={openCommit}
+                          openPath={openPath}
+                          onOpenPath={setOpenPath}
+                          onHoverPath={path => openCommit && prefetchDiff(openCommit.hash, path)}
+                          hasCommits={commits.length > 0}
+                        />
+                      )}
+                    </div>
+                  </div>
+                ) : null}
+                <div
+                  className={cn(
+                    'min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
+                    pane === 'chat' ? 'flex' : 'hidden'
                   )}
-                </div>
-              </div>
-            ) : (
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                {viewingCaptures && (
-                  <div className="flex h-11 shrink-0 flex-nowrap items-center gap-2 border-b bg-card px-3">
-                    {activeSession ? (
-                      <>
-                        {captureFilterButton}
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="ml-auto h-7 gap-1.5 rounded-sm px-2 text-sm font-normal text-muted-foreground hover:text-destructive"
-                          title="Delete all captures"
-                          onClick={() => setConfirmCaptureDelete(activeSession.id)}
-                        >
-                          <Trash2Icon className="size-3.5" />
-                          Delete
-                        </Button>
-                      </>
-                    ) : (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="h-7 gap-1.5 rounded-sm px-2 text-sm font-normal"
-                        disabled={scanning}
-                        onClick={onRescan}
-                      >
+                >
+                  {viewingCaptures && !activeSession && !agentShowUsage ? (
+                    <PaneEmpty
+                      title="No captures yet"
+                      description="Prompts you send in Cursor, Claude, VS Code, Codex, and Antigravity show up here."
+                    >
+                      <Button variant="outline" size="sm" disabled={scanning} onClick={onRescan}>
                         <RefreshCwIcon className={`size-3.5 ${scanning ? 'animate-spin' : ''}`} />
                         {scanning ? 'Checking…' : 'Check for prompts'}
                       </Button>
-                    )}
-                  </div>
-                )}
-                {viewingCaptures && !activeSession ? (
-                  <PaneEmpty
-                    title="No captures yet"
-                    description="Prompts you send in Cursor, Claude, VS Code, Codex, and Antigravity show up here."
-                  >
-                    <Button variant="outline" size="sm" disabled={scanning} onClick={onRescan}>
-                      <RefreshCwIcon className={`size-3.5 ${scanning ? 'animate-spin' : ''}`} />
-                      {scanning ? 'Checking…' : 'Check for prompts'}
-                    </Button>
-                  </PaneEmpty>
-                ) : (
-                  <AgentModePane
-                    idePrompts={idePromptTurns}
-                    captureOnly={viewingCaptures}
-                    onOpenAgentSettings={onOpenAgentSettings}
-                    projectId={project.id}
-                    projectName={project.name}
-                    folder={folder || folders[0] || ''}
-                    selectedChatId={selectedAgentChatId}
-                    onSelectChat={selectAgentChat}
-                    onContextChanged={agentContextChanged}
-                    liveClearKey={agentLiveClearKey}
-                    forgetChatId={agentForgetChatId}
-                    showUsage={agentShowUsage}
-                    showSettings={agentShowSettings}
-                    toolbarRefreshKey={agentToolbarRefreshKey}
-                  />
-                )}
-              </div>
+                    </PaneEmpty>
+                  ) : (
+                    <AgentModePane
+                      idePrompts={idePromptTurns}
+                      captureOnly={viewingCaptures}
+                      onOpenAgentSettings={onOpenAgentSettings}
+                      projectId={project.id}
+                      projectName={project.name}
+                      folder={folder || folders[0] || ''}
+                      selectedChatId={selectedAgentChatId}
+                      onSelectChat={selectAgentChat}
+                      onContextChanged={agentContextChanged}
+                      liveClearKey={agentLiveClearKey}
+                      forgetChatId={agentForgetChatId}
+                      showUsage={agentShowUsage}
+                      showSettings={agentShowSettings}
+                      toolbarRefreshKey={agentToolbarRefreshKey}
+                    />
+                  )}
+                </div>
+              </>
             )}
           </div>
         </div>

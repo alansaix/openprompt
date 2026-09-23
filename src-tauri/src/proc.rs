@@ -21,6 +21,12 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// why this is safe to use for every spawn rather than only the noisy ones.
 /// Off Windows it is a plain `Command::new`.
 ///
+/// On Windows, stdin starts as null. A GUI process has no console; leaving
+/// stdin inherited makes Windows allocate one for `cmd.exe`, `git.exe`, and
+/// npm `.cmd` shims even with `CREATE_NO_WINDOW`, which is the window that
+/// flashes open and shut. `output()` still captures stdout and stderr.
+/// Callers that need a pipe set it afterwards.
+///
 /// Use this instead of `Command::new` for anything that can run on Windows.
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     #[allow(unused_mut)]
@@ -28,7 +34,9 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
         cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.stdin(Stdio::null());
     }
     cmd
 }

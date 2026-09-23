@@ -108,12 +108,74 @@ fn read_new_lines(path: &Path, st: &mut FileState) -> Vec<String> {
 /// Attribute the file writes an agent reported in one transcript line.
 static TRANSCRIPT_FOLDER: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
 
+/// Proofs `remember_folder` handed to adoption during this test thread.
+#[cfg(test)]
+thread_local! {
+    static PROVED_FOLDERS: std::cell::RefCell<Vec<(PathBuf, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Remember the workspace an edit in this transcript proved.
-fn remember_folder(transcript: &Path, folder: &str) {
-    if let Ok(mut m) = TRANSCRIPT_FOLDER.lock() {
-        if m.get(transcript).map(String::as_str) != Some(folder) {
-            m.insert(transcript.to_path_buf(), folder.to_string());
+///
+/// True the first time this transcript is tied to `folder` (or when it switches).
+/// That edge re-homes prompts captured before any path proved a workspace.
+fn remember_folder(transcript: &Path, folder: &str) -> bool {
+    let newly = match TRANSCRIPT_FOLDER.lock() {
+        Ok(mut m) => {
+            if m.get(transcript).map(String::as_str) == Some(folder) {
+                false
+            } else {
+                m.insert(transcript.to_path_buf(), folder.to_string());
+                true
+            }
         }
+        Err(_) => false,
+    };
+    if newly {
+        // History reads and edit lines both remember the folder before the
+        // mention handler runs. Adopting here is what moves the first prompt;
+        // doing it only in the handler skipped it once the memo was warm.
+        adopt_proved(transcript, folder);
+    }
+    newly
+}
+
+/// Re-home recent unassigned prompts now that `transcript` has a workspace.
+fn adopt_proved(transcript: &Path, folder: &str) {
+    // Unit tests prove the hook fired. They must not write the user's prompt DB.
+    #[cfg(test)]
+    {
+        PROVED_FOLDERS.with(|p| {
+            p.borrow_mut()
+                .push((transcript.to_path_buf(), folder.to_string()));
+        });
+    }
+    #[cfg(not(test))]
+    adopt_proved_into_db(transcript, folder);
+}
+
+#[cfg(not(test))]
+fn adopt_proved_into_db(transcript: &Path, folder: &str) {
+    let Some(source) = source_for(transcript) else {
+        return;
+    };
+    let store = read_store();
+    let Some(project) = crate::store::project_for_folder(&store, folder) else {
+        return;
+    };
+    let Ok(conn) = crate::db::open() else { return };
+    match crate::track::adopt_unassigned(&conn, folder, &project, source) {
+        Ok(n) if n > 0 => {
+            if let Err(e) = crate::track::snapshot_unstarted(&conn, &project, source) {
+                log_line(&format!("transcript mention snapshot err={e}"));
+            }
+            crate::commands::mark_dirty(&project);
+            log_line(&format!(
+                "transcript mention source={source} adopted {n} into {folder}"
+            ));
+        }
+        Ok(_) => {}
+        Err(e) => log_line(&format!("transcript mention adopt err={e}")),
     }
 }
 
@@ -135,12 +197,9 @@ fn record_edits(source: &str, path: &Path, line: &Value) {
     let store = read_store();
     let from_line = extract_folder(source, path, line);
     for e in edits {
-        // Antigravity's transcript names no workspace - find the watched folder
-        let Some(folder) = from_line
-            .clone()
-            .filter(|f| crate::store::project_for_folder(&store, f).is_some())
-            .or_else(|| crate::track::folder_for_path(&store, &e.path))
-        else {
+        // The file's own connected folder, not the transcript's. Claude's cwd
+        // and Cursor's workspace are only one folder of the project.
+        let Some(folder) = edit_folder(&store, from_line.as_deref(), &e.path) else {
             log_line(&format!(
                 "transcript edit source={source} no watched folder {}",
                 e.path
@@ -207,9 +266,10 @@ fn handle_path(path: &Path, states: &States) {
                 )),
                 Err(e) => log_line(&format!("disk capture source={source} err={e}")),
             }
-            // Copilot appends the request only after the reply — edits are on this line.
+            // A finished Copilot request already includes the reply. An in-progress
+            // one is only the user text; the file edits land in later patches.
             record_edits(source, path, &v);
-            if source == "vscode" {
+            if source == "vscode" && super::vscode::request_already_done(&v) {
                 settle_folder(source, folder.as_deref());
             }
             continue;
@@ -253,6 +313,19 @@ fn note_turn(source: &str, path: &Path, line: &Value, folder: Option<&str>) {
         settle_folder(source, Some(&folder));
         return;
     }
+    // Copilot writes the user line first, then patches the reply. Wait until
+    // those patches stop, then import the tree (there is usually no file list).
+    if source == "vscode" {
+        if let Some(project) = crate::store::project_for_folder(&read_store(), &folder) {
+            if super::vscode::reply_landed(line) {
+                crate::track::note_turn_tools(&project, source);
+                crate::track::note_turn_closing(&project, source);
+            } else {
+                crate::track::nudge_closing_turn(&project, source);
+            }
+        }
+        return;
+    }
     if turn_closing(source, line) {
         if let Some(project) = crate::store::project_for_folder(&read_store(), &folder) {
             crate::track::note_turn_closing(&project, source);
@@ -281,28 +354,41 @@ fn folder_from_history(transcript: &Path) -> Option<String> {
     Some(folder)
 }
 
+/// Which watched folder an edit belongs to.
+///
+/// Prefer the transcript folder so a relative path (`src/a.ts` from Codex or
+/// Cursor) and a file outside the project stay as they do today. A file that
+/// lives in a *different* connected folder of the same project is tracked
+/// there: Claude's `cwd` and Cursor's workspace name only one of the folders,
+/// and using that one made `relative_to` drop every edit in the others.
+fn edit_folder(store: &Value, from_line: Option<&str>, path: &str) -> Option<String> {
+    let line = from_line.filter(|f| crate::store::project_for_folder(store, f).is_some());
+    let by_path = crate::track::folder_for_path(store, path);
+    match (line, by_path) {
+        (Some(line_folder), Some(path_folder))
+            if crate::paths::folder_key(line_folder) != crate::paths::folder_key(&path_folder)
+                && crate::store::project_for_folder(store, line_folder)
+                    == crate::store::project_for_folder(store, &path_folder) =>
+        {
+            Some(path_folder)
+        }
+        (Some(line_folder), _) => Some(line_folder.to_string()),
+        (None, path_folder) => path_folder,
+    }
+}
+
 /// A line with no prompt or edit can still prove the workspace.
-fn note_folder_mention(source: &str, transcript: &Path, raw: &str) {
+fn note_folder_mention(_source: &str, transcript: &Path, raw: &str) {
     if remembered_folder(transcript).is_some() {
         return;
     }
     let store = read_store();
-    let Some((folder, project)) = folder_mentioned(raw, &crate::store::all_watched_folders(&store))
+    let Some((folder, _)) = folder_mentioned(raw, &crate::store::all_watched_folders(&store))
     else {
         return;
     };
+    // Adopts on this first proof. A later line sees the memo and returns above.
     remember_folder(transcript, &folder);
-    let Ok(conn) = crate::db::open() else { return };
-    match crate::track::adopt_unassigned(&conn, &folder, &project, source) {
-        Ok(n) if n > 0 => {
-            crate::commands::mark_dirty(&project);
-            log_line(&format!(
-                "transcript mention source={source} adopted {n} into {folder}"
-            ));
-        }
-        Ok(_) => {}
-        Err(e) => log_line(&format!("transcript mention adopt err={e}")),
-    }
 }
 
 fn watch_root(watcher: &mut RecommendedWatcher, root: &Path) {
@@ -572,5 +658,82 @@ mod tests {
         remember_folder(&anti, "/w/project-b");
         assert_eq!(remembered_folder(&anti).as_deref(), Some("/w/project-b"));
         assert_eq!(remembered_folder(&other), None);
+    }
+
+    /// Claude's cwd and Cursor's workspace are one connected folder. An edit in
+    /// another folder of the same project is tracked there. Codex, VS Code and
+    /// Antigravity keep the transcript folder for relative paths and for files
+    /// that are not in a sibling folder of that project.
+    #[test]
+    fn edits_in_a_sibling_connected_folder_are_tracked_there() {
+        let backend = "/work/Project/Backend";
+        let frontend = "/work/Project/Frontend";
+        let store = serde_json::json!({
+            "projects": [
+                { "id": "app", "folders": [backend, frontend] },
+                { "id": "other", "folders": ["/work/other"] }
+            ]
+        });
+        let file = |folder: &str, name: &str| format!("{folder}/{name}");
+        // Claude session rooted in Frontend, writing the backend.
+        assert_eq!(
+            edit_folder(&store, Some(frontend), &file(backend, "server.js")).as_deref(),
+            Some(backend)
+        );
+        // Cursor workspace is Backend, editing the frontend.
+        assert_eq!(
+            edit_folder(&store, Some(backend), &file(frontend, "index.html")).as_deref(),
+            Some(frontend)
+        );
+        // The file is already in the transcript folder.
+        assert_eq!(
+            edit_folder(&store, Some(backend), &file(backend, "server.js")).as_deref(),
+            Some(backend)
+        );
+        // Antigravity names no workspace; the path decides.
+        assert_eq!(
+            edit_folder(&store, None, &file(frontend, "index.html")).as_deref(),
+            Some(frontend)
+        );
+        // Codex / Cursor relative path stays with the transcript folder.
+        assert_eq!(
+            edit_folder(&store, Some(backend), "src/server.js").as_deref(),
+            Some(backend)
+        );
+        // A file in a different project is not pulled off the transcript folder.
+        assert_eq!(
+            edit_folder(&store, Some(backend), "/work/other/main.ts").as_deref(),
+            Some(backend)
+        );
+    }
+
+    /// The first proof of a workspace is the moment unassigned prompts can move.
+    /// A repeat proof must not look new, or adoption would run on every line.
+    #[test]
+    fn a_workspace_proof_is_new_exactly_once() {
+        let anti = PathBuf::from(
+            "/h/.gemini/antigravity/brain/prove-once/.system_generated/logs/transcript.jsonl",
+        );
+        PROVED_FOLDERS.with(|p| p.borrow_mut().clear());
+        assert_eq!(remembered_folder(&anti), None);
+        assert!(
+            remember_folder(&anti, "/w/project-a"),
+            "the line that first names the workspace is a new proof"
+        );
+        assert!(
+            !remember_folder(&anti, "/w/project-a"),
+            "the same workspace proved again is not a new proof"
+        );
+        // a different workspace in the same transcript is a new proof
+        assert!(remember_folder(&anti, "/w/project-b"));
+        let proved = PROVED_FOLDERS.with(|p| p.borrow().clone());
+        assert_eq!(
+            proved,
+            vec![
+                (anti.clone(), "/w/project-a".to_string()),
+                (anti, "/w/project-b".to_string()),
+            ],
+            "only a new proof re-homes prompts captured before the workspace was known"
+        );
     }
 }

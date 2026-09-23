@@ -16,9 +16,12 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 const MAX_FILE_BYTES: u64 = 512 * 1024;
 const SKIP_DIRS: [&str; 3] = ["node_modules", "target", "dist"];
 
-/// Walk `root` → (relative path, content). Skips hidden, SKIP_DIRS, binary, oversized.
-pub(crate) fn list_text_files(root: &Path) -> Vec<(String, String)> {
-    let mut out = vec![];
+/// Walk text files under `root`. The callback sees one file, then that text
+/// is dropped — a snapshot must not hold the whole tree at once.
+pub(crate) fn for_each_text_file(
+    root: &Path,
+    mut f: impl FnMut(&str, &str) -> Result<(), String>,
+) -> Result<(), String> {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -54,10 +57,10 @@ pub(crate) fn list_text_files(root: &Path) -> Vec<(String, String)> {
                 .unwrap_or(&p)
                 .to_string_lossy()
                 .replace('\\', "/");
-            out.push((rel, text));
+            f(&rel, &text)?;
         }
     }
-    out
+    Ok(())
 }
 
 fn sanitize(id: &str) -> String {
@@ -195,8 +198,16 @@ fn save_map(repo: &Path, map: &Map<String, Value>) -> Result<(), String> {
 fn prefix_for(repo: &Path, folder: &str) -> Result<String, String> {
     let want = crate::paths::folder_key(folder);
     let mut map = load_map(repo);
-    if let Some(k) = map.keys().find(|k| crate::paths::folder_key(k) == want).cloned() {
-        let p = map.get(&k).and_then(|v| v.as_str()).unwrap_or("d0").to_string();
+    if let Some(k) = map
+        .keys()
+        .find(|k| crate::paths::folder_key(k) == want)
+        .cloned()
+    {
+        let p = map
+            .get(&k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("d0")
+            .to_string();
         if k != folder {
             if let Some(v) = map.remove(&k) {
                 map.insert(folder.to_string(), v);
@@ -230,7 +241,7 @@ pub fn commit_snapshot(project_id: &str, folders: &[String]) -> Result<String, S
         }
         let prefix = prefix_for(&repo, folder)?;
         let dest = repo.join(&prefix);
-        write_tree(&dest, &list_text_files(Path::new(folder)))?;
+        write_tree(&dest, Path::new(folder))?;
     }
     git(&repo, &["add", "-A"])?;
     git(
@@ -250,20 +261,42 @@ pub fn commit_snapshot(project_id: &str, folders: &[String]) -> Result<String, S
     git(&repo, &["rev-parse", "HEAD"])
 }
 
-fn write_tree(dest: &Path, files: &[(String, String)]) -> Result<(), String> {
+/// Start of this prompt's mini-git window.
+///
+/// VS Code appends the request only after the agent has already written the
+/// files, so the commit just taken is the end of the window when its tree
+/// differs from its parent. A prompt that changed nothing keeps `committed`.
+/// Every other IDE logs the prompt first, and must keep `committed` — using
+/// the parent there would claim edits that landed before this prompt.
+pub fn window_start(project_id: &str, committed: &str, late: bool) -> String {
+    if !late || !committed.chars().all(|c| c.is_ascii_hexdigit()) {
+        return committed.to_string();
+    }
+    let repo = repo_dir(project_id);
+    let Ok(parent) = git(&repo, &["rev-parse", "--verify", &format!("{committed}^")]) else {
+        return committed.to_string();
+    };
+    match diff_snapshots(project_id, &parent, committed) {
+        Ok(d) if !d.is_empty() => parent,
+        _ => committed.to_string(),
+    }
+}
+
+fn write_tree(dest: &Path, root: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dest).map_err(err)?;
     let mut keep = HashSet::new();
-    for (rel, content) in files {
+    for_each_text_file(root, |rel, content| {
         if rel.is_empty() || rel.split('/').any(|s| s == "..") {
-            continue;
+            return Ok(());
         }
-        keep.insert(rel.clone());
+        keep.insert(rel.to_string());
         let path = dest.join(rel);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(err)?;
         }
         std::fs::write(&path, content).map_err(err)?;
-    }
+        Ok(())
+    })?;
     prune(dest, dest, &keep);
     Ok(())
 }

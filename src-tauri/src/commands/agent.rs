@@ -153,11 +153,10 @@ pub fn agent_run_task(
     crate::account::sync();
     let mode = if chat == Some(true) {
         Some("plan".into())
-    } else if stages
-        .as_ref()
-        .is_some_and(|s| s.iter().any(|x| x.eq_ignore_ascii_case("plan"))
-            && !s.iter().any(|x| x.eq_ignore_ascii_case("build")))
-    {
+    } else if stages.as_ref().is_some_and(|s| {
+        s.iter().any(|x| x.eq_ignore_ascii_case("plan"))
+            && !s.iter().any(|x| x.eq_ignore_ascii_case("build"))
+    }) {
         Some("plan".into())
     } else {
         Some("build".into())
@@ -235,9 +234,7 @@ pub fn agent_delete_context_task(project_id: String, task_id: String) -> Result<
     match crate::session::delete(&task_id) {
         Ok(()) => Ok(json!({ "deleted": true })),
         Err(e) => {
-            let id: i64 = task_id
-                .parse()
-                .map_err(|_| e.clone())?;
+            let id: i64 = task_id.parse().map_err(|_| e.clone())?;
             crate::agents::delete_context_task(&project_id, id)?;
             Ok(json!({ "deleted": true }))
         }

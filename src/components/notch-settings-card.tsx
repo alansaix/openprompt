@@ -26,11 +26,9 @@ import {
 } from '@/components/workspace/shared';
 import {
   NOTCH_EVENT,
-  notchHooksInstalled,
   notchState,
   refreshNotch,
   setNotchConfig,
-  setNotchHooks,
   type NotchConfig,
   type NotchEdge,
   type NotchSize,
@@ -113,16 +111,11 @@ const WEEKLY: {
 export function NotchSettingsCard({ platform }: { platform: string }) {
   const [snap, setSnap] = React.useState<NotchSnapshot | null>(null);
   const [busy, setBusy] = React.useState(false);
-  /** null until read from ~/.claude/settings.json. */
-  const [hooks, setHooks] = React.useState<boolean | null>(null);
 
   React.useEffect(() => {
     let alive = true;
     notchState()
       .then(s => alive && setSnap(s))
-      .catch(() => {});
-    notchHooksInstalled()
-      .then(on => alive && setHooks(on))
       .catch(() => {});
     // Changes made from the notch itself (hide, drag) show up here too.
     const un = listen<NotchSnapshot>(NOTCH_EVENT, e => setSnap(e.payload));
@@ -178,18 +171,6 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
 
   const snoozed = cfg.visible && cfg.snoozedUntil > Date.now();
 
-  const toggleHooks = async (on: boolean) => {
-    setBusy(true);
-    try {
-      setHooks(await setNotchHooks(on));
-      toast(on ? 'Claude Code hooks installed' : 'Claude Code hooks removed');
-    } catch (e) {
-      toast.error(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const edge = cfg.edge === 'left' ? 'left' : 'right';
 
   return (
@@ -235,25 +216,6 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
                   </button>
                 </p>
               )}
-            </div>
-          </div>
-
-          <div className="flex items-start gap-3">
-            <Checkbox
-              id="notch-hooks"
-              checked={hooks === true}
-              disabled={busy || hooks === null}
-              onCheckedChange={v => void toggleHooks(v === true)}
-            />
-            <div className="space-y-1">
-              <Label htmlFor="notch-hooks" className={settingsFieldLabelClass}>
-                Claude Code hooks
-              </Label>
-              <p className={settingsBodyTextClass}>
-                Claude Code reports its own state, so waiting for your approval shows exactly when
-                it happens. Adds OpenPrompt&apos;s hooks to ~/.claude/settings.json next to yours,
-                after a backup; new Claude sessions pick them up.
-              </p>
             </div>
           </div>
 

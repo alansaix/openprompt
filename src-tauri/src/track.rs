@@ -9,7 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::capture::parse::{Change, Edit};
-use crate::prompt_git::{self, list_text_files};
+use crate::prompt_git;
 
 /// Abandoned IDE prompts (no turn-end seen) seal after this so later hand
 /// edits stay on the Git tab.
@@ -32,11 +32,6 @@ static OPEN_TURNS: LazyLock<Mutex<HashMap<(String, String), OpenTurn>>> =
 
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
-}
-
-/// Walk `root` → (relative path, content). Skips hidden, SKIP_DIRS, binary, oversized.
-fn list_files(root: &Path) -> Vec<(String, String)> {
-    list_text_files(root)
 }
 
 /// Diff `folder` against its baseline. Updates the snapshot only — disk walks
@@ -104,24 +99,36 @@ fn scan_folder(
     if !root.is_dir() {
         return Err(format!("Folder not found: {folder}"));
     }
-    let current = list_files(root);
-    let mut baseline: HashMap<String, String> = conn
-        .prepare("SELECT path, content FROM baseline WHERE folder = ?1")
-        .map_err(err)?
-        .query_map([folder], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(err)?
-        .filter_map(Result::ok)
-        .collect();
     // Empty baseline = first visit; seed it without treating the tree as new files.
-    let seeded = !baseline.is_empty();
+    let seeded = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM baseline WHERE folder = ?1)",
+            [folder],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        != 0;
 
+    let mut seen = HashSet::new();
     let mut n = 0;
     conn.execute_batch("BEGIN").map_err(err)?;
     let done = (|| -> Result<(), String> {
-        for (path, content) in &current {
-            let before = baseline.remove(path);
-            if before.as_deref() == Some(content.as_str()) {
-                continue;
+        // One file at a time. Holding every file plus the baseline table was
+        // the whole project in memory twice.
+        prompt_git::for_each_text_file(root, |path, content| {
+            if !seen.insert(path.to_string()) {
+                return Ok(());
+            }
+            let before: Option<String> = conn
+                .query_row(
+                    "SELECT content FROM baseline WHERE folder = ?1 AND path = ?2",
+                    params![folder, path],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(err)?;
+            if before.as_deref() == Some(content) {
+                return Ok(());
             }
             if seeded {
                 n += 1;
@@ -131,8 +138,17 @@ fn scan_folder(
                 params![folder, path, content],
             )
             .map_err(err)?;
-        }
-        for (path, _) in baseline {
+            Ok(())
+        })?;
+        let stale: Vec<String> = conn
+            .prepare("SELECT path FROM baseline WHERE folder = ?1")
+            .map_err(err)?
+            .query_map([folder], |r| r.get::<_, String>(0))
+            .map_err(err)?
+            .filter_map(Result::ok)
+            .filter(|path| !seen.contains(path))
+            .collect();
+        for path in stale {
             if root.join(&path).exists() {
                 continue;
             }
@@ -196,20 +212,48 @@ pub fn seal_prompt(conn: &Connection, prompt_id: i64) -> Result<(), String> {
 /// Seal leftover open prompts without importing later hand edits. Call before
 /// inserting the next prompt — the previous turn should already have settled.
 pub fn close_open_prompts(conn: &Connection, project_id: &str) -> Result<(), String> {
+    close_open(conn, project_id, None)
+}
+
+/// Seal only this IDE's open prompts. Another IDE's turn is still writing files;
+/// closing it here dropped those edits (Antigravity's diff arrived after Codex started).
+pub fn close_open_source(conn: &Connection, project_id: &str, source: &str) -> Result<(), String> {
+    close_open(conn, project_id, Some(source))
+}
+
+fn close_open(conn: &Connection, project_id: &str, source: Option<&str>) -> Result<(), String> {
     if project_id.is_empty() {
         return Ok(());
     }
-    let ids: Vec<i64> = conn
-        .prepare("SELECT id FROM prompts WHERE project_id = ?1 AND COALESCE(sealed, 0) = 0")
-        .map_err(err)?
-        .query_map([project_id], |r| r.get(0))
-        .map_err(err)?
-        .filter_map(Result::ok)
-        .collect();
+    let ids: Vec<i64> = match source {
+        Some(source) => conn
+            .prepare(
+                "SELECT id FROM prompts
+                 WHERE project_id = ?1 AND source = ?2 AND COALESCE(sealed, 0) = 0",
+            )
+            .map_err(err)?
+            .query_map(params![project_id, source], |r| r.get(0))
+            .map_err(err)?
+            .filter_map(Result::ok)
+            .collect(),
+        None => conn
+            .prepare("SELECT id FROM prompts WHERE project_id = ?1 AND COALESCE(sealed, 0) = 0")
+            .map_err(err)?
+            .query_map([project_id], |r| r.get(0))
+            .map_err(err)?
+            .filter_map(Result::ok)
+            .collect(),
+    };
     for id in ids {
-        finish_prompt(conn, project_id, id, false)?;
+        // Copilot's reply patches may not have gone quiet yet. The files it
+        // wrote since this prompt's opening snapshot still belong to it.
+        let import = source == Some("vscode");
+        finish_prompt(conn, project_id, id, import)?;
     }
-    forget_project_turns(project_id);
+    match source {
+        Some(source) => forget_source_turns(project_id, source),
+        None => forget_project_turns(project_id),
+    }
     Ok(())
 }
 
@@ -227,6 +271,25 @@ pub fn seal_idle_prompts(conn: &Connection) -> Result<usize, String> {
 
 /// Snapshot all project folders as this prompt's starting tree (mini-git before).
 pub fn begin_prompt(conn: &Connection, project_id: &str, prompt_id: i64) -> Result<(), String> {
+    begin_prompt_at(conn, project_id, prompt_id, false)
+}
+
+/// Like [`begin_prompt`], for a prompt logged after the files were already written
+/// (VS Code Copilot appends the request at the end of the reply).
+pub fn begin_prompt_late(
+    conn: &Connection,
+    project_id: &str,
+    prompt_id: i64,
+) -> Result<(), String> {
+    begin_prompt_at(conn, project_id, prompt_id, true)
+}
+
+fn begin_prompt_at(
+    conn: &Connection,
+    project_id: &str,
+    prompt_id: i64,
+    late: bool,
+) -> Result<(), String> {
     if project_id.is_empty() {
         return Ok(());
     }
@@ -236,13 +299,40 @@ pub fn begin_prompt(conn: &Connection, project_id: &str, prompt_id: i64) -> Resu
     }
     match prompt_git::commit_snapshot(project_id, &folders) {
         Ok(sha) => {
+            let before = prompt_git::window_start(project_id, &sha, late);
             conn.execute(
                 "UPDATE prompts SET before_sha = ?1 WHERE id = ?2",
-                params![sha, prompt_id],
+                params![before, prompt_id],
             )
             .map_err(err)?;
         }
         Err(e) => crate::paths::log_line(&format!("mini-git begin {project_id}: {e}")),
+    }
+    Ok(())
+}
+
+/// Adopted prompts were saved before a workspace was known, so they never
+/// took a starting snapshot. Snapshot the ones still open.
+pub fn snapshot_unstarted(conn: &Connection, project_id: &str, source: &str) -> Result<(), String> {
+    let cutoff = crate::store::now_ms().saturating_sub(ATTR_WINDOW_MS);
+    let ids: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM prompts
+             WHERE project_id = ?1 AND source = ?2 AND before_sha IS NULL
+               AND COALESCE(sealed, 0) = 0 AND at >= ?3
+             ORDER BY at ASC, id ASC",
+        )
+        .map_err(err)?
+        .query_map(params![project_id, source, cutoff], |r| r.get(0))
+        .map_err(err)?
+        .filter_map(Result::ok)
+        .collect();
+    let late = source == "vscode";
+    for id in &ids {
+        begin_prompt_at(conn, project_id, *id, late)?;
+    }
+    if let Some(id) = ids.last() {
+        watch_turn_if_absent(project_id, source, *id);
     }
     Ok(())
 }
@@ -337,6 +427,10 @@ fn forget_project_turns(project_id: &str) {
     with_turns(|m| m.retain(|(pid, _), _| pid != project_id));
 }
 
+fn forget_source_turns(project_id: &str, source: &str) {
+    with_turns(|m| m.retain(|(pid, src), _| pid != project_id || src != source));
+}
+
 /// Start watching this IDE turn so it can seal when the assistant finishes.
 pub fn watch_turn(project_id: &str, source: &str, prompt_id: i64) {
     if project_id.is_empty() || source == "agent" {
@@ -385,6 +479,22 @@ pub fn note_turn_tools(project_id: &str, source: &str) {
             t.saw_tools = true;
             t.closing = false;
             t.last_ms = now;
+        }
+    });
+}
+
+/// A later transcript line arrived while this turn was already winding down.
+/// Keeps the quiet timer from sealing in the middle of Copilot's reply patches.
+pub fn nudge_closing_turn(project_id: &str, source: &str) {
+    if project_id.is_empty() || source == "agent" {
+        return;
+    }
+    let now = crate::store::now_ms();
+    with_turns(|m| {
+        if let Some(t) = m.get_mut(&(project_id.to_string(), source.to_string())) {
+            if t.closing {
+                t.last_ms = now;
+            }
         }
     });
 }
@@ -596,11 +706,13 @@ fn prompt_for_edit(
     project_id: &str,
     source: &str,
 ) -> Result<Option<i64>, String> {
+    // Same IDE only. An open Codex prompt must not take Antigravity's edit.
     let located: Option<(i64, i64)> = if project_id.is_empty() {
         conn.query_row(
-            "SELECT id, at FROM prompts WHERE folder = ?1 AND COALESCE(sealed, 0) = 0
+            "SELECT id, at FROM prompts
+             WHERE folder = ?1 AND source = ?2 AND COALESCE(sealed, 0) = 0
              ORDER BY at DESC, id DESC LIMIT 1",
-            [folder],
+            params![folder, source],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
@@ -608,9 +720,10 @@ fn prompt_for_edit(
     } else {
         conn.query_row(
             "SELECT id, at FROM prompts
-             WHERE project_id = ?1 AND COALESCE(sealed, 0) = 0 AND folder IS NOT NULL
+             WHERE project_id = ?1 AND source = ?2 AND COALESCE(sealed, 0) = 0
+               AND folder IS NOT NULL
              ORDER BY at DESC, id DESC LIMIT 1",
-            [project_id],
+            params![project_id, source],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
@@ -642,7 +755,33 @@ fn prompt_for_edit(
         .map_err(err)?;
         return Ok(Some(id));
     }
-    Ok(located.map(|(id, _)| id))
+    if let Some((id, _)) = located {
+        return Ok(Some(id));
+    }
+    // FileChange / GENERIC diffs often land after a quiet seal or after another
+    // IDE's prompt closed this one. Keep them on this IDE's latest prompt.
+    let sealed: Option<i64> = if project_id.is_empty() {
+        conn.query_row(
+            "SELECT id FROM prompts
+             WHERE folder = ?1 AND source = ?2 AND at >= ?3
+             ORDER BY at DESC, id DESC LIMIT 1",
+            params![folder, source, cutoff],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)?
+    } else {
+        conn.query_row(
+            "SELECT id FROM prompts
+             WHERE project_id = ?1 AND source = ?2 AND at >= ?3 AND folder IS NOT NULL
+             ORDER BY at DESC, id DESC LIMIT 1",
+            params![project_id, source, cutoff],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)?
+    };
+    Ok(sealed)
 }
 
 /// Re-home recent unassigned prompts of `source` into `folder`.
@@ -696,7 +835,9 @@ pub fn record_edit(
     let Some(prompt_id) = prompt_for_edit(conn, folder, project_id, source)? else {
         return Ok(()); // no prompt to attribute this to
     };
-    watch_turn_if_absent(project_id, source, prompt_id);
+    if !prompt_is_sealed(conn, prompt_id) {
+        watch_turn_if_absent(project_id, source, prompt_id);
+    }
     let (before, after) = match &edit.change {
         Change::Write(content) => (base, Some(content.clone())),
         Change::Delete => (
@@ -717,11 +858,25 @@ pub fn record_edit(
                 };
                 (Some(b), Some(after))
             }
-            // Cursor sends the substitution; undo it on disk for pre-edit content.
+            // The hunk may arrive before the file is written (Codex, Antigravity)
+            // or after (Cursor). Apply it in whichever direction matches disk.
             None => {
                 let disk = std::fs::read_to_string(&edit.path).map_err(err)?;
-                let before = disk.replacen(new, old, 1);
-                (Some(before), Some(disk))
+                let forward = if *all {
+                    disk.replace(old, new)
+                } else {
+                    disk.replacen(old, new, 1)
+                };
+                if forward != disk {
+                    (Some(disk), Some(forward))
+                } else {
+                    let back = if *all {
+                        disk.replace(new, old)
+                    } else {
+                        disk.replacen(new, old, 1)
+                    };
+                    (Some(back), Some(disk))
+                }
             }
         },
     };
@@ -1507,8 +1662,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A finished Agent Mode turn must not keep collecting every later dirty
-    /// file in the folder. Scan, then seal: only files from that turn stay.
+    /// A sealed prompt keeps only the edits recorded on that turn. A later
+    /// scan must not attach new files to it.
     #[test]
     fn sealed_prompt_keeps_only_its_own_edits() {
         let (conn, dir) = setup("seal");
@@ -1517,7 +1672,7 @@ mod tests {
         std::fs::write(dir.join("noise.md"), "n").unwrap();
         scan(&conn, &folder).unwrap();
 
-        crate::db::insert(&conn, "p1", "edit keep", "agent", 1, None, Some(&folder)).unwrap();
+        crate::db::insert(&conn, "p1", "edit keep", "cursor", 1, None, Some(&folder)).unwrap();
         let id = conn.last_insert_rowid();
         write_recorded(&conn, &folder, "keep.md", "b");
         seal_prompt(&conn, id).unwrap();
@@ -1668,5 +1823,288 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         prompt_git::drop_repo("p-quiet");
+    }
+
+    /// VS Code writes the prompt line after the agent has already edited.
+    /// The opening snapshot is the end of the window; the parent tree is the start.
+    #[test]
+    fn vscode_prompt_after_the_edit_owns_that_edit() {
+        let (conn, dir) = setup("vscode-late");
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("keep.md"), "a").unwrap();
+        scan(&conn, &folder).unwrap();
+        crate::db::insert(
+            &conn,
+            "p-vscode-late",
+            "earlier",
+            "cursor",
+            1,
+            None,
+            Some(&folder),
+        )
+        .unwrap();
+        let earlier = conn.last_insert_rowid();
+        begin_prompt(&conn, "p-vscode-late", earlier).unwrap();
+
+        std::fs::write(dir.join("keep.md"), "from vscode").unwrap();
+        crate::db::insert(
+            &conn,
+            "p-vscode-late",
+            "change it",
+            "vscode",
+            2,
+            None,
+            Some(&folder),
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        begin_prompt_late(&conn, "p-vscode-late", id).unwrap();
+        watch_turn("p-vscode-late", "vscode", id);
+        end_turn(&conn, "p-vscode-late", "vscode").unwrap();
+
+        let c = changes_for_prompt(&conn, id);
+        assert_eq!(
+            c.len(),
+            1,
+            "vscode prompt should own the edit already on disk"
+        );
+        assert_eq!(c[0]["path"], "keep.md");
+        assert_eq!(c[0]["before"], "a");
+        assert_eq!(c[0]["after"], "from vscode");
+        assert!(
+            changes_for_prompt(&conn, earlier).is_empty(),
+            "the previous prompt does not receive the vscode edit"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        prompt_git::drop_repo("p-vscode-late");
+    }
+
+    /// A VS Code prompt that changed nothing must not inherit the previous tree,
+    /// and an early IDE must not claim edits that were already on disk.
+    #[test]
+    fn late_hello_and_early_prompt_do_not_steal_a_tree() {
+        let (conn, dir) = setup("late-hello");
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("keep.md"), "a").unwrap();
+        scan(&conn, &folder).unwrap();
+        crate::db::insert(
+            &conn,
+            "p-late-hello",
+            "seed",
+            "cursor",
+            1,
+            None,
+            Some(&folder),
+        )
+        .unwrap();
+        begin_prompt(&conn, "p-late-hello", conn.last_insert_rowid()).unwrap();
+
+        crate::db::insert(
+            &conn,
+            "p-late-hello",
+            "hello from vscode",
+            "vscode",
+            2,
+            None,
+            Some(&folder),
+        )
+        .unwrap();
+        let hello = conn.last_insert_rowid();
+        begin_prompt_late(&conn, "p-late-hello", hello).unwrap();
+        watch_turn("p-late-hello", "vscode", hello);
+        end_turn(&conn, "p-late-hello", "vscode").unwrap();
+        assert!(changes_for_prompt(&conn, hello).is_empty());
+
+        std::fs::write(dir.join("keep.md"), "already written").unwrap();
+        crate::db::insert(
+            &conn,
+            "p-late-hello",
+            "next cursor prompt",
+            "cursor",
+            3,
+            None,
+            Some(&folder),
+        )
+        .unwrap();
+        let cursor = conn.last_insert_rowid();
+        begin_prompt(&conn, "p-late-hello", cursor).unwrap();
+        watch_turn("p-late-hello", "cursor", cursor);
+        end_turn(&conn, "p-late-hello", "cursor").unwrap();
+        assert!(
+            changes_for_prompt(&conn, cursor).is_empty(),
+            "an early prompt starts at the tree it found, including edits already there"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        prompt_git::drop_repo("p-late-hello");
+    }
+
+    /// Codex and Antigravity can report the hunk before the file is saved.
+    #[test]
+    fn replace_applies_when_disk_still_has_the_old_text() {
+        let (conn, dir) = setup("replace-old");
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("keep.md"), "seed").unwrap();
+        scan(&conn, &folder).unwrap();
+        crate::db::insert(&conn, "p1", "edit server", "codex", 1, None, Some(&folder)).unwrap();
+        let id = conn.last_insert_rowid();
+        let path = dir.join("fresh.txt");
+        std::fs::write(&path, "old line\n").unwrap();
+        record_edit(
+            &conn,
+            &folder,
+            "p1",
+            "codex",
+            &Edit {
+                path: path.to_string_lossy().into_owned(),
+                before: None,
+                change: Change::Replace {
+                    old: "old line".into(),
+                    new: "new line".into(),
+                    all: false,
+                },
+            },
+        )
+        .unwrap();
+        let c = changes_for_prompt(&conn, id);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0]["path"], "fresh.txt");
+        assert_eq!(c[0]["before"], "old line\n");
+        assert_eq!(c[0]["after"], "new line\n");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file diff that arrives after the prompt was sealed still belongs to that IDE.
+    #[test]
+    fn edit_after_seal_stays_on_that_sources_prompt() {
+        let (conn, dir) = setup("after-seal");
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("server.js"), "console.log(\"old\");\n").unwrap();
+        scan(&conn, &folder).unwrap();
+        let now = crate::store::now_ms();
+        crate::db::insert(
+            &conn,
+            "p-after-seal",
+            "use antigravity",
+            "antigravity",
+            now,
+            None,
+            Some(&folder),
+        )
+        .unwrap();
+        let anti = conn.last_insert_rowid();
+        seal_prompt(&conn, anti).unwrap();
+        crate::db::insert(
+            &conn,
+            "p-after-seal",
+            "use codex",
+            "codex",
+            now + 1,
+            None,
+            Some(&folder),
+        )
+        .unwrap();
+        let codex = conn.last_insert_rowid();
+
+        let path = dir.join("server.js");
+        std::fs::write(&path, "console.log(\"Anti\");\n").unwrap();
+        record_edit(
+            &conn,
+            &folder,
+            "p-after-seal",
+            "antigravity",
+            &Edit {
+                path: path.to_string_lossy().into_owned(),
+                before: None,
+                change: Change::Replace {
+                    old: "console.log(\"old\");".into(),
+                    new: "console.log(\"Anti\");".into(),
+                    all: false,
+                },
+            },
+        )
+        .unwrap();
+
+        let anti_changes = changes_for_prompt(&conn, anti);
+        assert_eq!(anti_changes.len(), 1);
+        assert_eq!(anti_changes[0]["path"], "server.js");
+        assert_eq!(anti_changes[0]["after"], "console.log(\"Anti\");\n");
+        assert!(changes_for_prompt(&conn, codex).is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Starting a prompt in one IDE must not close another IDE's open turn.
+    #[test]
+    fn another_ides_prompt_does_not_seal_this_turn() {
+        let (conn, dir) = setup("cross-seal");
+        let folder = dir.to_string_lossy().into_owned();
+        let now = crate::store::now_ms();
+        crate::db::insert(
+            &conn,
+            "p-cross",
+            "from anti",
+            "antigravity",
+            now,
+            None,
+            Some(&folder),
+        )
+        .unwrap();
+        let anti = conn.last_insert_rowid();
+        crate::db::insert(
+            &conn,
+            "p-cross",
+            "from codex",
+            "codex",
+            now + 1,
+            None,
+            Some(&folder),
+        )
+        .unwrap();
+        let codex = conn.last_insert_rowid();
+        close_open_source(&conn, "p-cross", "codex").unwrap();
+        assert!(!prompt_is_sealed(&conn, anti));
+        assert!(prompt_is_sealed(&conn, codex));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        prompt_git::drop_repo("p-cross");
+    }
+
+    /// Copilot appends the user text before it edits. Closing that still-open
+    /// prompt must keep the files written after the opening snapshot.
+    #[test]
+    fn vscode_prompt_keeps_edits_written_after_the_user_line() {
+        let (conn, dir) = setup("vscode-after");
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("keep.md"), "placeholder").unwrap();
+        scan(&conn, &folder).unwrap();
+        crate::db::insert(
+            &conn,
+            "p-vscode-after",
+            "update the text",
+            "vscode",
+            1,
+            None,
+            Some(&folder),
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        begin_prompt_late(&conn, "p-vscode-after", id).unwrap();
+        watch_turn("p-vscode-after", "vscode", id);
+
+        std::fs::write(dir.join("keep.md"), "vscode").unwrap();
+        close_open_source(&conn, "p-vscode-after", "vscode").unwrap();
+
+        let c = changes_for_prompt(&conn, id);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0]["path"], "keep.md");
+        assert_eq!(c[0]["before"], "placeholder");
+        assert_eq!(c[0]["after"], "vscode");
+        assert!(prompt_is_sealed(&conn, id));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        prompt_git::drop_repo("p-vscode-after");
     }
 }

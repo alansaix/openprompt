@@ -58,16 +58,57 @@ pub fn folder(path: &std::path::Path) -> Option<String> {
     v["payload"]["cwd"].as_str().map(str::to_string)
 }
 
-/// Codex reports each applied patch as `patch_apply_end` with a typed change
+/// File edits: legacy CLI `patch_apply_end`, or Desktop `item_completed` /
+/// `FileChange` (`type` + `unified_diff` / `content` on each path).
 pub fn edits(line: &Value) -> Vec<Edit> {
     if line["type"].as_str() != Some("event_msg") {
         return vec![];
     }
     let p = &line["payload"];
-    if p["type"].as_str() != Some("patch_apply_end") || p["success"].as_bool() == Some(false) {
-        return vec![];
+    match p["type"].as_str() {
+        Some("item_completed") if p["item"]["type"].as_str() == Some("FileChange") => {
+            desktop_changes(&p["item"]["changes"])
+        }
+        Some("patch_apply_end") if p["success"].as_bool() != Some(false) => {
+            patch_changes(&p["changes"])
+        }
+        _ => vec![],
     }
-    p["changes"]
+}
+
+fn diff_or_touch(diff: Option<&str>) -> Change {
+    diff.and_then(super::parse::change_from_unified_diff)
+        .unwrap_or(Change::Touch)
+}
+
+/// Desktop: `{ path: { type: "update"|"add"|"delete", unified_diff|content } }`.
+fn desktop_changes(changes: &Value) -> Vec<Edit> {
+    changes
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(path, ch)| {
+            let (before, change) = match ch["type"].as_str() {
+                Some("add") => {
+                    let c = ch["content"].as_str()?;
+                    (None, Change::Write(c.to_string()))
+                }
+                Some("delete") => (ch["content"].as_str().map(str::to_string), Change::Delete),
+                Some("update") => (None, diff_or_touch(ch["unified_diff"].as_str())),
+                _ => return None,
+            };
+            Some(Edit {
+                path: path.clone(),
+                before,
+                change,
+            })
+        })
+        .collect()
+}
+
+/// CLI: `{ path: { add: {content}, update: {unified_diff}, delete: {content} } }`.
+fn patch_changes(changes: &Value) -> Vec<Edit> {
+    changes
         .as_object()
         .into_iter()
         .flatten()
@@ -80,7 +121,7 @@ pub fn edits(line: &Value) -> Vec<Edit> {
                     Change::Delete,
                 )
             } else if ch["update"].is_object() {
-                (None, Change::Touch)
+                (None, diff_or_touch(ch["update"]["unified_diff"].as_str()))
             } else {
                 return None;
             };

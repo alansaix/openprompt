@@ -1186,6 +1186,3 @@ export const getNotchConfig = () => invoke<NotchConfig>('notch_get_config');
 export const setNotchConfig = (config: NotchConfig) =>
   invoke<NotchConfig>('notch_set_config', { config });
 export const refreshNotch = () => invoke<void>('notch_refresh');
-/** OpenPrompt's Claude Code hooks in ~/.claude/settings.json: exact waiting states. */
-export const notchHooksInstalled = () => invoke<boolean>('notch_hooks_installed');
-export const setNotchHooks = (on: boolean) => invoke<boolean>('notch_set_hooks', { on });

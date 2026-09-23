@@ -199,6 +199,15 @@ const label = (id: string | null | undefined) => (id ? (AGENT_LABELS[id] ?? id) 
 
 /** Last status per project, so returning to Agent Mode renders at once and refreshes behind. */
 const statusCache = new Map<string, AgentModeStatus>();
+/**
+ * The in-flight chat. Leaving the pane used to unmount this view and drop the
+ * streamed reply until the next event, so a running task went blank and only
+ * came back when the window was focused again.
+ */
+const liveViewCache = new Map<
+  string,
+  { session: AgentSession | null; stream: AgentStream | null }
+>();
 
 /** Top-bar roster: connected agents, usage, settings, refresh. */
 export function AgentModeToolbar({
@@ -208,6 +217,9 @@ export function AgentModeToolbar({
   onToggleUsage,
   onToggleSettings,
   onRefresh,
+  showUsageToggle = true,
+  showSettingsToggle = true,
+  showRefresh = true,
 }: {
   projectId: string;
   showUsage: boolean;
@@ -215,6 +227,9 @@ export function AgentModeToolbar({
   onToggleUsage: () => void;
   onToggleSettings: () => void;
   onRefresh: () => void;
+  showUsageToggle?: boolean;
+  showSettingsToggle?: boolean;
+  showRefresh?: boolean;
 }) {
   const [refreshing, setRefreshing] = React.useState(false);
 
@@ -236,55 +251,61 @@ export function AgentModeToolbar({
 
   return (
     <div className="contents">
-      <button
-        type="button"
-        data-agent-panel-toggle
-        className={cn(topBarCellClass, showUsage && 'bg-row-selected hover:bg-row-selected')}
-        title={showUsage ? 'Hide usage panel' : 'Show usage: plan, limits and rtk'}
-        aria-expanded={showUsage}
-        aria-pressed={showUsage}
-        onClick={onToggleUsage}
-      >
-        <ToolbarSegment compact label="Usage" active={showUsage} className="pointer-events-none">
-          Usage
-          <ChevronDownIcon
-            className={cn(
-              'size-4 shrink-0 transition-transform',
-              showUsage ? 'rotate-180 opacity-90' : 'opacity-50'
-            )}
-          />
-        </ToolbarSegment>
-      </button>
-      <button
-        type="button"
-        data-agent-panel-toggle
-        className={cn(topBarCellClass, showSettings && 'bg-row-selected hover:bg-row-selected')}
-        title={showSettings ? 'Hide agent settings' : 'Agent settings'}
-        aria-expanded={showSettings}
-        aria-pressed={showSettings}
-        onClick={onToggleSettings}
-      >
-        <ToolbarSegment
-          compact
-          label="Agent settings"
-          active={showSettings}
-          className="pointer-events-none"
+      {showUsageToggle && (
+        <button
+          type="button"
+          data-agent-panel-toggle
+          className={cn(topBarCellClass, showUsage && 'bg-row-selected hover:bg-row-selected')}
+          title={showUsage ? 'Hide usage panel' : 'Show usage: plan, limits and rtk'}
+          aria-expanded={showUsage}
+          aria-pressed={showUsage}
+          onClick={onToggleUsage}
         >
-          <Settings2Icon className="size-4 shrink-0 opacity-70" />
-        </ToolbarSegment>
-      </button>
-      <button
-        type="button"
-        data-agent-panel-toggle
-        className={topBarCellClass}
-        title="Refresh agents, usage quotas and rtk"
-        disabled={refreshing}
-        onClick={refresh}
-      >
-        <ToolbarSegment compact label="Refresh" className="pointer-events-none">
-          <RefreshCwIcon className={cn('size-4 opacity-70', refreshing && 'animate-spin')} />
-        </ToolbarSegment>
-      </button>
+          <ToolbarSegment compact label="Usage" active={showUsage} className="pointer-events-none">
+            Usage
+            <ChevronDownIcon
+              className={cn(
+                'size-4 shrink-0 transition-transform',
+                showUsage ? 'rotate-180 opacity-90' : 'opacity-50'
+              )}
+            />
+          </ToolbarSegment>
+        </button>
+      )}
+      {showSettingsToggle && (
+        <button
+          type="button"
+          data-agent-panel-toggle
+          className={cn(topBarCellClass, showSettings && 'bg-row-selected hover:bg-row-selected')}
+          title={showSettings ? 'Hide agent settings' : 'Agent settings'}
+          aria-expanded={showSettings}
+          aria-pressed={showSettings}
+          onClick={onToggleSettings}
+        >
+          <ToolbarSegment
+            compact
+            label="Agent settings"
+            active={showSettings}
+            className="pointer-events-none"
+          >
+            <Settings2Icon className="size-4 shrink-0 opacity-70" />
+          </ToolbarSegment>
+        </button>
+      )}
+      {showRefresh && (
+        <button
+          type="button"
+          data-agent-panel-toggle
+          className={topBarCellClass}
+          title="Refresh agents, usage quotas and rtk"
+          disabled={refreshing}
+          onClick={refresh}
+        >
+          <ToolbarSegment compact label="Refresh" className="pointer-events-none">
+            <RefreshCwIcon className={cn('size-4 opacity-70', refreshing && 'animate-spin')} />
+          </ToolbarSegment>
+        </button>
+      )}
     </div>
   );
 }
@@ -428,8 +449,20 @@ export function AgentModeView({
   const [status, setStatus] = React.useState<AgentModeStatus | null>(
     () => statusCache.get(projectId) ?? null
   );
-  const [liveSession, setLiveSession] = React.useState<AgentSession | null>(null);
-  const [liveStream, setLiveStream] = React.useState<AgentStream | null>(null);
+  const cachedLive = liveViewCache.get(projectId);
+  const [liveSession, setLiveSession] = React.useState<AgentSession | null>(
+    () => cachedLive?.session ?? statusCache.get(projectId)?.session ?? null
+  );
+  const [liveStream, setLiveStream] = React.useState<AgentStream | null>(
+    () => cachedLive?.stream ?? null
+  );
+  const seenProject = React.useRef(projectId);
+  if (seenProject.current !== projectId) {
+    seenProject.current = projectId;
+    const next = liveViewCache.get(projectId);
+    setLiveSession(next?.session ?? statusCache.get(projectId)?.session ?? null);
+    setLiveStream(next?.stream ?? null);
+  }
   /**
    * Messages sent while a task runs. They are not lost and not interleaved
    * with the run: each starts as the next turn when the current one ends.
@@ -469,6 +502,18 @@ export function AgentModeView({
   React.useEffect(() => {
     if (liveSession) setOptimisticGoal(null);
   }, [liveSession]);
+
+  React.useEffect(() => {
+    if (liveSession && liveSession.projectId !== projectId) return;
+    const cur = liveViewCache.get(projectId) ?? { session: null, stream: null };
+    liveViewCache.set(projectId, { ...cur, session: liveSession });
+  }, [projectId, liveSession]);
+
+  React.useEffect(() => {
+    if (liveStream && liveStream.projectId !== projectId) return;
+    const cur = liveViewCache.get(projectId) ?? { session: null, stream: null };
+    liveViewCache.set(projectId, { ...cur, stream: liveStream });
+  }, [projectId, liveStream]);
 
   const loadTeam = React.useCallback(() => {
     return listTeamAgents(projectId)
@@ -1124,7 +1169,11 @@ export function AgentModeView({
             </div>
           ) : null}
           <ConversationContent
-            className={cn('mx-auto w-full max-w-3xl', showIdleEmpty && !captureOnly && 'p-0')}
+            className={cn(
+              'mx-auto w-full max-w-3xl',
+              captureOnly && 'justify-start gap-4 p-0 px-4 pt-2 pb-12',
+              showIdleEmpty && !captureOnly && 'p-0'
+            )}
           >
             {/* The capture chat is its own thread: IDE turns only, no agent run. */}
             {captureOnly ? (

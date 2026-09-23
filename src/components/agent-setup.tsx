@@ -396,17 +396,17 @@ export function AgentSetup({
   );
 }
 
-/** Hosted OpenPrompt agent: Pro Connect / Disconnect, same as a CLI row. */
 /** Billing lives on the website - Stripe Checkout and the portal are hosted redirects. */
 const DASHBOARD_URL = 'https://openprompt.tech/dashboard';
 
+/** Hosted OpenPrompt agent: Connect / Disconnect on Pro and Team, same as a CLI row. */
 export function OpenPromptAgentPanel({
   allowed,
   pro,
   onToggled,
 }: {
   allowed: boolean;
-  /** Notch + this switch are Pro-only. */
+  /** Pro or Team: the connect switch is on these plans. */
   pro: boolean;
   onToggled?: () => void;
 }) {
@@ -459,7 +459,7 @@ export function OpenPromptAgentPanel({
               ? connected
                 ? 'Connected · no CLI to install'
                 : 'Ready to connect · no CLI to install'
-              : 'Included on Pro · no CLI to install'}
+              : 'Included on Pro and Team · no CLI to install'}
           </p>
         </div>
         {canSwitch ? (

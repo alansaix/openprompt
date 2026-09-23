@@ -44,7 +44,10 @@ pub fn disarm() -> bool {
 /// draft, the box is empty now - disarm, whatever the focused field reads.
 /// True when availability flipped.
 pub fn sent(prompt: &str) -> bool {
-    let armed = DRAFT.lock().map(|d| d.trim().to_string()).unwrap_or_default();
+    let armed = DRAFT
+        .lock()
+        .map(|d| d.trim().to_string())
+        .unwrap_or_default();
     if armed.is_empty() || !is_sent_draft(&armed, prompt) {
         return false;
     }

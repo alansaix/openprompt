@@ -45,7 +45,7 @@ type Props = {
   onLiveCleared?: () => void;
   /** After a saved chat is removed, so the open pane can drop that transcript. */
   onDeleted?: (id: string) => void;
-  /** Pane switches (Git, Notes, Captures) listed under New chat. */
+  /** Pane switches (Captures, Git, Notes) listed above New chat. */
   actions?: React.ReactNode;
   /** Rendered between the pane switches and the chat history. */
   beforeList?: React.ReactNode;
@@ -372,6 +372,7 @@ export function AgentChatsPane({
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-sidebar px-2 pt-2 text-sidebar-foreground">
       <div className="flex shrink-0 flex-col gap-1">
+        {actions}
         <button
           type="button"
           title="Start a fresh conversation"
@@ -381,7 +382,6 @@ export function AgentChatsPane({
           <PlusIcon className="size-4 shrink-0 opacity-80" />
           New chat
         </button>
-        {actions}
       </div>
 
       {beforeList}

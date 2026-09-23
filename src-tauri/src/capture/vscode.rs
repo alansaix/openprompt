@@ -4,8 +4,9 @@
 //! The file is a log of the session store: `kind 0` is the initial snapshot
 //! (`v.requests`, usually still empty), `kind 1` a key/value change (title,
 //! pending edits) and `kind 2` an append under a key - the user's turns arrive
-//! as `{"kind":2,"k":["requests"],"v":[{ "message": {"text": ...}, ... }]}` once
-//! the response has finished. The workspace is not on the line; it is in the
+//! as `{"kind":2,"k":["requests"],"v":[{ "message": {"text": ...}}]}` when the
+//! user sends, before Copilot writes files. `result` and `elapsedMs` arrive
+//! later. The workspace is not on the line; it is in the
 //! sibling `workspace.json` of the storage hash.
 
 use serde_json::Value;
@@ -57,21 +58,45 @@ fn requests(line: &Value) -> Vec<Value> {
 /// The workspace folder: `workspaceStorage/<hash>/workspace.json` next to the
 /// `chatSessions` dir names it as a `file://` URI, or points at a
 /// `.code-workspace` file whose first folder is the workspace.
+///
+/// Untitled multi-root workspaces store each root relative to that file
+/// (`../../Desktop/Project/Frontend`). The `..` segments have to be collapsed
+/// or the path never matches a watched folder and every prompt is dropped.
 pub fn folder(path: &std::path::Path) -> Option<String> {
     let meta = path.parent()?.parent()?.join("workspace.json");
     let v: Value = serde_json::from_str(&std::fs::read_to_string(meta).ok()?).ok()?;
     if let Some(uri) = v["folder"].as_str() {
-        return file_uri_path(uri);
+        return file_uri_path(uri).map(|p| logical_path(std::path::Path::new(&p)));
     }
     let ws = file_uri_path(v["workspace"].as_str()?)?;
     let ws_file: Value = serde_json::from_str(&std::fs::read_to_string(&ws).ok()?).ok()?;
     let first = ws_file["folders"].as_array()?.first()?["path"].as_str()?;
     let p = std::path::Path::new(first);
-    if p.is_absolute() {
-        return Some(first.to_string());
+    let joined = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::path::Path::new(&ws).parent()?.join(p)
+    };
+    Some(logical_path(&joined))
+}
+
+/// Collapse `.` and `..` without touching the filesystem.
+///
+/// `canonicalize` would also resolve symlinks and require the folder to exist,
+/// and a symlink spelling would no longer match the path the project was added as.
+fn logical_path(path: &std::path::Path) -> String {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
     }
-    let base = std::path::Path::new(&ws).parent()?;
-    Some(crate::paths::path_slash(&base.join(p)))
+    crate::paths::path_slash(&out)
 }
 
 /// `file:///Users/x/My%20App` -> `/Users/x/My App`; Windows `file:///c%3A/...` -> `c:/...`.
@@ -102,6 +127,27 @@ fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The appended request already contains the finished reply, so the files
+/// are on disk and the prompt can be snapshotted now.
+pub fn request_already_done(line: &Value) -> bool {
+    requests(line).iter().any(|r| {
+        r.get("result").is_some() || r.get("elapsedMs").is_some() || r.get("followups").is_some()
+    })
+}
+
+/// A later patch that means the reply is finished. Streaming `response` parts
+/// arrive while Copilot is still editing, so they must not start the quiet timer.
+pub fn reply_landed(line: &Value) -> bool {
+    let Some(key) = line["k"]
+        .as_array()
+        .and_then(|k| k.last())
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    matches!(key, "result" | "elapsedMs")
 }
 
 /// Files the agent edited during a request (`editedFileEvents`); the session
@@ -166,6 +212,38 @@ mod tests {
     }
 
     #[test]
+    fn in_progress_request_waits_for_the_reply_patch() {
+        let sent = json!({
+            "kind": 2, "k": ["requests"],
+            "v": [{ "message": { "text": "Update all frontend" }, "response": [] }]
+        });
+        assert!(!request_already_done(&sent));
+        assert!(!reply_landed(&sent));
+        let done = json!({
+            "kind": 2, "k": ["requests"],
+            "v": [{ "message": { "text": "hello" }, "result": { "value": "ok" }, "elapsedMs": 12 }]
+        });
+        assert!(request_already_done(&done));
+        // the reply is patched onto requests[n] after the user line
+        assert!(reply_landed(
+            &json!({ "kind": 1, "k": ["requests", 1, "elapsedMs"], "v": 1400 })
+        ));
+        assert!(reply_landed(
+            &json!({ "kind": 1, "k": ["requests", 1, "result"], "v": {} })
+        ));
+        // streamed response parts are mid-turn; the file write often comes later
+        assert!(!reply_landed(&json!({
+            "kind": 2, "k": ["requests", 1, "response"], "v": [{ "value": "done" }]
+        })));
+        assert!(!reply_landed(
+            &json!({ "kind": 1, "k": ["customTitle"], "v": "Title" })
+        ));
+        assert!(!reply_landed(
+            &json!({ "kind": 1, "k": ["requests", 1, "completionTokens"], "v": 10 })
+        ));
+    }
+
+    #[test]
     fn file_uris_decode_on_every_os() {
         assert_eq!(
             file_uri_path("file:///Users/x/My%20App").as_deref(),
@@ -204,6 +282,53 @@ mod tests {
         assert_eq!(
             folder(&session).as_deref(),
             Some(crate::paths::path_slash(&dir.join("app")).as_str())
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Untitled multi-root workspaces store each root relative to the
+    /// workspace file (`../../Desktop/Project/Frontend`). Joining without
+    /// collapsing `..` produced a path no watched folder ever matched, so
+    /// every VS Code prompt was dropped.
+    #[test]
+    fn relative_workspace_roots_collapse_parent_segments() {
+        let dir = std::env::temp_dir().join(format!("op-vscode-dotdot-{}", std::process::id()));
+        let ws_dir = dir.join("Library/Application Support/Code/Workspaces/1790006339395");
+        let sessions = dir.join("hash").join("chatSessions");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::create_dir_all(&sessions).unwrap();
+        let app = dir.join("Desktop/Project/Frontend");
+        let ws = ws_dir.join("workspace.json");
+        std::fs::write(
+            &ws,
+            r#"{ "folders": [
+                { "path": "../../../../../Desktop/Project/Backend" },
+                { "path": "../../../../../Desktop/Project/Frontend" }
+            ] }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("hash").join("workspace.json"),
+            format!(
+                r#"{{ "workspace": "file://{}" }}"#,
+                crate::paths::path_slash(&ws)
+            ),
+        )
+        .unwrap();
+        let session = sessions.join("s.jsonl");
+        assert_eq!(
+            folder(&session).as_deref(),
+            Some(crate::paths::path_slash(&dir.join("Desktop/Project/Backend")).as_str())
+        );
+        // a single-root file whose only folder is Frontend still resolves
+        std::fs::write(
+            &ws,
+            r#"{ "folders": [{ "path": "../../../../../Desktop/Project/Frontend" }] }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            folder(&session).as_deref(),
+            Some(crate::paths::path_slash(&app).as_str())
         );
         let _ = std::fs::remove_dir_all(dir);
     }

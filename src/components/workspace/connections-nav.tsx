@@ -52,7 +52,15 @@ const Inert = ({ children }: { children: React.ReactNode }) => (
  * What is connected, in the bar: which agent CLIs can run work, and which IDEs
  * are captured from. Both were previously only legible from Settings.
  */
-export function ConnectionsNav({ onOpenSettings }: { onOpenSettings: () => void }) {
+export function ConnectionsNav({
+  onOpenSettings,
+  showAgents = true,
+  showIdes = true,
+}: {
+  onOpenSettings: () => void;
+  showAgents?: boolean;
+  showIdes?: boolean;
+}) {
   const agents = useAgentStatus()?.agents ?? [];
   const [sources, setSources] = React.useState<Settings['sources']>(undefined);
   /** Capture reads nothing without this grant, however the per-IDE toggles look. */
@@ -120,94 +128,98 @@ export function ConnectionsNav({ onOpenSettings }: { onOpenSettings: () => void 
 
   return (
     <div className="contents">
-      <DropdownMenu onOpenChange={o => o && load()}>
-        <DropdownMenuTrigger render={cell('Agents', connected.length, agents.length)} />
-        <DropdownMenuContent align="start" className="w-64">
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>Agent CLIs</DropdownMenuLabel>
-            {agents.length === 0 ? (
-              <DropdownMenuItem disabled>No agent CLIs found</DropdownMenuItem>
-            ) : (
-              agents.map(a => (
-                <DropdownMenuItem key={a.id} onClick={onOpenSettings}>
-                  <Dot on={a.connected} />
-                  <span className="min-w-0 flex-1 truncate">{a.label}</span>
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {a.connected ? 'Connected' : a.cliFound ? 'Not connected' : 'Not installed'}
-                  </span>
-                </DropdownMenuItem>
-              ))
-            )}
-          </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={onOpenSettings}>
-            <TerminalIcon className="size-3.5 shrink-0" />
-            Connect an agent CLI
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-
-      <DropdownMenu onOpenChange={o => o && load()}>
-        <DropdownMenuTrigger
-          render={cell('IDEs', captureOn.length, CAPTURE_SOURCES.length, !ideGranted)}
-        />
-        <DropdownMenuContent align="start" className="w-64">
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>IDE capture</DropdownMenuLabel>
-            {/* The master switch: without this grant the watcher reads nothing,
-                whatever the per-IDE toggles below say. */}
-            <DropdownMenuItem
-              // Revoking leaves the menu up to show the result; asking for the
-              // grant opens a dialog, so the menu gets out of its way.
-              closeOnClick={!ideGranted}
-              onClick={() => (ideGranted ? void stopCapture() : setAskIde(true))}
-            >
-              <Dot on={ideGranted} warn={!ideGranted} />
-              <span className="min-w-0 flex-1 truncate">Monitor my IDEs</span>
-              <Inert>
-                <SwitchToggle
-                  id="ide-capture"
-                  checked={ideGranted}
-                  onCheckedChange={() => {}}
-                  small
-                />
-              </Inert>
+      {showAgents && (
+        <DropdownMenu onOpenChange={o => o && load()}>
+          <DropdownMenuTrigger render={cell('Agents', connected.length, agents.length)} />
+          <DropdownMenuContent align="start" className="w-64">
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Agent CLIs</DropdownMenuLabel>
+              {agents.length === 0 ? (
+                <DropdownMenuItem disabled>No agent CLIs found</DropdownMenuItem>
+              ) : (
+                agents.map(a => (
+                  <DropdownMenuItem key={a.id} onClick={onOpenSettings}>
+                    <Dot on={a.connected} />
+                    <span className="min-w-0 flex-1 truncate">{a.label}</span>
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      {a.connected ? 'Connected' : a.cliFound ? 'Not connected' : 'Not installed'}
+                    </span>
+                  </DropdownMenuItem>
+                ))
+              )}
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={onOpenSettings}>
+              <TerminalIcon className="size-3.5 shrink-0" />
+              Connect an agent CLI
             </DropdownMenuItem>
-            {!ideGranted && (
-              <p className="px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">
-                Prompts you type in your IDEs are not being captured. Allow monitoring to start.
-              </p>
-            )}
-          </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>Captured for prompts</DropdownMenuLabel>
-            {CAPTURE_SOURCES.map(key => {
-              const on = sources?.[key] !== false;
-              return (
-                <DropdownMenuItem
-                  key={key}
-                  disabled={!ideGranted}
-                  closeOnClick={false}
-                  onClick={() => void toggleSource(key, !on)}
-                >
-                  <Dot on={on && ideGranted} />
-                  <span className="min-w-0 flex-1 truncate">{sourceMeta(key).label}</span>
-                  <Inert>
-                    <SwitchToggle
-                      id={`capture-${key}`}
-                      checked={on}
-                      onCheckedChange={() => {}}
-                      disabled={!ideGranted}
-                      small
-                    />
-                  </Inert>
-                </DropdownMenuItem>
-              );
-            })}
-          </DropdownMenuGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+
+      {showIdes && (
+        <DropdownMenu onOpenChange={o => o && load()}>
+          <DropdownMenuTrigger
+            render={cell('IDEs', captureOn.length, CAPTURE_SOURCES.length, !ideGranted)}
+          />
+          <DropdownMenuContent align="start" className="w-64">
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>IDE capture</DropdownMenuLabel>
+              {/* The master switch: without this grant the watcher reads nothing,
+                whatever the per-IDE toggles below say. */}
+              <DropdownMenuItem
+                // Revoking leaves the menu up to show the result; asking for the
+                // grant opens a dialog, so the menu gets out of its way.
+                closeOnClick={!ideGranted}
+                onClick={() => (ideGranted ? void stopCapture() : setAskIde(true))}
+              >
+                <Dot on={ideGranted} warn={!ideGranted} />
+                <span className="min-w-0 flex-1 truncate">Monitor my IDEs</span>
+                <Inert>
+                  <SwitchToggle
+                    id="ide-capture"
+                    checked={ideGranted}
+                    onCheckedChange={() => {}}
+                    small
+                  />
+                </Inert>
+              </DropdownMenuItem>
+              {!ideGranted && (
+                <p className="px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">
+                  Prompts you type in your IDEs are not being captured. Allow monitoring to start.
+                </p>
+              )}
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Captured for prompts</DropdownMenuLabel>
+              {CAPTURE_SOURCES.map(key => {
+                const on = sources?.[key] !== false;
+                return (
+                  <DropdownMenuItem
+                    key={key}
+                    disabled={!ideGranted}
+                    closeOnClick={false}
+                    onClick={() => void toggleSource(key, !on)}
+                  >
+                    <Dot on={on && ideGranted} />
+                    <span className="min-w-0 flex-1 truncate">{sourceMeta(key).label}</span>
+                    <Inert>
+                      <SwitchToggle
+                        id={`capture-${key}`}
+                        checked={on}
+                        onCheckedChange={() => {}}
+                        disabled={!ideGranted}
+                        small
+                      />
+                    </Inert>
+                  </DropdownMenuItem>
+                );
+              })}
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
 
       {askIde && (
         <PermissionDialog

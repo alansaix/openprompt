@@ -144,7 +144,9 @@ fn measured_of(rows: &Value, now: u64) -> Option<Value> {
     let since = |ms: u64| {
         rows.iter()
             .filter(|r| r[0].as_u64().unwrap_or(0) > now.saturating_sub(ms))
-            .fold((0u64, 0u64), |(t, n), r| (t + r[1].as_u64().unwrap_or(0), n + 1))
+            .fold((0u64, 0u64), |(t, n), r| {
+                (t + r[1].as_u64().unwrap_or(0), n + 1)
+            })
     };
     let (t5, r5) = since(5 * 60 * 60 * 1000);
     let (t7, r7) = since(WEEK_MS);
@@ -243,9 +245,149 @@ pub fn provider_windows(agent_id: &str) -> Vec<Value> {
         "antigravity" => live_cached("antigravity", antigravity_live_fetch)
             .map(|v| antigravity_windows(&v))
             .unwrap_or_default(),
+        "copilot" => copilot_quota_windows(),
         "openprompt" => openprompt_usage(&crate::account::snapshot(false)).1,
         _ => vec![],
     }
+}
+
+/// Copilot CLI's quota cache. The comment header is not JSON.
+fn strip_leading_comments(text: &str) -> &str {
+    let mut rest = text;
+    loop {
+        let trimmed = rest.trim_start();
+        if let Some(after) = trimmed.strip_prefix("//") {
+            rest = after.split_once('\n').map(|(_, tail)| tail).unwrap_or("");
+        } else {
+            return trimmed;
+        }
+    }
+}
+
+/// `~/Library/Caches/copilot` on macOS, `%LOCALAPPDATA%\copilot` on Windows,
+/// `~/.cache/copilot` elsewhere — the directory the Copilot CLI names itself.
+fn copilot_cache_file() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        crate::paths::home_dir()
+            .join("Library")
+            .join("Caches")
+            .join("copilot")
+            .join("copilot-user-cache.json")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::paths::home_dir().join("AppData").join("Local"))
+            .join("copilot")
+            .join("copilot-user-cache.json")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        crate::paths::home_dir()
+            .join(".cache")
+            .join("copilot")
+            .join("copilot-user-cache.json")
+    }
+}
+
+fn copilot_signed_in_login() -> Option<String> {
+    let path = crate::paths::home_dir()
+        .join(".copilot")
+        .join("config.json");
+    let text = std::fs::read_to_string(path).ok()?;
+    let v: Value = serde_json::from_str(strip_leading_comments(&text)).ok()?;
+    v["lastLoggedInUser"]["login"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// The user record Copilot last fetched: the signed-in login when the cache
+/// has it, otherwise the newest entry.
+fn copilot_response_from_cache(text: &str, login: Option<&str>) -> Option<Value> {
+    let v: Value = serde_json::from_str(strip_leading_comments(text)).ok()?;
+    let entries = v["copilotUserCache"].as_object()?;
+    let mut matched: Option<(&str, &Value)> = None;
+    let mut newest: Option<(&str, &Value)> = None;
+    for ent in entries.values() {
+        let resp = ent.get("response")?;
+        if !resp.is_object() {
+            continue;
+        }
+        let at = ent["retrievedAt"].as_str().unwrap_or("");
+        if login.is_some_and(|name| resp["login"].as_str() == Some(name))
+            && matched.is_none_or(|(prev, _)| at >= prev)
+        {
+            matched = Some((at, resp));
+        }
+        if newest.is_none_or(|(prev, _)| at >= prev) {
+            newest = Some((at, resp));
+        }
+    }
+    matched.or(newest).map(|(_, resp)| resp.clone())
+}
+
+fn copilot_user() -> Option<Value> {
+    let text = std::fs::read_to_string(copilot_cache_file()).ok()?;
+    copilot_response_from_cache(&text, copilot_signed_in_login().as_deref())
+}
+
+/// Gauge rows from Copilot's `quota_snapshots`. `percent_remaining` becomes
+/// used, matching the other rings. A snapshot with no allowance (entitlement
+/// 0, not unlimited) is skipped — free plans report premium that way, and
+/// treating it as 100% used would light the ring for a quota the plan does
+/// not have.
+fn copilot_windows(user: &Value) -> Vec<Value> {
+    let resets = user["quota_reset_date_utc"]
+        .as_str()
+        .and_then(iso_ms)
+        .or_else(|| user["quota_reset_date"].as_str().and_then(iso_ms));
+    let snaps = &user["quota_snapshots"];
+    let mut out = Vec::new();
+    for (id, label) in [
+        ("chat", "chat"),
+        ("completions", "completions"),
+        ("premium_interactions", "premium requests"),
+    ] {
+        let snap = &snaps[id];
+        if !snap.is_object() {
+            continue;
+        }
+        let unlimited = snap["unlimited"] == true;
+        let entitlement = snap["entitlement"].as_f64().unwrap_or(0.0);
+        if !unlimited && entitlement <= 0.0 {
+            continue;
+        }
+        let remaining = snap["percent_remaining"].as_f64().unwrap_or(100.0);
+        out.push(json!({
+            "id": id,
+            "label": label,
+            "usedPercent": (100.0 - remaining).clamp(0.0, 100.0),
+            "resetsAt": resets,
+            // An unlimited pool is not a budget the agent can run out of.
+            "soft": unlimited,
+        }));
+    }
+    out
+}
+
+fn copilot_quota_windows() -> Vec<Value> {
+    copilot_user()
+        .map(|u| copilot_windows(&u))
+        .unwrap_or_default()
+}
+
+fn copilot_plan_name(user: &Value) -> Option<String> {
+    let sku = user["access_type_sku"].as_str().unwrap_or("");
+    if sku.contains("free") {
+        return Some("Free".into());
+    }
+    user["copilot_plan"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(title_case)
 }
 
 // ---- provider files: plans and rate-limit windows ----
@@ -432,6 +574,41 @@ fn http_get_status(url: &str, headers: &[(&str, &str)]) -> (Option<u16>, Option<
 
 // -- Claude: the endpoint behind the /usage screen --
 
+/// Claude Code's public OAuth client and the token endpoint it refreshes against.
+const CLAUDE_TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
+const CLAUDE_OAUTH_CLIENT: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+const CLAUDE_OAUTH_BETA: &str = "oauth-2025-04-20";
+/// Refresh this long before the access token's own expiry, so a poll never
+/// sends a token that dies mid-request.
+const CLAUDE_REFRESH_SKEW_MS: u64 = 120_000;
+/// A refresh token Anthropic has rejected stays rejected. Asking again every
+/// minute does not sign Claude Code back in.
+const CLAUDE_DEAD_GRANT_MS: u64 = 10 * 60_000;
+
+/// Until when a rejected Claude refresh token should not be tried again.
+static CLAUDE_GRANT_DEAD_UNTIL: Mutex<u64> = Mutex::new(0);
+
+/// Where the blob we just read lives, so a refresh is written back to the
+/// same place Claude Code will read on its next start.
+#[derive(Clone, Copy)]
+enum ClaudeStore {
+    Keychain,
+    File,
+}
+
+struct LoadedClaude {
+    store: ClaudeStore,
+    blob: Value,
+}
+
+enum ClaudeRefresh {
+    Ready(String),
+    /// The refresh token itself was rejected. `/login` is the only fix.
+    Dead,
+    /// Network or a transient HTTP error. Not evidence of being signed out.
+    Later,
+}
+
 /// Parse Claude Code's OAuth blob (file or keychain JSON) for a bearer token.
 fn oauth_token_from_credentials(raw: &str) -> Option<String> {
     let v: Value = serde_json::from_str(raw).ok()?;
@@ -441,28 +618,290 @@ fn oauth_token_from_credentials(raw: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Claude Code's OAuth credentials: login keychain on macOS (item
+fn credentials_file() -> std::path::PathBuf {
+    crate::paths::home_dir()
+        .join(".claude")
+        .join(".credentials.json")
+}
+
+fn read_credentials_file() -> Result<Option<Value>, ()> {
+    match std::fs::read_to_string(credentials_file()) {
+        Ok(raw) => match serde_json::from_str::<Value>(&raw) {
+            Ok(v) if v.get("claudeAiOauth").is_some() => Ok(Some(v)),
+            _ => Ok(None),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+/// Claude Code's OAuth blob: login keychain on macOS (item
 /// `Claude Code-credentials`), else `~/.claude/.credentials.json`.
-/// `Ok(Some)` a token, `Ok(None)` nobody is signed in (no keychain item and no
-/// credentials file), `Err` the stores could not be read - a keychain that
-/// denied the app, say - which is *not* evidence of being signed out.
-fn claude_credentials() -> Result<Option<String>, ()> {
+/// `Ok(None)` nobody is signed in. `Err` the store could not be read, which
+/// is not evidence of being signed out.
+fn load_claude_blob() -> Result<Option<LoadedClaude>, ()> {
     #[cfg(target_os = "macos")]
-    let keychain = keychain_credentials();
-    #[cfg(not(target_os = "macos"))]
-    let keychain: Result<Option<String>, ()> = Ok(None);
-    if let Ok(Some(raw)) = &keychain {
-        if let Some(token) = oauth_token_from_credentials(raw) {
-            return Ok(Some(token));
+    {
+        match keychain_credentials() {
+            Ok(Some(raw)) => {
+                if let Ok(blob) = serde_json::from_str::<Value>(&raw) {
+                    if blob.get("claudeAiOauth").is_some() {
+                        return Ok(Some(LoadedClaude {
+                            store: ClaudeStore::Keychain,
+                            blob,
+                        }));
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(()) => {
+                return match read_credentials_file() {
+                    Ok(Some(blob)) => Ok(Some(LoadedClaude {
+                        store: ClaudeStore::File,
+                        blob,
+                    })),
+                    Ok(None) => Err(()),
+                    Err(()) => Err(()),
+                };
+            }
         }
     }
-    let path = crate::paths::home_dir()
-        .join(".claude")
-        .join(".credentials.json");
-    match std::fs::read_to_string(&path) {
-        Ok(raw) => Ok(oauth_token_from_credentials(&raw)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => keychain.map(|_| None),
-        Err(_) => Err(()),
+    match read_credentials_file() {
+        Ok(Some(blob)) => Ok(Some(LoadedClaude {
+            store: ClaudeStore::File,
+            blob,
+        })),
+        Ok(None) => Ok(None),
+        Err(()) => Err(()),
+    }
+}
+
+/// An access token that is still inside its expiry, skew included.
+/// A blob with no `expiresAt` is used as-is until a usage call rejects it.
+fn claude_access_fresh(oauth: &Value, now: u64) -> Option<String> {
+    let token = oauth["accessToken"].as_str().filter(|t| !t.is_empty())?;
+    let exp = oauth["expiresAt"].as_u64().unwrap_or(0);
+    if exp == 0 || exp > now.saturating_add(CLAUDE_REFRESH_SKEW_MS) {
+        Some(token.to_string())
+    } else {
+        None
+    }
+}
+
+fn json_u64(v: &Value, key: &str) -> Option<u64> {
+    let n = v.get(key)?;
+    n.as_u64().or_else(|| n.as_f64().map(|f| f as u64))
+}
+
+/// Fold a token-endpoint response into Claude Code's `claudeAiOauth` object.
+fn apply_oauth_refresh(oauth: &mut Value, tokens: &Value, now: u64) -> Option<String> {
+    let access = tokens["access_token"].as_str().filter(|s| !s.is_empty())?;
+    oauth["accessToken"] = json!(access);
+    if let Some(refresh) = tokens["refresh_token"].as_str().filter(|s| !s.is_empty()) {
+        oauth["refreshToken"] = json!(refresh);
+    }
+    if let Some(secs) = json_u64(tokens, "expires_in") {
+        oauth["expiresAt"] = json!(now.saturating_add(secs.saturating_mul(1000)));
+    }
+    if let Some(secs) = json_u64(tokens, "refresh_token_expires_in") {
+        oauth["refreshTokenExpiresAt"] = json!(now.saturating_add(secs.saturating_mul(1000)));
+    }
+    Some(access.to_string())
+}
+
+fn oauth_refresh_rejected(status: u16, body: &Value) -> bool {
+    matches!(status, 400 | 401) && body["error"].as_str() == Some("invalid_grant")
+}
+
+fn http_post_json(url: &str, headers: &[(&str, &str)], body: &Value) -> (Option<u16>, Value) {
+    let payload = body.to_string();
+    let mut req = ureq::post(url)
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(8)))
+        .http_status_as_error(false)
+        .build()
+        .header("User-Agent", "OpenPrompt")
+        .header("Content-Type", "application/json");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let Ok(resp) = req.send(payload.as_bytes()) else {
+        return (None, Value::Null);
+    };
+    let status = resp.status().as_u16();
+    let raw = resp.into_body().read_to_string().unwrap_or_default();
+    let parsed = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    (Some(status), parsed)
+}
+
+/// Mint a new access token from the stored refresh token and write it back
+/// into `blob`. Does not log the tokens.
+fn refresh_claude_blob(blob: &mut Value) -> ClaudeRefresh {
+    let now = now_ms();
+    {
+        let until = CLAUDE_GRANT_DEAD_UNTIL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *until > now {
+            return ClaudeRefresh::Dead;
+        }
+    }
+    let Some(refresh) = blob["claudeAiOauth"]["refreshToken"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        return ClaudeRefresh::Dead;
+    };
+    let (status, body) = http_post_json(
+        CLAUDE_TOKEN_URL,
+        &[("anthropic-beta", CLAUDE_OAUTH_BETA)],
+        &json!({
+            "grant_type": "refresh_token",
+            "refresh_token": refresh,
+            "client_id": CLAUDE_OAUTH_CLIENT,
+        }),
+    );
+    let Some(status) = status else {
+        return ClaudeRefresh::Later;
+    };
+    if oauth_refresh_rejected(status, &body) {
+        *CLAUDE_GRANT_DEAD_UNTIL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = now.saturating_add(CLAUDE_DEAD_GRANT_MS);
+        crate::paths::log_line("claude: stored sign-in was rejected; run claude and /login");
+        return ClaudeRefresh::Dead;
+    }
+    if status >= 400 {
+        return ClaudeRefresh::Later;
+    }
+    let mut oauth = blob["claudeAiOauth"].clone();
+    let Some(access) = apply_oauth_refresh(&mut oauth, &body, now) else {
+        return ClaudeRefresh::Later;
+    };
+    blob["claudeAiOauth"] = oauth;
+    ClaudeRefresh::Ready(access)
+}
+
+fn save_claude_blob(store: ClaudeStore, blob: &Value) -> bool {
+    let Ok(text) = serde_json::to_string(blob) else {
+        return false;
+    };
+    let saved = match store {
+        ClaudeStore::Keychain => save_keychain(&text),
+        ClaudeStore::File => save_credentials_file(&text),
+    };
+    if !saved {
+        // One retry: a rotated refresh token that never lands leaves the
+        // next `claude` start with the old, now-dead grant.
+        return match store {
+            ClaudeStore::Keychain => save_keychain(&text),
+            ClaudeStore::File => save_credentials_file(&text),
+        };
+    }
+    true
+}
+
+fn save_credentials_file(text: &str) -> bool {
+    let path = credentials_file();
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, text).is_err() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &path).is_ok()
+}
+
+#[cfg(target_os = "macos")]
+fn save_keychain(text: &str) -> bool {
+    let account = keychain_account().unwrap_or_else(|| std::env::var("USER").unwrap_or_default());
+    if account.is_empty() {
+        return false;
+    }
+    std::process::Command::new("security")
+        .args([
+            "add-generic-password",
+            "-U",
+            "-s",
+            "Claude Code-credentials",
+            "-a",
+            &account,
+            "-w",
+            text,
+        ])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn save_keychain(_text: &str) -> bool {
+    false
+}
+
+/// Account name on the Claude Code keychain item (`"acct"<blob>="…"`).
+fn keychain_account_from(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let Some(rest) = line.trim().strip_prefix("\"acct\"") else {
+            continue;
+        };
+        let Some(i) = rest.find("=\"") else {
+            continue;
+        };
+        let v = &rest[i + 2..];
+        let Some(end) = v.find('"') else {
+            continue;
+        };
+        if end > 0 {
+            return Some(v[..end].to_string());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn keychain_account() -> Option<String> {
+    let out = std::process::Command::new("security")
+        .args(["find-generic-password", "-s", "Claude Code-credentials"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    keychain_account_from(&text)
+}
+
+fn clear_dead_grant() {
+    *CLAUDE_GRANT_DEAD_UNTIL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = 0;
+}
+
+/// A bearer token Claude Code would send, refreshing first when the stored
+/// access token is expired. The new tokens are written back so the next
+/// `claude` start sees them too.
+fn claude_bearer(store: ClaudeStore, blob: &mut Value) -> Result<String, ClaudeRefresh> {
+    let now = now_ms();
+    if let Some(token) = claude_access_fresh(&blob["claudeAiOauth"], now) {
+        clear_dead_grant();
+        return Ok(token);
+    }
+    match refresh_claude_blob(blob) {
+        ClaudeRefresh::Ready(token) => {
+            if !save_claude_blob(store, blob) {
+                crate::paths::log_line("claude: refreshed sign-in could not be saved");
+            }
+            clear_dead_grant();
+            Ok(token)
+        }
+        other => Err(other),
     }
 }
 
@@ -498,30 +937,17 @@ fn keychain_credentials() -> Result<Option<String>, ()> {
 pub const CLAUDE_SIGN_IN: &str =
     "Claude Code's sign-in has expired. Run `claude` in a terminal and `/login`, then Refresh.";
 
-/// Endpoint behind Claude Code's `/usage` screen. A 401 means the stored
-/// OAuth token is dead - the same reason every Claude prompt would fail - so it
-/// is recorded on the binding and shown before anyone starts a run. A good
-/// answer clears that note.
-fn claude_live_fetch() -> Option<Value> {
-    let token = match claude_credentials() {
-        Ok(Some(token)) => token,
-        Ok(None) => {
-            crate::acp::note_auth_error(
-                "claude",
-                Some("Claude Code isn't signed in. Run `claude` in a terminal and `/login`, then Refresh."),
-            );
-            return None;
-        }
-        // unreadable is unknown, not signed out: say nothing
-        Err(()) => return None,
-    };
-    let (status, body) = http_get_status(
+fn claude_usage(token: &str) -> (Option<u16>, Option<Value>) {
+    http_get_status(
         "https://api.anthropic.com/api/oauth/usage",
         &[
             ("Authorization", &format!("Bearer {token}")),
-            ("anthropic-beta", "oauth-2025-04-20"),
+            ("anthropic-beta", CLAUDE_OAUTH_BETA),
         ],
-    );
+    )
+}
+
+fn note_claude_usage(status: Option<u16>, body: Option<Value>) -> Option<Value> {
     match status {
         Some(401 | 403) => {
             crate::acp::note_auth_error("claude", Some(CLAUDE_SIGN_IN));
@@ -532,6 +958,54 @@ fn claude_live_fetch() -> Option<Value> {
         _ => {}
     }
     body
+}
+
+/// Endpoint behind Claude Code's `/usage` screen. An expired access token is
+/// refreshed with the stored refresh token and written back to the same
+/// keychain item or credentials file Claude Code reads, so the CLI is not
+/// left holding a dead grant. A rejected refresh token is the same "run
+/// `/login`" state the CLI shows. A good answer clears that note.
+fn claude_live_fetch() -> Option<Value> {
+    let LoadedClaude { store, mut blob } = match load_claude_blob() {
+        Ok(Some(loaded)) => loaded,
+        Ok(None) => {
+            crate::acp::note_auth_error(
+                "claude",
+                Some("Claude Code isn't signed in. Run `claude` in a terminal and `/login`, then Refresh."),
+            );
+            return None;
+        }
+        // unreadable is unknown, not signed out: say nothing
+        Err(()) => return None,
+    };
+    let token = match claude_bearer(store, &mut blob) {
+        Ok(token) => token,
+        Err(ClaudeRefresh::Dead) => {
+            crate::acp::note_auth_error("claude", Some(CLAUDE_SIGN_IN));
+            return None;
+        }
+        Err(_) => return None,
+    };
+    let (mut status, mut body) = claude_usage(&token);
+    // A token that still looked fresh was refused. One refresh, then stop.
+    if matches!(status, Some(401 | 403)) {
+        match refresh_claude_blob(&mut blob) {
+            ClaudeRefresh::Ready(next) => {
+                if !save_claude_blob(store, &blob) {
+                    crate::paths::log_line("claude: refreshed sign-in could not be saved");
+                }
+                let again = claude_usage(&next);
+                status = again.0;
+                body = again.1;
+            }
+            ClaudeRefresh::Dead => {
+                crate::acp::note_auth_error("claude", Some(CLAUDE_SIGN_IN));
+                return None;
+            }
+            ClaudeRefresh::Later => return None,
+        }
+    }
+    note_claude_usage(status, body)
 }
 
 fn claude_reset(v: &Value) -> Option<u64> {
@@ -1067,16 +1541,20 @@ fn iso_ms(ts: &str) -> Option<u64> {
 
 /// (hour bucket → tokens, requests) for one Claude transcript.
 fn claude_file_hours(path: &PathBuf) -> Vec<(u64, u64, u64)> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    use std::io::BufRead;
+    let Ok(file) = std::fs::File::open(path) else {
         return vec![];
     };
     let mut hours: HashMap<u64, (u64, u64)> = HashMap::new();
-    for line in text.lines() {
+    for line in std::io::BufReader::new(file).lines() {
+        let Ok(line) = line else {
+            continue;
+        };
         // Skip the JSON parse unless the turn actually has a usage record.
         if !line.contains("\"usage\"") {
             continue;
         }
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         let usage = &v["message"]["usage"];
@@ -1318,11 +1796,18 @@ pub fn usage() -> Value {
                     let (plan, windows) = openprompt_usage(&account);
                     (plan, windows, Value::Null)
                 }
-                _ => (
-                    None,
-                    vec![],
-                    relay_measured(a.id).unwrap_or(Value::Null),
-                ),
+                "copilot" => {
+                    let user = copilot_user();
+                    let windows = user.as_ref().map(copilot_windows).unwrap_or_default();
+                    // No quota file yet: tokens from turns run through OpenPrompt.
+                    let measured = if windows.is_empty() {
+                        relay_measured(a.id).unwrap_or(Value::Null)
+                    } else {
+                        Value::Null
+                    };
+                    (user.as_ref().and_then(copilot_plan_name), windows, measured)
+                }
+                _ => (None, vec![], relay_measured(a.id).unwrap_or(Value::Null)),
             };
             // provider-reported "quota over" - the proactive switch signal
             let exhausted = windows_exhausted_until(&windows);
@@ -1493,6 +1978,71 @@ mod tests {
         let empty = json!({ "claudeAiOauth": { "accessToken": "" } });
         assert_eq!(oauth_token_from_credentials(&empty.to_string()), None);
         assert_eq!(oauth_token_from_credentials("not json"), None);
+    }
+
+    #[test]
+    fn refresh_response_replaces_the_access_token_and_keeps_the_blob() {
+        let mut oauth = json!({
+            "accessToken": "old",
+            "refreshToken": "r1",
+            "expiresAt": 1,
+            "subscriptionType": "pro",
+        });
+        let tokens = json!({
+            "access_token": "new",
+            "expires_in": 3600,
+            "refresh_token": "r2",
+            "refresh_token_expires_in": 100,
+        });
+        let access = apply_oauth_refresh(&mut oauth, &tokens, 1_000_000).unwrap();
+        assert_eq!(access, "new");
+        assert_eq!(oauth["accessToken"], "new");
+        assert_eq!(oauth["refreshToken"], "r2");
+        assert_eq!(oauth["expiresAt"], 1_000_000 + 3_600_000);
+        assert_eq!(oauth["refreshTokenExpiresAt"], 1_000_000 + 100_000);
+        assert_eq!(oauth["subscriptionType"], "pro");
+        // A refresh that does not rotate the refresh token keeps the old one.
+        let tokens = json!({ "access_token": "newer", "expires_in": 10 });
+        apply_oauth_refresh(&mut oauth, &tokens, 2_000_000).unwrap();
+        assert_eq!(oauth["refreshToken"], "r2");
+    }
+
+    #[test]
+    fn only_a_rejected_refresh_grant_is_dead() {
+        assert!(oauth_refresh_rejected(
+            400,
+            &json!({"error": "invalid_grant"})
+        ));
+        assert!(oauth_refresh_rejected(
+            401,
+            &json!({"error": "invalid_grant"})
+        ));
+        assert!(!oauth_refresh_rejected(
+            400,
+            &json!({"error": "invalid_request"})
+        ));
+        assert!(!oauth_refresh_rejected(
+            500,
+            &json!({"error": "invalid_grant"})
+        ));
+        assert!(!oauth_refresh_rejected(200, &json!({})));
+    }
+
+    #[test]
+    fn an_unexpired_access_token_is_used_as_is() {
+        let oauth = json!({ "accessToken": "tok", "expiresAt": 10_000_000_u64 });
+        assert_eq!(claude_access_fresh(&oauth, 1_000), Some("tok".into()));
+        // Inside the skew window it is due for a refresh.
+        assert_eq!(claude_access_fresh(&oauth, 10_000_000 - 60_000), None);
+        let open = json!({"accessToken": "tok"});
+        assert_eq!(claude_access_fresh(&open, 9_000_000), Some("tok".into()));
+    }
+
+    #[test]
+    fn keychain_account_is_the_acct_blob() {
+        let text = "    \"svce\"<blob>=\"Claude Code-credentials\"\n    \"acct\"<blob>=\"shan\"\n";
+        assert_eq!(keychain_account_from(text).as_deref(), Some("shan"));
+        assert_eq!(keychain_account_from("no account here"), None);
     }
 
     /// Claude usage endpoint becomes gauge rows.
@@ -1772,20 +2322,86 @@ mod tests {
         assert_eq!(window_label(43_200), "weekly"); // anything longer reads weekly+
     }
 
-    /// Copilot reports no quota: its usage is our relay turns, 5-hour and weekly.
+    /// Copilot's own quota comes from the CLI cache. Relay tokens are only the
+    /// fallback before that file exists.
+    #[test]
+    fn copilot_cache_becomes_chat_and_completion_gauges() {
+        let cache = r#"// Disposable cache, safe to delete.
+{
+  "copilotUserCache": {
+    "old": {
+      "retrievedAt": "2026-09-18T19:20:07.547Z",
+      "response": {
+        "login": "other",
+        "copilot_plan": "individual",
+        "access_type_sku": "free_limited_copilot",
+        "quota_reset_date_utc": "2026-10-01T00:00:00.000Z",
+        "quota_snapshots": {
+          "chat": { "entitlement": 200, "percent_remaining": 10.0, "unlimited": false }
+        }
+      }
+    },
+    "current": {
+      "retrievedAt": "2026-09-22T18:20:47.910Z",
+      "response": {
+        "login": "alansaix",
+        "copilot_plan": "individual",
+        "access_type_sku": "free_limited_copilot",
+        "quota_reset_date_utc": "2026-10-01T00:00:00.000Z",
+        "quota_snapshots": {
+          "chat": { "entitlement": 200, "percent_remaining": 84.3, "unlimited": false },
+          "completions": { "entitlement": 2000, "percent_remaining": 97.6, "unlimited": false },
+          "premium_interactions": { "entitlement": 0, "percent_remaining": 0, "unlimited": false }
+        }
+      }
+    }
+  }
+}"#;
+        let user = copilot_response_from_cache(cache, Some("alansaix")).unwrap();
+        assert_eq!(user["login"], "alansaix");
+        assert_eq!(copilot_plan_name(&user).as_deref(), Some("Free"));
+        let w = copilot_windows(&user);
+        assert_eq!(w.len(), 2, "a zero premium allowance is not a full ring");
+        assert_eq!(w[0]["id"], "chat");
+        assert!((w[0]["usedPercent"].as_f64().unwrap() - 15.7).abs() < 0.01);
+        assert_eq!(w[1]["id"], "completions");
+        assert!((w[1]["usedPercent"].as_f64().unwrap() - 2.4).abs() < 0.01);
+        assert!(w[0]["resetsAt"].as_u64().unwrap() > 1_700_000_000_000);
+        assert_eq!(w[0]["soft"], false);
+        assert_eq!(w[1]["soft"], false);
+
+        // No signed-in login: the newest entry, not the older account.
+        let newest = copilot_response_from_cache(cache, None).unwrap();
+        assert_eq!(newest["login"], "alansaix");
+    }
+
+    /// Copilot reports no quota file yet: its usage is our relay turns.
     #[test]
     fn relay_turns_become_measured_usage() {
         let now = 30 * DAY_MS;
         let mut entry = json!({ "calls": [[now, "ok"]] });
-        assert!(measured_of(&entry["tokens"], now).is_none(), "nothing before the first turn");
+        assert!(
+            measured_of(&entry["tokens"], now).is_none(),
+            "nothing before the first turn"
+        );
         push_tokens(&mut entry, now - 8 * DAY_MS, 999); // older than a week: dropped
         push_tokens(&mut entry, now - DAY_MS, 300); // this week, not this 5 hours
         push_tokens(&mut entry, now - 60_000, 1_200);
         push_tokens(&mut entry, now, 34);
-        assert_eq!(entry["calls"].as_array().map(Vec::len), Some(1), "call log kept");
+        assert_eq!(
+            entry["calls"].as_array().map(Vec::len),
+            Some(1),
+            "call log kept"
+        );
         let m = measured_of(&entry["tokens"], now).unwrap();
-        assert_eq!((m["tokens5h"].as_u64(), m["requests5h"].as_u64()), (Some(1_234), Some(2)));
-        assert_eq!((m["tokens7d"].as_u64(), m["requests7d"].as_u64()), (Some(1_534), Some(3)));
+        assert_eq!(
+            (m["tokens5h"].as_u64(), m["requests5h"].as_u64()),
+            (Some(1_234), Some(2))
+        );
+        assert_eq!(
+            (m["tokens7d"].as_u64(), m["requests7d"].as_u64()),
+            (Some(1_534), Some(3))
+        );
         assert_eq!(m["source"], "chats");
         // agents with a live provider source keep their own gauges
         for id in ["claude", "codex", "cursor", "antigravity", "openprompt"] {

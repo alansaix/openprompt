@@ -43,14 +43,12 @@ thread_local! {
 
 /// Start streaming a step. `step` is the sub-task id the UI keys on.
 pub fn begin(project_id: &str, task_id: &Value, step: u64, agent: &str) {
-    begin_with(
-        json!({
-            "projectId": project_id,
-            "taskId": task_id,
-            "step": step,
-            "agent": agent,
-        }),
-    );
+    begin_with(json!({
+        "projectId": project_id,
+        "taskId": task_id,
+        "step": step,
+        "agent": agent,
+    }));
 }
 
 /// Same sink, keyed by an Agent Mode session so the chat can overlay live parts.

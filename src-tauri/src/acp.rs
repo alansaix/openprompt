@@ -692,9 +692,11 @@ pub(crate) fn locate(bin: &str) -> Option<String> {
     let path = login_path()
         .map(str::to_string)
         .or_else(|| std::env::var("PATH").ok())?;
-    // Windows: try `.cmd` / `.exe` as well as the extensionless name.
+    // Windows: `.exe` before `.cmd`. A `.cmd` shim is launched through
+    // cmd.exe, which is the console that flashes open and shut. The shim
+    // is still used when there is no executable beside it.
     let names: Vec<String> = if cfg!(windows) {
-        vec![format!("{bin}.cmd"), format!("{bin}.exe"), bin.to_string()]
+        vec![format!("{bin}.exe"), bin.to_string(), format!("{bin}.cmd")]
     } else {
         vec![bin.to_string()]
     };
@@ -2166,9 +2168,17 @@ fn spawnable(bin: &str, argv: &[String]) -> Command {
             let ps1 = Path::new(bin).with_extension("ps1");
             if ps1.is_file() {
                 let mut cmd = crate::proc::command("powershell");
-                cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-                    .arg(&ps1)
-                    .args(argv);
+                cmd.args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(&ps1)
+                .args(argv);
                 return with_login_path(cmd);
             }
         }

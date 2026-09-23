@@ -86,7 +86,8 @@ export function AgentSettingsView({
   }, []);
 
   const pro = account?.tier === 'pro';
-  const allowed = pro || !!account?.agent?.available || (account?.agent?.limit ?? 0) > 0;
+  const subscribed = pro || account?.tier === 'team';
+  const allowed = subscribed || !!account?.agent?.available || (account?.agent?.limit ?? 0) > 0;
   const status = useAgentStatus();
   const hostedOn = allowed && (status?.agents.find(a => a.id === 'openprompt')?.connected ?? true);
 
@@ -117,7 +118,7 @@ export function AgentSettingsView({
           <div className="min-w-0 space-y-1">
             <OpenPromptAgentPanel
               allowed={allowed}
-              pro={pro}
+              pro={subscribed}
               onToggled={() => {
                 void getStore().then(s => {
                   setSettings(s.settings);
@@ -168,10 +169,10 @@ export function useAgentModelOptions() {
       .catch(() => {});
   }, []);
 
-  const pro = account?.tier === 'pro';
+  const subscribed = account?.tier === 'pro' || account?.tier === 'team';
   const hostedOn = !!status?.agents.find(a => a.id === 'openprompt')?.connected;
   const includeOpenPrompt =
-    (pro || !!account?.agent?.available || (account?.agent?.limit ?? 0) > 0) &&
+    (subscribed || !!account?.agent?.available || (account?.agent?.limit ?? 0) > 0) &&
     (status ? hostedOn : true);
 
   useEffect(() => {

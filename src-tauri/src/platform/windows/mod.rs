@@ -420,6 +420,51 @@ pub fn activate_pid(pid: i32) {
 
 // -- the notch overlay --------------------------------------------------------
 
+/// Hide the notch the moment it exists.
+///
+/// WebView2 shows a window while it is being created, before Tauri's
+/// `visible(false)` applies, so Windows flashes a white screen and only then
+/// the pill. A layered alpha of 0 keeps that frame invisible. [`reveal_notch`]
+/// raises it once the page has painted and the window is on the edge.
+pub fn conceal_notch(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE,
+        LWA_ALPHA, SW_HIDE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    };
+
+    let Ok(hwnd) = window.hwnd() else { return };
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_EXSTYLE,
+            ex | WS_EX_LAYERED.0 as isize
+                | WS_EX_NOACTIVATE.0 as isize
+                | WS_EX_TOOLWINDOW.0 as isize,
+        );
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
+    }
+}
+
+/// Make the notch window visible again. Call after it has been moved onto the
+/// edge, so the first frame the user sees is the pill.
+pub fn reveal_notch(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE, LWA_ALPHA,
+        WS_EX_LAYERED,
+    };
+
+    let Ok(hwnd) = window.hwnd() else { return };
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), u8::MAX, LWA_ALPHA);
+    }
+}
+
 /// Let clicks through the notch window, or take them back, without the window
 /// going invisible.
 ///

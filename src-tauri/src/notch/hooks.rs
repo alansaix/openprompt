@@ -305,6 +305,23 @@ pub fn set_installed(on: bool) -> Result<bool, String> {
     Ok(on)
 }
 
+/// Install the hooks when they are missing, and point an existing install at
+/// this copy of OpenPrompt when the binary moved. Startup does this itself;
+/// there is no settings switch.
+pub fn ensure_installed() {
+    let path = settings_path();
+    let Ok(root) = load(&path) else {
+        return;
+    };
+    if installed_exe(&root).is_none() {
+        if let Err(e) = set_installed(true) {
+            crate::paths::log_line(&format!("claude hooks: {e}"));
+        }
+    } else {
+        repoint();
+    }
+}
+
 /// Installed hooks that point at another copy of OpenPrompt (it moved, or
 /// updated to a new path) are pointed at this one.
 pub fn repoint() {

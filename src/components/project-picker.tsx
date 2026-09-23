@@ -119,7 +119,7 @@ export function useGitFilesWidth(leftOf: number) {
   return useResizableWidth(GIT_FILES_BOUNDS, usePaneRoom(leftOf));
 }
 
-/** Width of the Notes tab's note list, dragged from its right edge. */
+/** Width of the Notes tab's note list, dragged from its right edge or the toolbar cell above it. */
 export function useNotesListWidth(leftOf: number) {
   return useResizableWidth(NOTES_LIST_BOUNDS, usePaneRoom(leftOf));
 }

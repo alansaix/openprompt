@@ -208,13 +208,14 @@ html.enhance-popup-root #root {
 }
 
 /*
- * Streamdown code blocks set content-visibility + contain-intrinsic-size: 200px.
- * Short snippets then show a tall empty gap above the code (header top, body bottom).
- * Keep the composable header/actions layout; drop the reserved height.
+ * Streamdown code blocks set content-visibility: auto inline. That wins over a
+ * normal stylesheet rule, and WebKit drops those blocks when the window loses
+ * focus — the running task looks empty until you come back. !important is what
+ * actually overrides the inline style. Also drop the reserved 200px gap.
  */
 [data-streamdown='code-block'] {
-  content-visibility: visible;
-  contain-intrinsic-size: none;
+  content-visibility: visible !important;
+  contain-intrinsic-size: none !important;
   max-width: 100%;
   min-width: 0;
 }

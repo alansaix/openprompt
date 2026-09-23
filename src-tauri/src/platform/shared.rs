@@ -39,7 +39,10 @@ pub fn armable<'a>(app_name: &str, label: &str, text: &'a str) -> Option<&'a str
         return None;
     }
     let text = text.trim();
-    (text.len() >= crate::enhance::MIN_CHARS && !text.starts_with('/')).then_some(text)
+    // A "/" palette, or a draft that is only a file path. Opening the IDE or
+    // clicking a file reads that path out of the focused node.
+    (text.len() >= crate::enhance::MIN_CHARS && !text.starts_with('/') && !is_path_like(text))
+        .then_some(text)
 }
 
 /// Arm or disarm Enhance for the focused `(text, label)` of `app`, and rebuild
@@ -142,13 +145,29 @@ pub const EDITOR_HINTS: [&str; 8] = [
 
 /// Labels that are a chat box beyond doubt, even where the box is itself a
 /// Monaco editor (VS Code's "Chat Input") and would trip [`EDITOR_HINTS`].
-const CHAT_SURE: [&str; 6] = [
+const CHAT_SURE: [&str; 12] = [
     "chat input",
     "chatinput",
+    "chat-input",
     "prompt input",
     "promptinput",
     "@ for context",
     "inline chat",
+    "composer",
+    "aislash",
+    "tiptap",
+    "prosemirror",
+    "editor-content",
+];
+
+/// A click that is not the prompt: search, breadcrumbs, the file tab.
+const NOT_PROMPT: [&str; 6] = [
+    "search",
+    "breadcrumb",
+    "go to file",
+    "quick open",
+    "file name",
+    "filename",
 ];
 
 /// Claude / Codex Desktop / ChatGPT.app are chat UIs. Cursor / Antigravity /
@@ -161,19 +180,109 @@ pub fn is_prompt_box(app_name: &str, label: &str) -> bool {
     if is_terminal(&label) {
         return false;
     }
-    if CHAT_SURE.iter().any(|k| label.contains(k)) {
+    // A file path is not a chat box, even when the path contains "prompt" or
+    // "agent" (this repo, `agent-setup.tsx`). That read is what armed Enhance
+    // on opening the IDE or clicking a file, with the path as the draft.
+    let fileish = label_is_fileish(&label);
+    if !fileish && CHAT_SURE.iter().any(|k| hint_in(&label, k)) {
         return true;
     }
-    // Cursor's agent box is a Monaco surface with a chat hint on the same
-    // node. Rejecting monaco first left Enhance working in Claude and dead
-    // in Cursor / VS Code Copilot / Antigravity.
-    if CHAT_HINTS.iter().any(|k| label.contains(k)) {
-        return true;
-    }
-    if EDITOR_HINTS.iter().any(|k| label.contains(k)) {
+    if fileish || EDITOR_HINTS.iter().any(|k| label.contains(k)) {
         return false;
     }
+    if NOT_PROMPT.iter().any(|k| hint_in(&label, k)) {
+        return false;
+    }
+    if CHAT_HINTS.iter().any(|k| hint_in(&label, k)) {
+        return true;
+    }
     is_chat_only(app_name)
+}
+
+/// `hint` matches a whole word, unless it is a phrase (`chat input`,
+/// `chat-input`). Substring matching made `prompt` hit `openprompt` and
+/// `ask` hit `task`.
+fn hint_in(label: &str, hint: &str) -> bool {
+    if hint.contains(' ') || hint.contains('-') || hint.contains('@') {
+        label.contains(hint)
+    } else {
+        label
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == hint)
+    }
+}
+
+fn label_is_fileish(label: &str) -> bool {
+    if label.contains('\\') || label.contains("file:") || has_path_slash(label) {
+        return true;
+    }
+    label.split_whitespace().any(|tok| {
+        let tok =
+            tok.trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != '-' && c != '_');
+        looks_like_filename(tok)
+    })
+}
+
+/// A slash that joins a path (`src/components`, `/Users/x`), not the
+/// placeholder "/ for commands".
+fn has_path_slash(label: &str) -> bool {
+    let b = label.as_bytes();
+    let path_char = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b'~');
+    (b.len() >= 2 && b[0] == b'/' && path_char(b[1]))
+        || b.windows(3)
+            .any(|w| w[1] == b'/' && path_char(w[0]) && path_char(w[2]))
+}
+
+/// The whole draft is a path or a filename, not a sentence that mentions one.
+fn is_path_like(text: &str) -> bool {
+    let t = text.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+    if t.is_empty() {
+        return false;
+    }
+    if t.starts_with('/')
+        || t.starts_with('\\')
+        || t.starts_with('~')
+        || t.starts_with("file:")
+        || t.starts_with("vscode-file:")
+        || t.starts_with("vscode://")
+    {
+        return true;
+    }
+    let b = t.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+    {
+        return true;
+    }
+    if !t.chars().any(char::is_whitespace) {
+        return t.contains('/') || t.contains('\\') || looks_like_filename(t);
+    }
+    // Breadcrumb: `src / components / agent-setup.tsx`, `src › components › file.tsx`.
+    let parts: Vec<&str> = t
+        .split(|c| matches!(c, '/' | '\\' | '›' | '»' | '>' | '|'))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    parts.len() >= 2
+        && parts.iter().all(|p| {
+            !p.chars().any(char::is_whitespace)
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        })
+}
+
+fn looks_like_filename(tok: &str) -> bool {
+    const EXTS: &[&str] = &[
+        "ts", "tsx", "js", "jsx", "mjs", "cjs", "rs", "py", "go", "java", "json", "md", "css",
+        "html", "vue", "svelte", "toml", "yaml", "yml", "txt", "xml", "swift", "kt", "c", "h",
+        "cpp", "hpp", "rb", "php", "sh", "sql", "scss", "less", "lock", "cs", "gradle",
+    ];
+    let Some((name, ext)) = tok.rsplit_once('.') else {
+        return false;
+    };
+    let ext = ext.to_ascii_lowercase();
+    !name.is_empty()
+        && name.chars().any(|c| c.is_ascii_alphanumeric())
+        && EXTS.contains(&ext.as_str())
 }
 
 fn is_terminal(label: &str) -> bool {
@@ -325,6 +434,34 @@ mod tests {
     }
 
     #[test]
+    fn a_file_path_is_not_a_prompt_even_when_its_name_contains_a_chat_word() {
+        let path = "/Users/shan/Documents/GitHub/openprompt/src/components/agent-setup.tsx";
+        let relative = "src/components/agent-setup.tsx";
+        let crumb = "src › components › agent-setup.tsx";
+        let win = r"C:\Users\shan\Documents\GitHub\openprompt\src\components\agent-setup.tsx";
+        // Opening the IDE, or clicking the editor / a file, focuses this path.
+        // "prompt" and "agent" in the path used to count as the chat box.
+        assert!(!is_prompt_box("Cursor", &format!("{path} monaco-editor")));
+        assert!(!is_prompt_box("Code", &format!("{path} editor")));
+        assert!(!is_prompt_box("Cursor", "agent-setup.tsx"));
+        assert!(!is_prompt_box("Codex", relative));
+        assert!(!is_prompt_box("Claude", path));
+        assert_eq!(armable("Cursor", "monaco editor", path), None);
+        assert_eq!(armable("Cursor", "Prompt Input monaco-editor", path), None);
+        assert_eq!(armable("Cursor", "chat input", relative), None);
+        assert_eq!(armable("Code", "chat input", crumb), None);
+        assert_eq!(armable("Cursor", "chat input", win), None);
+        assert_eq!(armable("Claude", "text field", "agent-setup.tsx"), None);
+        // A real sentence that mentions a file still arms.
+        let said = "please fix the bug in src/components/agent-setup.tsx";
+        assert_eq!(
+            armable("Cursor", "Prompt Input monaco-editor", said),
+            Some(said)
+        );
+        assert_eq!(armable("Claude", "text entry", said), Some(said));
+    }
+
+    #[test]
     fn the_integrated_terminal_is_not_a_prompt_box() {
         let long = "please fix the login redirect loop";
         // VS Code / Cursor: xterm's hidden textarea is an AXTextArea whose
@@ -336,13 +473,13 @@ mod tests {
         ));
         assert!(!is_prompt_box("Code", "terminal 1 textarea"));
         assert!(!is_prompt_box("Code", "terminal input text entry"));
-        assert_eq!(
-            armable("Cursor", "xterm-helper-textarea", long),
-            None
-        );
+        assert_eq!(armable("Cursor", "xterm-helper-textarea", long), None);
         assert_eq!(armable("Code", "Terminal 1 text area", long), None);
         // Chat boxes that mention monaco still arm.
-        assert_eq!(armable("Cursor", "Prompt Input monaco-editor", long), Some(long));
+        assert_eq!(
+            armable("Cursor", "Prompt Input monaco-editor", long),
+            Some(long)
+        );
     }
 
     #[test]

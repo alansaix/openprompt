@@ -14,18 +14,24 @@ pub fn prompt(line: &Value) -> Option<String> {
         return None;
     }
     let t = text_from_content(&line["message"]["content"]);
-    if t.is_empty() {
+    // The text box is the only turn wrapped in user_query. Context dumps and
+    // "continue" nudges are user-role lines with no query.
+    let t = strip_tag(&t, "<user_query>", "</user_query>")?.trim();
+    if t.is_empty() || is_cursor_system(t) {
         return None;
     }
-    let t = strip_tag(&t, "<user_query>", "</user_query>")
-        .map(str::to_string)
-        .unwrap_or(t);
     // "select element" DOM context sits before the typed text — drop it.
     Some(if t.contains("HTML Element:") || t.contains("DOM Path:") {
-        strip_element_context(&t)
+        strip_element_context(t)
     } else {
-        t
+        t.to_string()
     })
+}
+
+/// Cursor injects these as `<user_query>` after a task or subagent, not from the box.
+fn is_cursor_system(t: &str) -> bool {
+    t.starts_with("Briefly inform the user about the task result")
+        || t.starts_with("Perform any necessary follow-up actions")
 }
 
 /// Workspace from the dash-encoded folder in `~/.cursor/projects/<folder>/`.

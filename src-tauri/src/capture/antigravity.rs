@@ -24,9 +24,10 @@ pub fn prompt(line: &Value) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Antigravity writes a prose CODE_ACTION step naming the file.
+/// Antigravity names the file in a prose step. Older transcripts use
+/// `CODE_ACTION`; current ones use `GENERIC` with the same diff block.
 pub fn edits(line: &Value) -> Vec<Edit> {
-    if line["type"].as_str() != Some("CODE_ACTION") {
+    if !matches!(line["type"].as_str(), Some("CODE_ACTION" | "GENERIC")) {
         return vec![];
     }
     let Some(c) = line["content"].as_str() else {
@@ -63,36 +64,5 @@ pub fn edits(line: &Value) -> Vec<Edit> {
 // ponytail: one hunk only. Multi-hunk steps fall back to Touch.
 fn hunk_to_change(content: &str) -> Option<Change> {
     let block = strip_tag(content, "[diff_block_start]", "[diff_block_end]")?;
-    let (mut old, mut new) = (Vec::new(), Vec::new());
-    let mut hunks = 0;
-    for l in block.lines() {
-        // the header is "@@ -a,b +c,d @@", so only a line start delimits hunks
-        if l.starts_with("@@") {
-            hunks += 1;
-            if hunks > 1 {
-                return None;
-            }
-            continue;
-        }
-        if hunks == 0 {
-            continue; // preamble before the first hunk
-        }
-        match l.chars().next() {
-            Some('-') => old.push(&l[1..]),
-            Some('+') => new.push(&l[1..]),
-            Some(' ') => {
-                old.push(&l[1..]);
-                new.push(&l[1..]);
-            }
-            _ => {} // "\ No newline at end of file", blank separators
-        }
-    }
-    if old == new || old.is_empty() || new.is_empty() {
-        return None;
-    }
-    Some(Change::Replace {
-        old: old.join("\n"),
-        new: new.join("\n"),
-        all: false,
-    })
+    super::parse::change_from_unified_diff(block)
 }

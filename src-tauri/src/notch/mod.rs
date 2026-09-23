@@ -280,7 +280,10 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
         .decorations(false)
         .transparent(true)
         .background_color(Color(0, 0, 0, 0))
-        .initialization_script("document.documentElement.classList.add('notch-root');")
+        .initialization_script(
+            "document.documentElement.classList.add('notch-root');\
+             document.documentElement.style.background='transparent';",
+        )
         .shadow(false)
         .always_on_top(true)
         .visible_on_all_workspaces(true)
@@ -300,7 +303,17 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
     // watcher supplies them (see `feed_pointer`).
     #[cfg(not(target_os = "macos"))]
     let builder = builder.focusable(false);
+    // WebView2 paints a window during creation, before `visible(false)` sticks.
+    // That frame is a full white screen, then the hide, then the pill. Park it
+    // off every monitor until `place` moves it, and keep the layer invisible.
+    #[cfg(windows)]
+    let builder = builder.position(-32000.0, -32000.0);
     let window = builder.build()?;
+    #[cfg(windows)]
+    {
+        let _ = window.hide();
+        crate::platform::windows::conceal_notch(&window);
+    }
     window.on_window_event(|event| {
         if let tauri::WindowEvent::ScaleFactorChanged { .. } = event {
             if let Some(app) = APP.get() {
@@ -385,6 +398,10 @@ fn show(app: &AppHandle) {
         }
     }
     let _ = w.show();
+    // tao rewrites the extended style as it shows the window, which drops the
+    // invisible layer. Put the pill's alpha back before the next paint.
+    #[cfg(windows)]
+    crate::platform::windows::reveal_notch(&w);
 }
 
 fn edge_or_right(edge: &str) -> &'static str {
@@ -900,7 +917,7 @@ pub fn setup(app: &AppHandle) {
     });
     spawn_pointer_watch(handle.clone());
     hooks::spawn();
-    std::thread::spawn(hooks::repoint);
+    std::thread::spawn(hooks::ensure_installed);
 
     // Usage: every minute while on; the gateway caches provider reads for five.
     std::thread::spawn(|| loop {

@@ -71,9 +71,8 @@ fn is_source(rel: &str, name: &str) -> bool {
         && !rel.split('/').any(|seg| SKIP_DIRS.contains(&seg))
 }
 
-/// Walk a user-chosen folder; returns `(absolute path, content)` for source files.
-pub(super) fn collect_tree(root: &Path) -> Vec<(String, String)> {
-    let mut out = vec![];
+/// Source files under `root`, absolute paths only. `f` returns false to stop.
+fn for_each_source(root: &Path, mut f: impl FnMut(&Path) -> bool) {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -103,31 +102,65 @@ pub(super) fn collect_tree(root: &Path) -> Vec<(String, String)> {
             if !is_source(&rel, &name) {
                 continue;
             }
-            if let Ok(text) = read_text(&p) {
-                out.push((p.to_string_lossy().into_owned(), text));
-                if out.len() >= MAX_FOLDER_FILES {
-                    return out;
-                }
+            if !f(&p) {
+                return;
             }
         }
     }
+}
+
+/// Walk a user-chosen folder; returns `(absolute path, content)` for source files.
+pub(super) fn collect_tree(root: &Path) -> Vec<(String, String)> {
+    let mut out = vec![];
+    for_each_source(root, |p| {
+        if let Ok(text) = read_text(p) {
+            out.push((p.to_string_lossy().into_owned(), text));
+            if out.len() >= MAX_FOLDER_FILES {
+                return false;
+            }
+        }
+        true
+    });
     out
 }
 
-fn push_virtual(
-    files: &mut Vec<(String, String)>,
+fn remember(
+    conn: &Connection,
+    project_id: &str,
     seen: &mut std::collections::HashSet<String>,
+    added: &mut usize,
+    last: &mut String,
+    path: &str,
+    text: &str,
+) -> Result<(), String> {
+    if seen.insert(path.to_string()) {
+        upsert(conn, project_id, path, text)?;
+        *added += 1;
+        *last = path.to_string();
+    }
+    Ok(())
+}
+
+fn index_batch(
+    conn: &Connection,
+    project_id: &str,
+    seen: &mut std::collections::HashSet<String>,
+    added: &mut usize,
+    last: &mut String,
     on_progress: &mut Option<&mut dyn FnMut(Value)>,
     batch: Vec<(String, String)>,
     step: &str,
-) {
-    let n = batch.len();
-    for (i, (path, text)) in batch.into_iter().enumerate() {
-        if seen.insert(path.clone()) {
-            files.push((path.clone(), text));
-        }
-        emit_progress(on_progress, "indexing", i + 1, n, &path, step);
+    agent_count: &mut usize,
+) -> Result<(), String> {
+    if step == "chats" || step == "agent" {
+        *agent_count += batch.len();
     }
+    let n = batch.len();
+    for (i, (path, text)) in batch.iter().enumerate() {
+        remember(conn, project_id, seen, added, last, path, text)?;
+        emit_progress(on_progress, "indexing", i + 1, n, path, step);
+    }
+    Ok(())
 }
 
 /// Emit index progress, throttled (first, last, every 25th tick).
@@ -181,73 +214,29 @@ pub fn reindex(
         }));
     }
 
-    let mut files: Vec<(String, String)> = vec![];
-    let mut seen = std::collections::HashSet::new();
-
-    for (i, path) in changes.iter().enumerate() {
-        if let Ok(text) = read_text(Path::new(path)) {
-            if seen.insert(path.clone()) {
-                files.push((path.clone(), text));
-            }
-        }
-        emit_progress(
-            &mut on_progress,
-            "indexing",
-            i + 1,
-            changes.len(),
-            path,
-            "prompts",
-        );
-    }
-
+    // Paths only. File bodies are read one at a time inside the write, so a
+    // project index does not hold the whole tree in memory.
+    let mut disk: Vec<String> = changes.clone();
+    let change_n = disk.len();
     for root in &roots {
         let pb = Path::new(root);
-        let batch = if pb.is_dir() {
-            collect_tree(pb)
-        } else if let Ok(text) = read_text(pb) {
-            vec![(root.clone(), text)]
-        } else {
-            vec![]
-        };
-        let batch_len = batch.len();
-        for (i, (path, text)) in batch.into_iter().enumerate() {
-            if seen.insert(path.clone()) {
-                files.push((path.clone(), text));
-            }
-            emit_progress(
-                &mut on_progress,
-                "indexing",
-                i + 1,
-                batch_len,
-                &path,
-                "paths",
-            );
+        if pb.is_dir() {
+            let mut n = 0usize;
+            for_each_source(pb, |p| {
+                disk.push(p.to_string_lossy().into_owned());
+                n += 1;
+                n < MAX_FOLDER_FILES
+            });
+        } else if pb.is_file() {
+            disk.push(root.clone());
         }
     }
 
-    let chats = super::index::chat_files(conn, project_id);
-    let viking = crate::agents::viking_task_files(project_id);
-    let agent_count = chats.len() + viking.len();
-    push_virtual(
-        &mut files,
-        &mut seen,
-        &mut on_progress,
-        super::index::prompt_files(conn, project_id),
-        "saved",
-    );
-    push_virtual(
-        &mut files,
-        &mut seen,
-        &mut on_progress,
-        super::index::note_files(conn, project_id),
-        "notes",
-    );
-    push_virtual(&mut files, &mut seen, &mut on_progress, chats, "chats");
-    push_virtual(&mut files, &mut seen, &mut on_progress, viking, "agent");
+    let mut seen = std::collections::HashSet::new();
+    let mut added = 0usize;
+    let mut last = String::new();
+    let mut agent_count = 0usize;
 
-    // One short transaction for the write.
-    let total = files.len();
-    emit_progress(&mut on_progress, "indexing", 0, total, "", "write");
     conn.execute_batch("BEGIN").map_err(err)?;
     let done = (|| -> Result<(), String> {
         conn.execute(
@@ -260,9 +249,63 @@ pub fn reindex(
             [project_id],
         )
         .map_err(err)?;
-        for (path, text) in files.iter() {
-            upsert(conn, project_id, path, text)?;
+        for (i, path) in disk.iter().enumerate() {
+            if let Ok(text) = read_text(Path::new(path)) {
+                remember(
+                    conn, project_id, &mut seen, &mut added, &mut last, path, &text,
+                )?;
+            }
+            let (done_n, total, step) = if i < change_n {
+                (i + 1, change_n, "prompts")
+            } else {
+                (i + 1 - change_n, disk.len() - change_n, "paths")
+            };
+            emit_progress(&mut on_progress, "indexing", done_n, total, path, step);
         }
+        index_batch(
+            conn,
+            project_id,
+            &mut seen,
+            &mut added,
+            &mut last,
+            &mut on_progress,
+            super::index::prompt_files(conn, project_id),
+            "saved",
+            &mut agent_count,
+        )?;
+        index_batch(
+            conn,
+            project_id,
+            &mut seen,
+            &mut added,
+            &mut last,
+            &mut on_progress,
+            super::index::note_files(conn, project_id),
+            "notes",
+            &mut agent_count,
+        )?;
+        index_batch(
+            conn,
+            project_id,
+            &mut seen,
+            &mut added,
+            &mut last,
+            &mut on_progress,
+            super::index::chat_files(conn, project_id),
+            "chats",
+            &mut agent_count,
+        )?;
+        index_batch(
+            conn,
+            project_id,
+            &mut seen,
+            &mut added,
+            &mut last,
+            &mut on_progress,
+            crate::agents::viking_task_files(project_id),
+            "agent",
+            &mut agent_count,
+        )?;
         Ok(())
     })();
     if let Err(e) = done {
@@ -270,8 +313,8 @@ pub fn reindex(
         return Err(e);
     }
     conn.execute_batch("COMMIT").map_err(err)?;
-    if let Some((path, _)) = files.last() {
-        emit_progress(&mut on_progress, "indexing", total, total, path, "write");
+    if !last.is_empty() {
+        emit_progress(&mut on_progress, "indexing", added, added, &last, "write");
     }
 
     let result = json!({
@@ -279,15 +322,15 @@ pub fn reindex(
         "changeFiles": changes.len(),
         "paths": roots.len(),
         "agentTasks": agent_count,
-        "files": files.len(),
-        "added": files.len(),
+        "files": added,
+        "added": added,
         "scanned": changes.len() + roots.len(),
         "truncated": false,
     });
     if let Some(cb) = on_progress.as_mut() {
         cb(json!({
             "phase": "done",
-            "added": files.len(),
+            "added": added,
             "prompts": prompts,
             "changeFiles": changes.len(),
             "paths": roots.len(),

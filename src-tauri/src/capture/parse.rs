@@ -59,6 +59,42 @@ pub(super) fn strip_tag<'a>(text: &'a str, open: &str, close: &str) -> Option<&'
     Some(rest[..end].trim())
 }
 
+/// One unified-diff hunk → `Replace`. More than one hunk, or a hunk with only
+/// one side, returns `None` so the caller can fall back to a disk re-read.
+pub(super) fn change_from_unified_diff(diff: &str) -> Option<Change> {
+    let (mut old, mut new) = (Vec::new(), Vec::new());
+    let mut hunks = 0;
+    for l in diff.lines() {
+        if l.starts_with("@@") {
+            hunks += 1;
+            if hunks > 1 {
+                return None;
+            }
+            continue;
+        }
+        if hunks == 0 {
+            continue;
+        }
+        match l.chars().next() {
+            Some('-') => old.push(&l[1..]),
+            Some('+') => new.push(&l[1..]),
+            Some(' ') => {
+                old.push(&l[1..]);
+                new.push(&l[1..]);
+            }
+            _ => {}
+        }
+    }
+    if old == new || old.is_empty() || new.is_empty() {
+        return None;
+    }
+    Some(Change::Replace {
+        old: old.join("\n"),
+        new: new.join("\n"),
+        all: false,
+    })
+}
+
 pub(super) fn text_from_content(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
@@ -127,14 +163,10 @@ pub fn turn_closing(source: &str, line: &Value) -> bool {
             line["type"].as_str() == Some("assistant")
                 && !content_has_tool(&line["message"]["content"])
         }
-        "codex" => {
-            let p = &line["payload"];
-            match (line["type"].as_str(), p["type"].as_str()) {
-                (Some("event_msg"), Some("agent_message")) => true,
-                (Some("response_item"), Some("message")) => p["role"].as_str() == Some("assistant"),
-                _ => false,
-            }
-        }
+        // Codex writes "I'll edit…" before FileChange and shell writes.
+        // Treating that text as the end sealed the prompt and dropped the edits.
+        // `task_complete` is the end (`turn_ended`).
+        "codex" => false,
         _ => false,
     }
 }
@@ -351,7 +383,11 @@ mod tests {
         assert_eq!(e.len(), 3);
         let by_path = |p: &str| e.iter().find(|x| x.path == p).unwrap();
         assert!(matches!(&by_path("/w/a.ts").change, Change::Write(c) if c == "export {}"));
-        assert!(matches!(by_path("/w/b.rs").change, Change::Touch));
+        let Change::Replace { old, new, .. } = &by_path("/w/b.rs").change else {
+            panic!("update hunk should be a Replace");
+        };
+        assert_eq!(old, "x");
+        assert_eq!(new, "y");
         assert!(matches!(by_path("/w/c.md").change, Change::Delete));
         assert_eq!(by_path("/w/c.md").before.as_deref(), Some("old body"));
 
@@ -362,6 +398,48 @@ mod tests {
                          "changes": { "/w/a.ts": { "add": { "content": "x" } } } }
         });
         assert!(extract_edits("codex", &failed).is_empty());
+    }
+
+    /// Codex Desktop logs the edit as `item_completed` / `FileChange`, not `patch_apply_end`.
+    #[test]
+    fn codex_desktop_file_change_extracted() {
+        let line = serde_json::json!({
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "item": {
+                    "type": "FileChange",
+                    "changes": {
+                        "/w/server.js": {
+                            "type": "update",
+                            "unified_diff": "@@ -1 +1 @@\n-console.log(\"Hello from VS\");\n\\ No newline at end of file\n+console.log(\"Server is ready!\");\n",
+                            "move_path": null
+                        },
+                        "/w/index.html": { "type": "add", "content": "<h1>Hi</h1>\n" },
+                        "C:\\w\\gone.js": { "type": "delete", "content": "old" }
+                    }
+                }
+            }
+        });
+        let e = extract_edits("codex", &line);
+        assert_eq!(e.len(), 3);
+        let by_path = |p: &str| e.iter().find(|x| x.path == p).unwrap();
+        let Change::Replace { old, new, .. } = &by_path("/w/server.js").change else {
+            panic!("expected Replace");
+        };
+        assert_eq!(old, "console.log(\"Hello from VS\");");
+        assert_eq!(new, "console.log(\"Server is ready!\");");
+        assert!(
+            matches!(&by_path("/w/index.html").change, Change::Write(c) if c == "<h1>Hi</h1>\n")
+        );
+        assert!(matches!(by_path("C:\\w\\gone.js").change, Change::Delete));
+        assert_eq!(by_path("C:\\w\\gone.js").before.as_deref(), Some("old"));
+        // a user message is not a file change
+        let user = serde_json::json!({
+            "type": "event_msg",
+            "payload": { "type": "item_completed", "item": { "type": "UserMessage", "content": [] } }
+        });
+        assert!(extract_edits("codex", &user).is_empty());
     }
 
     /// Codex workspace lives on the rollout's first `session_meta.cwd` line.
@@ -427,6 +505,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(extract_prompt("cursor", &plain).unwrap(), "fix the bug");
+
+        // Cursor's own follow-up, and a context dump with no text box, are not prompts.
+        let follow_up = serde_json::json!({
+            "role": "user",
+            "message": { "content": [{ "type": "text", "text":
+                "<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed).</user_query>"
+            }] }
+        });
+        assert!(extract_prompt("cursor", &follow_up).is_none());
+        let catalog = serde_json::json!({
+            "role": "user",
+            "message": { "content": [{ "type": "text", "text":
+                "<available_subagent_types>\n- explore\n</available_subagent_types>"
+            }] }
+        });
+        assert!(extract_prompt("cursor", &catalog).is_none());
     }
 
     fn as_write(c: &Change) -> &str {
@@ -515,9 +609,22 @@ mod tests {
         assert_eq!(old, "old line");
         assert_eq!(new, "new line");
 
+        // current transcripts use GENERIC for the same prose and diff block
+        let generic = serde_json::json!({
+            "type": "GENERIC", "status": "DONE",
+            "content": format!("{prose}{diff}")
+        });
+        let g = extract_edits("antigravity", &generic);
+        assert_eq!(g[0].path, "/w/data/index.ts");
+        assert!(matches!(&g[0].change, Change::Replace { old, .. } if old == "old line"));
+
         // still streaming: no diff block yet → the file may not be written
         let pending = serde_json::json!({ "type": "CODE_ACTION", "content": prose });
         assert!(extract_edits("antigravity", &pending).is_empty());
+        let generic_read = serde_json::json!({
+            "type": "GENERIC", "content": "File Path: `file:///w/a.ts`"
+        });
+        assert!(extract_edits("antigravity", &generic_read).is_empty());
         // other step types carry no file change
         let other = serde_json::json!({ "type": "VIEW_FILE", "content": "File Path: /w/a.ts" });
         assert!(extract_edits("antigravity", &other).is_empty());
@@ -755,6 +862,14 @@ mod tests {
             &serde_json::json!({
                 "type": "event_msg",
                 "payload": { "type": "task_complete" }
+            })
+        ));
+        // The early "I'll edit the files" message is not the end of the turn.
+        assert!(!turn_closing(
+            "codex",
+            &serde_json::json!({
+                "type": "event_msg",
+                "payload": { "type": "agent_message", "message": "I'll update the files." }
             })
         ));
         assert!(turn_ended(

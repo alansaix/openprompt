@@ -92,6 +92,12 @@ pub fn headline(agent: &str, windows: &[Value]) -> Option<usize> {
             };
             tightest(hard().filter(|(_, w)| used(w) < 100.0)).or_else(|| tightest(hard()))
         }
+        // Free plans meter chat. Paid plans leave chat unlimited and meter
+        // premium requests, so a soft chat window is not the ring.
+        "copilot" => find(&|w| w["id"] == "chat" && w["soft"] != true)
+            .or_else(|| find(&|w| w["id"] == "premium_interactions" && w["soft"] != true))
+            .or_else(|| find(&|w| w["soft"] != true))
+            .or_else(|| (!windows.is_empty()).then_some(0)),
         _ => (!windows.is_empty()).then_some(0),
     }
 }
@@ -114,7 +120,7 @@ pub fn weekly(agent: &str, windows: &[Value]) -> Option<usize> {
 
 fn empty_note(agent: &str) -> &'static str {
     match agent {
-        "copilot" => "Copilot doesn't report usage limits here.",
+        "copilot" => "Run Copilot once to see usage.",
         "openprompt" => "Sign in to OpenPrompt to see your plan's usage.",
         "claude" => "Sign in to Claude Code to see usage.",
         "codex" => "Run Codex once to see usage.",
@@ -126,7 +132,7 @@ fn empty_note(agent: &str) -> &'static str {
 
 /// Agents that get a cell: the connected roster, as the usage panel shows it,
 /// or what is installed when nothing is connected yet. OpenPrompt's own
-/// agent is Pro-only and follows the same on/off switch as a connected CLI.
+/// agent is on Pro and Team, and follows the same on/off switch as a connected CLI.
 pub fn roster() -> Vec<&'static str> {
     let connected = crate::acp::available_agent_ids();
     let pool = if connected.is_empty() {
@@ -136,7 +142,7 @@ pub fn roster() -> Vec<&'static str> {
     };
     roster_of(
         &pool,
-        crate::account::is_pro(&crate::account::snapshot(false)),
+        crate::account::openprompt_agent_allowed_cached(),
         crate::openprompt_agent::enabled(),
     )
 }
@@ -167,10 +173,20 @@ pub fn poll(refresh: bool) -> bool {
         .collect();
     let mut guard = READINGS.lock().unwrap_or_else(|e| e.into_inner());
     let readings = guard.get_or_insert_with(HashMap::new);
+    // A sign-in failure must drop the previous ring. Keeping it is how Claude
+    // sat on an old percentage while every other agent kept moving.
+    let signed_out: Vec<&str> = fresh
+        .iter()
+        .filter(|(id, windows)| windows.is_empty() && crate::acp::auth_error_of(id).is_some())
+        .map(|(id, _)| *id)
+        .collect();
     let mut changed = false;
     for (id, windows) in fresh {
         if windows.is_empty() {
-            continue; // keep the last reading; its age marks it stale
+            if signed_out.contains(&id) && readings.remove(id).is_some() {
+                changed = true;
+            }
+            continue;
         }
         let same = readings.get(id).is_some_and(|r| r.windows == windows);
         if !same {
@@ -321,6 +337,16 @@ mod tests {
     #[test]
     fn nothing_read_is_no_headline() {
         assert_eq!(headline("copilot", &[]), None);
+        let free = [
+            json!({"id": "completions", "usedPercent": 2.0, "soft": false}),
+            json!({"id": "chat", "usedPercent": 16.0, "soft": false}),
+        ];
+        assert_eq!(headline("copilot", &free), Some(1));
+        let paid = [
+            json!({"id": "chat", "usedPercent": 0.0, "soft": true}),
+            json!({"id": "premium_interactions", "usedPercent": 40.0, "soft": false}),
+        ];
+        assert_eq!(headline("copilot", &paid), Some(1));
         assert_eq!(headline("openprompt", &[w("6-hour", 5.0, false)]), Some(0));
     }
 

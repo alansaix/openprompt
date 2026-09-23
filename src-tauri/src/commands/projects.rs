@@ -7,16 +7,28 @@ use crate::store::{now_ms, project_path, read_store};
 use super::{log_line, scan::mark_dirty};
 
 /// Load the store. `async` so this does not block the main thread.
+///
+/// Prompt text is attached only for `for_project`. The window polls this, and
+/// shipping every project's prompts on each poll is what kept the webview large.
 #[tauri::command(async)]
-pub fn get_store() -> Value {
+pub fn get_store(for_project: Option<String>) -> Value {
     let mut store = read_store();
-    // Resolve locked projects once for the whole list.
     let locked = crate::store::locked_project_ids(&store, crate::account::lock_limit());
-    // Attach each project's newest prompts from SQLite.
-    if let Ok(conn) = crate::db::open() {
-        for p in store["projects"].as_array_mut().into_iter().flatten() {
-            if let Some(id) = p["id"].as_str().map(str::to_string) {
-                p["prompts"] = json!(crate::db::recent_prompts(&conn, &id, 200));
+    let want = for_project.filter(|id| !id.is_empty());
+    for p in store["projects"].as_array_mut().into_iter().flatten() {
+        if let Some(obj) = p.as_object_mut() {
+            obj.remove("prompts");
+        }
+    }
+    if let Some(id) = want.as_deref() {
+        if let Ok(conn) = crate::db::open() {
+            if let Some(p) = store["projects"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .find(|p| p["id"].as_str() == Some(id))
+            {
+                p["prompts"] = json!(crate::db::recent_prompts(&conn, id, 200));
             }
         }
     }
@@ -27,6 +39,24 @@ pub fn get_store() -> Value {
         p["locked"] = json!(over);
     }
     store
+}
+
+/// A small stamp for the open project. The window calls `get_store` only when
+/// this changes, instead of copying prompt text into the page every two seconds.
+#[tauri::command(async)]
+pub fn store_revision(for_project: Option<String>) -> String {
+    let mtime = std::fs::metadata(crate::store::store_path())
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let id = for_project.unwrap_or_default();
+    let stats = crate::db::open()
+        .ok()
+        .and_then(|conn| crate::db::prompt_stamp(&conn, &id).ok())
+        .unwrap_or_else(|| "0:0:0:0:0".into());
+    format!("{mtime}|{stats}|{}", crate::account::cached_at())
 }
 
 /// Reject missing folders and strip trailing slashes for prefix matching.
@@ -141,7 +171,7 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
     let _ = crate::permissions::grant(&crate::permissions::project_key(&id));
     mark_dirty(&id); // index it and write its context file without being asked
     report_project_count();
-    Ok(get_store())
+    Ok(get_store(None))
 }
 
 /// Tell the website how many projects exist.
@@ -210,7 +240,7 @@ pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, St
         }
     }
     mark_dirty(&id); // the folder set changed, so the index and context did too
-    Ok(get_store())
+    Ok(get_store(None))
 }
 
 #[tauri::command(async)]
@@ -238,7 +268,7 @@ pub fn rename_project(id: String, name: String) -> Result<Value, String> {
         proj["name"] = json!(name);
         Ok(())
     })?; // tray picks the new name up via the mtime watcher
-    Ok(get_store())
+    Ok(get_store(None))
 }
 
 #[tauri::command(async)]
@@ -246,7 +276,14 @@ pub fn set_favorite(id: String, favorite: bool) -> Result<Value, String> {
     let prompt_id: i64 = id.parse().map_err(|_| "Bad prompt id".to_string())?;
     let conn = crate::db::open()?;
     crate::db::set_favorite(&conn, prompt_id, favorite)?;
-    Ok(get_store())
+    let project_id: Option<String> = conn
+        .query_row(
+            "SELECT project_id FROM prompts WHERE id = ?1",
+            [prompt_id],
+            |r| r.get(0),
+        )
+        .ok();
+    Ok(get_store(project_id))
 }
 
 /// Delete captured prompts by id - one IDE capture session at a time.
@@ -282,11 +319,16 @@ pub fn delete_prompts(ids: Vec<String>) -> Result<Value, String> {
         }
         Ok(())
     })?;
+    let only = if projects.len() == 1 {
+        projects.iter().next().cloned()
+    } else {
+        None
+    };
     for project_id in projects {
         mark_dirty(&project_id);
         let _ = crate::context::autosync(&conn, &project_id);
     }
-    Ok(get_store())
+    Ok(get_store(only))
 }
 
 /// Delete a project and everything it owns.
@@ -313,7 +355,7 @@ pub fn delete_project(id: String) -> Result<Value, String> {
         Ok(())
     })?;
     report_project_count(); // freeing a slot should show on the dashboard too
-    Ok(get_store())
+    Ok(get_store(None))
 }
 
 /// What a user is told when they reach for a project their plan no longer covers.
@@ -355,7 +397,7 @@ pub fn set_project_active(id: String, active: bool) -> Result<Value, String> {
         }
         mark_dirty(&id); // catch up on whatever happened while it was paused
     }
-    Ok(get_store())
+    Ok(get_store(None))
 }
 
 /// Manual "check for file changes now".
@@ -373,7 +415,7 @@ pub fn scan_project(id: String) -> Result<Value, String> {
     for f in &folders {
         let _ = crate::track::scan_in_project(&conn, f, &id);
     }
-    Ok(get_store())
+    Ok(get_store(Some(id)))
 }
 
 /// File changes attributed to one prompt, for the diff view.

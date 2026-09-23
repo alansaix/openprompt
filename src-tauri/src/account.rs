@@ -26,6 +26,17 @@ const FREE_TEAM_AGENT_LIMIT: u64 = 3;
 const FREE_AGENT_TOKENS: u64 = 0;
 
 static CACHE: Mutex<Option<(u64, Value)>> = Mutex::new(None);
+
+/// When the plan snapshot was last stored. The UI poll uses this so a plan
+/// change refreshes locked projects without rereading every prompt.
+pub fn cached_at() -> u64 {
+    CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|(t, _)| *t)
+        .unwrap_or(0)
+}
 static LAST_SYNC: Mutex<u64> = Mutex::new(0);
 static APP: OnceLock<AppHandle> = OnceLock::new();
 

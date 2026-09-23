@@ -800,16 +800,18 @@ export function ProjectListPanel({
                             <DropdownMenuSubContent>
                               <DropdownMenuItem
                                 onClick={() => {
-                                  exportProjectPrompts(p, 'md');
-                                  toast('Exported as Markdown');
+                                  void exportProjectPrompts(p, 'md')
+                                    .then(() => toast('Exported as Markdown'))
+                                    .catch(e => toast.error(String(e)));
                                 }}
                               >
                                 Markdown (.md)
                               </DropdownMenuItem>
                               <DropdownMenuItem
                                 onClick={() => {
-                                  exportProjectPrompts(p, 'txt');
-                                  toast('Exported as text');
+                                  void exportProjectPrompts(p, 'txt')
+                                    .then(() => toast('Exported as text'))
+                                    .catch(e => toast.error(String(e)));
                                 }}
                               >
                                 Text (.txt)

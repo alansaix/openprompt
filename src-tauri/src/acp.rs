@@ -574,7 +574,20 @@ fn npx_cached(bin: &str) -> Option<String> {
     for entry in dirs.flatten() {
         let p = entry.path().join("node_modules/.bin").join(bin);
         if p.is_file() {
-            return Some(p.to_string_lossy().into_owned());
+            // Same layout as a global install: the extensionless file is a
+            // script, and Windows has to start the `.cmd` next to it.
+            #[cfg(windows)]
+            {
+                return Some(
+                    crate::proc::runnable(p.as_os_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+            #[cfg(not(windows))]
+            {
+                return Some(p.to_string_lossy().into_owned());
+            }
         }
     }
     None
@@ -692,11 +705,16 @@ pub(crate) fn locate(bin: &str) -> Option<String> {
     let path = login_path()
         .map(str::to_string)
         .or_else(|| std::env::var("PATH").ok())?;
-    // Windows: `.exe` before `.cmd`. A `.cmd` shim is launched through
-    // cmd.exe, which is the console that flashes open and shut. The shim
-    // is still used when there is no executable beside it.
+    // Windows: `.exe`, then `.cmd`. The extensionless file npm/nvm writes
+    // beside the shim is a Unix script. CreateProcess rejects it with
+    // os error 193 ("%1 is not a valid Win32 application").
     let names: Vec<String> = if cfg!(windows) {
-        vec![format!("{bin}.exe"), bin.to_string(), format!("{bin}.cmd")]
+        vec![
+            format!("{bin}.exe"),
+            format!("{bin}.cmd"),
+            format!("{bin}.bat"),
+            bin.to_string(),
+        ]
     } else {
         vec![bin.to_string()]
     };

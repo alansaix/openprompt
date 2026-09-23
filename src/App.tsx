@@ -24,8 +24,11 @@ import {
   createProject,
   setProjectActive,
   getPrompts,
+  absorbStore,
   getStore,
   legalAccepted,
+  retainPrompts,
+  storeRevision,
   isLocked,
   scanProject,
   syncAccount,
@@ -118,16 +121,37 @@ function App() {
   }, []);
   useEffect(() => {
     if (!session) return;
-    const apply = (s: Store) => setStore({ ...s, projects: s.projects ?? [] });
-    const refresh = () =>
-      getStore()
-        .then(apply)
+    let alive = true;
+    let rev = '';
+    const refresh = () => {
+      const id = selected;
+      if (!id) {
+        getStore()
+          .then(s => {
+            if (alive) setStore(prev => absorbStore(prev, s));
+          })
+          .catch(() => {});
+        return;
+      }
+      storeRevision(id)
+        .then(next => {
+          if (!alive || next === rev) return;
+          return getStore(id).then(s => {
+            if (!alive) return;
+            rev = next;
+            setStore(prev => retainPrompts(prev, s, id));
+          });
+        })
         .catch(() => {});
+    };
     refresh();
-    // ponytail: 2s poll for captured prompts + tray changes; file watching if needed
+    // Prompt text is fetched only when this project's stamp changes.
     const t = setInterval(refresh, 2000);
-    return () => clearInterval(t);
-  }, [session]);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [session, selected]);
 
   useEffect(() => {
     if (!session) return;
@@ -199,7 +223,7 @@ function App() {
   const toggleFavorite = (id: string, favorite: boolean) => {
     invoke<Store>('set_favorite', { id, favorite })
       .then(s => {
-        setStore(s);
+        setStore(prev => retainPrompts(prev, s, selected));
         setOlder(o => o.map(pr => (pr.id === id ? { ...pr, favorite } : pr)));
       })
       .catch(e => toast.error(String(e)));
@@ -235,7 +259,7 @@ function App() {
     setScanning(true);
     scanProject(selected)
       .then(s => {
-        setStore(s);
+        setStore(prev => retainPrompts(prev, s, selected));
         toast('Checked for file changes');
       })
       .catch(e => toast.error(String(e)))
@@ -272,7 +296,7 @@ function App() {
       <Onboarding
         store={store}
         onDone={s => {
-          setStore(s);
+          setStore(prev => absorbStore(prev, s));
           setOnboarding(false);
         }}
       />
@@ -310,7 +334,7 @@ function App() {
   const handleCreate = async (name: string, folders: string[]) => {
     try {
       const s = await createProject(name, folders);
-      setStore({ ...s, projects: s.projects ?? [] });
+      setStore(prev => absorbStore(prev, s));
       const created = (s.projects ?? []).find(p => p.name === name.trim());
       if (created) {
         setSelected(created.id);
@@ -376,7 +400,10 @@ function App() {
             {selectedProject && projectLocked ? (
               <LockedProject project={selectedProject} />
             ) : selectedProject ? (
-              <ContextView project={selectedProject} onStore={setStore} />
+              <ContextView
+                project={selectedProject}
+                onStore={s => setStore(prev => absorbStore(prev, s))}
+              />
             ) : (
               <Empty className="border-0 py-16">
                 <EmptyHeader>
@@ -407,7 +434,7 @@ function App() {
           onToggleActive={async (id, active) => {
             try {
               const s = await setProjectActive(id, active);
-              setStore({ ...s, projects: s.projects ?? [] });
+              setStore(prev => absorbStore(prev, s));
               toast(active ? 'Monitoring resumed' : 'Monitoring paused');
             } catch (e) {
               toast.error(String(e));
@@ -417,7 +444,7 @@ function App() {
             try {
               const s = await invoke<Store>('delete_project', { id });
               const next = s.projects ?? [];
-              setStore({ ...s, projects: next });
+              setStore(prev => absorbStore(prev, { ...s, projects: next }));
               if (selected === id || !next.some(p => p.id === selected)) {
                 setSelected(next[0]?.id ?? '');
                 goPrompts();
@@ -428,7 +455,8 @@ function App() {
           }}
           onRenameProject={async (id, name) => {
             try {
-              setStore(await invoke<Store>('rename_project', { id, name }));
+              const s = await invoke<Store>('rename_project', { id, name });
+              setStore(prev => absorbStore(prev, s));
               toast('Project renamed');
             } catch (e) {
               toast.error(String(e));
@@ -456,7 +484,9 @@ function App() {
           onLoadOlder={loadOlder}
           scanning={scanning}
           onRescan={rescan}
-          onPromptReverted={() => getStore().then(setStore)}
+          onPromptReverted={() =>
+            getStore(selected).then(s => setStore(prev => retainPrompts(prev, s, selected)))
+          }
           locked={projectLocked}
           store={store}
           onResumeOnboarding={() => setOnboarding(true)}

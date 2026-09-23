@@ -1,7 +1,9 @@
 //! System tray: Enhance popup, notch placement, settings, open, quit.
 
+use tauri::window::Color;
 use tauri::{
-    image::Image, AppHandle, LogicalSize, Manager, PhysicalPosition, Rect, Theme, WebviewWindow,
+    image::Image, AppHandle, LogicalSize, Manager, PhysicalPosition, Rect, Theme, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
 };
 
 /// Black mark — macOS template, and the Linux icon on a light bar.
@@ -236,6 +238,59 @@ pub fn hide_popup(app: &AppHandle) {
     }
 }
 
+/// The tray popup is a second webview. Create it on the first open so an idle
+/// app does not keep that process around.
+fn popup_window(app: &AppHandle) -> Option<WebviewWindow> {
+    if let Some(win) = app.get_webview_window("enhance-popup") {
+        return Some(win);
+    }
+    let win =
+        match WebviewWindowBuilder::new(app, "enhance-popup", WebviewUrl::App("index.html".into()))
+            .title("")
+            .inner_size(POPUP_W, POPUP_H)
+            .decorations(false)
+            .transparent(true)
+            .background_color(Color(0, 0, 0, 0))
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .focused(false)
+            .visible(false)
+            .build()
+        {
+            Ok(win) => win,
+            Err(e) => {
+                crate::paths::log_line(&format!("enhance popup: {e}"));
+                return None;
+            }
+        };
+    install_popup_panel(&win);
+    Some(win)
+}
+
+/// macOS: a non-activating panel so Enhance can sit over a full-screen app.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // the plugin re-exports the old cocoa crate
+fn install_popup_panel(win: &WebviewWindow) {
+    use tauri_nspanel::cocoa::appkit::NSWindowCollectionBehavior;
+    use tauri_nspanel::WebviewWindowExt;
+    let Ok(panel) = win.to_panel() else {
+        crate::paths::log_line("enhance popup: panel failed");
+        return;
+    };
+    #[allow(non_upper_case_globals)]
+    const NSWindowStyleMaskNonactivatingPanel: i32 = 1 << 7;
+    panel.set_style_mask(NSWindowStyleMaskNonactivatingPanel);
+    panel.set_level(25); // NSStatusWindowLevel - above fullscreen apps
+    panel.set_collection_behaviour(
+        NSWindowCollectionBehavior::NSWindowCollectionBehaviorCanJoinAllSpaces
+            | NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary,
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+fn install_popup_panel(_win: &WebviewWindow) {}
+
 fn position_popup(win: &WebviewWindow, rect: &Rect) {
     use tauri::{Position, Size};
     let scale = win.scale_factor().unwrap_or(1.0);
@@ -319,7 +374,7 @@ pub fn on_left_click(app: &AppHandle, rect: &Rect) {
 }
 
 fn toggle_popup(app: &AppHandle, rect: Option<&Rect>) {
-    let Some(win) = app.get_webview_window("enhance-popup") else {
+    let Some(win) = popup_window(app) else {
         return;
     };
     if win.is_visible().unwrap_or(false) {

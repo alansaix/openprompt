@@ -32,7 +32,7 @@ pub fn set_project_context(
         }
         Ok(())
     })?;
-    Ok(get_store())
+    Ok(get_store(None))
 }
 
 /// The project's context as the panel shows it.

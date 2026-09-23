@@ -437,6 +437,34 @@ pub fn insert(
     Ok(true)
 }
 
+/// Counts the UI poll compares so it can skip reloading prompt text.
+pub fn prompt_stamp(conn: &Connection, project_id: &str) -> Result<String, String> {
+    conn.query_row(
+        "SELECT
+            (SELECT COUNT(*) FROM prompts WHERE project_id = ?1),
+            (SELECT COALESCE(MAX(id), 0) FROM prompts WHERE project_id = ?1),
+            (SELECT COALESCE(SUM(favorite), 0) FROM prompts WHERE project_id = ?1),
+            (SELECT COUNT(*) FROM changes c
+               JOIN prompts p ON p.id = c.prompt_id
+              WHERE p.project_id = ?1),
+            (SELECT COALESCE(SUM(c.reverted), 0) FROM changes c
+               JOIN prompts p ON p.id = c.prompt_id
+              WHERE p.project_id = ?1)",
+        [project_id],
+        |r| {
+            Ok(format!(
+                "{}:{}:{}:{}:{}",
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        },
+    )
+    .map_err(err)
+}
+
 /// Newest `limit` prompts of a project, oldest-first.
 pub fn recent_prompts(conn: &Connection, project_id: &str, limit: usize) -> Vec<Value> {
     let mut out: Vec<Value> = conn
@@ -1305,6 +1333,15 @@ mod tests {
         assert!(get_note(&conn, id).is_err());
         assert!(list_notes(&conn, "p1").is_empty());
         assert!(delete_note(&conn, id).is_err());
+    }
+
+    #[test]
+    fn prompt_stamp_counts_one_project() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        seed(&conn, "p", "/code/p");
+        assert_eq!(prompt_stamp(&conn, "p").unwrap(), "1:1:0:1:0");
+        assert_eq!(prompt_stamp(&conn, "other").unwrap(), "0:0:0:0:0");
     }
 
     #[test]

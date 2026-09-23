@@ -156,7 +156,33 @@ export type Store = {
   onboardingSkipped?: string[];
 };
 
-export const getStore = () => invoke<Store>('get_store');
+export const getStore = (projectId?: string) =>
+  invoke<Store>('get_store', projectId ? { forProject: projectId } : {});
+
+/** Prompt text is omitted unless this project was requested. Keep what we already have. */
+export function absorbStore(prev: Store, next: Store): Store {
+  const prevProjects = prev.projects ?? [];
+  const projects = (next.projects ?? []).map(p => {
+    if (p.prompts) return p;
+    const old = prevProjects.find(x => x.id === p.id);
+    return { ...p, prompts: old?.prompts ?? [] };
+  });
+  return { ...next, projects };
+}
+
+/** Keep prompt text for the open project and drop the rest. */
+export function retainPrompts(prev: Store, next: Store, projectId: string): Store {
+  const absorbed = absorbStore(prev, next);
+  if (!projectId) return absorbed;
+  return {
+    ...absorbed,
+    projects: absorbed.projects.map(p => (p.id === projectId ? p : { ...p, prompts: [] })),
+  };
+}
+
+/** Changes when the open project's prompts, files, or plan do. */
+export const storeRevision = (projectId: string) =>
+  invoke<string>('store_revision', { forProject: projectId });
 
 export { PRIVACY_URL, TERMS_URL } from '@/lib/legal';
 

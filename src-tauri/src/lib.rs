@@ -73,6 +73,7 @@ pub fn run() {
             commands::account_sync,
             commands::auth_cancelled_message,
             commands::get_store,
+            commands::store_revision,
             commands::permission_status,
             commands::permission_grant,
             commands::permission_revoke,
@@ -251,23 +252,6 @@ pub fn run() {
 
             // Ranking is BM25 + recency; reclaim the old embedding-model download.
             let _ = std::fs::remove_dir_all(paths::app_data_dir().join("models"));
-
-            // Enhance popup must appear over fullscreen apps.
-            #[cfg(target_os = "macos")]
-            #[allow(deprecated)] // the plugin re-exports the old cocoa crate
-            if let Some(popup) = app.get_webview_window("enhance-popup") {
-                use tauri_nspanel::cocoa::appkit::NSWindowCollectionBehavior;
-                use tauri_nspanel::WebviewWindowExt;
-                let panel = popup.to_panel()?;
-                #[allow(non_upper_case_globals)]
-                const NSWindowStyleMaskNonactivatingPanel: i32 = 1 << 7;
-                panel.set_style_mask(NSWindowStyleMaskNonactivatingPanel);
-                panel.set_level(25); // NSStatusWindowLevel - above fullscreen apps
-                panel.set_collection_behaviour(
-                    NSWindowCollectionBehavior::NSWindowCollectionBehaviorCanJoinAllSpaces
-                        | NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary,
-                );
-            }
 
             // Usage notch: rings and session states pinned to the screen edge.
             notch::setup(app.handle());

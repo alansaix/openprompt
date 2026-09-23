@@ -12,8 +12,7 @@
 //! system-wide screen reader flag, once per window, and an IAccessible2 or UIA
 //! client does not move it. What is left is VS Code's own setting - the one
 //! Shift+Alt+F1 writes. The watcher turns it on the first time it meets the
-//! hidden chat box, so Windows behaves as a Mac does without a trip to
-//! Settings; the switch there turns it back off, and that choice is kept.
+//! hidden chat box, so Windows behaves as a Mac does, with nothing to set.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,10 +40,6 @@ pub fn note_readable() {
     BLOCKED.store(false, Ordering::Relaxed);
 }
 
-pub fn blocked() -> bool {
-    BLOCKED.load(Ordering::Relaxed)
-}
-
 /// The user `settings.json` of every VS Code build that has run here:
 /// Stable and Insiders keep separate ones.
 fn settings_files() -> Vec<PathBuf> {
@@ -67,44 +62,9 @@ fn settings_files() -> Vec<PathBuf> {
     }
 }
 
-/// The user's own choice from Settings: `"on"`, `"off"`, or nothing yet.
-const CHOICE_KEY: &str = "vscodeA11y";
-
-fn choice() -> Option<String> {
-    crate::store::read_store()["settings"][CHOICE_KEY]
-        .as_str()
-        .map(str::to_string)
-}
-
-/// Turn the mode on for the watcher, unless the user switched it off in
-/// Settings. True when it is on afterwards.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn enable_automatically() -> Result<bool, String> {
-    if choice().as_deref() == Some("off") {
-        return Ok(false);
-    }
-    set(true)
-}
-
-/// The Settings switch: apply it and remember it, so an "off" is not undone
-/// the next time the watcher meets the hidden chat box.
-pub fn choose(on: bool) -> Result<bool, String> {
-    let now = set(on)?;
-    let value = if on { "on" } else { "off" };
-    crate::store::update(|store| {
-        store["settings"][CHOICE_KEY] = serde_json::Value::from(value);
-        Ok(())
-    })?;
-    Ok(now)
-}
-
-/// Whether there is a VS Code to switch the mode on for.
-pub fn installed() -> bool {
-    !settings_files().is_empty()
-}
-
 /// On when every VS Code build here has the mode on.
-pub fn is_on() -> bool {
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_on() -> bool {
     let files = settings_files();
     !files.is_empty()
         && files.iter().all(|f| {
@@ -113,9 +73,11 @@ pub fn is_on() -> bool {
         })
 }
 
-/// Turn the mode on (`"on"`) or give it back to VS Code (`"auto"`) in every
-/// build's settings. VS Code watches the file, so it applies without a restart.
-pub fn set(on: bool) -> Result<bool, String> {
+/// Turn the mode on in every build's settings. No switch in Settings: a Mac
+/// gets the same mode without asking. VS Code watches the file, so it applies
+/// without a restart. True when it is on afterwards.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn enable() -> Result<bool, String> {
     let files = settings_files();
     if files.is_empty() {
         return Err("VS Code has not been run on this computer yet.".into());
@@ -126,13 +88,7 @@ pub fn set(on: bool) -> Result<bool, String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(format!("Could not read {}: {e}", file.display())),
         };
-        let next = if on {
-            with_value(&text, "on")?
-        } else if value_of(&text).as_deref() == Some("on") {
-            with_value(&text, "auto")?
-        } else {
-            continue;
-        };
+        let next = with_value(&text, "on")?;
         if next != text {
             std::fs::write(file, next)
                 .map_err(|e| format!("Could not write {}: {e}", file.display()))?;

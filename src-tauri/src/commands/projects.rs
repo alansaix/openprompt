@@ -430,11 +430,32 @@ pub fn get_changes(prompt_id: String) -> Result<Vec<Value>, String> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .ok();
+    // Deleted (Captures' Delete): not "no files changed", which a chat would
+    // then state about a turn that did change files.
+    let Some((project_id, sealed)) = row else {
+        return Err(PROMPT_GONE.into());
+    };
     // A sealed Agent Mode turn is frozen; scanning would dump later dirty
     // files onto whichever prompt is still open.
-    if let Some((project_id, 0)) = row {
+    if sealed == 0 {
         let _ = crate::track::scan_project(&conn, &project_id);
     }
+    Ok(crate::track::changes_for_prompt(&conn, id))
+}
+
+const PROMPT_GONE: &str = "That prompt was deleted.";
+
+/// A running Agent Mode turn's file changes so far, from its mini-git window.
+/// The chat polls this, so the list is right whenever the chat is looked at -
+/// after a tab switch too - and the Captures tab sees the same rows.
+#[tauri::command(async)]
+pub fn sync_changes(prompt_id: String) -> Result<Vec<Value>, String> {
+    let id: i64 = prompt_id.parse().map_err(|_| "Bad prompt id".to_string())?;
+    let conn = crate::db::open()?;
+    if !crate::track::prompt_exists(&conn, id) {
+        return Err(PROMPT_GONE.into());
+    }
+    crate::track::sync_open_prompt(&conn, id)?;
     Ok(crate::track::changes_for_prompt(&conn, id))
 }
 

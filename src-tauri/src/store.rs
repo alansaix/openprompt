@@ -210,12 +210,14 @@ pub fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-/// Capture one prompt. `dedupe_id` uniquely identifies a transcript line.
+/// Capture one prompt. `dedupe_id` uniquely identifies a transcript line;
+/// `sent_ms` is when the IDE says the user sent it, when the line says.
 pub fn capture_prompt_deduped(
     text: &str,
     source: &str,
     dedupe_id: Option<&str>,
     folder: Option<&str>,
+    sent_ms: Option<u64>,
 ) -> Result<&'static str, String> {
     let text = text.trim();
     if text.is_empty() {
@@ -249,7 +251,7 @@ pub fn capture_prompt_deduped(
         if project != UNASSIGNED {
             let id = conn.last_insert_rowid();
             let _ = if source == "vscode" {
-                crate::track::begin_prompt_late(&conn, &project, id)
+                crate::track::begin_prompt_late(&conn, &project, id, sent_ms)
             } else {
                 crate::track::begin_prompt(&conn, &project, id)
             };

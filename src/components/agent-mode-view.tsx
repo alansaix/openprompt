@@ -8,12 +8,10 @@ import {
   CoinsIcon,
   CopyIcon,
   EyeIcon,
-  FileDiffIcon,
   FilePenIcon,
   FileTextIcon,
   FlaskConicalIcon,
   FolderSearchIcon,
-  GitBranchIcon,
   GlobeIcon,
   HammerIcon,
   ListTodoIcon,
@@ -115,7 +113,7 @@ import {
   cancelEnhanceAgentDraft,
   getAgentSession,
   getChanges,
-  gitInfo,
+  syncChanges,
   rtkDisable,
   rtkEnable,
   rtkStatus,
@@ -143,7 +141,6 @@ import {
   type AgentWorkMode,
   type AgentWorkStage,
   type FileChange,
-  type GitInfo,
   type RtkStatus,
   type TeamAgent,
 } from '@/store';
@@ -1210,7 +1207,6 @@ export function AgentModeView({
                       saved={viewingSaved}
                       starting={starting}
                       live={running && liveStream?.sessionId === session.id ? liveStream : null}
-                      folder={last && !viewingSaved ? folder : undefined}
                       onResubmit={text => submit({ text, files: [] })}
                     />
                   );
@@ -1558,20 +1554,17 @@ export function PipelineTurn({
   task,
   saved = false,
   streams,
-  folder,
 }: {
   task: AgentTask;
   saved?: boolean;
   /** Live views of the steps in flight - only for the turn that is running. */
   streams?: Streams;
-  /** The repo to watch while the turn runs - only for the live turn. */
-  folder?: string;
 }) {
   const running = task.phase === 'planning' || task.phase === 'running';
   if (isChatTurn(task)) {
     return <ChatTurn task={task} stream={streams?.[streamKey(task.id, 1)]} />;
   }
-  return <TaskTurn task={task} saved={saved} running={running} streams={streams} folder={folder} />;
+  return <TaskTurn task={task} saved={saved} running={running} streams={streams} />;
 }
 
 /**
@@ -1587,7 +1580,7 @@ function ChatTurn({ task, stream }: { task: AgentTask; stream?: AgentStream }) {
     <>
       {running && !text.trim() ? (
         <Shimmer className="text-sm">
-          {(stream && runningTool(stream.tools)?.title) ||
+          {(stream && toolLine(runningTool(stream.tools), task.folder)) ||
             (who ? `${who} is replying…` : 'Replying…')}
         </Shimmer>
       ) : null}
@@ -1596,7 +1589,9 @@ function ChatTurn({ task, stream }: { task: AgentTask; stream?: AgentStream }) {
           {text}
         </MessageResponse>
       ) : null}
-      {running && stream && stream.tools.length > 0 && <LiveTools tools={stream.tools} compact />}
+      {running && stream && stream.tools.length > 0 && (
+        <LiveTools tools={stream.tools} root={task.folder} compact />
+      )}
       {!running && task.phase === 'error' && task.error && (
         <p className="text-sm text-destructive" title={task.error}>
           {firstSentence(task.error)}
@@ -1621,13 +1616,11 @@ function TaskTurn({
   saved,
   running,
   streams,
-  folder,
 }: {
   task: AgentTask;
   saved: boolean;
   running: boolean;
   streams?: Streams;
-  folder?: string;
 }) {
   const mode: AgentWorkMode = task.mode === 'chat' ? 'build' : (task.mode ?? 'build');
   const team = !!task.team?.length;
@@ -1638,7 +1631,7 @@ function TaskTurn({
       .filter(s => s.taskId === task.id && !(s.step === 0 && s.done))
       .sort((a, b) => a.step - b.step);
   }, [streams, running, task.id]);
-  const activity = currentActivity(liveNow);
+  const activity = currentActivity(liveNow, task.folder);
   const seconds =
     task.finishedAt && task.finishedAt > task.startedAt
       ? Math.max(1, Math.round((task.finishedAt - task.startedAt) / 1000))
@@ -1656,6 +1649,18 @@ function TaskTurn({
   }, [running]);
   const [openReports, setOpenReports] = React.useState<ReadonlySet<number>>(() => new Set());
   const [detailsOpen, setDetailsOpen] = React.useState(false);
+  const [toolsOpen, setToolsOpen] = React.useState(false);
+  // What the agent did, once it is done: real actions, not its notes to itself.
+  const usedTools = running ? [] : (task.tools ?? []).filter(t => t.kind !== 'think');
+  // A step list, unless it would be one finished step with nothing to add (no
+  // model switch, no failure): that step is the turn itself.
+  const soleStep =
+    !team &&
+    task.subtasks.length === 1 &&
+    task.subtasks[0].status === 'done' &&
+    task.subtasks[0].attempts.length === 0;
+  const showSteps =
+    task.subtasks.length > 0 && !(running && !team && task.subtasks.length <= 1) && !soleStep;
   const toggleReport = (id: number, open: boolean) =>
     setOpenReports(prev => {
       const next = new Set(prev);
@@ -1719,6 +1724,20 @@ function TaskTurn({
         </Collapsible>
       )}
 
+      {/* the tools it used, folded: the answer is what the turn is for */}
+      {usedTools.length > 0 && (
+        <Task open={toolsOpen} onOpenChange={setToolsOpen}>
+          <TaskTrigger
+            title={`Used ${usedTools.length} tool${usedTools.length === 1 ? '' : 's'}`}
+          />
+          <TaskContent>
+            <div className="max-h-72 overflow-y-auto pr-1">
+              <LiveTools tools={usedTools} root={task.folder} settled />
+            </div>
+          </TaskContent>
+        </Task>
+      )}
+
       {/* the answer, in the agent's words */}
       {showResult && result && (
         <div className="min-w-0 space-y-1">
@@ -1746,10 +1765,12 @@ function TaskTurn({
       {task.phase === 'planning' &&
         liveNow
           .filter(s => s.step === 0)
-          .map(s => <LiveStep key="planner" stream={s} tools title="Planning" />)}
+          .map(s => (
+            <LiveStep key="planner" stream={s} root={task.folder} tools title="Planning" />
+          ))}
 
       {/* the steps - who did what, on which model, and any switches */}
-      {!(running && !team && task.subtasks.length <= 1) && task.subtasks.length > 0 && (
+      {showSteps && (
         <ChainOfThought open={stepsOpen} onOpenChange={setStepsOpen}>
           <ChainOfThoughtHeader>
             {team
@@ -1767,6 +1788,7 @@ function TaskTurn({
               <SubTaskStep
                 key={st.id}
                 subtask={st}
+                root={task.folder}
                 stream={
                   running && st.status === 'running'
                     ? streams?.[streamKey(task.id, st.id)]
@@ -1801,6 +1823,7 @@ function TaskTurn({
             <LiveStep
               key={s.step}
               stream={s}
+              root={task.folder}
               tools={running && !team && task.subtasks.length <= 1}
               title={
                 team || task.subtasks.length > 1
@@ -1831,9 +1854,8 @@ function TaskTurn({
             </Task>
           ))}
 
-      {/* live git view only while running; finished turns use TaskChanges */}
-      {folder && !saved && running && <GitContext folder={folder} startedAt={task.startedAt} />}
-      <TaskChanges promptId={task.promptId} running={running} files={task.files} />
+      {/* this turn's files, from its own snapshot - live while it runs */}
+      <TaskChanges promptId={task.promptId} running={running} />
 
       {/* the rest: tokens and the agent-to-agent channel */}
       {!running && (channel.length > 0 || totalTok > 0) && (
@@ -1932,53 +1954,46 @@ function lastRoundOf(output: string) {
 }
 
 /**
- * Files this run wrote. Loaded once the run stops; the prompt is sealed so a
- * later folder scan cannot attach unrelated dirty files.
+ * Files this turn changed, from the snapshot taken when it started. While it
+ * runs the list is refreshed from that snapshot, so leaving the chat and coming
+ * back shows the same files; once it stops the prompt is sealed and the list
+ * is final. Every changed file counts - a shell command's writes too.
  */
-function TaskChanges({
-  promptId,
-  running,
-  files,
-}: {
-  promptId?: string | null;
-  running: boolean;
-  files?: string[];
-}) {
+function TaskChanges({ promptId, running }: { promptId?: string | null; running: boolean }) {
   const [changes, setChanges] = React.useState<FileChange[] | null>(null);
   const [open, setOpen] = React.useState(false);
   const [openId, setOpenId] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    if (!promptId || running) return;
+    if (!promptId) return;
     let live = true;
-    getChanges(promptId)
-      .then(cs => live && setChanges(cs))
-      .catch(() => {});
+    const load = () =>
+      (running ? syncChanges(promptId) : getChanges(promptId))
+        .then(cs => live && setChanges(cs))
+        .catch(() => {});
+    void load();
+    const t = running ? window.setInterval(load, 3000) : undefined;
     return () => {
       live = false;
+      window.clearInterval(t);
     };
   }, [promptId, running]);
 
   // Nothing changed is the common case for Plan and Test - say it in one line.
   if (!changes) return null;
-  const shown =
-    files && files.length > 0
-      ? changes.filter(c => files.some(f => fileMatchesTurn(c.path, f)))
-      : changes;
-  if (shown.length === 0) {
-    return <p className="text-sm text-muted-foreground">No files changed.</p>;
+  if (changes.length === 0) {
+    return running ? null : <p className="text-sm text-muted-foreground">No files changed.</p>;
   }
-  const reverted = shown.filter(c => c.reverted).length;
+  const reverted = changes.filter(c => c.reverted).length;
+  const count = `${changes.length} file${changes.length === 1 ? '' : 's'} changed`;
   return (
     <Task open={open} onOpenChange={setOpen}>
       <TaskTrigger
-        title={`${shown.length} file${shown.length === 1 ? '' : 's'} changed${
-          reverted ? ` · ${reverted} reverted` : ''
-        }`}
+        title={running ? `${count} so far` : `${count}${reverted ? ` · ${reverted} reverted` : ''}`}
       />
       <TaskContent>
         <div className="space-y-3">
-          {groupFileChanges(shown).map(group => (
+          {groupFileChanges(changes).map(group => (
             <div
               key={group.folder ?? 'files'}
               className="overflow-hidden rounded-lg border bg-card"
@@ -1994,9 +2009,10 @@ function TaskChanges({
                       'flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-muted/80',
                       openId === c.id && 'bg-row-selected'
                     )}
+                    title={c.path}
                     onClick={() => setOpenId(id => (id === c.id ? null : c.id))}
                   >
-                    <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <ChangeMark change={c} />
                     <span className="min-w-0 flex-1 truncate font-normal">{c.path}</span>
                     {c.reverted ? (
                       <span className="shrink-0 text-xs text-muted-foreground">reverted</span>
@@ -2014,7 +2030,7 @@ function TaskChanges({
         </div>
         {!openId ? (
           <p className="text-sm text-muted-foreground">
-            Select a file to see the lines this run changed.
+            Select a file to see the lines this turn changed.
           </p>
         ) : null}
       </TaskContent>
@@ -2022,9 +2038,28 @@ function TaskChanges({
   );
 }
 
+/** A / M / D, the way the Git tab marks a file. */
+function ChangeMark({ change: c }: { change: FileChange }) {
+  const [mark, tone] =
+    c.before == null
+      ? ['A', 'text-emerald-600']
+      : c.after == null
+        ? ['D', 'text-destructive']
+        : ['M', 'text-amber-600'];
+  return <span className={cn('w-3 shrink-0 text-center font-mono text-xs', tone)}>{mark}</span>;
+}
+
 /** One step: title, who ran it on what, any switch along the way, and - while
  * it runs - the tools it is using. */
-function SubTaskStep({ subtask: st, stream }: { subtask: AgentSubTask; stream?: AgentStream }) {
+function SubTaskStep({
+  subtask: st,
+  stream,
+  root,
+}: {
+  subtask: AgentSubTask;
+  stream?: AgentStream;
+  root?: string;
+}) {
   const failed = st.status === 'failed';
   const Icon = failed ? XCircleIcon : (KIND_ICONS[st.kind] ?? ListTodoIcon);
   const status =
@@ -2071,7 +2106,7 @@ function SubTaskStep({ subtask: st, stream }: { subtask: AgentSubTask; stream?: 
           ))}
         </ChainOfThoughtSearchResults>
       )}
-      {stream && stream.tools.length > 0 && <LiveTools tools={stream.tools} compact />}
+      {stream && stream.tools.length > 0 && <LiveTools tools={stream.tools} root={root} compact />}
     </ChainOfThoughtStep>
   );
 }
@@ -2090,24 +2125,57 @@ const TOOL_ICONS: Record<AgentLiveTool['kind'], typeof BrainIcon> = {
 };
 
 /** "Editing src/store.ts" - the one thing to say about what runs right now. */
-function currentActivity(streams: AgentStream[]): string | null {
+function currentActivity(streams: AgentStream[], root?: string): string | null {
   for (const s of [...streams].reverse()) {
     const t = runningTool(s.tools);
-    if (t) return t.title;
+    if (t) return toolLine(t, root);
   }
   const talking = streams.find(s => s.text.trim());
   return talking ? 'Writing…' : null;
 }
 
 /**
- * The agent's tool use, newest last: a row per call with its kind, the file or
- * command, and a shimmer while it is still going. `compact` keeps the last few.
+ * `text` with `root` and its separator taken off every path in it. Agents
+ * name files absolutely; inside one project the folder is noise, and on
+ * Windows it is most of the line.
  */
-function LiveTools({ tools, compact = false }: { tools: AgentLiveTool[]; compact?: boolean }) {
+function relativeTo(text: string, root?: string | null) {
+  const segs = (root ?? '').split(/[\\/]+/).filter(Boolean);
+  if (!text || segs.length === 0) return text;
+  const sep = '[\\\\/]+';
+  const esc = segs.map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const lead = /^[\\/]/.test(root ?? '') ? sep : '';
+  return text.replace(new RegExp(`${lead}${esc.join(sep)}${sep}`, 'gi'), '');
+}
+
+/** One tool as one line of text: its title, else its file, else its kind. */
+function toolLine(t: AgentLiveTool | null, root?: string | null) {
+  if (!t) return null;
+  const line = (t.title || t.path || t.kind).split('\n')[0].trim();
+  return relativeTo(line, root);
+}
+
+/**
+ * The agent's tool use, newest last: one line per call - its kind, the file or
+ * command, a shimmer while it runs. Long titles are cut to the line; the whole
+ * thing is in the tooltip. `compact` keeps the last few; `settled` is a
+ * finished turn, where nothing is running any more.
+ */
+function LiveTools({
+  tools,
+  root,
+  compact = false,
+  settled = false,
+}: {
+  tools: AgentLiveTool[];
+  root?: string | null;
+  compact?: boolean;
+  settled?: boolean;
+}) {
   const shown = compact ? tools.slice(-4) : tools;
   const hidden = tools.length - shown.length;
   return (
-    <div className="space-y-0.5 text-sm text-muted-foreground">
+    <div className="min-w-0 space-y-0.5 text-sm text-muted-foreground">
       {hidden > 0 && (
         <p className="text-muted-foreground/70">
           {hidden} earlier tool call{hidden === 1 ? '' : 's'}
@@ -2115,24 +2183,23 @@ function LiveTools({ tools, compact = false }: { tools: AgentLiveTool[]; compact
       )}
       {shown.map(t => {
         const Icon = TOOL_ICONS[t.kind] ?? CircleDotIcon;
-        const text = t.title || t.path || t.kind;
+        const text = toolLine(t, root) ?? t.kind;
+        const failed = t.status === 'error';
+        const full = [t.title, t.path && t.path !== t.title ? t.path : '']
+          .filter(Boolean)
+          .map(x => relativeTo(x, root))
+          .join('\n');
         return (
-          <div
-            key={t.id}
-            className={cn(
-              'flex items-start gap-1.5 text-muted-foreground',
-              t.status === 'error' && 'text-destructive'
-            )}
-            title={t.path || t.title || undefined}
-          >
-            <Icon className="mt-0.5 size-3 shrink-0" />
-            {t.status === 'running' ? (
-              <Shimmer as="span" className="min-w-0 break-all text-sm">
+          <div key={t.id} className="flex min-w-0 items-center gap-1.5" title={full || undefined}>
+            <Icon className={cn('size-3 shrink-0', failed && 'text-destructive')} />
+            {t.status === 'running' && !settled ? (
+              <Shimmer as="span" className="min-w-0 truncate text-sm">
                 {text}
               </Shimmer>
             ) : (
-              <span className="min-w-0 break-all whitespace-pre-wrap">{text}</span>
+              <span className="min-w-0 truncate">{text}</span>
             )}
+            {failed && <span className="shrink-0 text-xs text-destructive">failed</span>}
           </div>
         );
       })}
@@ -2148,11 +2215,14 @@ function LiveTools({ tools, compact = false }: { tools: AgentLiveTool[]; compact
 function LiveStep({
   stream,
   title,
+  root,
   tools = false,
 }: {
   stream: AgentStream;
   /** Named when the turn has several steps, so the words are placed. */
   title?: string;
+  /** The project folder, taken off the file paths shown. */
+  root?: string;
   /** Show the tool rows here too (for a block with no step row of its own). */
   tools?: boolean;
 }) {
@@ -2201,98 +2271,20 @@ function LiveStep({
       ) : (
         <Shimmer className="text-sm">Working…</Shimmer>
       )}
-      {tools && stream.tools.length > 0 && <LiveTools tools={stream.tools} compact />}
+      {tools && stream.tools.length > 0 && <LiveTools tools={stream.tools} root={root} compact />}
       {stream.files.length > 0 && (
-        <div className="flex flex-wrap items-start gap-x-2 gap-y-1 text-sm text-muted-foreground">
-          <FilePenIcon className="mt-0.5 size-3.5 shrink-0" />
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+          <FilePenIcon className="size-3.5 shrink-0" />
           {stream.files.map(f => (
-            <span key={f} className="min-w-0 break-all" title={f}>
-              {f}
+            <span
+              key={f}
+              className="max-w-full truncate rounded-sm border bg-background px-1.5 py-0.5"
+              title={f}
+            >
+              {relativeTo(f, root)}
             </span>
           ))}
         </div>
-      )}
-    </div>
-  );
-}
-
-/**
- * The repository as the run touches it: branch, and files that became dirty
- * after this turn started. Finished turns use TaskChanges instead.
- */
-function GitContext({ folder, startedAt }: { folder: string; startedAt: number }) {
-  const [info, setInfo] = React.useState<GitInfo | null>(null);
-  // the tree as it was when the turn began - what was already dirty is not the run's
-  const baseline = React.useRef<Set<string> | null>(null);
-  const [open, setOpen] = React.useState(false);
-
-  React.useEffect(() => {
-    let alive = true;
-    const poll = () =>
-      gitInfo(folder)
-        .then(g => {
-          if (!alive) return;
-          if (!baseline.current) baseline.current = new Set(g.files.map(f => f.path));
-          setInfo(g);
-        })
-        .catch(() => {});
-    void poll();
-    const t = window.setInterval(poll, 2500);
-    return () => {
-      alive = false;
-      window.clearInterval(t);
-    };
-    // startedAt: a new turn is a new baseline
-  }, [folder, startedAt]);
-
-  if (!info?.isRepo) return null;
-  const since = info.files.filter(f => !baseline.current?.has(f.path));
-  const touched = since.length;
-  return (
-    <div className="space-y-1 text-sm text-muted-foreground">
-      <button
-        type="button"
-        className="flex items-center gap-1.5 hover:text-foreground"
-        onClick={() => setOpen(o => !o)}
-        title={
-          touched
-            ? `${touched} file${touched === 1 ? '' : 's'} changed so far this turn`
-            : 'No files changed yet this turn'
-        }
-        disabled={touched === 0}
-      >
-        <GitBranchIcon className="size-3.5" />
-        <span>{info.branch ?? 'detached'}</span>
-        <span>·</span>
-        {touched > 0 ? (
-          <Shimmer className="text-sm">{`${touched} file${touched === 1 ? '' : 's'} changed so far`}</Shimmer>
-        ) : (
-          <span>no files changed yet</span>
-        )}
-        {touched > 0 && (
-          <ChevronDownIcon className={cn('size-3 transition-transform', open && 'rotate-180')} />
-        )}
-      </button>
-      {open && touched > 0 && (
-        <ul className="ml-5 space-y-0.5">
-          {since.map(f => (
-            <li key={f.path} className="flex items-center gap-1.5">
-              <span
-                className={cn(
-                  'w-3 shrink-0 text-center font-mono',
-                  f.status === 'added'
-                    ? 'text-emerald-600'
-                    : f.status === 'deleted'
-                      ? 'text-destructive'
-                      : 'text-amber-600'
-                )}
-              >
-                {f.status === 'added' ? 'A' : f.status === 'deleted' ? 'D' : 'M'}
-              </span>
-              <span className="min-w-0 truncate">{f.path}</span>
-            </li>
-          ))}
-        </ul>
       )}
     </div>
   );
@@ -2371,21 +2363,23 @@ function turnPromptId(
   return last ? (session.promptId ?? null) : null;
 }
 
-function turnEditPaths(message: AgentSessionMessage | null) {
+/** The tools a turn's saved parts recorded, as the live rows show them. */
+function turnTools(message: AgentSessionMessage | null): AgentLiveTool[] {
   if (!message) return [];
-  const out: string[] = [];
-  for (const p of message.parts) {
-    if (p.type !== 'tool' || !p.path) continue;
-    if (p.kind !== 'edit' && p.kind !== 'delete' && p.kind !== 'move') continue;
-    if (!out.includes(p.path)) out.push(p.path);
-  }
-  return out;
-}
-
-function fileMatchesTurn(changePath: string, toolPath: string) {
-  const a = changePath.replaceAll('\\', '/');
-  const b = toolPath.replaceAll('\\', '/');
-  return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+  return message.parts.flatMap(p =>
+    p.type === 'tool'
+      ? [
+          {
+            id: p.id,
+            kind: p.kind,
+            title: p.title,
+            path: p.path,
+            status: p.status === 'error' ? ('error' as const) : ('done' as const),
+            at: 0,
+          },
+        ]
+      : []
+  );
 }
 
 function toAgentTask(
@@ -2424,7 +2418,7 @@ function toAgentTask(
     stages: [mode],
     plan: null,
     promptId: turnPromptId(session, turn, last),
-    files: turnEditPaths(turn.assistant),
+    tools: turnTools(turn.assistant),
     phase,
     planner: session.cli,
     startedAt: turn.user.createdAt,
@@ -2470,7 +2464,6 @@ function SessionTurn({
   saved,
   starting,
   live,
-  folder,
   onResubmit,
 }: {
   session: AgentSession;
@@ -2480,7 +2473,6 @@ function SessionTurn({
   saved: boolean;
   starting: boolean;
   live: AgentStream | null;
-  folder?: string;
   onResubmit: (text: string) => void;
 }) {
   const text = userText(turn.user);
@@ -2511,7 +2503,7 @@ function SessionTurn({
       <Message from="assistant">
         <div className="w-full min-w-0 space-y-3">
           {turn.assistant || running ? (
-            <PipelineTurn task={task} saved={saved} streams={streams} folder={folder} />
+            <PipelineTurn task={task} saved={saved} streams={streams} />
           ) : (
             <Shimmer className="text-sm">Starting…</Shimmer>
           )}

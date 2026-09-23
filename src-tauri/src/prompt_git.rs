@@ -1,8 +1,12 @@
 //! Mini-git per project: one commit is the snapshot of every watched folder
 //! at a prompt. Revert reads that commit; the project's own git is untouched.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Map, Value};
 
@@ -15,13 +19,103 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 // ponytail: text files <512KB; same walk as the baseline scanner.
 const MAX_FILE_BYTES: u64 = 512 * 1024;
 const SKIP_DIRS: [&str; 3] = ["node_modules", "target", "dist"];
+/// A file written this recently is re-read even when its size and mtime match
+/// the copy: a coarse filesystem clock can hide a same-size rewrite in one tick.
+const FRESH: Duration = Duration::from_secs(2);
+/// An `index.lock` this old was left by a git that died mid-snapshot (the app
+/// quit). Every later snapshot failed on it until it was removed by hand.
+const STALE_LOCK: Duration = Duration::from_secs(30);
 
-/// Walk text files under `root`. The callback sees one file, then that text
-/// is dropped — a snapshot must not hold the whole tree at once.
-pub(crate) fn for_each_text_file(
+/// One mini-git operation per repo at a time. The capture watcher, the turn
+/// flush, the hook spool and Agent Mode all snapshot the same repo; two `git
+/// add` at once is an `index.lock` failure, and that prompt silently lost its
+/// window.
+static REPO_LOCKS: Mutex<Vec<(PathBuf, Arc<Mutex<()>>)>> = Mutex::new(Vec::new());
+
+fn repo_lock(repo: &Path) -> Arc<Mutex<()>> {
+    let mut all = REPO_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, m)) = all.iter().find(|(p, _)| p == repo) {
+        return Arc::clone(m);
+    }
+    let m = Arc::new(Mutex::new(()));
+    all.push((repo.to_path_buf(), Arc::clone(&m)));
+    m
+}
+
+/// What the folder's own top-level `.gitignore` leaves out. Build output an
+/// agent's `npm run build` rewrites is not that prompt's change, and walking
+/// it made every snapshot slower.
+// ponytail: the root file only; plain names, `*suffix` and plain paths.
+// Negations and inner globs are ignored, so this under-ignores, never over.
+#[derive(Default)]
+struct Ignore {
+    /// (name, directories only)
+    names: Vec<(String, bool)>,
+    suffixes: Vec<(String, bool)>,
+    paths: Vec<(String, bool)>,
+}
+
+impl Ignore {
+    fn load(root: &Path) -> Self {
+        let mut ig = Ignore::default();
+        let Ok(text) = std::fs::read_to_string(root.join(".gitignore")) else {
+            return ig;
+        };
+        let glob = |s: &str| s.contains(['*', '?', '[', '\\']);
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
+                continue;
+            }
+            let dir_only = line.ends_with('/');
+            let line = line.trim_end_matches('/');
+            let anchored = line.starts_with('/');
+            let p = line.trim_start_matches('/');
+            let p = p.strip_prefix("**/").filter(|_| !anchored).unwrap_or(p);
+            if p.is_empty() {
+                continue;
+            }
+            if anchored || p.contains('/') {
+                if !glob(p) {
+                    ig.paths.push((p.to_string(), dir_only));
+                }
+            } else if let Some(suffix) = p.strip_prefix('*') {
+                if !suffix.is_empty() && !glob(suffix) {
+                    ig.suffixes.push((suffix.to_string(), dir_only));
+                }
+            } else if !glob(p) {
+                ig.names.push((p.to_string(), dir_only));
+            }
+        }
+        ig
+    }
+
+    fn skips(&self, rel: &str, name: &str, is_dir: bool) -> bool {
+        let fits = |dir_only: bool| is_dir || !dir_only;
+        self.names.iter().any(|(n, d)| fits(*d) && n == name)
+            || self
+                .suffixes
+                .iter()
+                .any(|(s, d)| fits(*d) && name.ends_with(s.as_str()))
+            || self.paths.iter().any(|(p, d)| fits(*d) && p == rel)
+    }
+}
+
+fn rel_of(root: &Path, p: &Path) -> String {
+    p.strip_prefix(root)
+        .unwrap_or(p)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// Candidate files under `root`: not hidden, not in a dependency or output
+/// dir, not in the root `.gitignore`, at most [`MAX_FILE_BYTES`]. The callback
+/// gets the slash-separated relative path, the path, and its metadata.
+fn walk_files(
     root: &Path,
-    mut f: impl FnMut(&str, &str) -> Result<(), String>,
+    mut f: impl FnMut(&str, &Path, &std::fs::Metadata) -> Result<(), String>,
 ) -> Result<(), String> {
+    let ignore = Ignore::load(root);
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -34,33 +128,44 @@ pub(crate) fn for_each_text_file(
             }
             let p = e.path();
             let Ok(ft) = e.file_type() else { continue };
+            let rel = rel_of(root, &p);
             if ft.is_dir() {
-                if !SKIP_DIRS.contains(&name.as_str()) {
+                if !SKIP_DIRS.contains(&name.as_str()) && !ignore.skips(&rel, &name, true) {
                     stack.push(p);
                 }
+                continue;
+            }
+            if ignore.skips(&rel, &name, false) {
                 continue;
             }
             // Not only `is_file()`: OneDrive placeholders on Windows are
             // reparse points, so `is_file()` is false and the tree would
             // snapshot empty.
-            if e.metadata().map(|m| m.len()).unwrap_or(u64::MAX) > MAX_FILE_BYTES {
+            let Ok(meta) = e.metadata() else { continue };
+            if meta.len() > MAX_FILE_BYTES {
                 continue;
             }
-            let Ok(bytes) = std::fs::read(&p) else {
-                continue;
-            };
-            let Ok(text) = String::from_utf8(bytes) else {
-                continue;
-            };
-            let rel = p
-                .strip_prefix(root)
-                .unwrap_or(&p)
-                .to_string_lossy()
-                .replace('\\', "/");
-            f(&rel, &text)?;
+            f(&rel, &p, &meta)?;
         }
     }
     Ok(())
+}
+
+/// Walk text files under `root`. The callback sees one file, then that text
+/// is dropped — a snapshot must not hold the whole tree at once.
+pub(crate) fn for_each_text_file(
+    root: &Path,
+    mut f: impl FnMut(&str, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    walk_files(root, |rel, path, _| {
+        let Ok(bytes) = std::fs::read(path) else {
+            return Ok(());
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            return Ok(());
+        };
+        f(rel, &text)
+    })
 }
 
 fn sanitize(id: &str) -> String {
@@ -91,14 +196,13 @@ pub fn repo_dir(project_id: &str) -> PathBuf {
 }
 
 pub fn drop_repo(project_id: &str) {
-    let _ = std::fs::remove_dir_all(repo_dir(project_id));
+    let repo = repo_dir(project_id);
+    let m = repo_lock(&repo);
+    let _guard = m.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = std::fs::remove_dir_all(&repo);
 }
 
-fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
-    git_once(repo, args).or_else(|_| git_once(repo, args))
-}
-
-fn git_once(repo: &Path, args: &[&str]) -> Result<String, String> {
+fn git_command(repo: &Path, args: &[&str]) -> Command {
     // Forward slashes: Git for Windows / MSYS eat `\` in `-C C:\Users\...`.
     let repo_arg = repo.to_string_lossy().replace('\\', "/");
     let mut cmd = proc::command("git");
@@ -122,7 +226,11 @@ fn git_once(repo: &Path, args: &[&str]) -> Result<String, String> {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", isolated_config())
         .env("GNUPGHOME", repo.join(".git"));
-    let out = cmd
+    cmd
+}
+
+fn git_once(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = git_command(repo, args)
         .output()
         .map_err(|e| format!("git could not be run: {e}"))?;
     if !out.status.success() {
@@ -138,43 +246,114 @@ fn git_once(repo: &Path, args: &[&str]) -> Result<String, String> {
             msg
         });
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(out.stdout)
 }
+
+/// Stdout as git wrote it. File contents must keep their whitespace: a
+/// trimmed `after` never matched the file on disk, so Revert skipped it.
+fn git_raw(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    git_once(repo, args).or_else(|_| {
+        // A scanner or another OpenPrompt build can hold a file for a moment.
+        std::thread::sleep(Duration::from_millis(150));
+        git_once(repo, args)
+    })
+}
+
+/// A one-line answer (a sha, a ref), trimmed.
+fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
+    git_raw(repo, args).map(|b| String::from_utf8_lossy(&b).trim().to_string())
+}
+
+const ISOLATED_CONFIG: &str = "[user]\n\
+     \tname = OpenPrompt\n\
+     \temail = openprompt@local\n\
+     [commit]\n\
+     \tgpgsign = false\n\
+     [tag]\n\
+     \tgpgsign = false\n\
+     [core]\n\
+     \tautocrlf = false\n\
+     \tsafecrlf = false\n\
+     \tlongpaths = true\n\
+     \tfilemode = false\n\
+     \tfscache = true\n\
+     [safe]\n\
+     \tdirectory = *\n";
 
 /// User gitconfig (gpgsign, global gitignore, commit-msg hooks, templateDir)
 /// must not apply to this throwaway repo. Main-tab git still uses the user's.
+/// `fscache` comes from Git for Windows' system config, which NOSYSTEM drops.
 fn isolated_config() -> PathBuf {
+    static WRITTEN: Mutex<bool> = Mutex::new(false);
     let p = base_dir().join("gitconfig");
-    let _ = std::fs::create_dir_all(base_dir());
-    let _ = std::fs::write(
-        &p,
-        "[user]\n\
-         \tname = OpenPrompt\n\
-         \temail = openprompt@local\n\
-         [commit]\n\
-         \tgpgsign = false\n\
-         [tag]\n\
-         \tgpgsign = false\n\
-         [core]\n\
-         \tautocrlf = false\n\
-         \tsafecrlf = false\n\
-         \tlongpaths = true\n\
-         \tfilemode = false\n\
-         [safe]\n\
-         \tdirectory = *\n",
-    );
+    // Written once per run, not truncated under a running git on every call.
+    let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    if !*written || !p.is_file() {
+        let _ = std::fs::create_dir_all(base_dir());
+        *written = std::fs::write(&p, ISOLATED_CONFIG).is_ok();
+    }
     p
 }
 
 fn ensure_repo(repo: &Path) -> Result<(), String> {
     std::fs::create_dir_all(repo).map_err(err)?;
+    // autocrlf, longpaths and gpgsign come from the isolated config and the
+    // `-c` flags on every call; three `git config` runs added nothing.
     if !repo.join(".git").is_dir() {
         git(repo, &["init", "-q"])?;
-        git(repo, &["config", "core.autocrlf", "false"])?;
-        git(repo, &["config", "core.longpaths", "true"])?;
-        git(repo, &["config", "commit.gpgsign", "false"])?;
     }
     Ok(())
+}
+
+fn clear_stale_lock(repo: &Path) {
+    let lock = repo.join(".git").join("index.lock");
+    let stale = std::fs::metadata(&lock)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age >= STALE_LOCK);
+    if stale && std::fs::remove_file(&lock).is_ok() {
+        crate::paths::log_line("mini-git: removed a stale index.lock");
+    }
+}
+
+fn is_sha(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// HEAD from the files git keeps it in, so an unchanged tree costs no process.
+/// `Some(None)` is a repo with no commit yet; `None` a layout this can't read.
+fn read_head(repo: &Path) -> Option<Option<String>> {
+    let dir = repo.join(".git");
+    let head = std::fs::read_to_string(dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    let Some(name) = head.strip_prefix("ref: ") else {
+        return is_sha(head).then(|| Some(head.to_string()));
+    };
+    if let Ok(sha) = std::fs::read_to_string(dir.join(name)) {
+        let sha = sha.trim();
+        return is_sha(sha).then(|| Some(sha.to_string()));
+    }
+    // gc packs loose refs; a ref in neither place is a branch not born yet.
+    let packed = std::fs::read_to_string(dir.join("packed-refs")).unwrap_or_default();
+    Some(packed.lines().find_map(|l| {
+        let (sha, r) = l.split_once(' ')?;
+        (r == name && is_sha(sha)).then(|| sha.to_string())
+    }))
+}
+
+fn head(repo: &Path) -> Option<String> {
+    read_head(repo).unwrap_or_else(|| {
+        git(repo, &["rev-parse", "--verify", "-q", "HEAD"])
+            .ok()
+            .filter(|s| is_sha(s))
+    })
+}
+
+/// Present while a snapshot's files are written but not yet committed, so a
+/// failed commit is retried instead of looking clean next time.
+fn pending_path(repo: &Path) -> PathBuf {
+    repo.join(".git").join("openprompt-pending")
 }
 
 fn map_path(repo: &Path) -> PathBuf {
@@ -222,27 +401,37 @@ fn prefix_for(repo: &Path, folder: &str) -> Result<String, String> {
     Ok(p)
 }
 
-fn folder_for_prefix(repo: &Path, prefix: &str) -> Option<String> {
-    load_map(repo)
-        .into_iter()
-        .find_map(|(folder, v)| (v.as_str() == Some(prefix)).then_some(folder))
-}
-
 /// Snapshot every watched folder into the project's mini-git. Returns HEAD.
 pub fn commit_snapshot(project_id: &str, folders: &[String]) -> Result<String, String> {
+    snapshot(project_id, folders).map(|(_, now)| now)
+}
+
+/// Snapshot every watched folder. Returns HEAD before and after; they are the
+/// same commit when nothing changed since the last snapshot, which then costs
+/// a walk of file sizes and times and no git process at all.
+pub fn snapshot(project_id: &str, folders: &[String]) -> Result<(Option<String>, String), String> {
     if project_id.is_empty() {
         return Err("no project for mini-git".into());
     }
     let repo = repo_dir(project_id);
+    let m = repo_lock(&repo);
+    let _guard = m.lock().unwrap_or_else(|e| e.into_inner());
     ensure_repo(&repo)?;
+    clear_stale_lock(&repo);
+    let prev = head(&repo);
+    let pending = pending_path(&repo);
+    let mut changed = prev.is_none() || pending.exists();
     for folder in folders {
         if !Path::new(folder).is_dir() {
             continue;
         }
         let prefix = prefix_for(&repo, folder)?;
-        let dest = repo.join(&prefix);
-        write_tree(&dest, Path::new(folder))?;
+        changed |= sync_tree(&repo.join(&prefix), Path::new(folder))?;
     }
+    if let (false, Some(h)) = (changed, &prev) {
+        return Ok((prev.clone(), h.clone()));
+    }
+    let _ = std::fs::write(&pending, "");
     git(&repo, &["add", "-A"])?;
     git(
         &repo,
@@ -258,55 +447,78 @@ pub fn commit_snapshot(project_id: &str, folders: &[String]) -> Result<String, S
             "snapshot",
         ],
     )?;
-    git(&repo, &["rev-parse", "HEAD"])
+    let _ = std::fs::remove_file(&pending);
+    let now = head(&repo).ok_or("mini-git has no HEAD after a commit")?;
+    Ok((prev, now))
 }
 
-/// Start of this prompt's mini-git window.
-///
-/// VS Code appends the request only after the agent has already written the
-/// files, so the commit just taken is the end of the window when its tree
-/// differs from its parent. A prompt that changed nothing keeps `committed`.
-/// Every other IDE logs the prompt first, and must keep `committed` — using
-/// the parent there would claim edits that landed before this prompt.
-pub fn window_start(project_id: &str, committed: &str, late: bool) -> String {
-    if !late || !committed.chars().all(|c| c.is_ascii_hexdigit()) {
-        return committed.to_string();
-    }
-    let repo = repo_dir(project_id);
-    let Ok(parent) = git(&repo, &["rev-parse", "--verify", &format!("{committed}^")]) else {
-        return committed.to_string();
-    };
-    match diff_snapshots(project_id, &parent, committed) {
-        Ok(d) if !d.is_empty() => parent,
-        _ => committed.to_string(),
-    }
-}
-
-fn write_tree(dest: &Path, root: &Path) -> Result<(), String> {
+/// Mirror `root`'s text files into `dest`, writing only what changed so `git
+/// add` hashes only those. True when anything was written or removed.
+fn sync_tree(dest: &Path, root: &Path) -> Result<bool, String> {
     std::fs::create_dir_all(dest).map_err(err)?;
+    let now = SystemTime::now();
     let mut keep = HashSet::new();
-    for_each_text_file(root, |rel, content| {
+    let mut changed = false;
+    walk_files(root, |rel, src, meta| {
         if rel.is_empty() || rel.split('/').any(|s| s == "..") {
             return Ok(());
         }
-        keep.insert(rel.to_string());
-        let path = dest.join(rel);
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(err)?;
+        let copy = dest.join(rel);
+        let copy_meta = std::fs::metadata(&copy).ok();
+        let src_time = meta.modified().ok();
+        let settled = src_time
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age >= FRESH);
+        // The copy carries its source's size and mtime: unchanged, not read.
+        if let (true, Some(cm)) = (settled, &copy_meta) {
+            if cm.len() == meta.len() && cm.modified().ok() == src_time {
+                keep.insert(rel.to_string());
+                return Ok(());
+            }
         }
-        std::fs::write(&path, content).map_err(err)?;
+        let bytes = match std::fs::read(src) {
+            Ok(b) => b,
+            Err(_) => {
+                // Locked mid-write (Windows): keep the last copy rather than
+                // record a delete now and a create on the next snapshot.
+                if copy_meta.is_some() {
+                    keep.insert(rel.to_string());
+                }
+                return Ok(());
+            }
+        };
+        if std::str::from_utf8(&bytes).is_err() {
+            return Ok(());
+        }
+        keep.insert(rel.to_string());
+        let same = copy_meta.as_ref().map(|m| m.len()) == Some(bytes.len() as u64)
+            && std::fs::read(&copy).ok().as_deref() == Some(&bytes[..]);
+        if !same {
+            if let Some(dir) = copy.parent() {
+                std::fs::create_dir_all(dir).map_err(err)?;
+            }
+            std::fs::write(&copy, &bytes).map_err(err)?;
+            changed = true;
+        }
+        if let (true, Some(t)) = (settled, src_time) {
+            if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&copy) {
+                let _ = file.set_modified(t);
+            }
+        }
         Ok(())
     })?;
-    prune(dest, dest, &keep);
-    Ok(())
+    changed |= prune(dest, dest, &keep);
+    Ok(changed)
 }
 
 /// Drop files that disappeared since the last snapshot. Ignore lock errors
-/// (Windows Defender / OneDrive); the next snapshot will retry.
-fn prune(root: &Path, dir: &Path, keep: &HashSet<String>) {
+/// (Windows Defender / OneDrive); the next snapshot will retry. True when a
+/// file was removed.
+fn prune(root: &Path, dir: &Path, keep: &HashSet<String>) -> bool {
     let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
+        return false;
     };
+    let mut removed = false;
     for e in rd.flatten() {
         let p = e.path();
         let Ok(rel) = p.strip_prefix(root) else {
@@ -314,14 +526,16 @@ fn prune(root: &Path, dir: &Path, keep: &HashSet<String>) {
         };
         let rel = rel.to_string_lossy().replace('\\', "/");
         if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            prune(root, &p, keep);
+            removed |= prune(root, &p, keep);
             let _ = std::fs::remove_dir(&p);
         } else if !keep.contains(&rel) {
-            let _ = std::fs::remove_file(&p);
+            removed |= std::fs::remove_file(&p).is_ok();
         }
     }
+    removed
 }
 
+#[derive(Debug)]
 pub struct SnapshotDiff {
     pub folder: String,
     pub path: String,
@@ -335,48 +549,135 @@ pub fn diff_snapshots(
     before: &str,
     after: &str,
 ) -> Result<Vec<SnapshotDiff>, String> {
-    let repo = repo_dir(project_id);
     if before == after {
         return Ok(vec![]);
     }
-    let out = git(
+    let repo = repo_dir(project_id);
+    let m = repo_lock(&repo);
+    let _guard = m.lock().unwrap_or_else(|e| e.into_inner());
+    // -z: paths as they are, not C-quoted when they hold spaces or non-ASCII.
+    let out = git_raw(
         &repo,
-        &["diff", "--name-status", "--no-renames", before, after],
+        &["diff", "--name-status", "-z", "--no-renames", before, after],
     )?;
+    let out = String::from_utf8_lossy(&out);
+    let folders: HashMap<String, String> = load_map(&repo)
+        .into_iter()
+        .filter_map(|(folder, v)| Some((v.as_str()?.to_string(), folder)))
+        .collect();
+    // (folder, relative path, path in the mini-git, status)
     let mut rows = vec![];
-    for line in out.lines() {
-        let mut parts = line.splitn(2, '\t');
-        let Some(status) = parts.next() else { continue };
-        let Some(git_path) = parts.next() else {
-            continue;
+    let mut fields = out.split('\0');
+    while let (Some(status), Some(git_path)) = (fields.next(), fields.next()) {
+        let Some(status) = status.trim().chars().next() else {
+            break;
         };
-        let git_path = git_path.replace('\\', "/");
         let Some((prefix, rel)) = git_path.split_once('/') else {
             continue;
         };
-        if rel.contains("..") {
+        if rel.split('/').any(|s| s == "..") {
             continue;
         }
-        let Some(folder) = folder_for_prefix(&repo, prefix) else {
+        let Some(folder) = folders.get(prefix) else {
             continue;
         };
-        let blob = |sha: &str| git(&repo, &["show", &format!("{sha}:{git_path}")]).ok();
-        let (before_text, after_text) = match status.chars().next().unwrap_or('M') {
-            'A' => (None, blob(after)),
-            'D' => (blob(before), None),
-            _ => (blob(before), blob(after)),
-        };
-        if before_text.as_deref() == after_text.as_deref() {
+        rows.push((
+            folder.clone(),
+            rel.to_string(),
+            git_path.to_string(),
+            status,
+        ));
+    }
+    let specs: Vec<Option<String>> = rows
+        .iter()
+        .flat_map(|(_, _, git_path, status)| {
+            [
+                (*status != 'A').then(|| format!("{before}:{git_path}")),
+                (*status != 'D').then(|| format!("{after}:{git_path}")),
+            ]
+        })
+        .collect();
+    let mut blobs = cat_blobs(&repo, &specs)?.into_iter();
+    let mut diffs = vec![];
+    for (folder, path, _, _) in rows {
+        let (before_text, after_text) = (blobs.next().flatten(), blobs.next().flatten());
+        if before_text == after_text {
             continue;
         }
-        rows.push(SnapshotDiff {
+        diffs.push(SnapshotDiff {
             folder,
-            path: rel.to_string(),
+            path,
             before: before_text,
             after: after_text,
         });
     }
-    Ok(rows)
+    Ok(diffs)
+}
+
+/// Every requested blob through one `git cat-file --batch`, in order; `None`
+/// where a spec is `None` or missing. One process instead of two per file.
+fn cat_blobs(repo: &Path, specs: &[Option<String>]) -> Result<Vec<Option<String>>, String> {
+    let wanted: Vec<&str> = specs
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .filter(|s| !s.contains('\n'))
+        .collect();
+    if wanted.is_empty() {
+        return Ok(vec![None; specs.len()]);
+    }
+    let mut cmd = git_command(repo, &["cat-file", "--batch"]);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("git could not be run: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("git cat-file has no stdin")?;
+    let input: String = wanted.iter().map(|s| format!("{s}\n")).collect();
+    // Written off-thread: git answers while it reads, and a full stdout pipe
+    // would stall both sides.
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+    });
+    let out = child.wait_with_output().map_err(err)?;
+    let _ = writer.join();
+    let bytes = &out.stdout[..];
+    let mut found: HashMap<&str, String> = HashMap::new();
+    let mut pos = 0;
+    for spec in &wanted {
+        let Some(nl) = bytes[pos..].iter().position(|&b| b == b'\n') else {
+            break;
+        };
+        let header = String::from_utf8_lossy(&bytes[pos..pos + nl]).into_owned();
+        pos += nl + 1;
+        // `<oid> blob <size>`, or `<spec> missing`
+        if header.ends_with(" missing") || header.ends_with(" ambiguous") {
+            continue;
+        }
+        let mut parts = header.split(' ');
+        let (Some(_), Some(kind), Some(Ok(size))) = (
+            parts.next(),
+            parts.next(),
+            parts.next().map(str::parse::<usize>),
+        ) else {
+            break;
+        };
+        if pos + size > bytes.len() {
+            break;
+        }
+        if kind == "blob" {
+            found.insert(
+                *spec,
+                String::from_utf8_lossy(&bytes[pos..pos + size]).into_owned(),
+            );
+        }
+        pos += size + 1;
+    }
+    Ok(specs
+        .iter()
+        .map(|s| s.as_deref().and_then(|s| found.get(s).cloned()))
+        .collect())
 }
 
 #[cfg(test)]
@@ -435,6 +736,105 @@ mod tests {
         let diffs = diff_snapshots(&pid, &before, &after).unwrap();
         assert_eq!(diffs.len(), 1);
         assert_eq!(diffs[0].path, "one.md");
+        drop_repo(&pid);
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// Contents come back byte for byte, and names with spaces or accents
+    /// (which plain `--name-status` C-quotes) still map to their files.
+    #[test]
+    fn diff_keeps_exact_text_and_odd_names() {
+        let (pid, a, b) = setup("exact");
+        let folders = vec![a.to_string_lossy().into_owned()];
+        std::fs::create_dir_all(a.join("my dir")).unwrap();
+        std::fs::write(a.join("my dir/café.md"), "  one\n\n").unwrap();
+        let before = commit_snapshot(&pid, &folders).unwrap();
+        std::fs::write(a.join("my dir/café.md"), "  two\n\n").unwrap();
+        let after = commit_snapshot(&pid, &folders).unwrap();
+        let diffs = diff_snapshots(&pid, &before, &after).unwrap();
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].path, "my dir/café.md");
+        assert_eq!(diffs[0].before.as_deref(), Some("  one\n\n"));
+        assert_eq!(diffs[0].after.as_deref(), Some("  two\n\n"));
+        drop_repo(&pid);
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// A tree that did not change is the same commit, and says so.
+    #[test]
+    fn unchanged_tree_reuses_head() {
+        let (pid, a, b) = setup("same");
+        let folders = vec![a.to_string_lossy().into_owned()];
+        std::fs::write(a.join("one.md"), "a1").unwrap();
+        let (none, first) = snapshot(&pid, &folders).unwrap();
+        assert_eq!(none, None);
+        let (prev, again) = snapshot(&pid, &folders).unwrap();
+        assert_eq!(prev.as_deref(), Some(first.as_str()));
+        assert_eq!(again, first);
+        std::fs::remove_file(a.join("one.md")).unwrap();
+        let (prev, gone) = snapshot(&pid, &folders).unwrap();
+        assert_eq!(prev.as_deref(), Some(first.as_str()));
+        assert_ne!(gone, first);
+        let diffs = diff_snapshots(&pid, &first, &gone).unwrap();
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].after, None);
+        drop_repo(&pid);
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// Build output the project ignores never reaches a snapshot.
+    #[test]
+    fn root_gitignore_is_honoured() {
+        let (pid, a, b) = setup("ignore");
+        let folders = vec![a.to_string_lossy().into_owned()];
+        std::fs::write(
+            a.join(".gitignore"),
+            "# out\nbuild/\n/out\n*.log\n!keep.log\n",
+        )
+        .unwrap();
+        std::fs::write(a.join("src.ts"), "x").unwrap();
+        let before = commit_snapshot(&pid, &folders).unwrap();
+        for dir in ["build", "out", "src/build"] {
+            std::fs::create_dir_all(a.join(dir)).unwrap();
+            std::fs::write(a.join(dir).join("bundle.js"), "generated").unwrap();
+        }
+        std::fs::write(a.join("run.log"), "log").unwrap();
+        std::fs::write(a.join("src/out"), "a file named out, not the root dir").unwrap();
+        std::fs::write(a.join("src.ts"), "y").unwrap();
+        let after = commit_snapshot(&pid, &folders).unwrap();
+        let mut paths: Vec<String> = diff_snapshots(&pid, &before, &after)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.path)
+            .collect();
+        paths.sort();
+        assert_eq!(paths, vec!["src.ts", "src/out"]);
+        drop_repo(&pid);
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// Two threads snapshotting one project used to collide on index.lock.
+    #[test]
+    fn concurrent_snapshots_all_succeed() {
+        let (pid, a, b) = setup("race");
+        let folders = vec![a.to_string_lossy().into_owned()];
+        std::fs::write(a.join("one.md"), "0").unwrap();
+        let handles: Vec<_> = (0..4)
+            .map(|i| {
+                let (pid, folders, a) = (pid.clone(), folders.clone(), a.clone());
+                std::thread::spawn(move || {
+                    std::fs::write(a.join(format!("f{i}.md")), format!("{i}")).unwrap();
+                    commit_snapshot(&pid, &folders)
+                })
+            })
+            .collect();
+        for h in handles {
+            assert!(h.join().unwrap().is_ok());
+        }
         drop_repo(&pid);
         let _ = std::fs::remove_dir_all(&a);
         let _ = std::fs::remove_dir_all(&b);

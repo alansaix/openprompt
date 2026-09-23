@@ -1472,7 +1472,7 @@ export function ProjectWorkspace({
                       title={
                         capturesOpen
                           ? 'Hide captures'
-                          : 'Prompts captured from Cursor, Claude, and other IDEs'
+                          : 'Prompts from Agent Mode, Cursor, Claude, and other IDEs'
                       }
                       onClick={() => {
                         if (capturesOpen) {
@@ -1819,9 +1819,9 @@ export function ProjectWorkspace({
             <AlertDialogHeader>
               <AlertDialogTitle>Delete all captures?</AlertDialogTitle>
               <AlertDialogDescription>
-                Removes the prompts captured from your IDEs and the file changes recorded against
-                them. The files themselves are untouched, but you can no longer revert those
-                prompts.
+                Removes every captured prompt - from your IDEs and from Agent Mode - and the file
+                changes recorded against them. The files themselves are untouched, but you can no
+                longer revert those prompts. Agent Mode chats stay, without their file lists.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

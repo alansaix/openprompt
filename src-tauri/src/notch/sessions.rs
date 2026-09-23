@@ -415,7 +415,10 @@ pub fn hook(ev: &super::hooks::HookEvent) -> bool {
         // Only Claude Code's own hooks tell the whole story. Cursor runs a
         // subset of them, so its transcript (and composer state) keep deciding
         // when a turn is over; the hook only adds that it is busy right now.
-        track.hooked |= track.session.provider == "claude";
+        // An attention event alone is not the whole story either: Windows
+        // wires only `Notification`, and the transcript still says when work
+        // resumes and ends.
+        track.hooked |= track.session.provider == "claude" && ev.state != "attention";
         track.last_append = now;
         let before = track.session.clone();
         track.session.last_event = now;
@@ -909,6 +912,20 @@ mod tests {
         });
         tick();
         assert_eq!(state_at(path).0, RUNNING);
+        dismiss(&state_at_id(path));
+    }
+
+    /// Windows wires only `Notification`: the ring turns to waiting on it, and
+    /// the transcript still moves the session on afterwards.
+    #[test]
+    fn an_attention_hook_alone_leaves_the_transcript_in_charge() {
+        let path = "/tmp/hooks-test/attention-only.jsonl";
+        let mut ev = hook_event(path, "attention", "Notification");
+        ev.message = "Claude needs your permission to use Bash".into();
+        assert!(hook(&ev));
+        assert_eq!(state_at(path).0, ATTENTION);
+        let hooked = with(|e| e.tracks[&PathBuf::from(path)].hooked);
+        assert!(!hooked, "one Notification must not silence the transcript");
         dismiss(&state_at_id(path));
     }
 

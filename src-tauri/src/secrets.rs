@@ -21,8 +21,10 @@ const MAGIC: &[u8; 4] = b"OPV1";
 
 const KEY_LEN: usize = 32;
 
-/// Credential-store coordinates of the vault key.
+/// Credential-store coordinates of the vault key (Keychain, libsecret).
+#[cfg(unix)]
 const SERVICE: &str = "OpenPrompt";
+#[cfg(unix)]
 const ACCOUNT: &str = "vault-key";
 
 /// Owner-only key file, used only where the OS keeps no secret store for us.

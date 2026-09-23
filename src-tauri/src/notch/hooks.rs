@@ -8,13 +8,21 @@
 //! port, and when OpenPrompt is not running the hook writes nothing: the app
 //! keeps an `.alive` file fresh while it runs.
 //!
-//! The same seven events as Codenotch are wired, merged into
+//! On macOS and Linux the same seven events as Codenotch are wired, merged into
 //! `~/.claude/settings.json` next to the user's own hooks, with a backup first.
 //! Ours are recognised by the flag in their command.
 //!
 //! The hook never gets in Claude Code's way: it prints nothing (a
 //! UserPromptSubmit hook's output would become context), always exits 0, and
 //! gives up on any error.
+//!
+//! Windows wires `Notification` only. Cursor runs every command hook in
+//! `~/.claude/settings.json` for its own agent too, and on Windows it starts
+//! each one as `powershell.exe` without hiding the window: a console flashed up
+//! twice per tool call, before our executable had even started. Cursor skips
+//! `Notification`, so that hook still gives Claude Code's "needs your input"
+//! ring without Cursor ever starting anything. Running and done come from the
+//! transcript there, as they do for every other IDE.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -36,6 +44,19 @@ const WIRING: &[(&str, bool, &str)] = &[
     ("Stop", false, "done"),
     ("SessionEnd", false, "session_end"),
 ];
+
+/// Claude Code events Cursor does not run (its hooks log says so). On Windows
+/// only these are wired - see the module docs.
+const CURSOR_SKIPS: &[&str] = &["Notification"];
+
+/// The wiring this platform installs.
+fn wired() -> Vec<(&'static str, bool, &'static str)> {
+    WIRING
+        .iter()
+        .filter(|(event, _, _)| !cfg!(windows) || CURSOR_SKIPS.contains(event))
+        .copied()
+        .collect()
+}
 
 const MAX_STDIN: u64 = 256 * 1024;
 const ALIVE: &str = ".alive";
@@ -243,7 +264,11 @@ fn command(exe: &Path, state: &str) -> String {
 }
 
 /// `root` with our entries replaced by fresh ones for `exe` (or removed).
-fn wire(mut root: Value, exe: Option<&Path>) -> Value {
+fn wire(root: Value, exe: Option<&Path>) -> Value {
+    wire_events(root, exe, &wired())
+}
+
+fn wire_events(mut root: Value, exe: Option<&Path>, events: &[(&str, bool, &str)]) -> Value {
     if !root.is_object() {
         root = json!({});
     }
@@ -257,7 +282,7 @@ fn wire(mut root: Value, exe: Option<&Path>) -> Value {
         }
     }
     if let Some(exe) = exe {
-        for (event, matcher, state) in WIRING {
+        for (event, matcher, state) in events {
             let mut entry = json!({
                 "hooks": [{ "type": "command", "command": command(exe, state), "timeout": 5 }]
             });
@@ -323,18 +348,20 @@ pub fn ensure_installed() {
 }
 
 /// Installed hooks that point at another copy of OpenPrompt (it moved, or
-/// updated to a new path) are pointed at this one.
+/// updated to a new path), or that are not this platform's set - Windows
+/// installs from before carried all seven - are rewired to this one.
 pub fn repoint() {
     let path = settings_path();
     let Ok(root) = load(&path) else { return };
-    let Some(current) = installed_exe(&root) else {
+    if installed_exe(&root).is_none() {
         return;
-    };
+    }
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    if current != exe.to_string_lossy() {
-        let _ = backup_and_write(&path, &wire(root, Some(exe.as_path())));
+    let next = wire(root.clone(), Some(exe.as_path()));
+    if next != root {
+        let _ = backup_and_write(&path, &next);
     }
 }
 
@@ -347,8 +374,8 @@ mod tests {
         let user = json!({ "hooks": [{ "type": "command", "command": "say done" }] });
         let root = json!({ "model": "opus", "hooks": { "Stop": [user.clone()] } });
         let exe = Path::new("/Applications/OpenPrompt.app/Contents/MacOS/OpenPrompt");
-        let once = wire(root, Some(exe));
-        let twice = wire(once.clone(), Some(exe));
+        let once = wire_events(root, Some(exe), WIRING);
+        let twice = wire_events(once.clone(), Some(exe), WIRING);
         assert_eq!(once, twice, "installing again changes nothing");
         assert_eq!(twice["model"], "opus");
         let stop = twice["hooks"]["Stop"].as_array().unwrap();
@@ -363,9 +390,29 @@ mod tests {
         assert_eq!(twice["hooks"].as_object().unwrap().len(), WIRING.len());
         assert_eq!(installed_exe(&twice).as_deref(), exe.to_str());
 
-        let removed = wire(twice, None);
+        let removed = wire_events(twice, None, WIRING);
         assert_eq!(removed["hooks"], json!({ "Stop": [user] }));
         assert_eq!(installed_exe(&removed), None);
+    }
+
+    /// Windows wires only what Cursor skips, and an install from before -
+    /// all seven events - is rewired down to that on the next start.
+    #[test]
+    fn windows_wires_nothing_cursor_would_run() {
+        let exe = Path::new(r"C:\Apps\OpenPrompt\openprompt.exe");
+        let old = wire_events(json!({}), Some(exe), WIRING);
+        let only = wire_events(old.clone(), Some(exe), &[WIRING[4]]);
+        assert_eq!(WIRING[4].0, "Notification");
+        let events: Vec<&String> = only["hooks"].as_object().unwrap().keys().collect();
+        assert_eq!(events, vec!["Notification"]);
+        assert!(only != old, "the old seven are rewritten, not kept");
+        assert_eq!(installed_exe(&only).as_deref(), exe.to_str());
+        if cfg!(windows) {
+            assert!(wired().iter().all(|(e, _, _)| CURSOR_SKIPS.contains(e)));
+            assert_eq!(wire(old, Some(exe)), only);
+        } else {
+            assert_eq!(wired(), WIRING.to_vec());
+        }
     }
 
     #[test]

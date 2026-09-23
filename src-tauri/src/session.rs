@@ -540,8 +540,8 @@ fn run_turn(
     crate::commands::scan::mark_dirty(project_id);
 }
 
-/// Record this turn's tool-touched files, then close the prompt so later
-/// hand edits stay on the Git tab instead of this capture.
+/// Record this turn's files, then close the prompt so later hand edits stay
+/// on the Git tab instead of this capture.
 fn settle_prompt_files(
     conn: &rusqlite::Connection,
     project_id: &str,
@@ -557,10 +557,7 @@ fn settle_prompt_files(
         .flatten()
         .filter_map(|v| v.as_str().map(str::to_string))
         .collect();
-    if !files.is_empty() {
-        let _ = crate::track::record_paths(conn, project_id, id, &files);
-    }
-    let _ = crate::track::settle_prompt(conn, project_id, id);
+    let _ = crate::track::settle_prompt_with_paths(conn, project_id, id, &files);
 }
 
 fn fail(app: &tauri::AppHandle, session_id: &str, assistant_id: &str, e: &str) {

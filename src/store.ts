@@ -329,6 +329,8 @@ export const scanProject = (id: string) => invoke<Store>('scan_project', { id })
 /** Delete captured prompts and the file changes they recorded. */
 export const deletePrompts = (ids: string[]) => invoke<Store>('delete_prompts', { ids });
 export const getChanges = (promptId: string) => invoke<FileChange[]>('get_changes', { promptId });
+/** A running Agent Mode turn's changes so far, refreshed from its mini-git window. */
+export const syncChanges = (promptId: string) => invoke<FileChange[]>('sync_changes', { promptId });
 export const revertPrompt = (id: string) =>
   invoke<{ reverted: string[]; skipped: string[] }>('revert_prompt', { id });
 /** Per-file discard: undo a single change row of one prompt. */
@@ -638,8 +640,8 @@ export type AgentTask = {
   summary?: string;
   /** Prompt row this turn was stored as; its file changes are the turn's diff. */
   promptId?: string | null;
-  /** Edit/delete/move paths this turn's tools reported, when the CLI named them. */
-  files?: string[];
+  /** The tools a finished chat turn used, as its saved parts recorded them. */
+  tools?: AgentLiveTool[];
   /** Earlier turns of this chat, oldest first. The task itself is the last one. */
   history?: AgentTask[];
   phase: 'planning' | 'running' | 'done' | 'error' | 'cancelled';

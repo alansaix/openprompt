@@ -313,7 +313,6 @@ export function SettingsView({
                       </p>
                     </div>
                   </div>
-                  {platform === 'windows' && s.engines?.ax !== false && <VsCodeEnhanceRow />}
                 </CardContent>
               </Card>
               <Card>
@@ -390,70 +389,5 @@ function UpdatesCard() {
         </Button>
       </CardContent>
     </Card>
-  );
-}
-
-type VsCodeA11y = { available: boolean; on: boolean; blocked: boolean };
-
-/**
- * Windows only: VS Code keeps its chat box out of the accessibility tree until
- * its screen reader optimized mode is on. A Mac gets that mode from OpenPrompt
- * turning accessibility on; Windows needs VS Code's own setting, so it is a
- * switch here rather than something written behind the user's back.
- */
-function VsCodeEnhanceRow() {
-  const [state, setState] = useState<VsCodeA11y | null>(null);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    const load = () =>
-      invoke<VsCodeA11y>('vscode_a11y_status')
-        .then(v => alive && setState(v))
-        .catch(() => {});
-    void load();
-    // "blocked" appears once the watcher meets VS Code's hidden chat box.
-    const t = window.setInterval(load, 3000);
-    return () => {
-      alive = false;
-      window.clearInterval(t);
-    };
-  }, []);
-  if (!state?.available) return null;
-  const toggle = async (on: boolean) => {
-    setBusy(true);
-    try {
-      const now = await invoke<boolean>('vscode_set_a11y', { on });
-      setState({ ...state, on: now, blocked: now ? false : state.blocked });
-      toast(now ? 'VS Code chat is readable by Enhance' : 'VS Code is back to its own setting');
-    } catch (e) {
-      toast.error(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="flex items-start gap-3 pl-7">
-      <Checkbox
-        id="engine-ax-vscode"
-        checked={state.on}
-        disabled={busy}
-        onCheckedChange={v => void toggle(v === true)}
-      />
-      <div className="space-y-1">
-        <Label htmlFor="engine-ax-vscode" className={settingsFieldLabelClass}>
-          Let Enhance read VS Code's chat
-        </Label>
-        <p className={settingsBodyTextClass}>
-          VS Code on Windows shows its chat box to other apps only in screen reader optimized mode (
-          <code>editor.accessibilitySupport</code>). Enhance turns it on the first time it needs it,
-          as a Mac does; untick to turn it off and keep it off.
-        </p>
-        {state.blocked && !state.on && (
-          <p className={`${settingsBodyTextClass} text-amber-600 dark:text-amber-400`}>
-            VS Code is hiding its chat box, so Enhance can't see your draft there.
-          </p>
-        )}
-      </div>
-    </div>
   );
 }

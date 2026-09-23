@@ -85,19 +85,48 @@ fn cursor_process_up() -> bool {
     up
 }
 
-/// One command line per process. `proc::command` so the `tasklist` window
-/// never flashes over the desktop.
+/// One command line per process.
+#[cfg(unix)]
 fn list_processes() -> String {
-    #[cfg(unix)]
-    let out = crate::proc::command("ps")
+    crate::proc::command("ps")
         .args(["-axo", "command="])
-        .output();
-    #[cfg(windows)]
-    let out = crate::proc::command("tasklist")
-        .args(["/NH", "/FO", "CSV"])
-        .output();
-    out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default()
+}
+
+/// One executable name per process, read from the kernel's process list.
+/// This used to run `tasklist.exe` every few seconds while Cursor was open:
+/// a console program started over and over behind a running agent.
+#[cfg(windows)]
+fn list_processes() -> String {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut out = String::new();
+    // SAFETY: the snapshot handle is closed below, and `entry` is a
+    // correctly sized PROCESSENTRY32W the calls only write into.
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return out;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(snap, &mut entry).is_ok();
+        while more {
+            let name = &entry.szExeFile;
+            let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+            out.push_str(&String::from_utf16_lossy(&name[..len]));
+            out.push('\n');
+            more = Process32NextW(snap, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    out
 }
 
 /// The editor's own process, not a Helper / crashpad sidecar.
@@ -409,7 +438,9 @@ mod tests {
             r"C:\Users\me\AppData\Local\Programs\cursor\Cursor.exe"
         ));
         assert!(is_cursor_app_process("\"Cursor.exe\",\"1234\",\"Console\""));
+        assert!(is_cursor_app_process("Cursor.exe"));
         assert!(!is_cursor_app_process(
+
             "/Applications/Cursor.app/Contents/Frameworks/Cursor Helper.app/Contents/MacOS/Cursor Helper"
         ));
         assert!(!is_cursor_app_process(
@@ -418,5 +449,15 @@ mod tests {
         assert!(!is_cursor_app_process(
             "/System/Library/PrivateFrameworks/TextInputUIMacHelper.framework/XPCServices/CursorUIViewService.xpc/Contents/MacOS/CursorUIViewService"
         ));
+    }
+
+    /// The process list is read in-process and includes this test binary.
+    #[cfg(windows)]
+    #[test]
+    fn process_list_names_running_executables() {
+        let me = std::env::current_exe().unwrap();
+        let me = me.file_name().unwrap().to_string_lossy().to_lowercase();
+        let list = list_processes().to_lowercase();
+        assert!(list.lines().any(|l| l == me), "{me} not in list");
     }
 }

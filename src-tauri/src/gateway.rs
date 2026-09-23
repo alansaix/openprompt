@@ -592,6 +592,8 @@ static CLAUDE_GRANT_DEAD_UNTIL: Mutex<u64> = Mutex::new(0);
 /// same place Claude Code will read on its next start.
 #[derive(Clone, Copy)]
 enum ClaudeStore {
+    /// macOS only: elsewhere Claude Code keeps the blob in a file.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Keychain,
     File,
 }
@@ -610,6 +612,7 @@ enum ClaudeRefresh {
 }
 
 /// Parse Claude Code's OAuth blob (file or keychain JSON) for a bearer token.
+#[cfg(test)]
 fn oauth_token_from_credentials(raw: &str) -> Option<String> {
     let v: Value = serde_json::from_str(raw).ok()?;
     v["claudeAiOauth"]["accessToken"]
@@ -849,6 +852,7 @@ fn save_keychain(_text: &str) -> bool {
 }
 
 /// Account name on the Claude Code keychain item (`"acct"<blob>="…"`).
+#[cfg(any(target_os = "macos", test))]
 fn keychain_account_from(text: &str) -> Option<String> {
     for line in text.lines() {
         let Some(rest) = line.trim().strip_prefix("\"acct\"") else {

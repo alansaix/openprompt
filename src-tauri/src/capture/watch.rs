@@ -108,7 +108,7 @@ fn read_new_lines(path: &Path, st: &mut FileState) -> Vec<String> {
 /// Attribute the file writes an agent reported in one transcript line.
 static TRANSCRIPT_FOLDER: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
 
-/// Proofs `remember_folder` handed to adoption during this test thread.
+// Proofs `remember_folder` handed to adoption during this test thread.
 #[cfg(test)]
 thread_local! {
     static PROVED_FOLDERS: std::cell::RefCell<Vec<(PathBuf, String)>> =
@@ -259,7 +259,10 @@ fn handle_path(path: &Path, states: &States) {
             let folder = extract_folder(source, path, &v)
                 .or_else(|| remembered_folder(path))
                 .or_else(|| folder_from_history(path));
-            match store::capture_prompt_deduped(&text, source, Some(&id), folder.as_deref()) {
+            let sent = (source == "vscode")
+                .then(|| super::vscode::sent_at(&v))
+                .flatten();
+            match store::capture_prompt_deduped(&text, source, Some(&id), folder.as_deref(), sent) {
                 Ok(outcome) => log_line(&format!(
                     "disk capture source={source} chars={} {outcome}",
                     text.len()

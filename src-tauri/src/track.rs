@@ -174,6 +174,7 @@ fn scan_folder(
 }
 
 /// Newest open prompt for this project (edits in any of its folders land here).
+#[cfg(test)]
 fn latest_prompt(
     conn: &Connection,
     folder: &str,
@@ -271,48 +272,126 @@ pub fn seal_idle_prompts(conn: &Connection) -> Result<usize, String> {
 
 /// Snapshot all project folders as this prompt's starting tree (mini-git before).
 pub fn begin_prompt(conn: &Connection, project_id: &str, prompt_id: i64) -> Result<(), String> {
-    begin_prompt_at(conn, project_id, prompt_id, false)
+    begin_prompts(conn, project_id, &[prompt_id], false, None)
 }
 
-/// Like [`begin_prompt`], for a prompt logged after the files were already written
-/// (VS Code Copilot appends the request at the end of the reply).
+/// Like [`begin_prompt`], for a prompt the IDE may log after its agent has
+/// already written files (VS Code can append the request late). Files changed
+/// since the previous snapshot and written on disk at or after `sent_ms` (else
+/// the prompt's own time) are recorded on it. Older uncommitted work is not:
+/// taking the whole previous window handed every hand edit since the last
+/// prompt to this one.
 pub fn begin_prompt_late(
     conn: &Connection,
     project_id: &str,
     prompt_id: i64,
+    sent_ms: Option<u64>,
 ) -> Result<(), String> {
-    begin_prompt_at(conn, project_id, prompt_id, true)
+    begin_prompts(conn, project_id, &[prompt_id], true, sent_ms)
 }
 
-fn begin_prompt_at(
+/// How far before a prompt was sent a write still counts as its own: file
+/// times on FAT and network drives are only good to about two seconds.
+const SENT_SLACK_MS: u64 = 2_000;
+
+fn begin_prompts(
     conn: &Connection,
     project_id: &str,
-    prompt_id: i64,
+    ids: &[i64],
     late: bool,
+    sent_ms: Option<u64>,
 ) -> Result<(), String> {
-    if project_id.is_empty() {
+    if project_id.is_empty() || ids.is_empty() {
         return Ok(());
     }
     let folders = folders_for_project(conn, project_id);
     if folders.is_empty() {
         return Ok(());
     }
-    match prompt_git::commit_snapshot(project_id, &folders) {
-        Ok(sha) => {
-            let before = prompt_git::window_start(project_id, &sha, late);
-            conn.execute(
-                "UPDATE prompts SET before_sha = ?1 WHERE id = ?2",
-                params![before, prompt_id],
-            )
-            .map_err(err)?;
+    let (prev, sha) = match prompt_git::snapshot(project_id, &folders) {
+        Ok(s) => s,
+        Err(e) => {
+            crate::paths::log_line(&format!("mini-git begin {project_id}: {e}"));
+            return Ok(());
         }
-        Err(e) => crate::paths::log_line(&format!("mini-git begin {project_id}: {e}")),
+    };
+    for id in ids {
+        conn.execute(
+            "UPDATE prompts SET before_sha = ?1 WHERE id = ?2",
+            params![sha, id],
+        )
+        .map_err(err)?;
+    }
+    match prev.filter(|p| late && *p != sha) {
+        Some(prev) => record_late_writes(conn, project_id, ids, &prev, &sha, sent_ms),
+        None => Ok(()),
+    }
+}
+
+/// Files changed between `prev` and `sha` that were written after one of
+/// `ids` was sent: each goes to the newest prompt sent before its write.
+/// Deletions carry no time to judge by and are left to the transcript.
+fn record_late_writes(
+    conn: &Connection,
+    project_id: &str,
+    ids: &[i64],
+    prev: &str,
+    sha: &str,
+    sent_ms: Option<u64>,
+) -> Result<(), String> {
+    let mut sent: Vec<(u64, i64)> = ids
+        .iter()
+        .filter_map(|id| {
+            let at: i64 = conn
+                .query_row("SELECT at FROM prompts WHERE id = ?1", [id], |r| r.get(0))
+                .ok()?;
+            Some((sent_ms.unwrap_or(at.max(0) as u64), *id))
+        })
+        .collect();
+    sent.sort();
+    let diffs = match prompt_git::diff_snapshots(project_id, prev, sha) {
+        Ok(d) => d,
+        Err(e) => {
+            crate::paths::log_line(&format!("mini-git late {project_id}: {e}"));
+            return Ok(());
+        }
+    };
+    for d in diffs {
+        if d.after.is_none() {
+            continue;
+        }
+        let Some(written) = modified_ms(&Path::new(&d.folder).join(&d.path)) else {
+            continue;
+        };
+        let Some((_, id)) = sent
+            .iter()
+            .rev()
+            .find(|(at, _)| written + SENT_SLACK_MS >= *at)
+        else {
+            continue; // hand work from before the prompt
+        };
+        record(
+            conn,
+            *id,
+            &d.folder,
+            &d.path,
+            d.before.as_deref(),
+            d.after.as_deref(),
+        )?;
     }
     Ok(())
 }
 
+fn modified_ms(path: &Path) -> Option<u64> {
+    let t = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64)
+}
+
 /// Adopted prompts were saved before a workspace was known, so they never
-/// took a starting snapshot. Snapshot the ones still open.
+/// took a starting snapshot. Snapshot the ones still open. The workspace is
+/// proved by an edit that is already on disk, so these are late for every IDE.
+// Called from the watcher's adoption, which tests replace with a recorder.
+#[cfg_attr(test, allow(dead_code))]
 pub fn snapshot_unstarted(conn: &Connection, project_id: &str, source: &str) -> Result<(), String> {
     let cutoff = crate::store::now_ms().saturating_sub(ATTR_WINDOW_MS);
     let ids: Vec<i64> = conn
@@ -327,10 +406,9 @@ pub fn snapshot_unstarted(conn: &Connection, project_id: &str, source: &str) -> 
         .map_err(err)?
         .filter_map(Result::ok)
         .collect();
-    let late = source == "vscode";
-    for id in &ids {
-        begin_prompt_at(conn, project_id, *id, late)?;
-    }
+    // One snapshot for all of them; each late write goes to the newest prompt
+    // sent before it.
+    begin_prompts(conn, project_id, &ids, true, None)?;
     if let Some(id) = ids.last() {
         watch_turn_if_absent(project_id, source, *id);
     }
@@ -341,6 +419,56 @@ pub fn snapshot_unstarted(conn: &Connection, project_id: &str, source: &str) -> 
 /// The tree between those two snapshots is this turn — call when it ends.
 pub fn settle_prompt(conn: &Connection, project_id: &str, prompt_id: i64) -> Result<(), String> {
     finish_prompt(conn, project_id, prompt_id, true)
+}
+
+/// Agent Mode's end of turn, given the files its tools named. The mini-git
+/// window goes first: it holds the tree as the turn found it. Tool-named files
+/// come after, and add only what snapshots skip (node_modules, dotfiles, big
+/// files). The other way round, a baseline the background scan had already
+/// moved mid-turn became the file's `before`, and the diff lost the start of
+/// the turn.
+pub fn settle_prompt_with_paths(
+    conn: &Connection,
+    project_id: &str,
+    prompt_id: i64,
+    paths: &[String],
+) -> Result<(), String> {
+    // Deleted from Captures while the agent worked: nothing to record on.
+    if !prompt_exists(conn, prompt_id) {
+        return Ok(());
+    }
+    settle_prompt(conn, project_id, prompt_id)?;
+    if !paths.is_empty() {
+        record_paths(conn, project_id, prompt_id, paths)?;
+    }
+    Ok(())
+}
+
+pub fn prompt_exists(conn: &Connection, prompt_id: i64) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM prompts WHERE id = ?1)",
+        [prompt_id],
+        |r| r.get::<_, i64>(0),
+    )
+    .is_ok_and(|n| n != 0)
+}
+
+/// Bring an open prompt's file list up to now from its mini-git window, the
+/// way an IDE turn refreshes while it works. A sealed prompt is left alone.
+pub fn sync_open_prompt(conn: &Connection, prompt_id: i64) -> Result<(), String> {
+    let _apply = APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let row: Option<(String, i64)> = conn
+        .query_row(
+            "SELECT project_id, COALESCE(sealed, 0) FROM prompts WHERE id = ?1",
+            [prompt_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(err)?;
+    if let Some((project_id, 0)) = row {
+        apply_minigit_locked(conn, &project_id, prompt_id, true);
+    }
+    Ok(())
 }
 
 fn prompt_is_sealed(conn: &Connection, prompt_id: i64) -> bool {
@@ -371,7 +499,17 @@ fn finish_prompt(
     Ok(())
 }
 
+/// One import at a time: the chat's live refresh and the turn's own settle
+/// both record into the same prompt, and two at once could each insert a row
+/// for the same file.
+static APPLY_LOCK: Mutex<()> = Mutex::new(());
+
 fn apply_minigit(conn: &Connection, project_id: &str, prompt_id: i64, import_tree: bool) {
+    let _apply = APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    apply_minigit_locked(conn, project_id, prompt_id, import_tree);
+}
+
+fn apply_minigit_locked(conn: &Connection, project_id: &str, prompt_id: i64, import_tree: bool) {
     let folders = folders_for_project(conn, project_id);
     if project_id.is_empty() || folders.is_empty() {
         return;
@@ -1858,7 +1996,7 @@ mod tests {
         )
         .unwrap();
         let id = conn.last_insert_rowid();
-        begin_prompt_late(&conn, "p-vscode-late", id).unwrap();
+        begin_prompt_late(&conn, "p-vscode-late", id, None).unwrap();
         watch_turn("p-vscode-late", "vscode", id);
         end_turn(&conn, "p-vscode-late", "vscode").unwrap();
 
@@ -1911,7 +2049,7 @@ mod tests {
         )
         .unwrap();
         let hello = conn.last_insert_rowid();
-        begin_prompt_late(&conn, "p-late-hello", hello).unwrap();
+        begin_prompt_late(&conn, "p-late-hello", hello, None).unwrap();
         watch_turn("p-late-hello", "vscode", hello);
         end_turn(&conn, "p-late-hello", "vscode").unwrap();
         assert!(changes_for_prompt(&conn, hello).is_empty());
@@ -2072,6 +2210,185 @@ mod tests {
         prompt_git::drop_repo("p-cross");
     }
 
+    /// Uncommitted hand work from before a VS Code prompt stays on the Git tab.
+    /// Only what was written after the request was sent is that prompt's.
+    #[test]
+    fn vscode_prompt_does_not_take_earlier_hand_work() {
+        let (conn, dir) = setup("vscode-hand");
+        let pid = "p-vscode-hand";
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("keep.md"), "a\n").unwrap();
+        scan(&conn, &folder).unwrap();
+        crate::db::insert(&conn, pid, "earlier", "cursor", 1, None, Some(&folder)).unwrap();
+        begin_prompt(&conn, pid, conn.last_insert_rowid()).unwrap();
+
+        // Typed by hand ten minutes before the prompt, never committed.
+        let draft = dir.join("draft.md");
+        std::fs::write(&draft, "my own work\n").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        std::fs::File::options()
+            .write(true)
+            .open(&draft)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        // The agent's first write lands before VS Code logs the request.
+        std::fs::write(dir.join("keep.md"), "from the agent\n").unwrap();
+
+        let now = crate::store::now_ms();
+        crate::db::insert(&conn, pid, "change it", "vscode", now, None, Some(&folder)).unwrap();
+        let id = conn.last_insert_rowid();
+        begin_prompt_late(&conn, pid, id, Some(now - 1_000)).unwrap();
+        watch_turn(pid, "vscode", id);
+        end_turn(&conn, pid, "vscode").unwrap();
+
+        let c = changes_for_prompt(&conn, id);
+        assert_eq!(c.len(), 1, "only the agent's file: {c:?}");
+        assert_eq!(c[0]["path"], "keep.md");
+        assert_eq!(c[0]["before"], "a\n");
+        assert_eq!(c[0]["after"], "from the agent\n");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        prompt_git::drop_repo(pid);
+    }
+
+    /// Agent Mode: the background scan can move the baseline while the agent
+    /// is still writing. The turn's diff still starts at the tree it found.
+    #[test]
+    fn agent_turn_diff_starts_where_the_turn_did() {
+        let (conn, dir) = setup("agent-mid-scan");
+        let pid = "p-agent-mid-scan";
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("app.ts"), "v1\n").unwrap();
+        scan(&conn, &folder).unwrap();
+        crate::db::insert(&conn, pid, "build it", "agent", 1, None, Some(&folder)).unwrap();
+        let id = conn.last_insert_rowid();
+        begin_prompt(&conn, pid, id).unwrap();
+
+        std::fs::write(dir.join("app.ts"), "v2\n").unwrap();
+        scan(&conn, &folder).unwrap(); // the 15-second loop, mid-turn
+        std::fs::write(dir.join("app.ts"), "v3\n").unwrap();
+        // and a file only a shell command wrote, which no tool names
+        std::fs::write(dir.join("gen.ts"), "generated\n").unwrap();
+
+        // relative, as Cursor and Codex report it
+        let tool_paths = vec!["app.ts".to_string()];
+        settle_prompt_with_paths(&conn, pid, id, &tool_paths).unwrap();
+
+        let c = changes_for_prompt(&conn, id);
+        assert_eq!(c.len(), 2, "{c:?}");
+        assert_eq!(c[0]["path"], "app.ts");
+        assert_eq!(c[0]["before"], "v1\n");
+        assert_eq!(c[0]["after"], "v3\n");
+        assert_eq!(c[1]["path"], "gen.ts");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        prompt_git::drop_repo(pid);
+    }
+
+    /// Captures deleted while the agent still works: the turn's end must not
+    /// write change rows for a prompt that no longer exists.
+    #[test]
+    fn a_prompt_deleted_mid_turn_leaves_no_rows() {
+        let (conn, dir) = setup("agent-deleted");
+        let pid = "p-agent-deleted";
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("app.ts"), "v1\n").unwrap();
+        scan(&conn, &folder).unwrap();
+        // an earlier prompt keeps the folder known, as the project's settings do
+        crate::db::insert(&conn, pid, "earlier", "cursor", 0, None, Some(&folder)).unwrap();
+        seal_prompt(&conn, conn.last_insert_rowid()).unwrap();
+        crate::db::insert(&conn, pid, "build it", "agent", 1, None, Some(&folder)).unwrap();
+        let id = conn.last_insert_rowid();
+        begin_prompt(&conn, pid, id).unwrap();
+        std::fs::write(dir.join("app.ts"), "v2\n").unwrap();
+        // a dotfile: snapshots skip it, so only the tool's path records it
+        std::fs::write(dir.join(".env"), "KEY=1\n").unwrap();
+
+        crate::db::delete_prompts(&conn, &[id]).unwrap();
+        sync_open_prompt(&conn, id).unwrap();
+        let paths = ["app.ts".to_string(), ".env".to_string()];
+        settle_prompt_with_paths(&conn, pid, id, &paths).unwrap();
+        let orphans: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM changes WHERE prompt_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphans, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        prompt_git::drop_repo(pid);
+    }
+
+    /// While a turn runs, its file list comes from the mini-git window, so it
+    /// is right whenever the chat asks - not only from the moment it mounted.
+    #[test]
+    fn open_prompt_syncs_its_changes_on_demand() {
+        let (conn, dir) = setup("agent-sync");
+        let pid = "p-agent-sync";
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("app.ts"), "v1\n").unwrap();
+        scan(&conn, &folder).unwrap();
+        crate::db::insert(&conn, pid, "build it", "agent", 1, None, Some(&folder)).unwrap();
+        let id = conn.last_insert_rowid();
+        begin_prompt(&conn, pid, id).unwrap();
+
+        std::fs::write(dir.join("app.ts"), "v2\n").unwrap();
+        sync_open_prompt(&conn, id).unwrap();
+        let c = changes_for_prompt(&conn, id);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0]["after"], "v2\n");
+
+        std::fs::write(dir.join("app.ts"), "v3\n").unwrap();
+        sync_open_prompt(&conn, id).unwrap();
+        let c = changes_for_prompt(&conn, id);
+        assert_eq!(c.len(), 1, "one row per file, updated in place");
+        assert_eq!(c[0]["before"], "v1\n");
+        assert_eq!(c[0]["after"], "v3\n");
+
+        // sealed: later edits are not this turn's
+        settle_prompt(&conn, pid, id).unwrap();
+        std::fs::write(dir.join("later.ts"), "by hand\n").unwrap();
+        sync_open_prompt(&conn, id).unwrap();
+        assert_eq!(changes_for_prompt(&conn, id).len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        prompt_git::drop_repo(pid);
+    }
+
+    /// Mini-git rows keep the file's exact text, so Revert finds the file
+    /// unchanged and restores it (a trimmed `after` never matched disk).
+    #[test]
+    fn minigit_rows_keep_exact_text_and_revert() {
+        let (conn, dir) = setup("exact-text");
+        let pid = "p-exact-text";
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("keep.md"), "  indented\none\n").unwrap();
+        scan(&conn, &folder).unwrap();
+        crate::db::insert(&conn, pid, "edit keep", "cursor", 1, None, Some(&folder)).unwrap();
+        let id = conn.last_insert_rowid();
+        begin_prompt(&conn, pid, id).unwrap();
+        watch_turn(pid, "cursor", id);
+        std::fs::write(dir.join("keep.md"), "  indented\ntwo\n").unwrap();
+        end_turn(&conn, pid, "cursor").unwrap();
+
+        let c = changes_for_prompt(&conn, id);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0]["before"], "  indented\none\n");
+        assert_eq!(c[0]["after"], "  indented\ntwo\n");
+        let r = revert_prompt(&conn, &folder, id).unwrap();
+        assert!(r["skipped"].as_array().unwrap().is_empty(), "{r}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("keep.md")).unwrap(),
+            "  indented\none\n"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        prompt_git::drop_repo(pid);
+    }
+
     /// Copilot appends the user text before it edits. Closing that still-open
     /// prompt must keep the files written after the opening snapshot.
     #[test]
@@ -2091,7 +2408,7 @@ mod tests {
         )
         .unwrap();
         let id = conn.last_insert_rowid();
-        begin_prompt_late(&conn, "p-vscode-after", id).unwrap();
+        begin_prompt_late(&conn, "p-vscode-after", id, None).unwrap();
         watch_turn("p-vscode-after", "vscode", id);
 
         std::fs::write(dir.join("keep.md"), "vscode").unwrap();

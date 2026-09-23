@@ -110,6 +110,7 @@ fn for_each_source(root: &Path, mut f: impl FnMut(&Path) -> bool) {
 }
 
 /// Walk a user-chosen folder; returns `(absolute path, content)` for source files.
+#[cfg(test)]
 pub(super) fn collect_tree(root: &Path) -> Vec<(String, String)> {
     let mut out = vec![];
     for_each_source(root, |p| {

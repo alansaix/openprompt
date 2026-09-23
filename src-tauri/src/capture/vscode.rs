@@ -129,6 +129,22 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// When the user sent the turn [`prompt`] returns, in epoch ms: the request's
+/// `timestamp`, else its end time less `elapsedMs` for a finished one. Writes
+/// on disk from before this are not the agent's.
+pub fn sent_at(line: &Value) -> Option<u64> {
+    let r = requests(line).into_iter().rev().find(|r| {
+        r["message"]["text"]
+            .as_str()
+            .is_some_and(|t| !t.trim().is_empty())
+    })?;
+    let ms = |v: &Value| v.as_f64().filter(|n| *n > 0.0).map(|n| n as u64);
+    ms(&r["timestamp"]).or_else(|| {
+        let took = ms(&r["elapsedMs"]).or_else(|| ms(&r["result"]["timings"]["totalElapsed"]))?;
+        Some(crate::store::now_ms().saturating_sub(took))
+    })
+}
+
 /// The appended request already contains the finished reply, so the files
 /// are on disk and the prompt can be snapshotted now.
 pub fn request_already_done(line: &Value) -> bool {
@@ -241,6 +257,23 @@ mod tests {
         assert!(!reply_landed(
             &json!({ "kind": 1, "k": ["requests", 1, "completionTokens"], "v": 10 })
         ));
+    }
+
+    #[test]
+    fn sent_time_is_the_requests_own() {
+        let sent = json!({ "kind": 2, "k": ["requests"], "v": [
+            { "message": { "text": "fix it" }, "timestamp": 1_758_600_000_000u64 } ] });
+        assert_eq!(sent_at(&sent), Some(1_758_600_000_000));
+        // finished, no timestamp: its end less the time it took
+        let done = json!({ "kind": 2, "k": ["requests"], "v": [
+            { "message": { "text": "fix it" }, "elapsedMs": 60_000 } ] });
+        let at = sent_at(&done).unwrap();
+        let now = crate::store::now_ms();
+        assert!(at <= now - 60_000 && at > now - 70_000);
+        assert_eq!(
+            sent_at(&json!({ "kind": 1, "k": ["customTitle"], "v": "x" })),
+            None
+        );
     }
 
     #[test]

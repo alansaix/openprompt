@@ -168,6 +168,8 @@ pub fn set_text(full: &str) {
 /// `status`: `running`, `done`, `error`. An edit-like tool with a path adds
 /// the file to the step's touched-files list.
 pub fn tool(id: &str, kind: &str, title: &str, path: Option<&str>, status: &str) {
+    let title = short_title(title);
+    let title = title.as_str();
     with(|l| {
         let path = path.map(str::trim).filter(|p| !p.is_empty());
         if matches!(kind, "edit" | "delete" | "move") {
@@ -205,6 +207,23 @@ pub fn tool(id: &str, kind: &str, title: &str, path: Option<&str>, status: &str)
         // a tool starting or finishing is worth showing now, not on the next tick
         l.emit(true, false);
     });
+}
+
+/// Longest tool title kept, in chars.
+const MAX_TITLE: usize = 160;
+
+/// A tool title as one short line. Agents title a shell call with the whole
+/// command, so a heredoc that writes a file arrived as that file's contents -
+/// shown in the chat, and resent with every tool on every emit.
+fn short_title(title: &str) -> String {
+    let mut lines = title.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next().unwrap_or("");
+    let more = lines.next().is_some();
+    let mut out: String = first.chars().take(MAX_TITLE).collect();
+    if more || first.chars().count() > MAX_TITLE {
+        out.push_str(" …");
+    }
+    out
 }
 
 /// The agent's own plan / to-do list, replaced whole each time it changes.
@@ -277,6 +296,22 @@ pub fn kind_of_tool(name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_titles_are_one_short_line() {
+        let heredoc = "cat > src/app.ts <<'EOF'\nexport const a = 1;\nexport const b = 2;\nEOF";
+        assert_eq!(short_title(heredoc), "cat > src/app.ts <<'EOF' …");
+        assert_eq!(short_title("  Read src/app.ts  "), "Read src/app.ts");
+        let long = "x".repeat(400);
+        let t = short_title(&long);
+        assert_eq!(t.chars().count(), MAX_TITLE + 2);
+        assert!(t.ends_with(" …"));
+        assert_eq!(short_title(""), "");
+        assert_eq!(
+            short_title("é".repeat(200).as_str()).chars().count(),
+            MAX_TITLE + 2
+        );
+    }
 
     #[test]
     fn tool_kinds_from_cli_names() {

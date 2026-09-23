@@ -313,12 +313,13 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                 {
                     miss_streak = 0;
                     if vscode::note_blocked() {
-                        let said = match vscode::enable_automatically() {
+                        let said = match vscode::enable() {
                             Ok(true) => {
                                 "turned on its screen reader optimized mode, as a Mac does".into()
                             }
                             Ok(false) => {
-                                "\"Let Enhance read VS Code's chat\" is off in Settings".into()
+                                "turned on screen reader optimized mode; a build still has it off"
+                                    .into()
                             }
                             Err(e) => {
                                 format!("could not turn on screen reader optimized mode: {e}")

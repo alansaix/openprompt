@@ -104,7 +104,7 @@ export function EnhancePopup() {
               size="sm"
               variant="outline"
               className="h-8 w-full justify-start gap-2 px-2.5 whitespace-normal"
-              title="Rewrite from the draft alone - no project context"
+              title="Fix the wording of the draft alone - no project context"
               onClick={() => run('wording')}
             >
               <PenLineIcon className="size-3.5 shrink-0" />

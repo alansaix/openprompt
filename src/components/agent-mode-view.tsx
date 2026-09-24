@@ -143,6 +143,7 @@ import {
   type FileChange,
   type RtkStatus,
   type TeamAgent,
+  windowOnScreen,
 } from '@/store';
 
 /** Live snapshots of the steps in flight, keyed by `${taskId}:${step}`. */
@@ -763,8 +764,12 @@ export function AgentModeView({
 
   React.useEffect(() => {
     let alive = true;
+    // The plan refreshes every minute, tray included, and a status load starts
+    // rtk and the connected agents' sign-in checks - only for a window on screen.
     const un = listen(ACCOUNT_EVENT, () => {
-      if (alive) void loadStatus(false);
+      void windowOnScreen().then(on => {
+        if (on && alive) void loadStatus(false);
+      });
     });
     return () => {
       alive = false;
@@ -1396,7 +1401,7 @@ export function AgentModeView({
                           Smart Enhance
                         </DropdownMenuItem>
                         <DropdownMenuItem
-                          title="Rewrite from the draft alone - no project context"
+                          title="Fix the wording of the draft alone - no project context"
                           onClick={() => void enhanceDraft(undefined, true)}
                         >
                           <PenLineIcon className="size-3.5" />

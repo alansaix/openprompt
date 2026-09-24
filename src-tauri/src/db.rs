@@ -580,6 +580,16 @@ const RECENT_BONUS: f64 = 0.5 / (RRF_K + 1.0);
 const RECENT_CHANGES: usize = 30;
 /// Chunks of one file stitched into its excerpt.
 const CHUNKS_PER_FILE: usize = 3;
+/// Prose every draft is full of ("please make this work with that"). Matching
+/// on them pulls in files that share nothing with the request.
+const FILLER_WORDS: &[&str] = &[
+    "about", "also", "been", "being", "could", "does", "doing", "done", "each", "even",
+    "from", "have", "having", "here", "into", "just", "like", "make", "many", "more", "most",
+    "much", "need", "needs", "only", "please", "same", "should", "some", "still", "such",
+    "sure", "than", "that", "their", "them", "then", "there", "these", "they", "thing",
+    "things", "this", "those", "very", "want", "wants", "well", "were", "what", "when",
+    "where", "which", "while", "will", "with", "would", "your",
+];
 
 fn chunk_lines(content: &str) -> Vec<String> {
     let mut out = vec![];
@@ -654,7 +664,7 @@ pub fn rank_context_files(
     let toks: std::collections::HashSet<String> = draft
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() > 3)
+        .filter(|w| w.len() > 3 && !FILLER_WORDS.contains(w))
         .map(|w| format!("\"{w}\""))
         .collect();
     if toks.is_empty() {
@@ -1115,6 +1125,13 @@ mod tests {
 
         // a draft with nothing to match on retrieves nothing rather than noise
         assert!(rank_context_files(&conn, "p1", "do it", 5).is_empty());
+
+        // filler words are not the request: they never pull a file in
+        put(&conn, "p1", "/src/prose.md", "please make this with that thing");
+        assert!(rank_context_files(&conn, "p1", "please make this like that", 5).is_empty());
+        let hits = rank_context_files(&conn, "p1", "please make this login thing better", 5);
+        assert!(hits.iter().any(|(p, _)| p == "/src/notes.md"));
+        assert!(hits.iter().all(|(p, _)| p != "/src/prose.md"));
     }
 
     /// Big files return the matching chunk, not the file head.

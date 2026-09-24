@@ -905,7 +905,8 @@ pub fn detect_fresh() -> Value {
         crate::store::now_ms() >= scan.0 + VERSIONS_EVERY_MS
             || paths.iter().any(|p| !scan.1.iter().any(|(q, _)| q == p))
     };
-    if stale {
+    // Every installed CLI starts for its version; only worth it for a view on screen.
+    if stale && crate::main_window_on_screen() {
         rescan_versions(paths);
     }
     out
@@ -961,6 +962,11 @@ pub const HEALTH_EVENT: &str = "agent-health";
 pub fn refresh_probes() {
     const EVERY_MS: u64 = 60_000;
     static LAST: Mutex<u64> = Mutex::new(0);
+    // The plan refresh reloads the Agent Mode view every minute, tray included.
+    // A probe starts every connected CLI, and nobody is reading the answer.
+    if !crate::main_window_on_screen() {
+        return;
+    }
     let now = crate::store::now_ms();
     {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
@@ -2182,7 +2188,11 @@ fn spawnable(bin: &str, argv: &[String]) -> Command {
         let batch = Path::new(bin)
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-        if batch && argv.iter().any(|a| a.contains('\n')) {
+        // A shim `proc::command` starts without cmd.exe carries any argv already.
+        if batch
+            && argv.iter().any(|a| a.contains('\n'))
+            && !crate::proc::skips_shell(std::ffi::OsStr::new(bin))
+        {
             let ps1 = Path::new(bin).with_extension("ps1");
             if ps1.is_file() {
                 let mut cmd = crate::proc::command("powershell");
@@ -3192,7 +3202,11 @@ mod windows_spawn_tests {
             "cmd.exe accepted a newline argument; the workaround may be unnecessary now"
         );
 
-        // Routed: reaches the program, whatever the program then decides.
+        // Routed: reaches the program, whatever the program then decides - and
+        // without cmd.exe or powershell.exe, which is the node the shim runs.
+        let routed = spawnable(&bin, &[multiline.clone()]);
+        let program = routed.get_program().to_string_lossy().to_lowercase();
+        assert!(program.ends_with("node.exe"), "routed through {program}");
         let mut child = spawnable(&bin, &[multiline])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

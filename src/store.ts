@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 
 import { GITHUB_CLIENT_ID } from './app-config';
 
@@ -452,6 +453,21 @@ export const openPath = (path: string, editor?: string) =>
   invoke('open_path', { path, editor: editor ?? null });
 export type EditorRow = { id: string; label: string };
 export const editors = () => invoke<EditorRow[]>('editors');
+
+/**
+ * True while this window is up - not hidden to the tray, not minimized. A timer
+ * whose refresh starts programs (git, agent CLIs) skips its tick otherwise, so
+ * an app sitting in the tray starts nothing.
+ */
+export async function windowOnScreen(): Promise<boolean> {
+  try {
+    const w = getCurrentWindow();
+    const [visible, minimized] = await Promise.all([w.isVisible(), w.isMinimized()]);
+    return visible && !minimized;
+  } catch {
+    return true;
+  }
+}
 
 export const gitProject = (projectId: string) => invoke<GitProject>('git_project', { projectId });
 export const gitInfo = (folder: string) => invoke<GitInfo>('git_info', { folder });

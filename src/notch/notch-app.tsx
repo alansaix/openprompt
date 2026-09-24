@@ -396,7 +396,7 @@ function EnhanceCard({ initial }: { initial: EnhanceStatus }) {
               <button
                 type="button"
                 className="notch-btn"
-                title="Rewrite from the draft alone - no project context"
+                title="Fix the wording of the draft alone - no project context"
                 onClick={() => run('wording')}
               >
                 <PenLineIcon className="notch-btn-icon" />

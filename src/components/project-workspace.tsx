@@ -122,6 +122,7 @@ import {
   revertPrompt,
   revertChange,
   suggestCommit,
+  windowOnScreen,
   type FileChange,
   type GitBranches,
   type GitCommit,
@@ -456,7 +457,9 @@ export function ProjectWorkspace({
 
   React.useEffect(() => {
     refresh();
-    const t = setInterval(refresh, 5000);
+    // Each refresh starts several git processes - none while the window is in
+    // the tray or minimized. The first tick after it comes back catches up.
+    const t = setInterval(() => void windowOnScreen().then(on => on && refresh()), 5000);
     return () => clearInterval(t);
   }, [refresh]);
 

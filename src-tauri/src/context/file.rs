@@ -86,8 +86,7 @@ pub fn request_context(project_id: &str, draft: &str, budget: usize) -> String {
 }
 
 /// The project's own instructions for the IDE the user is typing in, or for
-/// the project `folder` belongs to. Cheap enough for Quick Enhance, which
-/// otherwise runs from the draft alone.
+/// the project `folder` belongs to.
 pub fn instructions_for(source: &str, folder: Option<&str>) -> Option<String> {
     let store = read_store();
     let folder = match folder {
@@ -159,8 +158,9 @@ fn trim_digest(digest: &str, budget: usize) -> String {
 /// Skip a file stub smaller than this; the path already said more.
 const MIN_FILE_EXCERPT: usize = 400;
 
-/// Even with room to spare, a rewrite doesn't improve past a handful of files.
-const MAX_RELEVANT_FILES: usize = 8;
+/// Even with room to spare, a rewrite needs the few files the request touches,
+/// not a tour of the project.
+const MAX_RELEVANT_FILES: usize = 4;
 
 /// Digest written into the repo: goal, stack, evolution, work log.
 pub fn ide_digest(project_id: &str) -> Result<String, String> {

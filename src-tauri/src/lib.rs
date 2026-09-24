@@ -47,6 +47,16 @@ pub(crate) fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+/// True while the main window is up: not hidden to the tray, not minimized.
+/// Checks that start other programs only to refresh what a view shows wait for
+/// this, so an app sitting in the tray starts nothing on a timer.
+pub(crate) fn main_window_on_screen() -> bool {
+    let Some(w) = notch::app().and_then(|a| a.get_webview_window("main")) else {
+        return false;
+    };
+    w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Pull OPENPROMPT_API_BASE (etc.) from the project `.env` - Vite won't.

@@ -292,7 +292,7 @@ pub fn agent_enhance_draft(
     // A Stop pressed earlier must not cancel this one before it starts.
     crate::acp::clear_abort();
     let out = if quick.unwrap_or(false) {
-        crate::enhance::enhance_chat_draft_quick(&folder, &text)?
+        crate::enhance::enhance_chat_draft_quick(&text)?
     } else {
         crate::enhance::enhance_chat_draft(&project_id, &folder, &text)?
     };

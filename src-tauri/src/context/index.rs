@@ -32,6 +32,18 @@ pub fn index_on(store: &Value, project_id: &str) -> bool {
         .unwrap_or(true)
 }
 
+/// Whether the project's folders get the context file, and the pointers to it
+/// in AGENTS.md, CLAUDE.md and a Cursor rule. The project's own choice wins;
+/// without one, only when the IDEs have no OpenPrompt MCP server to ask, since
+/// that serves the same context without touching the repo.
+pub fn repo_files_on(store: &Value, project_id: &str) -> bool {
+    store["projects"]
+        .as_array()
+        .and_then(|a| a.iter().find(|p| p["id"].as_str() == Some(project_id)))
+        .and_then(|p| p["contextFileOn"].as_bool())
+        .unwrap_or_else(|| !crate::mcp::install::enabled_in(store))
+}
+
 /// Readable UTF-8 file small enough for a prompt; Err is user-facing.
 pub(super) fn read_text(p: &Path) -> Result<String, String> {
     let meta = std::fs::metadata(p).map_err(|_| "not found".to_string())?;

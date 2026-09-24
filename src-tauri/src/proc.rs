@@ -308,7 +308,11 @@ mod runnable_tests {
     fn cursor_launcher_is_its_newest_node() {
         let dir = std::env::temp_dir().join(format!("op-cursor-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for v in ["2026.9.2-aaaa111", "2026.09.18-9a7762b", "2026.09.10-12-00-00-bbbb222"] {
+        for v in [
+            "2026.9.2-aaaa111",
+            "2026.09.18-9a7762b",
+            "2026.09.10-12-00-00-bbbb222",
+        ] {
             let root = dir.join("versions").join(v);
             std::fs::create_dir_all(&root).unwrap();
             std::fs::write(root.join("node.exe"), "").unwrap();

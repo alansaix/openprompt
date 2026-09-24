@@ -380,6 +380,41 @@ autosync folds the newest 20 `task-*.md` transcripts into the **universal
 project index** (`context_files`, under their `viking://` URIs) - so Enhance
 and search in Git Mode see what the agents did too.
 
+### 8. The project index, for every agent (`mcp.rs`, `context/share.rs`)
+
+An agent runs in one folder, but a project can be several (a frontend and a
+backend). Two things give it the rest:
+
+- **Every Agent Mode turn** carries a "Project context" section between the
+  briefing and the conversation (`context::agent_context`): the project's
+  folders with the working one marked, the saved context (trimmed to 5 000
+  chars), and the indexed files - from any folder - that match the message.
+  Nothing is added for a single-folder project with context off.
+- **OpenPrompt's MCP server** - the app's own binary run as
+  `openprompt --openprompt-mcp [--folder <path>]` - offers two read-only tools:
+  `project_context` (folders + saved context) and `search_project` (ranked
+  excerpts from the index: files of every folder, prompts, notes, agent
+  transcripts). ACP sessions get it in `session/new` `mcpServers` for Agent
+  Mode runs (not Connect, Enhance or commit asks), and a read-only session may
+  still call it. Cursor's print mode adds `--approve-mcps` so it can run the
+  server without a prompt.
+
+The same server is registered once per IDE (Settings → Agents → _Project index
+in your IDEs_, `settings.ideIndex`, on by default): Cursor and `cursor-agent`
+(`~/.cursor/mcp.json`), Claude Code (`claude mcp add-json --scope user`), Codex
+(only our `[mcp_servers.openprompt]` table in `~/.codex/config.toml`), VS Code
+(`Code/User/mcp.json`), Antigravity and the `agy` CLI
+(`~/.gemini/antigravity/mcp_config.json`, `~/.gemini/config/mcp_config.json`).
+JSON files are backed up before each change. Startup re-registers any
+installed IDE that lacks the entry and repoints entries left by another copy of
+the app. The server works out the project from the tool's `folder` argument,
+`--folder`, the client's MCP roots, then its working directory; anywhere that
+isn't a monitored project with context on, it says so and returns nothing.
+Nothing here needs a file in the repo: while the switch is on, a project writes
+`.openprompt/OpenPrompt.context.mdc` (and its `AGENTS.md` / `CLAUDE.md`
+pointers) into its folders only if it opts in - see
+[Git Mode](2-git-mode.md).
+
 ## The transport (`acp.rs`)
 
 Two routes, one shape - a prompt in, a text answer out:

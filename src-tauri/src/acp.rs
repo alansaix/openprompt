@@ -326,6 +326,10 @@ pub struct Agent {
     pub print_task: Option<&'static [&'static str]>,
     /// Args that list models (`id<tab|" - ">Label` per line).
     pub list_models: Option<&'static [&'static str]>,
+    /// Print-mode flag that lets an Agent Mode run use the MCP servers the CLI
+    /// has configured (OpenPrompt's project index among them) with no one there
+    /// to approve them. Empty when the CLI needs none.
+    pub print_mcp: &'static [&'static str],
     /// What to run to install the CLI - shown when it isn't on PATH.
     pub install: Install,
 }
@@ -386,6 +390,7 @@ pub const AGENTS: &[Agent] = &[
         print: None,
         print_task: None,
         list_models: None,
+        print_mcp: &[],
         install: Install::every(""),
     },
     Agent {
@@ -398,6 +403,7 @@ pub const AGENTS: &[Agent] = &[
         print: None,
         print_task: None,
         list_models: None,
+        print_mcp: &[],
         install: Install::every("npm install -g @anthropic-ai/claude-code"),
     },
     Agent {
@@ -410,6 +416,7 @@ pub const AGENTS: &[Agent] = &[
         print: None,
         print_task: None,
         list_models: None,
+        print_mcp: &[],
         install: Install::every("npm install -g @openai/codex"),
     },
     Agent {
@@ -440,6 +447,7 @@ pub const AGENTS: &[Agent] = &[
             "--force",
         ]),
         list_models: Some(&["--list-models"]),
+        print_mcp: &["--approve-mcps"],
         install: Install::shell(
             "curl https://cursor.com/install -fsS | bash",
             "irm 'https://cursor.com/install?win32=true' | iex",
@@ -456,6 +464,7 @@ pub const AGENTS: &[Agent] = &[
         print: Some(&["--dangerously-skip-permissions", "--print"]),
         print_task: None, // the answer flags already skip approvals
         list_models: Some(&["models"]),
+        print_mcp: &[],
         install: Install::shell(
             "curl -fsSL https://antigravity.google/cli/install.sh | bash",
             "irm https://antigravity.google/cli/install.ps1 | iex",
@@ -474,6 +483,7 @@ pub const AGENTS: &[Agent] = &[
         print: None,
         print_task: None,
         list_models: None,
+        print_mcp: &[],
         install: Install::every("npm install -g @github/copilot"),
     },
 ];
@@ -1188,7 +1198,9 @@ impl Conn {
                 Some(method) => {
                     if let Some(id) = msg.get("id").filter(|v| !v.is_null()) {
                         let reply = if method == "session/request_permission" {
-                            let outcome = permission_outcome(&msg["params"], self.allow);
+                            // The index tools only read, so read-only sessions run them too.
+                            let allow = self.allow || crate::mcp::is_own_tool(&msg["params"]);
+                            let outcome = permission_outcome(&msg["params"], allow);
                             json!({"jsonrpc":"2.0","id":id,"result":{"outcome":outcome}})
                         } else {
                             json!({"jsonrpc":"2.0","id":id,
@@ -1373,8 +1385,10 @@ fn explain(err: String) -> String {
     }
 }
 
-/// Spawn an agent and complete the ACP handshake.
-fn connect(command: &str, cwd: &Path) -> Result<(Conn, i64, Value), String> {
+/// Spawn an agent and complete the ACP handshake. With `index`, the session
+/// gets OpenPrompt's MCP server: the index of every folder of the project
+/// `cwd` belongs to, not just `cwd`.
+fn connect(command: &str, cwd: &Path, index: bool) -> Result<(Conn, i64, Value), String> {
     let mut c = spawn(command)?;
     // Send both v1 and v2 handshake fields; each side ignores the other.
     let info =
@@ -1396,10 +1410,15 @@ fn connect(command: &str, cwd: &Path) -> Result<(Conn, i64, Value), String> {
     let protocol = init["protocolVersion"].as_i64().unwrap_or(1);
     // ACP requires an absolute cwd, and rejects the request outright otherwise.
     let cwd = std::fs::canonicalize(cwd).map_err(|e| format!("{}: {e}", cwd.display()))?;
+    let servers = if index {
+        crate::mcp::acp_servers(&cwd.to_string_lossy())
+    } else {
+        json!([])
+    };
     let session = c
         .call_within(
             "session/new",
-            json!({ "cwd": cwd, "mcpServers": [] }),
+            json!({ "cwd": cwd, "mcpServers": servers }),
             HANDSHAKE,
             false,
         )
@@ -1466,7 +1485,7 @@ pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, Str
     }
     let cmd = setup_command(agent_id, command)?;
     let home = crate::paths::home_dir();
-    let (_, _, mut meta) = connect(&cmd, &home)?;
+    let (_, _, mut meta) = connect(&cmd, &home, false)?;
     let a = agent_id.and_then(agent);
     // `agent` is initialize's name; `agentId` is the AGENTS row.
     meta["agentId"] = json!(a.map(|a| a.id).unwrap_or("custom"));
@@ -1545,7 +1564,7 @@ pub fn prompt(cwd: &str, text: &str) -> Result<String, String> {
         .ok()
         .filter(|c| !c.trim().is_empty())
     {
-        return acp_prompt(&cmd, cwd, text, TIMEOUT, false, None, false).map(|o| o.text);
+        return acp_prompt(&cmd, cwd, text, TIMEOUT, false, None, false, false).map(|o| o.text);
     }
     // Enhance / Commit: one-shot answers via a connected CLI, not the hosted loop.
     let ids: Vec<&str> = available_agent_ids()
@@ -1921,6 +1940,9 @@ fn prompt_agent_on_model(
             argv.extend_from_slice(&["--model", m]);
         }
         argv.extend_from_slice(args);
+        if idle {
+            argv.extend_from_slice(a.print_mcp);
+        }
         return print_prompt(&bin, &argv, cwd, text, a.label, budget, idle)
             .map(|t| estimated_out(text, t));
     }
@@ -1932,7 +1954,9 @@ fn prompt_agent_on_model(
         .map(str::to_string)
         .or_else(|| command_for(a).map(|(_, c)| c))
         .ok_or_else(|| format!("{} isn't connected - connect it in Settings.", a.label))?;
-    acp_prompt(&command, cwd, text, budget, allow, model, idle)
+    // Agent Mode runs (work steps and chat) search the project index; one-shot
+    // Enhance and commit asks already carry the context they need.
+    acp_prompt(&command, cwd, text, budget, allow, model, idle, idle)
 }
 
 /// True if the agent refused the *model*, not the task: the CLI listed it but
@@ -2104,6 +2128,7 @@ fn wait_expired(
 }
 
 /// ACP path: handshake, one `session/prompt`, then pump until complete.
+#[allow(clippy::too_many_arguments)]
 fn acp_prompt(
     command: &str,
     cwd: &str,
@@ -2112,8 +2137,9 @@ fn acp_prompt(
     allow: bool,
     model: Option<&str>,
     idle: bool,
+    index: bool,
 ) -> Result<PromptOut, String> {
-    let (mut c, protocol, meta) = connect(command, Path::new(cwd))?;
+    let (mut c, protocol, meta) = connect(command, Path::new(cwd), index)?;
     let sid = meta["sessionId"]
         .as_str()
         .ok_or("The agent opened no session - sign in with `claude` first.")?

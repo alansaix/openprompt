@@ -23,6 +23,7 @@ import { getVersion } from '@tauri-apps/api/app';
 
 import { AgentSetup } from '@/components/agent-setup';
 import { GithubCard } from '@/components/github-card';
+import { IdeIndexCard } from '@/components/ide-index-card';
 import { LegalView } from '@/components/legal-view';
 import { NotchSettingsCard } from '@/components/notch-settings-card';
 import { PermissionsCard } from '@/components/permissions-card';
@@ -179,6 +180,7 @@ export function SettingsView({
                   <AgentSetup showRoster={false} onFeature={patch => void save(patch)} />
                 </CardContent>
               </Card>
+              <IdeIndexCard />
             </>
           )}
 

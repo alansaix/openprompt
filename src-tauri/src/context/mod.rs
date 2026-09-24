@@ -3,11 +3,13 @@
 pub(crate) mod bundle;
 pub(crate) mod file;
 pub(crate) mod index;
+pub(crate) mod share;
 pub(crate) mod walk;
 
 pub use bundle::*;
 pub use file::*;
 pub use index::*;
+pub use share::*;
 pub use walk::*;
 
 fn err<E: std::fmt::Display>(e: E) -> String {
@@ -28,6 +30,36 @@ const MAX_FILE_BYTES: u64 = 256 * 1024;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The folders get the context file by the project's own choice; without
+    /// one, only while the IDEs have no MCP server serving the same context.
+    #[test]
+    fn repo_files_follow_the_project_then_the_ide_switch() {
+        let store = |ide: Option<bool>, own: Option<bool>| {
+            let mut s = serde_json::json!({ "settings": {}, "projects": [{ "id": "p" }] });
+            if let Some(v) = ide {
+                s["settings"]["ideIndex"] = v.into();
+            }
+            if let Some(v) = own {
+                s["projects"][0]["contextFileOn"] = v.into();
+            }
+            s
+        };
+        assert!(
+            !repo_files_on(&store(None, None), "p"),
+            "MCP on by default: no files"
+        );
+        assert!(
+            repo_files_on(&store(Some(false), None), "p"),
+            "no MCP: files as before"
+        );
+        assert!(repo_files_on(&store(None, Some(true)), "p"), "opted in");
+        assert!(
+            !repo_files_on(&store(Some(false), Some(false)), "p"),
+            "opted out"
+        );
+        assert!(!repo_files_on(&store(None, None), "missing"));
+    }
 
     /// `db::insert` is "did it store", not "which row"; read the id back.
     fn last_prompt_id(conn: &Connection) -> i64 {
@@ -335,6 +367,20 @@ mod tests {
         // idempotent: a second sync adds nothing
         write_context_file(&root, Some("digest2")).unwrap();
         assert_eq!(std::fs::read_to_string(&agents).unwrap(), body);
+        // an older wording of our block is replaced where it stands
+        let old = format!(
+            "{theirs}\n{POINTER_START}\nRead the old file.\n<!-- openprompt:end -->\nafter\n"
+        );
+        std::fs::write(&agents, &old).unwrap();
+        write_context_file(&root, Some("digest3")).unwrap();
+        let updated = std::fs::read_to_string(&agents).unwrap();
+        assert!(
+            updated.starts_with(theirs) && updated.ends_with("\nafter\n"),
+            "{updated}"
+        );
+        assert!(!updated.contains("Read the old file.") && updated.contains("search_project"));
+        assert_eq!(updated.matches(POINTER_START).count(), 1);
+        std::fs::write(&agents, &body).unwrap();
 
         write_context_file(&root, None).unwrap();
         assert_eq!(

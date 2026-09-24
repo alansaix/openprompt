@@ -23,7 +23,8 @@ IDE / agent window / CLI transcripts                           AX chat draft
         │                                         │                       ▲
         └── context autosync ──► context_files/chunks (FTS5) ─────────────┘
                     │
-                    └──► .openprompt/OpenPrompt.context.mdc  (shared IDE context)
+                    ├──► openprompt --openprompt-mcp  (MCP server: Agent Mode + IDEs)
+                    └──► .openprompt/OpenPrompt.context.mdc  (opt-in IDE context file)
 ```
 
 ## Technology stack
@@ -159,11 +160,16 @@ download, nothing to set up. Background jobs stream progress on the
 `context-view.tsx` renders as the progress bar. Commands:
 `add_context_files`, `remove_context_files`, `sync_context`.
 
-The index also feeds the **shared IDE context file**
-`.openprompt/OpenPrompt.context.mdc` (goal, tech stack, evolution, work log),
-kept fresh by autosync and pointed to from `.cursor/rules/openprompt.mdc`,
-`AGENTS.md` and `CLAUDE.md` - so every connected IDE picks the project up
-where it was left.
+IDE agents reach the index through OpenPrompt's MCP server (see
+[Agent Mode](4-agent-mode.md#8-the-project-index-for-every-agent-mcprs-contextsharers)),
+which reads it live - nothing in the repo. For IDEs without it, a project can
+also have the **IDE context file** `.openprompt/OpenPrompt.context.mdc` (goal,
+tech stack, evolution, work log) written into its folders, pointed to from
+`.cursor/rules/openprompt.mdc`, `AGENTS.md` and `CLAUDE.md` so every chat
+starts from it. That is the project's choice (Context → Index, `contextFileOn`);
+without one it is on only while "Project index in your IDEs" is off. Sync and
+autosync make the folders match: they write and refresh the file where it is
+wanted, and take it (and our pointer blocks) out where it is not.
 
 ## 4. Enhance
 
@@ -179,13 +185,15 @@ End to end (`enhance.rs`):
    base64 payload, 56 kB body cap) are ordered by "Prioritize OpenPrompt" and
    quota headroom, and a provider that is out of quota hands over to the next
    while "Continue when quota runs out" is on.
-4. Full mode attaches `enhance_context`: the project's
-   `OpenPrompt.context.mdc` digest (≤ 12 000 chars) plus up to 8 ranked file
-   excerpts when `indexOn` (total budget 30 000 chars). Target length scales
-   with the draft (40–400 words). Wording mode carries the project's
-   instructions only. Agent Mode drafts, team role briefs and commit messages
-   use `context::request_context`, the same digest-plus-files across every
-   folder of the project.
+4. Full mode attaches `enhance_context`: the project's saved context, built
+   live (≤ 12 000 chars; no file in the folder needed), plus up to 4 ranked
+   file excerpts when `indexOn` (total budget 20 000 chars), and asks the model
+   to use only what the draft needs. Target length stays near the draft's (about
+   1.5× its words + 20, at most 400). Wording mode is the draft alone: grammar
+   and clarity at about its own length. Both write in the developer's own
+   voice, never asking them anything. Agent Mode drafts, team role briefs and
+   commit messages use `context::request_context`, the same digest-plus-files
+   across every folder of the project.
 5. The result is written back into the IDE's chat box and the tray flashes
    "Enhanced".
 

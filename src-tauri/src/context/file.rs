@@ -7,7 +7,7 @@ use crate::store::read_store;
 
 use super::bundle::{evolution, project_name, render_notes, render_work_log, tech_stack};
 use super::err;
-use super::index::{index_on, settings};
+use super::index::{index_on, repo_files_on, settings};
 use super::walk::reindex;
 
 /// One file for every IDE - not AGENTS.md / CLAUDE.md / Cursor-only rules.
@@ -43,8 +43,10 @@ pub fn current_workspace(store: &Value, conn: &Connection, source: &str) -> Opti
     newest(Some(source).filter(|s| !s.is_empty())).or_else(|| newest(None))
 }
 
-/// Context file for the workspace the IDE currently has open.
-pub fn context_file_for(source: &str) -> Option<(String, String)> {
+/// Enhance payload for the workspace the IDE has open: the project's saved
+/// context, built now rather than read from a context file in the folder (the
+/// folder may have none), plus the indexed files that match `draft`.
+pub fn enhance_context(source: &str, draft: &str, budget: usize) -> Option<(String, String)> {
     let store = read_store();
     let conn = crate::db::open().ok()?;
     let folder = current_workspace(&store, &conn, source)?;
@@ -52,23 +54,7 @@ pub fn context_file_for(source: &str) -> Option<(String, String)> {
     if !settings(&store, &project).1 {
         return None; // "Send with Enhance" is off for this project
     }
-    let root = std::path::Path::new(&folder);
-    let body = std::fs::read_to_string(root.join(CONTEXT_FILE))
-        .or_else(|_| std::fs::read_to_string(root.join(LEGACY_CONTEXT_FILE)))
-        .ok()?;
-    // strip the Cursor frontmatter; it is plumbing, not context
-    let body = body.strip_prefix(MDC_HEADER).unwrap_or(&body).trim();
-    if body.is_empty() {
-        return None;
-    }
-    Some((folder, body.to_string()))
-}
-
-/// Enhance payload: workspace context file plus matching indexed files.
-pub fn enhance_context(source: &str, draft: &str, budget: usize) -> Option<(String, String)> {
-    let (folder, digest) = context_file_for(source)?;
-    let store = read_store();
-    let project = crate::store::project_for_folder(&store, &folder)?;
+    let digest = ide_digest(&project).ok()?;
     Some((folder, with_files(&store, &project, &digest, draft, budget)))
 }
 
@@ -100,7 +86,13 @@ pub fn instructions_for(source: &str, folder: Option<&str>) -> Option<String> {
 
 /// `digest`, trimmed, followed by the indexed files that match `draft` while
 /// `budget` allows and the project has its index switched on.
-fn with_files(store: &Value, project: &str, digest: &str, draft: &str, budget: usize) -> String {
+pub(super) fn with_files(
+    store: &Value,
+    project: &str,
+    digest: &str,
+    draft: &str,
+    budget: usize,
+) -> String {
     let mut out = trim_digest(digest, DIGEST_BUDGET);
     if !index_on(store, project) {
         return out; // indexed files opted out for this project
@@ -139,7 +131,7 @@ fn with_files(store: &Value, project: &str, digest: &str, draft: &str, budget: u
 const DIGEST_BUDGET: usize = 12_000;
 
 /// Cut `digest` to `budget` chars on line boundaries, keeping the top.
-fn trim_digest(digest: &str, budget: usize) -> String {
+pub(super) fn trim_digest(digest: &str, budget: usize) -> String {
     if digest.chars().count() <= budget {
         return digest.to_string();
     }
@@ -232,12 +224,16 @@ fn context_file_present(folder: &str) -> bool {
     root.join(CONTEXT_FILE).is_file() || root.join(LEGACY_CONTEXT_FILE).is_file()
 }
 
-/// Refresh the context file in every folder that already has one.
+/// Write the context file into the project's folders if it wants one there,
+/// or take it out if not - what Sync does after rebuilding the index.
+pub fn apply_repo_files(project_id: &str) -> Result<Value, String> {
+    sync_ide_files(project_id, repo_files_on(&read_store(), project_id))
+}
+
+/// Keep the context file current in every folder that already has one - or,
+/// once the project no longer wants it in its folders, take it out.
 pub fn refresh_context_file_if_present(project_id: &str) -> Option<Value> {
     let store = read_store();
-    if !settings(&store, project_id).1 {
-        return None;
-    }
     let folders: Vec<String> = crate::store::project_folders(&store, project_id)
         .into_iter()
         .filter(|f| context_file_present(f))
@@ -245,9 +241,21 @@ pub fn refresh_context_file_if_present(project_id: &str) -> Option<Value> {
     if folders.is_empty() {
         return None;
     }
+    if !repo_files_on(&store, project_id) {
+        let mut removed = vec![];
+        for folder in folders {
+            if let Ok(files) = write_context_file(std::path::Path::new(&folder), None) {
+                removed.extend(files.into_iter().map(|f| format!("{folder}/{f}")));
+            }
+        }
+        return (!removed.is_empty()).then(|| json!({ "removed": removed }));
+    }
+    if !settings(&store, project_id).1 {
+        return None;
+    }
     let digest = ide_digest(project_id).ok()?;
     let mut written = vec![];
-    // Keep the context file current in every folder; Enhance reads it.
+    // IDE agents load it at the start of every chat.
     for folder in folders {
         if let Ok(files) = write_context_file(std::path::Path::new(&folder), Some(&digest)) {
             written.extend(files.into_iter().map(|f| format!("{folder}/{f}")));
@@ -285,26 +293,39 @@ const POINTER_END: &str = "<!-- openprompt:end -->";
 const POINTER_BODY: &str =
     "At the start of each session, read `.openprompt/OpenPrompt.context.mdc` \
 - OpenPrompt keeps this project's saved context there (goal, tech stack, how the work has \
-evolved, where it left off). Pick up from that file rather than starting over.";
+evolved, where it left off). Pick up from that file rather than starting over. The project \
+can span several folders: when the `openprompt` MCP server is available, its `search_project` \
+tool searches all of them, plus past prompts and notes.";
 
-/// Append the pointer block unless already present. True = file changed.
+/// Append the pointer block, or bring an older wording of it up to date.
+/// True = file changed.
 fn ensure_pointer(p: &std::path::Path) -> bool {
     let cur = std::fs::read_to_string(p).unwrap_or_default();
-    if cur.contains(POINTER_START) {
+    let block = format!("{POINTER_START}\n{POINTER_BODY}\n{POINTER_END}");
+    if cur.contains(&block) {
         return false;
     }
-    let sep = if cur.is_empty() {
-        ""
-    } else if cur.ends_with('\n') {
-        "\n"
-    } else {
-        "\n\n"
+    let next = match cur.find(POINTER_START) {
+        // Ours, in an older wording: replace it where it stands.
+        Some(s) => {
+            let end = cur[s..]
+                .find(POINTER_END)
+                .map(|e| s + e + POINTER_END.len())
+                .unwrap_or(cur.len());
+            format!("{}{block}{}", &cur[..s], &cur[end..])
+        }
+        None => {
+            let sep = if cur.is_empty() {
+                ""
+            } else if cur.ends_with('\n') {
+                "\n"
+            } else {
+                "\n\n"
+            };
+            format!("{cur}{sep}{block}\n")
+        }
     };
-    std::fs::write(
-        p,
-        format!("{cur}{sep}{POINTER_START}\n{POINTER_BODY}\n{POINTER_END}\n"),
-    )
-    .is_ok()
+    std::fs::write(p, next).is_ok()
 }
 
 /// Remove our block; delete the file if empty. True = something was removed.

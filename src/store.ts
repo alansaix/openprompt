@@ -36,6 +36,8 @@ export type Project = {
   contextOn?: boolean;
   /** When false, Enhance skips indexed files (instructions/prompts still apply). */
   indexOn?: boolean;
+  /** Write the context file into the folders; missing = only when IDEs have no MCP server. */
+  contextFileOn?: boolean;
   /** User-added file/folder roots for the project index. */
   indexPaths?: string[];
 };
@@ -235,6 +237,24 @@ export const syncAccount = () => invoke<AccountState>('account_sync');
 
 /** Patch app settings. Only the keys passed here change; the backend keeps the rest. */
 export const SETTINGS_CHANGED = 'openprompt:settings-changed';
+/** One IDE the project index MCP server can be registered with. */
+export type IdeIndexRow = {
+  id: string;
+  label: string;
+  /** Installed on this machine. */
+  found: boolean;
+  registered: boolean;
+  /** Registered, but for another copy of OpenPrompt (repointed at next launch). */
+  elsewhere: boolean;
+};
+export type IdeIndexStatus = {
+  on: boolean;
+  ides: IdeIndexRow[];
+  failed?: { id: string; label: string; error: string }[];
+};
+export const ideIndexStatus = () => invoke<IdeIndexStatus>('ide_index_status');
+export const ideIndexSet = (on: boolean) => invoke<IdeIndexStatus>('ide_index_set', { on });
+
 export const saveSettings = (patch: Partial<Settings>) =>
   invoke<Store>('set_settings', patch).then(s => {
     window.dispatchEvent(new CustomEvent<Store>(SETTINGS_CHANGED, { detail: s }));
@@ -1066,6 +1086,10 @@ export type ProjectContext = {
   instructions: string;
   enabled: boolean;
   indexOn: boolean;
+  /** Sync writes the context file (and its AGENTS.md / CLAUDE.md pointers) into the folders. */
+  repoFiles: boolean;
+  /** The IDEs get this context from OpenPrompt's MCP server (Settings → Agents). */
+  ideIndex: boolean;
   promptCount: number;
   changeFileCount: number;
   noteCount: number;
@@ -1111,7 +1135,7 @@ export const getContext = (projectId: string) =>
   invoke<ProjectContext>('get_context', { projectId });
 export const setProjectContext = (
   id: string,
-  patch: { instructions?: string; enabled?: boolean; indexOn?: boolean }
+  patch: { instructions?: string; enabled?: boolean; indexOn?: boolean; repoFiles?: boolean }
 ) => invoke<Store>('set_project_context', { id, ...patch });
 
 /** Start a background index job. Progress arrives on the `context-index` event. */

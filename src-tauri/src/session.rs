@@ -412,7 +412,8 @@ fn run_turn(
             return;
         }
     };
-    let ask = assemble_prompt(&mode, folder, &history, assistant_id, goal);
+    let context = crate::context::agent_context(project_id, folder, goal);
+    let ask = assemble_prompt(&mode, folder, &context, &history, assistant_id, goal);
 
     let mut prompt_id = Value::Null;
     if mode == "build" {
@@ -979,6 +980,8 @@ fn text_of(parts: &Value) -> String {
 fn assemble_prompt(
     mode: &str,
     folder: &str,
+    // The project's folders, saved context and matching indexed files.
+    context: &str,
     messages: &[Value],
     skip_assistant_id: &str,
     goal: &str,
@@ -1009,8 +1012,18 @@ fn assemble_prompt(
         let skip = history.chars().count() - HISTORY_CHARS;
         history = format!("…\n{}", history.chars().skip(skip).collect::<String>());
     }
+    let project = if context.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "## Project context (from OpenPrompt)\n\n{}\n\nFor more, the `openprompt` MCP \
+             server's `search_project` tool searches every folder of the project, past \
+             prompts, notes and agent transcripts.\n\n",
+            context.trim()
+        )
+    };
     // The latest user turn is already in history; still repeat it as the ask.
-    format!("{briefing}\n\n## Conversation\n{history}## Message\n{goal}\n")
+    format!("{briefing}\n\n{project}## Conversation\n{history}## Message\n{goal}\n")
 }
 
 /// Prefer the streamed view when the CLI's final `result` is a shorter stub.
@@ -1095,7 +1108,7 @@ mod tests {
 
     #[test]
     fn plan_briefing_forbids_edits() {
-        let ask = assemble_prompt("plan", "/repo", &[], "skip", "how does auth work?");
+        let ask = assemble_prompt("plan", "/repo", "", &[], "skip", "how does auth work?");
         assert!(ask.contains("Do not create, edit"));
         assert!(ask.contains("how does auth work?"));
         assert!(ask.contains("/repo"));
@@ -1103,9 +1116,24 @@ mod tests {
 
     #[test]
     fn build_briefing_allows_edits() {
-        let ask = assemble_prompt("build", "/repo", &[], "skip", "add a button");
+        let ask = assemble_prompt("build", "/repo", "", &[], "skip", "add a button");
         assert!(ask.contains("you may read, edit"));
         assert!(ask.contains("add a button"));
+    }
+
+    /// The project's context sits between the briefing and the conversation,
+    /// the briefing still first (capture drops a session ask by it).
+    #[test]
+    fn project_context_rides_along_when_there_is_any() {
+        let context = "## Project folders\n\n- /repo/web\n- /repo/api (working folder)\n";
+        let ask = assemble_prompt("build", "/repo/api", context, &[], "skip", "add a button");
+        assert!(ask.starts_with("You are working in /repo/api."));
+        let at = |s: &str| ask.find(s).unwrap_or_else(|| panic!("{s} missing:\n{ask}"));
+        assert!(at("Build mode") < at("## Project context"));
+        assert!(at("/repo/web") < at("## Conversation"));
+        assert!(ask.contains("search_project"));
+        let bare = assemble_prompt("build", "/repo", "  \n", &[], "skip", "add a button");
+        assert!(!bare.contains("## Project context"));
     }
 
     #[test]

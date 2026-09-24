@@ -17,7 +17,8 @@ capture or storage: projects live in `~/.openprompt/store.json`, prompts in
 3. **Work in your IDE as usual.** Prompts are filed under the project whose
    folder contains that workspace. Nested projects: longest matching folder wins.
 4. **Settings** (⋯ → Settings) for instructions, indexing, Enhance, and the
-   shareable `.openprompt/OpenPrompt.context.mdc` file.
+   optional `.openprompt/OpenPrompt.context.mdc` file for IDEs without
+   OpenPrompt's MCP server.
 
 A prompt from a folder no project owns — or from a paused project — is not
 saved. File changes follow the same rule.

@@ -17,6 +17,7 @@ mod gitignore;
 mod hosted;
 mod licenses;
 mod live;
+mod mcp;
 mod notch;
 mod openprompt_agent;
 mod paths;
@@ -38,6 +39,9 @@ use store::read_store;
 
 /// `<exe> --openprompt-claude-hook <state>` is a Claude Code hook, not the app.
 pub use notch::hooks::{run_hook as run_claude_hook, FLAG as CLAUDE_HOOK_FLAG};
+
+/// `<exe> --openprompt-mcp` is the project-index MCP server an agent started, not the app.
+pub use mcp::{run as run_mcp_server, FLAG as MCP_FLAG};
 
 pub(crate) fn show_main_window(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -128,6 +132,8 @@ pub fn run() {
             commands::git_repository_options,
             commands::open_url,
             commands::acp_status,
+            commands::ide_index_status,
+            commands::ide_index_set,
             commands::acp_bind,
             commands::acp_unbind,
             commands::acp_set_model,
@@ -268,6 +274,9 @@ pub fn run() {
             // primary capture: IDE transcript files (macOS / Windows / Linux)
             capture::seed_offsets_to_eof();
             capture::spawn();
+
+            // The project index as an MCP server in every installed IDE (Settings switch).
+            std::thread::spawn(mcp::install::ensure);
 
             // file-change scanning: its own thread, never the main one
             commands::spawn_scan_loop();

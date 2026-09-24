@@ -583,12 +583,12 @@ const CHUNKS_PER_FILE: usize = 3;
 /// Prose every draft is full of ("please make this work with that"). Matching
 /// on them pulls in files that share nothing with the request.
 const FILLER_WORDS: &[&str] = &[
-    "about", "also", "been", "being", "could", "does", "doing", "done", "each", "even",
-    "from", "have", "having", "here", "into", "just", "like", "make", "many", "more", "most",
-    "much", "need", "needs", "only", "please", "same", "should", "some", "still", "such",
-    "sure", "than", "that", "their", "them", "then", "there", "these", "they", "thing",
-    "things", "this", "those", "very", "want", "wants", "well", "were", "what", "when",
-    "where", "which", "while", "will", "with", "would", "your",
+    "about", "also", "been", "being", "could", "does", "doing", "done", "each", "even", "from",
+    "have", "having", "here", "into", "just", "like", "make", "many", "more", "most", "much",
+    "need", "needs", "only", "please", "same", "should", "some", "still", "such", "sure", "than",
+    "that", "their", "them", "then", "there", "these", "they", "thing", "things", "this", "those",
+    "very", "want", "wants", "well", "were", "what", "when", "where", "which", "while", "will",
+    "with", "would", "your",
 ];
 
 fn chunk_lines(content: &str) -> Vec<String> {
@@ -1127,7 +1127,12 @@ mod tests {
         assert!(rank_context_files(&conn, "p1", "do it", 5).is_empty());
 
         // filler words are not the request: they never pull a file in
-        put(&conn, "p1", "/src/prose.md", "please make this with that thing");
+        put(
+            &conn,
+            "p1",
+            "/src/prose.md",
+            "please make this with that thing",
+        );
         assert!(rank_context_files(&conn, "p1", "please make this like that", 5).is_empty());
         let hits = rank_context_files(&conn, "p1", "please make this login thing better", 5);
         assert!(hits.iter().any(|(p, _)| p == "/src/notes.md"));

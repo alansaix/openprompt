@@ -492,11 +492,17 @@ mod tests {
     #[test]
     fn quick_target_stays_near_the_draft() {
         assert_eq!(quick_target_words("fix login"), 2 + QUICK_EXTRA_WORDS);
-        assert_eq!(quick_target_words(&"word ".repeat(50)), 60 + QUICK_EXTRA_WORDS);
+        assert_eq!(
+            quick_target_words(&"word ".repeat(50)),
+            60 + QUICK_EXTRA_WORDS
+        );
         assert_eq!(quick_target_words(&"word ".repeat(5_000)), MAX_TARGET_WORDS);
         for n in [0, 1, 10, 50, 200, 800] {
             let draft = "word ".repeat(n);
-            assert!(quick_target_words(&draft) <= target_words(&draft), "{n} words");
+            assert!(
+                quick_target_words(&draft) <= target_words(&draft),
+                "{n} words"
+            );
         }
     }
 
@@ -515,10 +521,15 @@ mod tests {
             assert!(ask.contains("Never ask the developer anything"), "{ask}");
         }
         let quick = quick_ask("fix login");
-        assert!(!quick.contains("Project"), "Quick Enhance carries no context");
+        assert!(
+            !quick.contains("Project"),
+            "Quick Enhance carries no context"
+        );
         assert!(quick.ends_with("Prompt:\n---\nfix login\n---"));
         // Smart picks from the context rather than summarising it
-        assert!(full_ask("fix login", "# Saved context").contains("Take only what this request needs"));
+        assert!(
+            full_ask("fix login", "# Saved context").contains("Take only what this request needs")
+        );
         assert!(!full_ask("fix login", "").contains("Project context"));
     }
 

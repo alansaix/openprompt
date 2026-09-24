@@ -13,6 +13,8 @@ pub fn set_project_context(
     instructions: Option<String>,
     enabled: Option<bool>,
     index_on: Option<bool>,
+    // Write the context file into the project's folders; the UI then applies it.
+    repo_files: Option<bool>,
 ) -> Result<Value, String> {
     crate::store::update(|store| {
         let proj = store["projects"]
@@ -30,6 +32,9 @@ pub fn set_project_context(
         if let Some(on) = index_on {
             proj["indexOn"] = json!(on);
         }
+        if let Some(on) = repo_files {
+            proj["contextFileOn"] = json!(on);
+        }
         Ok(())
     })?;
     Ok(get_store(None))
@@ -46,6 +51,9 @@ pub fn get_context(project_id: String) -> Result<Value, String> {
     out["instructions"] = json!(instructions);
     out["enabled"] = json!(enabled);
     out["indexOn"] = json!(index_on);
+    out["repoFiles"] = json!(crate::context::repo_files_on(&store, &project_id));
+    // Whether the IDEs get this context from the MCP server instead.
+    out["ideIndex"] = json!(crate::mcp::install::enabled_in(&store));
     Ok(out)
 }
 
@@ -145,7 +153,9 @@ fn start_index_job(
                 IndexAction::Sync => {
                     let mut out =
                         crate::context::reindex(&crate::db::open()?, &project_id, Some(&mut send))?;
-                    if let Ok(w) = crate::context::sync_ide_files(&project_id, true) {
+                    // The folders get the context file only if the project wants it
+                    // there; otherwise Sync takes out any left from before.
+                    if let Ok(w) = crate::context::apply_repo_files(&project_id) {
                         out["contextFile"] = w;
                     }
                     Ok(out)
@@ -187,4 +197,16 @@ fn start_index_job(
     });
 
     Ok(json!({ "started": true }))
+}
+
+/// The project index MCP server: the switch, and which installed IDEs have it.
+#[tauri::command(async)]
+pub fn ide_index_status() -> Value {
+    crate::mcp::install::status()
+}
+
+/// Register (or remove) the project index MCP server in every installed IDE.
+#[tauri::command(async)]
+pub fn ide_index_set(on: bool) -> Result<Value, String> {
+    crate::mcp::install::set(on)
 }

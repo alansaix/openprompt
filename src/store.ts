@@ -36,8 +36,6 @@ export type Project = {
   contextOn?: boolean;
   /** When false, Enhance skips indexed files (instructions/prompts still apply). */
   indexOn?: boolean;
-  /** Write the context file into the folders; missing = only when IDEs have no MCP server. */
-  contextFileOn?: boolean;
   /** User-added file/folder roots for the project index. */
   indexPaths?: string[];
 };
@@ -1086,10 +1084,6 @@ export type ProjectContext = {
   instructions: string;
   enabled: boolean;
   indexOn: boolean;
-  /** Sync writes the context file (and its AGENTS.md / CLAUDE.md pointers) into the folders. */
-  repoFiles: boolean;
-  /** The IDEs get this context from OpenPrompt's MCP server (Settings → Agents). */
-  ideIndex: boolean;
   promptCount: number;
   changeFileCount: number;
   noteCount: number;
@@ -1135,7 +1129,7 @@ export const getContext = (projectId: string) =>
   invoke<ProjectContext>('get_context', { projectId });
 export const setProjectContext = (
   id: string,
-  patch: { instructions?: string; enabled?: boolean; indexOn?: boolean; repoFiles?: boolean }
+  patch: { instructions?: string; enabled?: boolean; indexOn?: boolean }
 ) => invoke<Store>('set_project_context', { id, ...patch });
 
 /** Start a background index job. Progress arrives on the `context-index` event. */
@@ -1153,13 +1147,6 @@ export const removeContextFiles = (projectId: string, paths: string[], clear = f
 /** Start a background sync/rebuild. Progress arrives on the `context-index` event. */
 export const syncContext = (projectId: string) =>
   invoke<{ started: boolean }>('sync_context', { projectId });
-
-/** Write (or remove) OpenPrompt.context.mdc in the project folder. */
-export const syncIdeContext = (projectId: string, write: boolean) =>
-  invoke<{ folders: string[]; written: string[]; failed: { folder: string; why: string }[] }>(
-    'sync_ide_context',
-    { projectId, write }
-  );
 
 // ---- Usage notch: the pill pinned to the screen edge (see src-tauri/src/notch) ----
 

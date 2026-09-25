@@ -47,6 +47,22 @@ fn apply_dotenv(path: &Path) -> bool {
     true
 }
 
+/// This program as something else should launch it later - an IDE starting
+/// the MCP server, Claude Code running a hook. Inside an AppImage,
+/// `current_exe` is the image's mount (`/tmp/.mount_XXXX/usr/bin/…`), gone
+/// once the app quits and different every launch; `$APPIMAGE` is the file
+/// the user actually runs.
+pub fn stable_exe() -> std::io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(image) = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
+        return Ok(image);
+    }
+    std::env::current_exe()
+}
+
 /// User home: `HOME` (Unix) or `USERPROFILE` (Windows).
 pub fn home_dir() -> PathBuf {
     if let Ok(h) = std::env::var("HOME") {

@@ -13,8 +13,6 @@ pub fn set_project_context(
     instructions: Option<String>,
     enabled: Option<bool>,
     index_on: Option<bool>,
-    // Write the context file into the project's folders; the UI then applies it.
-    repo_files: Option<bool>,
 ) -> Result<Value, String> {
     crate::store::update(|store| {
         let proj = store["projects"]
@@ -32,9 +30,6 @@ pub fn set_project_context(
         if let Some(on) = index_on {
             proj["indexOn"] = json!(on);
         }
-        if let Some(on) = repo_files {
-            proj["contextFileOn"] = json!(on);
-        }
         Ok(())
     })?;
     Ok(get_store(None))
@@ -51,9 +46,6 @@ pub fn get_context(project_id: String) -> Result<Value, String> {
     out["instructions"] = json!(instructions);
     out["enabled"] = json!(enabled);
     out["indexOn"] = json!(index_on);
-    out["repoFiles"] = json!(crate::context::repo_files_on(&store, &project_id));
-    // Whether the IDEs get this context from the MCP server instead.
-    out["ideIndex"] = json!(crate::mcp::install::enabled_in(&store));
     Ok(out)
 }
 
@@ -78,12 +70,9 @@ pub fn remove_context_files(
 ) -> Result<Value, String> {
     if clear == Some(true) {
         let n = crate::context::clear(&crate::db::open()?, &project_id)?;
-        // Same click also takes OpenPrompt.context.mdc out of the project folders.
-        let written = crate::context::sync_ide_files(&project_id, false)
-            .ok()
-            .and_then(|v| v["written"].as_array().map(|a| a.len()))
-            .unwrap_or(0);
-        return Ok(json!({ "cleared": n, "written": written, "started": false }));
+        // Same click also clears any context file an earlier version wrote.
+        let removed = crate::context::remove_leftovers(&project_id).len();
+        return Ok(json!({ "cleared": n, "removed": removed, "started": false }));
     }
     start_index_job(app, project_id, IndexAction::Remove(paths))
 }
@@ -98,14 +87,6 @@ pub fn sync_context(app: tauri::AppHandle, project_id: String) -> Result<Value, 
 #[tauri::command(async)]
 pub fn context_bundle(project_id: String) -> Result<String, String> {
     crate::context::bundle(&project_id)
-}
-
-/// Write or remove `OpenPrompt.context.mdc` in the project's folder.
-#[tauri::command]
-pub async fn sync_ide_context(project_id: String, write: bool) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || crate::context::sync_ide_files(&project_id, write))
-        .await
-        .map_err(|e| e.to_string())?
 }
 
 // -- background index jobs (don't block the UI) --
@@ -153,10 +134,11 @@ fn start_index_job(
                 IndexAction::Sync => {
                     let mut out =
                         crate::context::reindex(&crate::db::open()?, &project_id, Some(&mut send))?;
-                    // The folders get the context file only if the project wants it
-                    // there; otherwise Sync takes out any left from before.
-                    if let Ok(w) = crate::context::apply_repo_files(&project_id) {
-                        out["contextFile"] = w;
+                    // Nothing is written into the folders any more; Sync takes out
+                    // what earlier versions left there.
+                    let gone = crate::context::remove_leftovers(&project_id);
+                    if !gone.is_empty() {
+                        out["removed"] = json!(gone);
                     }
                     Ok(out)
                 }

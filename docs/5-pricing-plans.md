@@ -18,7 +18,7 @@ below are what the product actually enforces today
 | Projects                                                     | Up to **5**                    | Unlimited         |
 | Project indexing                                             | Yes                            | Yes               |
 | Prompt capture (Claude, Cursor, Codex, Antigravity, VS Code) | Yes                            | Yes               |
-| Context file (`.openprompt/OpenPrompt.context.mdc`)          | Yes                            | Yes               |
+| Project context for IDE agents (MCP server)                  | Yes                            | Yes               |
 | Git mode                                                     | Yes                            | Yes               |
 | Agent Mode (connected CLIs)                                  | Yes                            | Yes               |
 | Local agent Enhance / commit                                 | Yes (not metered)              | Yes (not metered) |
@@ -42,7 +42,7 @@ units left.
 **Not metered on any plan**
 
 - Prompt capture and local SQLite storage
-- Project index / sync / context file writes
+- Project index / sync / the MCP server's answers
 - Agent Mode runs over a connected CLI
 - Enhance or commit message generation when a connected agent handles it locally
 

@@ -338,8 +338,10 @@ pub fn delete_project(id: String) -> Result<Value, String> {
     crate::permissions::forget_project(&id);
     crate::store::update(|store| {
         let folders = crate::store::project_folders(store, &id);
-        // take our generated files back out of the user's repo
-        let _ = crate::context::sync_ide_files(&id, false);
+        // take any file an earlier version generated back out of the user's repo
+        for f in &folders {
+            crate::context::remove_context_file(std::path::Path::new(f));
+        }
 
         store["projects"]
             .as_array_mut()

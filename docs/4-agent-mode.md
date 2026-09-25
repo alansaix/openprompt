@@ -405,15 +405,37 @@ in your IDEs_, `settings.ideIndex`, on by default): Cursor and `cursor-agent`
 (only our `[mcp_servers.openprompt]` table in `~/.codex/config.toml`), VS Code
 (`Code/User/mcp.json`), Antigravity and the `agy` CLI
 (`~/.gemini/antigravity/mcp_config.json`, `~/.gemini/config/mcp_config.json`).
-JSON files are backed up before each change. Startup re-registers any
-installed IDE that lacks the entry and repoints entries left by another copy of
-the app. The server works out the project from the tool's `folder` argument,
-`--folder`, the client's MCP roots, then its working directory; anywhere that
-isn't a monitored project with context on, it says so and returns nothing.
-Nothing here needs a file in the repo: while the switch is on, a project writes
-`.openprompt/OpenPrompt.context.mdc` (and its `AGENTS.md` / `CLAUDE.md`
-pointers) into its folders only if it opts in - see
-[Git Mode](2-git-mode.md).
+VS Code also gets `Code/User/prompts/openprompt.instructions.md` (`applyTo:
+'**'`, so it rides along with every chat): VS Code shows a model MCP tools by
+name only, in a "load before use" list, drops the server's instructions, and
+Copilot tells the model its notes live in `/memories/` - without the file, "get
+my name from my notes" never reached `project_context`. Codex and Antigravity
+don't show a server's instructions either, so they get the same guidance as a
+fenced `<!-- openprompt:start -->` block in their global rules - Codex's
+`~/.codex/AGENTS.md`, and `~/.gemini/config/GEMINI.md` for the Antigravity IDE
+and `agy` (checked: `agy` reads that file). It also says OpenPrompt notes are
+not files on disk: without it, Antigravity searched the whole disk for "notes"
+and read unrelated files. Claude Code and Cursor need none of this. Each of
+these goes in and comes out with the server entry, and a user's own rules in
+those files are left as written. JSON files are backed up before each change.
+
+On Windows the IDEs run a copy of the app, `~/.openprompt/bin/openprompt-mcp.exe`,
+not the app itself: an IDE keeps its server running while it is open and Windows
+won't replace a running .exe, so pointing them at the app blocked `tauri dev`
+from rebuilding it (and would block an update). Startup refreshes the copy -
+renaming a running one aside, which Windows allows - re-registers any installed
+IDE that lacks the entry, and repoints entries left by another copy of the app.
+The server works out the project from the tool's `folder` argument, `--folder`,
+the client's MCP roots, then its working directory. A folder inside a project
+folder is that project, and so is a parent of a project's folders when only
+that project sits below it (VS Code's agent passes the parent of a
+multi-folder workspace). Anywhere that isn't a monitored project with context
+on, it says so and returns nothing. Nothing is written into the repo.
+
+It is the same on macOS and Linux, where the IDEs run the app's own binary
+(nothing locks a running one there). An AppImage registers `$APPIMAGE` - the
+file itself - not `current_exe`, which is the image's temporary mount
+(`paths::stable_exe`; the Claude Code hooks use it too).
 
 ## The transport (`acp.rs`)
 

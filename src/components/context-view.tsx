@@ -58,7 +58,6 @@ import {
   setProjectFolders,
   setProjectContext,
   syncContext,
-  syncIdeContext,
   type GitProject,
   type IndexProgress,
   type IndexResult,
@@ -330,7 +329,6 @@ export function ContextView({
   };
 
   const enabled = ctx?.enabled ?? true;
-  const repoFiles = ctx?.repoFiles ?? false;
   const paths = ctx?.paths ?? [];
   const promptCount = ctx?.promptCount ?? 0;
   const changeFileCount = ctx?.changeFileCount ?? 0;
@@ -600,11 +598,7 @@ export function ContextView({
                   <Button
                     variant="outline"
                     disabled={busy}
-                    title={
-                      repoFiles
-                        ? 'Rebuild the index and write OpenPrompt.context.mdc into the project folders'
-                        : 'Rebuild the index'
-                    }
+                    title="Rebuild the index"
                     onClick={() => void startJob(() => syncContext(project.id), 'Synced')}
                   >
                     <RefreshCwIcon className={busy && progress ? 'animate-spin' : undefined} />
@@ -614,50 +608,12 @@ export function ContextView({
                     variant="ghost"
                     className="text-destructive hover:text-destructive"
                     disabled={busy}
-                    title="Clear the index and remove OpenPrompt.context.mdc from the project folders"
+                    title="Clear the index"
                     onClick={() => setConfirmDelete(true)}
                   >
                     <Trash2Icon />
                     Delete index
                   </Button>
-                </div>
-
-                <div className="flex items-start gap-3 pt-2">
-                  <Checkbox
-                    id="repo-files"
-                    checked={repoFiles}
-                    disabled={!ctx || busy}
-                    onCheckedChange={async v => {
-                      const on = v === true;
-                      try {
-                        onStore(await setProjectContext(project.id, { repoFiles: on }));
-                        await syncIdeContext(project.id, on);
-                        toast(
-                          on
-                            ? 'Context file written into the project folders'
-                            : 'Context file removed from the project folders'
-                        );
-                      } catch (e) {
-                        toast.error(String(e));
-                      }
-                      await load();
-                    }}
-                  />
-                  <div className="space-y-1">
-                    <Label htmlFor="repo-files" className={settingsFieldLabelClass}>
-                      Also write the context file into the project folders
-                    </Label>
-                    <p className={settingsBodyTextClass}>
-                      <code className="rounded bg-muted px-1 py-0.5 text-sm">
-                        .openprompt/OpenPrompt.context.mdc
-                      </code>
-                      , with a pointer to it in AGENTS.md, CLAUDE.md and a Cursor rule, so IDE
-                      agents load it at the start of every chat.{' '}
-                      {ctx?.ideIndex
-                        ? 'Only needed for IDEs without the OpenPrompt MCP server (Settings → Agents), which serves the same context without touching your repos.'
-                        : 'Your IDEs have no OpenPrompt MCP server (Settings → Agents), so this is how their agents get the context.'}
-                    </p>
-                  </div>
                 </div>
 
                 {paths.length > 0 && (
@@ -707,9 +663,7 @@ export function ContextView({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this index?</AlertDialogTitle>
             <AlertDialogDescription>
-              Clears indexed prompts, notes, chats, and added paths, and removes{' '}
-              <code className="rounded bg-muted px-1 py-0.5 text-sm">OpenPrompt.context.mdc</code>{' '}
-              from the project folders. This cannot be undone.
+              Clears indexed prompts, notes, chats, and added paths. This cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

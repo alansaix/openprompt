@@ -25,13 +25,17 @@ const MIN_EXCERPT: usize = 300;
 
 /// The OpenPrompt project `folder` belongs to - in any spelling an IDE or MCP
 /// client sends (`c:\x`, `C:/x/`, `\\?\C:\x`), and from any folder inside one
-/// of the project's folders. The deepest project folder wins.
+/// of the project's folders; the deepest project folder wins. A folder that
+/// holds project folders - a frontend and a backend opened from their parent,
+/// which is what VS Code's agent reports as its workspace - is that project
+/// when everything under it belongs to one project.
 pub fn project_of_folder(store: &Value, folder: &str) -> Option<String> {
     let want = key(folder);
     if want.is_empty() {
         return None;
     }
     let mut best: Option<(usize, String)> = None;
+    let mut below: Vec<String> = vec![];
     let ids = store["projects"]
         .as_array()?
         .iter()
@@ -39,13 +43,23 @@ pub fn project_of_folder(store: &Value, folder: &str) -> Option<String> {
     for id in ids {
         for f in crate::store::project_folders(store, id) {
             let f = key(&f);
-            if !f.is_empty() && inside(&want, &f) && best.as_ref().is_none_or(|(n, _)| f.len() > *n)
-            {
-                best = Some((f.len(), id.to_string()));
+            if f.is_empty() {
+                continue;
+            }
+            if inside(&want, &f) {
+                if best.as_ref().is_none_or(|(n, _)| f.len() > *n) {
+                    best = Some((f.len(), id.to_string()));
+                }
+            } else if inside(&f, &want) && !below.iter().any(|b| b == id) {
+                below.push(id.to_string());
             }
         }
     }
-    best.map(|(_, id)| id)
+    match (best, below.len()) {
+        (Some((_, id)), _) => Some(id),
+        (None, 1) => below.pop(),
+        _ => None, // nothing here, or several projects below it
+    }
 }
 
 /// One spelling per folder. Windows paths compare without case.
@@ -234,9 +248,35 @@ mod tests {
             assert_eq!(
                 project_of_folder(&s, "C:\\code\\shop"),
                 None,
-                "a parent is not inside"
+                "a parent holding two projects' folders is neither"
             );
         }
+    }
+
+    /// A workspace opened one level up - the parent of a frontend and a
+    /// backend - is their project, as long as only one project sits below it.
+    #[test]
+    fn a_parent_of_one_projects_folders_is_that_project() {
+        let s = json!({ "projects": [
+            { "id": "shop", "folders": ["/code/shop/frontend", "/code/shop/backend"] },
+            { "id": "blog", "folders": ["/code/blog"] },
+        ]});
+        assert_eq!(project_of_folder(&s, "/code/shop").as_deref(), Some("shop"));
+        assert_eq!(
+            project_of_folder(&s, "/code/shop/").as_deref(),
+            Some("shop")
+        );
+        assert_eq!(project_of_folder(&s, "/code"), None, "two projects below");
+        assert_eq!(
+            project_of_folder(&s, "/code/sho"),
+            None,
+            "a prefix is not a parent"
+        );
+        // inside a project folder still wins over anything below it
+        assert_eq!(
+            project_of_folder(&s, "/code/blog/src").as_deref(),
+            Some("blog")
+        );
     }
 
     /// Agent Mode lists the other folders only when there are others.

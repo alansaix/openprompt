@@ -23,8 +23,7 @@ IDE / agent window / CLI transcripts                           AX chat draft
         │                                         │                       ▲
         └── context autosync ──► context_files/chunks (FTS5) ─────────────┘
                     │
-                    ├──► openprompt --openprompt-mcp  (MCP server: Agent Mode + IDEs)
-                    └──► .openprompt/OpenPrompt.context.mdc  (opt-in IDE context file)
+                    └──► openprompt --openprompt-mcp  (MCP server: Agent Mode + IDEs)
 ```
 
 ## Technology stack
@@ -162,14 +161,11 @@ download, nothing to set up. Background jobs stream progress on the
 
 IDE agents reach the index through OpenPrompt's MCP server (see
 [Agent Mode](4-agent-mode.md#8-the-project-index-for-every-agent-mcprs-contextsharers)),
-which reads it live - nothing in the repo. For IDEs without it, a project can
-also have the **IDE context file** `.openprompt/OpenPrompt.context.mdc` (goal,
-tech stack, evolution, work log) written into its folders, pointed to from
-`.cursor/rules/openprompt.mdc`, `AGENTS.md` and `CLAUDE.md` so every chat
-starts from it. That is the project's choice (Context → Index, `contextFileOn`);
-without one it is on only while "Project index in your IDEs" is off. Sync and
-autosync make the folders match: they write and refresh the file where it is
-wanted, and take it (and our pointer blocks) out where it is not.
+which reads it live - nothing is written into the repo. Earlier versions wrote
+`.openprompt/OpenPrompt.context.mdc` into each folder, with a Cursor rule and a
+fenced pointer in `AGENTS.md` / `CLAUDE.md`; Sync and autosync take those out
+wherever they are still found (`context::remove_leftovers`), leaving the user's
+own text in those files as written.
 
 ## 4. Enhance
 

@@ -44,7 +44,54 @@ struct Ide {
     id: &'static str,
     label: &'static str,
     how: How,
+    /// A file written beside the server entry and removed with it.
+    companion: Option<Companion>,
 }
+
+/// Text an IDE reads on its own, to point its model at the server.
+struct Companion {
+    path: fn() -> Option<PathBuf>,
+    text: &'static str,
+    /// The file is the user's too (a global `AGENTS.md` / `GEMINI.md`): ours
+    /// is a fenced block inside it, and their text stays as they wrote it.
+    shared: bool,
+}
+
+/// Around our block in a shared instructions file.
+const BLOCK_START: &str = "<!-- openprompt:start -->";
+const BLOCK_END: &str = "<!-- openprompt:end -->";
+
+/// Codex and Antigravity don't show a model an MCP server's instructions
+/// either, and each reads global rules from a file of its own - Codex's
+/// `~/.codex/AGENTS.md`, Antigravity's (IDE and `agy`) `~/.gemini/config/GEMINI.md`.
+/// Without this, Antigravity asked for "my name from notes" searched the whole
+/// disk for note files and read unrelated ones.
+const GLOBAL_RULES: &str = "## OpenPrompt
+
+In a folder that belongs to an OpenPrompt project, the `openprompt` MCP server holds the project's context, kept outside the repo:
+
+- `project_context`: the notes the user wrote in OpenPrompt, the project's goal and instructions, every folder of the project, and where the work left off.
+- `search_project`: a search across every folder of the project, plus past prompts, notes and agent transcripts.
+
+When the user mentions their notes, saved context or earlier work, call `project_context` first. OpenPrompt notes are not files on disk: do not search the disk or read unrelated files for them. If these tools are listed as deferred, load them before use. Outside an OpenPrompt project they say so; carry on without them.";
+
+/// VS Code hands a model an MCP server's tools by name only - they sit in a
+/// "load before use" list behind its tool search - and drops the server's own
+/// instructions, while Copilot tells the model its "notes" live in its own
+/// `/memories/`. Asked for a name kept in an OpenPrompt note, it searched
+/// there and gave up. A user-profile instructions file applying to every chat
+/// (outside any repo) is how the model learns the tools exist.
+const VSCODE_INSTRUCTIONS: &str = "---
+description: 'OpenPrompt: the notes, instructions and saved context of the project, and a search across all of its folders'
+applyTo: '**'
+---
+OpenPrompt keeps this project's context outside the repo and serves it through the `openprompt` MCP server's two tools. They may be listed as deferred tools (names ending in `project_context` and `search_project`) - load them before use.
+
+- `project_context`: the notes the user wrote in OpenPrompt, the project's goal and instructions, every folder of the project, and where the work left off. Read it when the user mentions their notes, saved context or earlier work - OpenPrompt notes are not in `/memories/` or in any file, so don't search the workspace for them.
+- `search_project`: search every folder of the project, plus past prompts, notes and agent transcripts, for code or earlier work - including folders outside this workspace.
+
+Outside a project OpenPrompt monitors, both tools say so; carry on without them.
+";
 
 fn home() -> PathBuf {
     crate::paths::home_dir()
@@ -76,6 +123,14 @@ fn typed_entry(exe: &str) -> Value {
     json!({ "type": "stdio", "command": exe, "args": [FLAG] })
 }
 
+/// Global rules for the Antigravity IDE and the `agy` CLI alike (checked:
+/// `agy` reads this file, and the IDE's config root is `~/.gemini/config`).
+const ANTIGRAVITY_RULES: Companion = Companion {
+    path: || when_dir(home().join(".gemini").join("config").join("GEMINI.md")),
+    text: GLOBAL_RULES,
+    shared: true,
+};
+
 const IDES: &[Ide] = &[
     Ide {
         id: "cursor",
@@ -85,6 +140,7 @@ const IDES: &[Ide] = &[
             key: "mcpServers",
             entry: plain_entry,
         },
+        companion: None,
     },
     Ide {
         id: "claude",
@@ -108,6 +164,7 @@ const IDES: &[Ide] = &[
                     .map(str::to_string)
             },
         },
+        companion: None,
     },
     // Not `codex mcp add`: it rewrites the whole file, reordering tables and
     // reformatting values. Only our own table is touched here.
@@ -117,6 +174,11 @@ const IDES: &[Ide] = &[
         how: How::Toml {
             path: || when_dir(home().join(".codex").join("config.toml")),
         },
+        companion: Some(Companion {
+            path: || when_dir(home().join(".codex").join("AGENTS.md")),
+            text: GLOBAL_RULES,
+            shared: true,
+        }),
     },
     Ide {
         id: "vscode",
@@ -126,6 +188,14 @@ const IDES: &[Ide] = &[
             key: "servers",
             entry: typed_entry,
         },
+        companion: Some(Companion {
+            path: || {
+                let user = vscode_user_dir().filter(|d| d.is_dir())?;
+                Some(user.join("prompts").join("openprompt.instructions.md"))
+            },
+            text: VSCODE_INSTRUCTIONS,
+            shared: false,
+        }),
     },
     Ide {
         id: "antigravity",
@@ -142,6 +212,7 @@ const IDES: &[Ide] = &[
             key: "mcpServers",
             entry: plain_entry,
         },
+        companion: Some(ANTIGRAVITY_RULES),
     },
     // The `agy` CLI keeps its own copy (`agy mcp add` writes both files).
     Ide {
@@ -159,6 +230,7 @@ const IDES: &[Ide] = &[
             key: "mcpServers",
             entry: plain_entry,
         },
+        companion: Some(ANTIGRAVITY_RULES),
     },
 ];
 
@@ -236,9 +308,77 @@ fn toml_command(text: &str, name: &str) -> Option<String> {
 
 /// This copy of OpenPrompt, spelled the way every config gets it.
 fn this_exe() -> Result<String, String> {
-    std::env::current_exe()
+    crate::paths::stable_exe()
         .map(|p| crate::paths::plain(&p.to_string_lossy()))
         .map_err(|e| e.to_string())
+}
+
+/// Where the IDEs' copy of the server lives on Windows.
+fn server_copy() -> PathBuf {
+    crate::paths::app_data_dir()
+        .join("bin")
+        .join("openprompt-mcp.exe")
+}
+
+/// The binary MCP clients run: on Windows a copy of this one, once
+/// [`refresh_server_copy`] has made it; this one otherwise.
+pub fn server_exe() -> String {
+    let copy = server_copy();
+    if cfg!(windows) && copy.is_file() {
+        return crate::paths::plain(&copy.to_string_lossy());
+    }
+    this_exe().unwrap_or_default()
+}
+
+/// Bring the Windows copy of the server up to date with this build, and say
+/// what to register.
+///
+/// An IDE keeps its MCP server running for as long as it is open, and Windows
+/// will not replace a running .exe: pointed at the app itself, the IDEs held
+/// `target\debug\openprompt.exe` so `tauri dev` could not rebuild it, and would
+/// have held an installed app against its own update. The copy has the same
+/// lock, but a running file can still be renamed: the old copy moves aside
+/// (its servers keep running from there until the IDE restarts them) and the
+/// new one takes its name. Leftovers go once nothing runs them.
+fn refresh_server_copy() -> Result<String, String> {
+    let src = std::env::current_exe().map_err(|e| e.to_string())?;
+    if !cfg!(windows) {
+        return this_exe(); // nothing locks a running binary elsewhere
+    }
+    let dest = server_copy();
+    let dir = dest.parent().ok_or("no folder for the server copy")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // copies moved aside by earlier refreshes, once no IDE runs them
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().ends_with(".old") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let meta = std::fs::metadata(&src).map_err(|e| e.to_string())?;
+    let built = meta.modified().ok();
+    let current =
+        std::fs::metadata(&dest).is_ok_and(|d| d.len() == meta.len() && d.modified().ok() == built);
+    if !current {
+        if dest.exists() && std::fs::remove_file(&dest).is_err() {
+            let aside = dir.join(format!("openprompt-mcp.{}.old", now_ms()));
+            std::fs::rename(&dest, aside).map_err(|e| e.to_string())?;
+        }
+        // Whole or not at all: an IDE starting the server mid-copy must not
+        // find half a file.
+        let tmp = dest.with_extension("exe.tmp");
+        std::fs::copy(&src, &tmp).map_err(|e| e.to_string())?;
+        if let Some(t) = built {
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&tmp)
+                .map_err(|e| e.to_string())?;
+            f.set_modified(t).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+    }
+    Ok(crate::paths::plain(&dest.to_string_lossy()))
 }
 
 pub fn enabled() -> bool {
@@ -325,7 +465,112 @@ fn state(ide: &Ide) -> (bool, Option<String>) {
 }
 
 /// Register (`Some(exe)`) or remove (`None`) our server for one IDE.
+/// Register (`Some(exe)`) or remove (`None`) our server - and its companion
+/// file - for one IDE.
 fn apply(ide: &Ide, exe: Option<&str>) -> Result<(), String> {
+    apply_server(ide, exe)?;
+    apply_companion(ide, exe.is_some())
+}
+
+/// Write or remove the IDE's companion file, if it has one.
+fn apply_companion(ide: &Ide, on: bool) -> Result<(), String> {
+    let Some(c) = &ide.companion else {
+        return Ok(());
+    };
+    let Some(path) = (c.path)() else {
+        return Ok(());
+    };
+    if c.shared {
+        write_block(&path, on.then_some(c.text))
+    } else {
+        write_companion(&path, on.then_some(c.text))
+    }
+}
+
+/// `text` as our fenced block in the file at `path` - added at the end,
+/// updated where it stands - or the block taken out with `None`, deleting the
+/// file only if nothing of the user's is left in it.
+fn write_block(path: &Path, text: Option<&str>) -> Result<(), String> {
+    let cur = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let next = match text {
+        Some(text) => block_in(&cur, text),
+        None => block_out(&cur),
+    };
+    if next == cur {
+        return Ok(());
+    }
+    if next.trim().is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        };
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, next).map_err(|e| e.to_string())
+}
+
+/// Where our block sits in `text`: its start and just past its end marker.
+fn block_span(text: &str) -> Option<(usize, usize)> {
+    let start = text.find(BLOCK_START)?;
+    let end = text[start..]
+        .find(BLOCK_END)
+        .map(|e| start + e + BLOCK_END.len())
+        .unwrap_or(text.len());
+    Some((start, end))
+}
+
+fn block_in(cur: &str, text: &str) -> String {
+    let block = format!("{BLOCK_START}\n{text}\n{BLOCK_END}");
+    match block_span(cur) {
+        Some((start, end)) => format!("{}{block}{}", &cur[..start], &cur[end..]),
+        None if cur.trim().is_empty() => format!("{block}\n"),
+        None => {
+            let sep = if cur.ends_with('\n') { "\n" } else { "\n\n" };
+            format!("{cur}{sep}{block}\n")
+        }
+    }
+}
+
+fn block_out(cur: &str) -> String {
+    let Some((start, end)) = block_span(cur) else {
+        return cur.to_string();
+    };
+    let before = cur[..start].trim_end();
+    let after = cur[end..].trim_start_matches(['\r', '\n']);
+    match (before.is_empty(), after.is_empty()) {
+        (true, _) => after.to_string(),
+        (false, true) => format!("{before}\n"),
+        (false, false) => format!("{before}\n\n{after}"),
+    }
+}
+
+/// `text` at `path` (its folder created), or the file gone with `None`.
+/// Nothing is written when it already reads `text`.
+fn write_companion(path: &Path, text: Option<&str>) -> Result<(), String> {
+    match text {
+        Some(text) => {
+            if std::fs::read_to_string(path).is_ok_and(|cur| cur == text) {
+                return Ok(());
+            }
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(path, text).map_err(|e| e.to_string())
+        }
+        None => match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        },
+    }
+}
+
+fn apply_server(ide: &Ide, exe: Option<&str>) -> Result<(), String> {
     match &ide.how {
         How::Json { path, key, entry } => {
             let path = path().ok_or("not installed")?;
@@ -396,7 +641,7 @@ fn run(cli: &str, args: &[String]) -> Result<(), String> {
 
 /// What Settings shows: the switch, and each installed IDE's registration.
 pub fn status() -> Value {
-    let exe = this_exe().unwrap_or_default();
+    let exe = server_exe();
     let ides: Vec<Value> = IDES
         .iter()
         .map(|ide| {
@@ -434,14 +679,22 @@ pub fn set(on: bool) -> Result<Value, String> {
         store["settings"][SETTING] = json!(on);
         Ok(())
     })?;
-    let exe = this_exe()?;
+    let exe = refresh_server_copy()?;
     let mut failed = vec![];
     for ide in IDES {
         let (found, cmd) = state(ide);
-        if !found || (!on && cmd.is_none()) {
+        if !found {
             continue;
         }
-        if let Err(e) = apply(ide, on.then_some(exe.as_str())) {
+        let done = if on {
+            apply(ide, Some(&exe))
+        } else if cmd.is_some() {
+            apply(ide, None)
+        } else {
+            // Nothing registered, but a companion left behind still goes.
+            apply_companion(ide, false)
+        };
+        if let Err(e) = done {
             failed.push(json!({ "id": ide.id, "label": ide.label, "error": e }));
         }
     }
@@ -457,13 +710,28 @@ pub fn ensure() {
     if !enabled() {
         return;
     }
-    let Ok(exe) = this_exe() else { return };
+    let exe = match refresh_server_copy() {
+        Ok(exe) => exe,
+        Err(e) => {
+            // Registering the app itself still works; it just holds the exe.
+            crate::paths::log_line(&format!("mcp: server copy not refreshed: {e}"));
+            let Ok(exe) = this_exe() else { return };
+            exe
+        }
+    };
     for ide in IDES {
         let (found, cmd) = state(ide);
-        if !found || cmd.as_deref().is_some_and(|c| same_exe(c, &exe)) {
+        if !found {
             continue;
         }
-        if let Err(e) = apply(ide, Some(&exe)) {
+        // Registered for this copy already: only the companion may be missing
+        // (installs from before there was one) or out of date.
+        let done = if cmd.as_deref().is_some_and(|c| same_exe(c, &exe)) {
+            apply_companion(ide, true)
+        } else {
+            apply(ide, Some(&exe))
+        };
+        if let Err(e) = done {
             crate::paths::log_line(&format!("mcp: {} not registered: {e}", ide.label));
         }
     }
@@ -538,6 +806,66 @@ trust_level = "trusted"
         assert_eq!(toml_command(&moved, NAME).as_deref(), Some("/new/op"));
         // a new file holds just our table
         assert!(toml_with("", NAME, "/op").starts_with("[mcp_servers.openprompt]\n"));
+    }
+
+    /// VS Code's instructions file goes in beside the server and out with it,
+    /// and says what VS Code will not: which tools, and that notes live there.
+    #[test]
+    fn companion_file_is_written_and_removed() {
+        let dir = std::env::temp_dir().join(format!("op-companion-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("prompts").join("openprompt.instructions.md");
+        write_companion(&file, Some(VSCODE_INSTRUCTIONS)).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), VSCODE_INSTRUCTIONS);
+        write_companion(&file, Some(VSCODE_INSTRUCTIONS)).unwrap(); // idempotent
+        write_companion(&file, None).unwrap();
+        assert!(!file.exists());
+        write_companion(&file, None).unwrap(); // already gone is fine
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // applies to every chat, and names the tools and the notes
+        assert!(VSCODE_INSTRUCTIONS.starts_with(
+            "---
+"
+        ));
+        assert!(VSCODE_INSTRUCTIONS.contains("applyTo: '**'"));
+        for word in ["project_context", "search_project", "notes", "/memories/"] {
+            assert!(VSCODE_INSTRUCTIONS.contains(word), "{word}");
+        }
+    }
+
+    /// A global rules file keeps the user's own rules; our block goes in once,
+    /// is updated in place, and comes out leaving their text as it was.
+    #[test]
+    fn global_rules_block_keeps_the_users_rules() {
+        let theirs = "# My rules\n\nAlways use pnpm.\n";
+        let added = block_in(theirs, GLOBAL_RULES);
+        assert!(added.starts_with(theirs), "{added}");
+        assert!(added.contains(BLOCK_START));
+        assert!(added.contains("OpenPrompt notes are not files on disk"));
+        assert_eq!(block_in(&added, GLOBAL_RULES), added, "idempotent");
+        let stale = added.replace("carry on without them", "old wording");
+        assert_eq!(block_in(&stale, GLOBAL_RULES), added, "updated in place");
+        assert_eq!(block_out(&added), theirs, "removal restores their file");
+        // a file that held only our block ends up empty (write_block deletes it)
+        assert!(block_out(&block_in("", GLOBAL_RULES)).trim().is_empty());
+        assert_eq!(
+            block_out(theirs),
+            theirs,
+            "nothing of ours, nothing changes"
+        );
+
+        let dir = std::env::temp_dir().join(format!("op-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("GEMINI.md");
+        write_block(&file, Some(GLOBAL_RULES)).unwrap();
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("project_context"));
+        write_block(&file, None).unwrap();
+        assert!(!file.exists(), "a file that was only ours goes");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

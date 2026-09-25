@@ -324,7 +324,7 @@ pub fn set_installed(on: bool) -> Result<bool, String> {
     if !on && installed_exe(&root).is_none() {
         return Ok(false);
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = crate::paths::stable_exe().map_err(|e| e.to_string())?;
     let next = wire(root, on.then_some(exe.as_path()));
     backup_and_write(&path, &next)?;
     Ok(on)
@@ -356,7 +356,7 @@ pub fn repoint() {
     if installed_exe(&root).is_none() {
         return;
     }
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = crate::paths::stable_exe() else {
         return;
     };
     let next = wire(root.clone(), Some(exe.as_path()));

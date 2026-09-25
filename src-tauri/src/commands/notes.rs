@@ -1,13 +1,9 @@
-//! Project notes: create, list, save, delete. Context rewrite is best-effort.
+//! Project notes: create, list, save, delete. Each is indexed as it changes.
 
 use serde_json::Value;
 
 fn parse_id(id: &str) -> Result<i64, String> {
     id.parse().map_err(|_| "Note not found".into())
-}
-
-fn refresh(project_id: &str) {
-    let _ = crate::context::refresh_context_file_if_present(project_id);
 }
 
 #[tauri::command(async)]
@@ -24,9 +20,7 @@ pub fn get_note(id: String) -> Result<Value, String> {
 
 #[tauri::command(async)]
 pub fn create_note(project_id: String) -> Result<Value, String> {
-    let note = crate::db::create_note(&crate::db::open()?, &project_id)?;
-    refresh(&project_id);
-    Ok(note)
+    crate::db::create_note(&crate::db::open()?, &project_id)
 }
 
 #[tauri::command(async)]
@@ -35,7 +29,6 @@ pub fn save_note(id: String, title: String, delta: String, text: String) -> Resu
     if let Some(pid) = note["projectId"].as_str() {
         let nid = parse_id(&id)?;
         sync_note_index(pid, nid, &title, &text);
-        refresh(pid);
     }
     Ok(note)
 }
@@ -47,7 +40,6 @@ pub fn rename_note(id: String, title: String) -> Result<Value, String> {
         let nid = parse_id(&id)?;
         let text = note["text"].as_str().unwrap_or("");
         sync_note_index(pid, nid, &title, text);
-        refresh(pid);
     }
     Ok(note)
 }

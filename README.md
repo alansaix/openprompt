@@ -16,9 +16,9 @@ capture or storage: projects live in `~/.openprompt/store.json`, prompts in
    them from its ⋯ menu.
 3. **Work in your IDE as usual.** Prompts are filed under the project whose
    folder contains that workspace. Nested projects: longest matching folder wins.
-4. **Settings** (⋯ → Settings) for instructions, indexing, Enhance, and the
-   optional `.openprompt/OpenPrompt.context.mdc` file for IDEs without
-   OpenPrompt's MCP server.
+4. **Settings** (⋯ → Settings) for instructions, indexing and Enhance. The
+   agents in your IDEs read the project's context through OpenPrompt's MCP
+   server - nothing is written into your repos.
 
 A prompt from a folder no project owns — or from a paused project — is not
 saved. File changes follow the same rule.
@@ -36,7 +36,7 @@ Capture sources: Cursor, Claude Code, Codex, Antigravity and VS Code (Copilot
 Chat) (on-disk transcripts); Claude Desktop on macOS (Accessibility). Agent Mode
 CLIs: Claude, Codex, Cursor, Antigravity, GitHub Copilot and the hosted OpenPrompt
 agent. Enhance rewrites the
-current draft using the matching project's context file.
+current draft using the matching project's saved context.
 
 ## Code layout
 
@@ -69,7 +69,7 @@ the parts in more depth.
 |                                               | Covers                                       |
 | --------------------------------------------- | -------------------------------------------- |
 | [1. Setup](docs/1-setup.md)                   | Install, run, env, GitHub OAuth, permissions |
-| [2. Git Mode](docs/2-git-mode.md)             | Capture, index, Enhance, context file        |
+| [2. Git Mode](docs/2-git-mode.md)             | Capture, index, Enhance, MCP server          |
 | [3. Git operations](docs/3-git-operations.md) | Branch, commit, push, GitHub                 |
 | [4. Agent Mode](docs/4-agent-mode.md)         | Connected CLIs, pipeline, ACP                |
 | [5. Pricing](docs/5-pricing-plans.md)         | Free vs Pro, hosted-API meters               |

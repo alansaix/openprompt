@@ -171,7 +171,6 @@ pub fn run() {
             commands::remove_context_files,
             commands::sync_context,
             commands::context_bundle,
-            commands::sync_ide_context,
             commands::set_settings,
             commands::platform,
             commands::detect_ides,

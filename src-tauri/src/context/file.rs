@@ -1,4 +1,5 @@
-//! Workspace context file: `.openprompt/OpenPrompt.context.mdc`.
+//! The project's saved context for Enhance and agents, and cleanup of the
+//! context file earlier versions wrote into project folders.
 
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -6,21 +7,8 @@ use serde_json::{json, Value};
 use crate::store::read_store;
 
 use super::bundle::{evolution, project_name, render_notes, render_work_log, tech_stack};
-use super::err;
-use super::index::{index_on, repo_files_on, settings};
+use super::index::{index_on, settings};
 use super::walk::reindex;
-
-/// One file for every IDE - not AGENTS.md / CLAUDE.md / Cursor-only rules.
-pub(super) const CONTEXT_DIR: &str = ".openprompt";
-
-pub(super) const CONTEXT_FILE: &str = ".openprompt/OpenPrompt.context.mdc";
-
-/// Where it used to sit; cleaned up whenever the new one is written.
-pub(super) const LEGACY_CONTEXT_FILE: &str = "OpenPrompt.context.mdc";
-
-/// Cursor always-on frontmatter; other IDEs read the markdown body.
-const MDC_HEADER: &str =
-    "---\ndescription: OpenPrompt saved project context\nalwaysApply: true\n---\n\n";
 
 /// Workspace the user is currently typing in.
 pub fn current_workspace(store: &Value, conn: &Connection, source: &str) -> Option<String> {
@@ -44,8 +32,7 @@ pub fn current_workspace(store: &Value, conn: &Connection, source: &str) -> Opti
 }
 
 /// Enhance payload for the workspace the IDE has open: the project's saved
-/// context, built now rather than read from a context file in the folder (the
-/// folder may have none), plus the indexed files that match `draft`.
+/// context plus the indexed files that match `draft`.
 pub fn enhance_context(source: &str, draft: &str, budget: usize) -> Option<(String, String)> {
     let store = read_store();
     let conn = crate::db::open().ok()?;
@@ -154,7 +141,9 @@ const MIN_FILE_EXCERPT: usize = 400;
 /// not a tour of the project.
 const MAX_RELEVANT_FILES: usize = 4;
 
-/// Digest written into the repo: goal, stack, evolution, work log.
+/// The project's saved context: goal and instructions, notes, stack, how the
+/// work evolved and where it left off - what Enhance, Agent Mode and the MCP
+/// server's `project_context` hand an agent.
 pub fn ide_digest(project_id: &str) -> Result<String, String> {
     let store = read_store();
     let name = project_name(&store, project_id)?;
@@ -177,158 +166,92 @@ pub fn ide_digest(project_id: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// Write or remove `OpenPrompt.context.mdc` in the project's folders.
-pub fn sync_ide_files(project_id: &str, write: bool) -> Result<Value, String> {
-    let store = read_store();
-    if write && !settings(&store, project_id).1 {
-        return Err("Send with Enhance is off for this project.".into());
-    }
-    let folders = crate::store::project_folders(&store, project_id);
-    if folders.is_empty() {
-        return Err("This project has no folders - add one first.".into());
-    }
-    let digest = if write {
-        Some(ide_digest(project_id)?)
-    } else {
-        None
-    };
-    let mut written = vec![];
-    let mut failed = vec![];
-    for folder in &folders {
-        let root = std::path::Path::new(folder);
-        if !root.is_dir() {
-            failed.push(json!({ "folder": folder, "why": "folder not found" }));
+/// What earlier versions wrote into a project's folders: the context file
+/// (and where it sat before that), and the Cursor rule that loaded it. The MCP
+/// server hands agents the same context now, so these only ever get removed.
+pub(super) const CONTEXT_DIR: &str = ".openprompt";
+pub(super) const CONTEXT_FILE: &str = ".openprompt/OpenPrompt.context.mdc";
+pub(super) const LEGACY_CONTEXT_FILE: &str = "OpenPrompt.context.mdc";
+pub(super) const CURSOR_RULE: &str = ".cursor/rules/openprompt.mdc";
+
+/// Files that carried a fenced pointer to the context file.
+const POINTER_HOSTS: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
+pub(super) const POINTER_START: &str = "<!-- openprompt:start -->";
+const POINTER_END: &str = "<!-- openprompt:end -->";
+
+/// True when `root` still holds something an earlier version wrote there.
+pub(super) fn has_leftovers(root: &std::path::Path) -> bool {
+    [CONTEXT_FILE, LEGACY_CONTEXT_FILE, CURSOR_RULE]
+        .iter()
+        .any(|f| root.join(f).is_file())
+        || POINTER_HOSTS
+            .iter()
+            .any(|h| std::fs::read_to_string(root.join(h)).is_ok_and(|t| t.contains(POINTER_START)))
+}
+
+/// Take out of `root` what earlier versions wrote there: the context file, its
+/// Cursor rule, and our fenced block in AGENTS.md / CLAUDE.md - the user's own
+/// text in those stays exactly as written, and a file left empty goes. Returns
+/// the paths removed or edited, relative to `root`.
+pub fn remove_context_file(root: &std::path::Path) -> Vec<String> {
+    let mut gone = vec![];
+    for name in [CONTEXT_FILE, LEGACY_CONTEXT_FILE, CURSOR_RULE] {
+        let path = root.join(name);
+        // The rule's name is generic enough to be someone else's: ours pointed
+        // at the context file.
+        if name == CURSOR_RULE
+            && !std::fs::read_to_string(&path).is_ok_and(|t| t.contains(CONTEXT_FILE))
+        {
             continue;
         }
-        match write_context_file(root, digest.as_deref()) {
-            // Full path: the filename alone is useless with several watched folders.
-            Ok(files) => written.extend(files.into_iter().map(|f| format!("{folder}/{f}"))),
-            Err(why) => failed.push(json!({ "folder": folder, "why": why })),
+        if path.is_file() && std::fs::remove_file(&path).is_ok() {
+            gone.push(name.to_string());
         }
     }
-    if written.is_empty() && !failed.is_empty() {
-        return Err(format!(
-            "Couldn't write the context file: {}",
-            failed
-                .iter()
-                .map(|f| f["why"].as_str().unwrap_or("failed").to_string())
-                .collect::<Vec<_>>()
-                .join("; ")
-        ));
-    }
-    Ok(json!({ "folders": folders, "written": written, "failed": failed }))
-}
-
-fn context_file_present(folder: &str) -> bool {
-    let root = std::path::Path::new(folder);
-    root.join(CONTEXT_FILE).is_file() || root.join(LEGACY_CONTEXT_FILE).is_file()
-}
-
-/// Write the context file into the project's folders if it wants one there,
-/// or take it out if not - what Sync does after rebuilding the index.
-pub fn apply_repo_files(project_id: &str) -> Result<Value, String> {
-    sync_ide_files(project_id, repo_files_on(&read_store(), project_id))
-}
-
-/// Keep the context file current in every folder that already has one - or,
-/// once the project no longer wants it in its folders, take it out.
-pub fn refresh_context_file_if_present(project_id: &str) -> Option<Value> {
-    let store = read_store();
-    let folders: Vec<String> = crate::store::project_folders(&store, project_id)
-        .into_iter()
-        .filter(|f| context_file_present(f))
-        .collect();
-    if folders.is_empty() {
-        return None;
-    }
-    if !repo_files_on(&store, project_id) {
-        let mut removed = vec![];
-        for folder in folders {
-            if let Ok(files) = write_context_file(std::path::Path::new(&folder), None) {
-                removed.extend(files.into_iter().map(|f| format!("{folder}/{f}")));
-            }
-        }
-        return (!removed.is_empty()).then(|| json!({ "removed": removed }));
-    }
-    if !settings(&store, project_id).1 {
-        return None;
-    }
-    let digest = ide_digest(project_id).ok()?;
-    let mut written = vec![];
-    // IDE agents load it at the start of every chat.
-    for folder in folders {
-        if let Ok(files) = write_context_file(std::path::Path::new(&folder), Some(&digest)) {
-            written.extend(files.into_iter().map(|f| format!("{folder}/{f}")));
+    for host in POINTER_HOSTS {
+        if strip_pointer(&root.join(host)) {
+            gone.push(host.to_string());
         }
     }
-    if written.is_empty() {
-        return None; // already current
+    // the folders go too when nothing but our own files was in them
+    let dir = root.join(CONTEXT_DIR);
+    if dir.is_dir() {
+        let _ = std::fs::remove_file(dir.join(".gitignore"));
+        let _ = std::fs::remove_dir(&dir);
     }
-    Some(json!({ "written": written }))
+    let _ = std::fs::remove_dir(root.join(".cursor/rules"));
+    let _ = std::fs::remove_dir(root.join(".cursor"));
+    gone
 }
 
-/// Re-index a project and rewrite its context file.
+/// [`remove_context_file`] in every folder of the project that still has
+/// something to remove. Returns full paths.
+pub fn remove_leftovers(project_id: &str) -> Vec<String> {
+    let mut gone = vec![];
+    for folder in crate::store::project_folders(&read_store(), project_id) {
+        let root = std::path::Path::new(&folder);
+        if has_leftovers(root) {
+            gone.extend(
+                remove_context_file(root)
+                    .into_iter()
+                    .map(|f| format!("{folder}/{f}")),
+            );
+        }
+    }
+    gone
+}
+
+/// Re-index a project, and clear out what earlier versions wrote into its folders.
 pub fn autosync(conn: &Connection, project_id: &str) -> Result<Value, String> {
     let mut out = reindex(conn, project_id, None)?;
-    if let Some(w) = refresh_context_file_if_present(project_id) {
-        out["contextFile"] = w;
+    let gone = remove_leftovers(project_id);
+    if !gone.is_empty() {
+        out["removed"] = json!(gone);
     }
     Ok(out)
 }
 
-/// Put `digest` into [`CONTEXT_FILE`] under `root`, or delete it with `None`.
-pub fn remove_context_file(root: &std::path::Path) {
-    let _ = write_context_file(root, None);
-}
-
-/// The files that make the context load automatically in a fresh chat.
-pub(super) const CURSOR_RULE: &str = ".cursor/rules/openprompt.mdc";
-
-const POINTER_HOSTS: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
-
-pub(super) const POINTER_START: &str = "<!-- openprompt:start -->";
-
-const POINTER_END: &str = "<!-- openprompt:end -->";
-
-const POINTER_BODY: &str =
-    "At the start of each session, read `.openprompt/OpenPrompt.context.mdc` \
-- OpenPrompt keeps this project's saved context there (goal, tech stack, how the work has \
-evolved, where it left off). Pick up from that file rather than starting over. The project \
-can span several folders: when the `openprompt` MCP server is available, its `search_project` \
-tool searches all of them, plus past prompts and notes.";
-
-/// Append the pointer block, or bring an older wording of it up to date.
-/// True = file changed.
-fn ensure_pointer(p: &std::path::Path) -> bool {
-    let cur = std::fs::read_to_string(p).unwrap_or_default();
-    let block = format!("{POINTER_START}\n{POINTER_BODY}\n{POINTER_END}");
-    if cur.contains(&block) {
-        return false;
-    }
-    let next = match cur.find(POINTER_START) {
-        // Ours, in an older wording: replace it where it stands.
-        Some(s) => {
-            let end = cur[s..]
-                .find(POINTER_END)
-                .map(|e| s + e + POINTER_END.len())
-                .unwrap_or(cur.len());
-            format!("{}{block}{}", &cur[..s], &cur[end..])
-        }
-        None => {
-            let sep = if cur.is_empty() {
-                ""
-            } else if cur.ends_with('\n') {
-                "\n"
-            } else {
-                "\n\n"
-            };
-            format!("{cur}{sep}{block}\n")
-        }
-    };
-    std::fs::write(p, next).is_ok()
-}
-
-/// Remove our block; delete the file if empty. True = something was removed.
+/// Remove our block; delete the file if nothing else is in it. True = changed.
 fn strip_pointer(p: &std::path::Path) -> bool {
     let Ok(cur) = std::fs::read_to_string(p) else {
         return false;
@@ -347,78 +270,6 @@ fn strip_pointer(p: &std::path::Path) -> bool {
         std::fs::remove_file(p).is_ok()
     } else {
         std::fs::write(p, rest + "\n").is_ok()
-    }
-}
-
-pub(super) fn write_context_file(
-    root: &std::path::Path,
-    digest: Option<&str>,
-) -> Result<Vec<String>, String> {
-    let path = root.join(CONTEXT_FILE);
-    let legacy = root.join(LEGACY_CONTEXT_FILE);
-    match digest {
-        Some(d) => {
-            let mut touched = vec![];
-            let body = format!("{MDC_HEADER}{d}");
-            if std::fs::read_to_string(&path).unwrap_or_default() != body {
-                let dir = path.parent().ok_or("bad context path")?;
-                std::fs::create_dir_all(dir).map_err(err)?;
-                // Ignore our own generated file so it never lands in commits.
-                let ignore = dir.join(".gitignore");
-                if !ignore.exists() {
-                    let _ = std::fs::write(
-                        &ignore,
-                        "# OpenPrompt-generated; regenerated on every sync\n*\n",
-                    );
-                }
-                std::fs::write(&path, body).map_err(err)?;
-                let _ = std::fs::remove_file(&legacy); // superseded by the .openprompt copy
-                touched.push(CONTEXT_FILE.to_string());
-            }
-            let rule = root.join(CURSOR_RULE);
-            let rule_body = format!("{MDC_HEADER}{POINTER_BODY}\n");
-            if std::fs::read_to_string(&rule).ok().as_deref() != Some(rule_body.as_str()) {
-                if let Some(dir) = rule.parent() {
-                    std::fs::create_dir_all(dir).map_err(err)?;
-                }
-                std::fs::write(&rule, &rule_body).map_err(err)?;
-                touched.push(CURSOR_RULE.to_string());
-            }
-            for host in POINTER_HOSTS {
-                if ensure_pointer(&root.join(host)) {
-                    touched.push(host.to_string());
-                }
-            }
-            Ok(touched)
-        }
-        None => {
-            let mut gone = vec![];
-            let rule = root.join(CURSOR_RULE);
-            for (p, name) in [
-                (&path, CONTEXT_FILE),
-                (&legacy, LEGACY_CONTEXT_FILE),
-                (&rule, CURSOR_RULE),
-            ] {
-                if p.exists() {
-                    std::fs::remove_file(p).map_err(err)?;
-                    gone.push(name.to_string());
-                }
-            }
-            for host in POINTER_HOSTS {
-                if strip_pointer(&root.join(host)) {
-                    gone.push(host.to_string());
-                }
-            }
-            // take the folders with them when nothing but our own files is left
-            let dir = root.join(CONTEXT_DIR);
-            if dir.is_dir() {
-                let _ = std::fs::remove_file(dir.join(".gitignore"));
-                let _ = std::fs::remove_dir(&dir);
-            }
-            let _ = std::fs::remove_dir(root.join(".cursor/rules"));
-            let _ = std::fs::remove_dir(root.join(".cursor"));
-            Ok(gone)
-        }
     }
 }
 

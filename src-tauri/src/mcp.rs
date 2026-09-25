@@ -36,8 +36,10 @@ const ROOTS_ID: &str = "openprompt-roots";
 const INSTRUCTIONS: &str = "OpenPrompt indexes the project this workspace belongs to - every \
      folder of it (a frontend and a backend can be separate folders), plus past prompts, notes \
      and agent transcripts. Call `project_context` once at the start of a task for the \
-     project's folders, goal and where the work left off; call `search_project` to find code \
-     or earlier work anywhere in the project, including folders outside this workspace.";
+     project's folders, goal and where the work left off - and whenever the user mentions their \
+     notes: the notes they wrote in OpenPrompt are there, not in any memory of your own. Call \
+     `search_project` to find code or earlier work anywhere in the project, including folders \
+     outside this workspace.";
 
 struct Server {
     /// `--folder`: the workspace Agent Mode started this session in.
@@ -191,18 +193,16 @@ impl Server {
     /// The project a call reads and the folder it was resolved from, trying
     /// every way the client can have told us where it is working.
     fn project(&self, arg_folder: Option<&str>) -> Result<(String, String), String> {
-        // A folder the agent names is the answer, right or wrong: falling back
-        // would hand it another project's context under its folder's name.
-        if let Some(folder) = arg_folder {
-            return crate::context::shared_project(folder).map(|p| (p, folder.to_string()));
-        }
+        // The folder the agent names comes first. A model guesses it, though -
+        // VS Code's passed the parent of a multi-folder workspace - so when it
+        // leads nowhere, the workspace the client itself reports still counts.
         let cwd = std::env::current_dir()
             .ok()
             .map(|d| crate::paths::plain(&d.to_string_lossy()));
-        let candidates = self
-            .folder
-            .iter()
-            .cloned()
+        let candidates = arg_folder
+            .map(str::to_string)
+            .into_iter()
+            .chain(self.folder.iter().cloned())
             .chain(self.roots.iter().cloned())
             .chain(cwd);
         let mut first_err = None;
@@ -265,8 +265,9 @@ fn tools() -> Value {
             "name": "project_context",
             "title": "OpenPrompt project context",
             "description": "The saved context of the OpenPrompt project this workspace belongs \
-                to: every folder of the project, its goal and instructions, notes, tech stack, \
-                and where the work left off. Read it once at the start of a task.",
+                to: the notes the user wrote in OpenPrompt, the project's goal and instructions, \
+                every folder of the project, its tech stack, and where the work left off. Read it \
+                at the start of a task, and whenever the user mentions their notes.",
             "inputSchema": { "type": "object", "properties": { "folder": folder } },
             "annotations": { "readOnlyHint": true, "openWorldHint": false },
         },
@@ -304,12 +305,14 @@ pub fn acp_servers(cwd: &str) -> Value {
     if crate::context::shared_project(&folder).is_err() {
         return json!([]);
     }
-    let Ok(exe) = std::env::current_exe() else {
+    // The same copy the IDEs run, so a session never holds the app's own exe.
+    let exe = install::server_exe();
+    if exe.is_empty() {
         return json!([]);
-    };
+    }
     json!([{
         "name": NAME,
-        "command": crate::paths::plain(&exe.to_string_lossy()),
+        "command": exe,
         "args": [FLAG, "--folder", folder],
         "env": [],
     }])

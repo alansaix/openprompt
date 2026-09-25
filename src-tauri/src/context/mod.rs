@@ -16,12 +16,11 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-/// Drop index rows for deleted prompts/notes/chats and refresh the context file
-/// if one is already on disk. The scan loop still does a full rebuild.
+/// Drop index rows for deleted prompts/notes/chats. The scan loop still does a
+/// full rebuild.
 pub fn forget_indexed(conn: &rusqlite::Connection, project_id: &str, paths: &[String]) {
     let _ = drop_paths(conn, project_id, paths);
     crate::commands::scan::mark_dirty(project_id);
-    let _ = refresh_context_file_if_present(project_id);
 }
 
 // ponytail: whole files as SQLite text, like track.rs; hash+blob if a monorepo is indexed.
@@ -30,36 +29,6 @@ const MAX_FILE_BYTES: u64 = 256 * 1024;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The folders get the context file by the project's own choice; without
-    /// one, only while the IDEs have no MCP server serving the same context.
-    #[test]
-    fn repo_files_follow_the_project_then_the_ide_switch() {
-        let store = |ide: Option<bool>, own: Option<bool>| {
-            let mut s = serde_json::json!({ "settings": {}, "projects": [{ "id": "p" }] });
-            if let Some(v) = ide {
-                s["settings"]["ideIndex"] = v.into();
-            }
-            if let Some(v) = own {
-                s["projects"][0]["contextFileOn"] = v.into();
-            }
-            s
-        };
-        assert!(
-            !repo_files_on(&store(None, None), "p"),
-            "MCP on by default: no files"
-        );
-        assert!(
-            repo_files_on(&store(Some(false), None), "p"),
-            "no MCP: files as before"
-        );
-        assert!(repo_files_on(&store(None, Some(true)), "p"), "opted in");
-        assert!(
-            !repo_files_on(&store(Some(false), Some(false)), "p"),
-            "opted out"
-        );
-        assert!(!repo_files_on(&store(None, None), "missing"));
-    }
 
     /// `db::insert` is "did it store", not "which row"; read the id back.
     fn last_prompt_id(conn: &Connection) -> i64 {
@@ -305,89 +274,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Context file write, rewrite, remove, plus IDE pointer files.
+    /// What earlier versions wrote into a folder, laid out as they wrote it.
+    fn old_context_files(root: &std::path::Path) {
+        let pointer = format!(
+            "{POINTER_START}\nAt the start of each session, read `{CONTEXT_FILE}`.\n\
+             <!-- openprompt:end -->\n"
+        );
+        std::fs::create_dir_all(root.join(CONTEXT_DIR)).unwrap();
+        std::fs::create_dir_all(root.join(".cursor/rules")).unwrap();
+        std::fs::write(
+            root.join(CONTEXT_FILE),
+            "---\nalwaysApply: true\n---\n\ndigest",
+        )
+        .unwrap();
+        std::fs::write(root.join(CONTEXT_DIR).join(".gitignore"), "*\n").unwrap();
+        std::fs::write(root.join(LEGACY_CONTEXT_FILE), "old digest").unwrap();
+        std::fs::write(
+            root.join(CURSOR_RULE),
+            format!("---\n---\nRead `{CONTEXT_FILE}`.\n"),
+        )
+        .unwrap();
+        std::fs::write(root.join("AGENTS.md"), &pointer).unwrap();
+        std::fs::write(
+            root.join("CLAUDE.md"),
+            format!("# My rules\n\nuse pnpm\n\n{pointer}"),
+        )
+        .unwrap();
+    }
+
+    /// Everything an earlier version wrote goes; the user's own text in
+    /// CLAUDE.md stays exactly as they wrote it, and a file that was only
+    /// ours goes with our block.
     #[test]
-    fn context_file_written_and_removed() {
-        let root = std::env::temp_dir().join(format!("ctx-file-{}", std::process::id()));
+    fn leftover_context_files_are_removed() {
+        let root = std::env::temp_dir().join(format!("ctx-left-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let mdc = root.join(CONTEXT_FILE);
+        std::fs::write(root.join("main.rs"), "fn main() {}").unwrap();
+        old_context_files(&root);
+        assert!(file::has_leftovers(&root));
 
-        let w = write_context_file(&root, Some("resume digest v1")).unwrap();
-        for f in [CONTEXT_FILE, CURSOR_RULE, "AGENTS.md", "CLAUDE.md"] {
-            assert!(w.iter().any(|x| x == f), "missing {f} in {w:?}");
+        let gone = remove_context_file(&root);
+        for f in [
+            CONTEXT_FILE,
+            LEGACY_CONTEXT_FILE,
+            CURSOR_RULE,
+            "AGENTS.md",
+            "CLAUDE.md",
+        ] {
+            assert!(gone.iter().any(|g| g == f), "{f} not in {gone:?}");
         }
-        let m = std::fs::read_to_string(&mdc).unwrap();
-        assert!(m.starts_with("---\n") && m.contains("alwaysApply: true"));
-        assert!(m.contains("resume digest v1"));
-        // every pointer names the real context file
-        for f in [CURSOR_RULE, "AGENTS.md", "CLAUDE.md"] {
-            let body = std::fs::read_to_string(root.join(f)).unwrap();
-            assert!(body.contains(CONTEXT_FILE), "{f} must point at the digest");
-        }
-
-        assert!(write_context_file(&root, Some("resume digest v1"))
-            .unwrap()
-            .is_empty());
-        assert_eq!(
-            write_context_file(&root, Some("resume digest v2")).unwrap(),
-            vec![CONTEXT_FILE],
-            "a digest change rewrites only the digest"
+        assert!(
+            !root.join(CONTEXT_DIR).exists(),
+            "the .openprompt folder goes too"
         );
-        let m = std::fs::read_to_string(&mdc).unwrap();
-        assert!(m.contains("v2") && !m.contains("v1"));
-
-        write_context_file(&root, None).unwrap();
-        assert!(!mdc.exists());
         assert!(!root.join(".cursor").exists());
         assert!(
             !root.join("AGENTS.md").exists(),
-            "our own file goes with us"
+            "a file that was only ours goes"
         );
-        assert!(!root.join("CLAUDE.md").exists());
-        assert!(write_context_file(&root, None).unwrap().is_empty());
+        assert_eq!(
+            std::fs::read_to_string(root.join("CLAUDE.md")).unwrap(),
+            "# My rules\n\nuse pnpm\n",
+            "the user's own rules stay as written"
+        );
+        assert!(root.join("main.rs").exists());
+        assert!(!file::has_leftovers(&root));
+        assert!(remove_context_file(&root).is_empty(), "nothing left to do");
 
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// User AGENTS.md gets a fenced block; removal restores it byte-for-byte.
+    /// A Cursor rule of the user's own, under the same name, is not ours to delete.
     #[test]
-    fn pointer_respects_user_content() {
-        let root = std::env::temp_dir().join(format!("ctx-ptr-{}", std::process::id()));
+    fn someone_elses_cursor_rule_stays() {
+        let root = std::env::temp_dir().join(format!("ctx-rule-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let agents = root.join("AGENTS.md");
-        let theirs = "# My rules\n\nuse pnpm\n";
-        std::fs::write(&agents, theirs).unwrap();
+        std::fs::create_dir_all(root.join(".cursor/rules")).unwrap();
+        std::fs::write(root.join(CURSOR_RULE), "Always write tests.\n").unwrap();
+        std::fs::write(root.join(".cursor/rules/style.mdc"), "Use tabs.\n").unwrap();
 
-        write_context_file(&root, Some("digest")).unwrap();
-        let body = std::fs::read_to_string(&agents).unwrap();
-        assert!(body.starts_with(theirs), "user text stays first and intact");
-        assert!(body.contains(POINTER_START) && body.contains(CONTEXT_FILE));
-        // idempotent: a second sync adds nothing
-        write_context_file(&root, Some("digest2")).unwrap();
-        assert_eq!(std::fs::read_to_string(&agents).unwrap(), body);
-        // an older wording of our block is replaced where it stands
-        let old = format!(
-            "{theirs}\n{POINTER_START}\nRead the old file.\n<!-- openprompt:end -->\nafter\n"
-        );
-        std::fs::write(&agents, &old).unwrap();
-        write_context_file(&root, Some("digest3")).unwrap();
-        let updated = std::fs::read_to_string(&agents).unwrap();
-        assert!(
-            updated.starts_with(theirs) && updated.ends_with("\nafter\n"),
-            "{updated}"
-        );
-        assert!(!updated.contains("Read the old file.") && updated.contains("search_project"));
-        assert_eq!(updated.matches(POINTER_START).count(), 1);
-        std::fs::write(&agents, &body).unwrap();
-
-        write_context_file(&root, None).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&agents).unwrap(),
-            theirs,
-            "removal restores the user's file exactly"
-        );
+        assert!(remove_context_file(&root).is_empty());
+        assert!(root.join(CURSOR_RULE).exists());
+        assert!(root.join(".cursor/rules/style.mdc").exists());
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -504,63 +473,6 @@ mod tests {
             current_workspace(&store, &conn, "antigravity").as_deref(),
             Some("/code/api")
         );
-    }
-
-    /// Context file lives in a dot-directory so the auto-index cannot chase it.
-    #[test]
-    fn context_file_is_invisible_to_the_scanners() {
-        let root = std::env::temp_dir().join(format!("ctx-loop-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("main.rs"), "fn main() {}").unwrap();
-        // a project that had the old top-level file
-        std::fs::write(root.join(LEGACY_CONTEXT_FILE), "old").unwrap();
-
-        let w = write_context_file(&root, Some("digest v1")).unwrap();
-        assert!(w.iter().any(|f| f == CONTEXT_FILE));
-        let path = root.join(CONTEXT_FILE);
-        assert!(path.exists(), "written under .openprompt/");
-        assert!(
-            !root.join(LEGACY_CONTEXT_FILE).exists(),
-            "legacy copy removed"
-        );
-        // self-ignoring, so it never lands in the user's commits
-        assert_eq!(
-            std::fs::read_to_string(root.join(CONTEXT_DIR).join(".gitignore"))
-                .unwrap()
-                .lines()
-                .last(),
-            Some("*")
-        );
-
-        // Neither walker sees it; that breaks the write→rescan→write loop.
-        let indexed = collect_tree(&root);
-        assert!(
-            indexed.iter().all(|(p, _)| !p.contains("openprompt")),
-            "context file must not be indexed into itself: {indexed:?}"
-        );
-        let conn = Connection::open_in_memory().unwrap();
-        crate::db::init_schema(&conn).unwrap();
-        let folder = root.to_string_lossy().into_owned();
-        crate::track::scan(&conn, &folder).unwrap(); // seed
-        write_context_file(&root, Some("digest v2")).unwrap();
-        assert_eq!(
-            crate::track::scan(&conn, &folder).unwrap(),
-            0,
-            "rewriting the context file must not register as a change"
-        );
-
-        // unchanged content is not rewritten, and removal takes the folder too
-        assert!(write_context_file(&root, Some("digest v2"))
-            .unwrap()
-            .is_empty());
-        assert!(write_context_file(&root, None)
-            .unwrap()
-            .iter()
-            .any(|f| f == CONTEXT_FILE));
-        assert!(!root.join(CONTEXT_DIR).exists());
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

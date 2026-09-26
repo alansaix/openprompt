@@ -16,6 +16,7 @@ import { sourceMeta } from '@/components/workspace/shared';
 import { PermissionDialog } from '@/components/permission-dialog';
 import { permissionKey } from '@/lib/legal';
 import { useAgentStatus } from '@/lib/use-agent-status';
+import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import {
   agentStatus,
   getStore,
@@ -62,6 +63,8 @@ export function ConnectionsNav({
   showIdes?: boolean;
 }) {
   const agents = useAgentStatus()?.agents ?? [];
+  // A team can keep capture on: switches that are on stay on.
+  const captureLocked = !useTeamRules().can('changeCapture');
   const [sources, setSources] = React.useState<Settings['sources']>(undefined);
   /** Capture reads nothing without this grant, however the per-IDE toggles look. */
   const [ideGranted, setIdeGranted] = React.useState(true);
@@ -171,6 +174,8 @@ export function ConnectionsNav({
                 // Revoking leaves the menu up to show the result; asking for the
                 // grant opens a dialog, so the menu gets out of its way.
                 closeOnClick={!ideGranted}
+                disabled={ideGranted && captureLocked}
+                title={ideGranted && captureLocked ? LOCKED_BY_TEAM : undefined}
                 onClick={() => (ideGranted ? void stopCapture() : setAskIde(true))}
               >
                 <Dot on={ideGranted} warn={!ideGranted} />
@@ -198,7 +203,8 @@ export function ConnectionsNav({
                 return (
                   <DropdownMenuItem
                     key={key}
-                    disabled={!ideGranted}
+                    disabled={!ideGranted || (on && captureLocked)}
+                    title={on && captureLocked ? LOCKED_BY_TEAM : undefined}
                     closeOnClick={false}
                     onClick={() => void toggleSource(key, !on)}
                   >

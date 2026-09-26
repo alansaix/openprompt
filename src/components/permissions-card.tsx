@@ -10,6 +10,7 @@ import {
 import { PermissionDialog } from '@/components/permission-dialog';
 import { PERMISSION_COPY, permissionKey, type PermissionKind } from '@/lib/legal';
 import { useAgentStatus } from '@/lib/use-agent-status';
+import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import {
   getStore,
   permissionStatus,
@@ -38,6 +39,7 @@ export function PermissionsCard({
   title?: string;
   description?: string;
 }) {
+  const captureLocked = !useTeamRules().can('changeCapture');
   const [state, setState] = React.useState<PermissionState | null>(null);
   const roster = useAgentStatus();
   /** Only the CLI rows need the agent roster. */
@@ -148,6 +150,10 @@ export function PermissionsCard({
                         Cancel
                       </Button>
                     </div>
+                  ) : row.key === 'ide' && captureLocked ? (
+                    <span className="text-sm text-muted-foreground" title={LOCKED_BY_TEAM}>
+                      Kept on by your team
+                    </span>
                   ) : (
                     <Button size="sm" variant="outline" onClick={() => setConfirming(row.key)}>
                       Revoke

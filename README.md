@@ -8,6 +8,8 @@ across chats and tools.
 capture or storage: projects live in `~/.openprompt/store.json`, prompts in
 `~/.openprompt/prompts.db`. Hosted Enhance / commit messages go through
 [openprompt.tech](https://openprompt.tech) when no local agent CLI is connected.
+Signed in, the Usage tab's counts (never prompts or code) sync to your account
+there too - Settings → App turns that off.
 
 ## How it works
 
@@ -25,12 +27,13 @@ saved. File changes follow the same rule.
 
 ## Workspace
 
-| Mode    | What it is                                                                                                 |
-| ------- | ---------------------------------------------------------------------------------------------------------- |
-| Git     | Captured prompts, prompt-based diffs, repo Changes / History, Enhance. See [Git Mode](docs/2-git-mode.md). |
-| Agents  | One task through the connected CLIs (plan, route, fail over). See [Agent Mode](docs/4-agent-mode.md).      |
-| Prompts | The captured list and per-prompt diffs.                                                                    |
-| Notes   | Per-project notes.                                                                                         |
+| Mode    | What it is                                                                                                                         |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Git     | Captured prompts, prompt-based diffs, repo Changes / History, Enhance. See [Git Mode](docs/2-git-mode.md).                         |
+| Agents  | One task through the connected CLIs (plan, route, fail over). See [Agent Mode](docs/4-agent-mode.md).                              |
+| Prompts | The captured list and per-prompt diffs.                                                                                            |
+| Notes   | Per-project notes.                                                                                                                 |
+| Usage   | AI tool usage across the project: tokens, code and commits per tool, model and branch. See [Git Mode](docs/2-git-mode.md#7-usage). |
 
 Capture sources: Cursor, Claude Code, Codex, Antigravity and VS Code (Copilot
 Chat) (on-disk transcripts); Claude Desktop on macOS (Accessibility). Agent Mode
@@ -45,14 +48,17 @@ component calls `invoke` directly.
 
 **Rust — `src-tauri/src/`**
 
-| module                     | responsibility                                                                                            |
-| -------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `commands/`                | Tauri bridge, one file per surface (`projects`, `repo`, `agent`, `context`, `settings`, `system`, `scan`) |
-| `capture/` / `platform/`   | Transcript watching and per-OS Accessibility                                                              |
-| `context/` / `db.rs`       | Per-project index (BM25 + recency), SQLite                                                                |
-| `git.rs` / `github.rs`     | Repository state/ops and GitHub device-flow                                                               |
-| `acp.rs` / `agents.rs`     | Coding-agent CLIs over ACP; Agent Mode pipeline                                                           |
-| `enhance.rs` / `hosted.rs` | Tray Enhance, then local CLI or hosted API                                                                |
+| module                           | responsibility                                                                                            |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `commands/`                      | Tauri bridge, one file per surface (`projects`, `repo`, `agent`, `context`, `settings`, `system`, `scan`) |
+| `capture/` / `platform/`         | Transcript watching and per-OS Accessibility                                                              |
+| `context/` / `db.rs`             | Per-project index (BM25 + recency), SQLite                                                                |
+| `git.rs` / `github.rs`           | Repository state/ops and GitHub device-flow                                                               |
+| `acp.rs` / `agents.rs`           | Coding-agent CLIs over ACP; Agent Mode pipeline                                                           |
+| `enhance.rs` / `hosted.rs`       | Tray Enhance, then local CLI or hosted API                                                                |
+| `usage.rs` / `capture/tokens.rs` | The Usage tab: tokens read from each tool's transcript, joined with changes and git                       |
+| `usage_sync.rs`                  | Those numbers (counts only) to openprompt.tech, for the dashboard and a team owner                        |
+| `policy.rs`                      | Team rules from openprompt.tech: each locked action refused in the command it guards                      |
 
 **React — `src/`**
 
@@ -72,7 +78,7 @@ the parts in more depth.
 | [2. Git Mode](docs/2-git-mode.md)             | Capture, index, Enhance, MCP server          |
 | [3. Git operations](docs/3-git-operations.md) | Branch, commit, push, GitHub                 |
 | [4. Agent Mode](docs/4-agent-mode.md)         | Connected CLIs, pipeline, ACP                |
-| [5. Pricing](docs/5-pricing-plans.md)         | Free vs Pro, hosted-API meters               |
+| [5. Pricing](docs/5-pricing-plans.md)         | Free vs Pro, hosted-API meters, team rules   |
 | [6. Distribution](docs/6-distribution.md)     | Developer ID, notarize, staple, CI           |
 | [7. Updater](docs/7-updater.md)               | In-app updates                               |
 | [8. Mac App Store](docs/8-mac-app-store.md)   | Why a sandboxed MAS build is blocked         |

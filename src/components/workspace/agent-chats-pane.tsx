@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { ChevronDownIcon, PencilIcon, PlusIcon, Trash2Icon } from 'lucide-react';
+import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { toast } from 'sonner';
 
 import {
@@ -268,6 +269,9 @@ export function AgentChatsPane({
   const [deleteTarget, setDeleteTarget] = React.useState<AgentContextItem | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [chatsOpen, setChatsOpen] = React.useState(true);
+  const rules = useTeamRules();
+  const canCreate = rules.can('createChats');
+  const canDelete = rules.can('deleteChats');
 
   const load = React.useCallback(() => {
     setLoading(true);
@@ -375,8 +379,12 @@ export function AgentChatsPane({
         {actions}
         <button
           type="button"
-          title="Start a fresh conversation"
-          className={cn(sidebarItemClass, 'bg-sidebar-accent/80 hover:bg-sidebar-accent')}
+          title={canCreate ? 'Start a fresh conversation' : LOCKED_BY_TEAM}
+          disabled={!canCreate}
+          className={cn(
+            sidebarItemClass,
+            'bg-sidebar-accent/80 hover:bg-sidebar-accent disabled:pointer-events-none disabled:opacity-50'
+          )}
           onClick={startNewChat}
         >
           <PlusIcon className="size-4 shrink-0 opacity-80" />
@@ -390,7 +398,7 @@ export function AgentChatsPane({
         <SectionToggle open={chatsOpen} onToggle={() => setChatsOpen(v => !v)}>
           Recent chats
         </SectionToggle>
-        {items.length > 0 && (
+        {items.length > 0 && canDelete && (
           <button
             type="button"
             disabled={busy}
@@ -402,10 +410,11 @@ export function AgentChatsPane({
         )}
         <button
           type="button"
-          title="Start a fresh conversation"
+          title={canCreate ? 'Start a fresh conversation' : LOCKED_BY_TEAM}
+          disabled={!canCreate}
           className={
-            'flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground' +
-            (items.length > 0 ? '' : ' ml-auto')
+            'flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50' +
+            (items.length > 0 && canDelete ? '' : ' ml-auto')
           }
           onClick={startNewChat}
         >
@@ -424,13 +433,16 @@ export function AgentChatsPane({
                 active={selectedId === null && !captureSelected}
                 subtitle={liveLabel(live)}
                 onClick={() => onSelect(null)}
-                onDelete={() =>
-                  setDeleteTarget({
-                    id: live.id,
-                    at: live.updatedAt,
-                    goal: live.title,
-                    title: live.title,
-                  })
+                onDelete={
+                  canDelete
+                    ? () =>
+                        setDeleteTarget({
+                          id: live.id,
+                          at: live.updatedAt,
+                          goal: live.title,
+                          title: live.title,
+                        })
+                    : undefined
                 }
                 deleteDisabled={busy || live.status === 'running'}
                 deleteTitle={
@@ -465,7 +477,7 @@ export function AgentChatsPane({
                           : undefined
                     }
                     onClick={() => onSelect(isLive ? null : item.id)}
-                    onDelete={() => setDeleteTarget(item)}
+                    onDelete={canDelete ? () => setDeleteTarget(item) : undefined}
                     deleteDisabled={busy || running}
                     deleteTitle={running ? 'This chat is running' : 'Delete this saved chat'}
                     onRename={title => void renameOne(item, title)}

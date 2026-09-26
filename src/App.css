@@ -60,6 +60,16 @@
   --gh-added: #1a7f37;
   --gh-deleted: #cf222e;
   --row-selected: #eaeef2;
+  /* Usage tab: one hue per AI tool. Assigned in this order (lib/usage.ts
+     TOOL_ORDER) and stacked in it, so neighbours stay apart under colour-blind
+     vision - validated for both themes. Labels never wear these. */
+  --tool-vscode: #2a78d6;
+  --tool-claude: #eb6834;
+  --tool-codex: #1baf7a;
+  --tool-cursor: #eda100;
+  --tool-antigravity: #e87ba4;
+  --tool-agent: #008300;
+  --tool-other: #898781;
 }
 
 @theme inline {
@@ -173,6 +183,14 @@
   --gh-added: #28a745;
   --gh-deleted: #d73a49;
   --row-selected: #394049;
+  /* the same hues, stepped for the dark surface */
+  --tool-vscode: #3987e5;
+  --tool-claude: #d95926;
+  --tool-codex: #199e70;
+  --tool-cursor: #c98500;
+  --tool-antigravity: #d55181;
+  --tool-agent: #008300;
+  --tool-other: #898781;
 }
 
 @layer base {

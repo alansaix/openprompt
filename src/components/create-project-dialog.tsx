@@ -13,11 +13,13 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { FolderPlusIcon, GitBranchIcon, Loader2Icon, PlusIcon, XIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import {
   githubClone,
   githubStatus,
   gitInitRepository,
   gitRepositoryOptions,
+  teamCheckFolders,
   type GitHubStatus,
 } from '@/store';
 
@@ -70,9 +72,13 @@ export function CreateProjectDialog({
     defaultPath: string;
   } | null>(null);
 
+  // A team that lists its repositories allows only clones of them: no new
+  // repository, and Clone picks from the list rather than taking any URL.
+  const { repos: listed } = useTeamRules();
+
   React.useEffect(() => {
-    if (dialogOpen) setTab(initialRoute);
-  }, [dialogOpen, initialRoute]);
+    if (dialogOpen) setTab(listed && initialRoute === 'new' ? 'clone' : initialRoute);
+  }, [dialogOpen, initialRoute, listed]);
 
   React.useEffect(() => {
     if (!dialogOpen) return;
@@ -152,12 +158,21 @@ export function CreateProjectDialog({
   };
 
   /** Add the folder in the field to this project. */
-  const addExisting = () => {
+  const addExisting = async () => {
     const path = existingPath.trim().replace(/[/\\]+$/, '');
     if (!path || takenBy('existing') || folders.length >= MAX_PROJECT_FOLDERS) return;
     if (folders.includes(path)) {
       setExistingError('That folder is already on this project.');
       return;
+    }
+    if (listed) {
+      // said now, on Add, rather than when Create is refused
+      try {
+        await teamCheckFolders([path]);
+      } catch (e) {
+        setExistingError(String(e));
+        return;
+      }
     }
     setFolders(f => [...f, path]);
     setExistingPath('');
@@ -337,15 +352,17 @@ export function CreateProjectDialog({
                   ] as const
                 ).map(([id, label, title, Icon]) => {
                   const on = tab === id;
+                  const locked = id === 'new' && listed !== null;
                   return (
                     <button
                       key={id}
                       type="button"
                       onClick={() => selectRoute(id)}
-                      title={title}
+                      title={locked ? LOCKED_BY_TEAM : title}
+                      disabled={locked}
                       aria-pressed={on}
                       className={cn(
-                        'flex min-h-9 min-w-0 flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-center text-xs font-medium leading-tight sm:flex-row sm:gap-1.5 sm:text-sm',
+                        'flex min-h-9 min-w-0 flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-center text-xs font-medium leading-tight disabled:pointer-events-none disabled:opacity-50 sm:flex-row sm:gap-1.5 sm:text-sm',
                         on
                           ? 'bg-primary text-primary-foreground hover:bg-primary/90'
                           : 'bg-muted text-foreground hover:bg-muted/80'
@@ -528,7 +545,7 @@ export function CreateProjectDialog({
                         value={existingPath}
                         onChange={e => setExistingPath(e.target.value)}
                         onKeyDown={e => {
-                          if (e.key === 'Enter') addExisting();
+                          if (e.key === 'Enter') void addExisting();
                         }}
                       />
                       <button
@@ -542,7 +559,7 @@ export function CreateProjectDialog({
                   </div>
                   <button
                     type="button"
-                    onClick={addExisting}
+                    onClick={() => void addExisting()}
                     disabled={
                       takenBy('existing') ||
                       !existingPath.trim() ||
@@ -554,7 +571,9 @@ export function CreateProjectDialog({
                   </button>
                   {existingError && <p className="text-sm text-destructive">{existingError}</p>}
                   <p className="text-xs text-muted-foreground">
-                    Any folder works - a repository or not. Add up to {MAX_PROJECT_FOLDERS}.
+                    {listed
+                      ? "Only a clone of one of your team's repositories."
+                      : `Any folder works - a repository or not. Add up to ${MAX_PROJECT_FOLDERS}.`}
                   </p>
                 </div>
               )}
@@ -566,16 +585,40 @@ export function CreateProjectDialog({
                     </p>
                   )}
 
-                  <Input
-                    className="h-9"
-                    placeholder="owner/repo or https://github.com/owner/repo"
-                    value={repo}
-                    disabled={cloning}
-                    onChange={e => setRepo(e.target.value)}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter') void clone();
-                    }}
-                  />
+                  {listed ? (
+                    listed.length === 0 ? (
+                      <p className="text-sm text-muted-foreground">
+                        Your team hasn&apos;t listed any repositories yet - ask your team owner to
+                        add one.
+                      </p>
+                    ) : (
+                      <select
+                        aria-label="Repository"
+                        className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                        value={repo}
+                        disabled={cloning}
+                        onChange={e => setRepo(e.target.value)}
+                      >
+                        <option value="">Choose one of your team&apos;s repositories</option>
+                        {listed.map(r => (
+                          <option key={r} value={r}>
+                            {r}
+                          </option>
+                        ))}
+                      </select>
+                    )
+                  ) : (
+                    <Input
+                      className="h-9"
+                      placeholder="owner/repo or https://github.com/owner/repo"
+                      value={repo}
+                      disabled={cloning}
+                      onChange={e => setRepo(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') void clone();
+                      }}
+                    />
+                  )}
                   <button
                     type="button"
                     onClick={() => void clone()}

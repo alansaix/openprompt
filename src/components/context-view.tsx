@@ -66,6 +66,7 @@ import {
   type SkippedFile,
   type Store,
 } from '@/store';
+import { useTeamRules } from '@/lib/use-team-rules';
 import { MAX_PROJECT_FOLDERS } from '@/components/nav-main';
 import {
   settingsBodyTextClass,
@@ -180,6 +181,8 @@ export function ContextView({
     };
   }, [project.id, JSON.stringify(folders)]);
 
+  // A team that lists its repositories allows only clones of them as folders.
+  const listed = useTeamRules().repos;
   const saveFolders = async (next: string[]) => {
     try {
       onStore(await setProjectFolders(project.id, next));
@@ -449,6 +452,12 @@ export function ContextView({
                   <FolderPlusIcon />
                   Add folder ({folders.length}/{MAX_PROJECT_FOLDERS})
                 </Button>
+                {listed && (
+                  <p className="text-xs text-muted-foreground">
+                    Your team allows only clones of its repositories:{' '}
+                    {listed.length ? listed.join(', ') : 'none listed yet'}.
+                  </p>
+                )}
               </CardContent>
             </Card>
           )}

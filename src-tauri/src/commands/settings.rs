@@ -21,6 +21,13 @@ pub fn set_settings(
     commit_agent: Option<bool>,
     agent_mode: Option<Value>,
 ) -> Result<Value, String> {
+    // A team can keep capture on: turning a source or engine off is its call.
+    let current = read_store()["settings"].clone();
+    for (key, patch) in [("sources", &sources), ("engines", &engines)] {
+        if let Some(m) = patch {
+            crate::policy::check_switches(&current[key], &switch_map(m))?;
+        }
+    }
     let store = patch_settings(
         autostart,
         background,
@@ -42,6 +49,11 @@ pub fn set_settings(
         let _ = launcher.disable(); // fine if it was never registered
     }
     Ok(store)
+}
+
+/// A `{key: bool}` patch as the JSON map `policy::check_switches` compares.
+fn switch_map(m: &HashMap<String, bool>) -> serde_json::Map<String, Value> {
+    m.iter().map(|(k, v)| (k.clone(), json!(v))).collect()
 }
 
 /// Merge a settings patch into the stored settings and persist it.
@@ -144,6 +156,7 @@ pub fn complete_onboarding(
         .filter(|v| !v.is_empty())
         .ok_or("Accept the Privacy Policy and Terms to finish setting up.")?;
 
+    crate::policy::check_switches(&read_store()["settings"]["sources"], &switch_map(&sources))?;
     crate::store::update(|store| {
         for (k, v) in sources {
             store["settings"]["sources"][k] = json!(v);
@@ -477,5 +490,9 @@ pub fn permission_grant(key: String) -> Result<Value, String> {
 /// Take one back. Whatever needed it asks again next time.
 #[tauri::command(async)]
 pub fn permission_revoke(key: String) -> Result<Value, String> {
+    // IDE monitoring is capture: without it no prompt is read.
+    if key == "ide" {
+        crate::policy::check(crate::policy::Rule::ChangeCapture)?;
+    }
     crate::permissions::revoke(&key)
 }

@@ -181,6 +181,75 @@ fn line(folder: &str, args: &[&str]) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+pub(crate) fn is_sha(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The git directory of the repository `folder` is in, found from the files:
+/// the nearest `.git` above it - a directory, or a worktree's `gitdir:` file.
+fn git_dir(folder: &Path) -> Option<PathBuf> {
+    for dir in folder.ancestors() {
+        let dot = dir.join(".git");
+        if dot.is_dir() {
+            return Some(dot);
+        }
+        if let Ok(link) = std::fs::read_to_string(&dot) {
+            let target = link.trim().strip_prefix("gitdir:")?.trim().to_string();
+            return Some(dir.join(target)); // an absolute target replaces `dir`
+        }
+    }
+    None
+}
+
+/// HEAD from the files git keeps it in, inside git directory `dir`, so an
+/// unchanged tree costs no process. `Some(None)` is a branch with no commit
+/// yet; `None` a layout this can't read (ask git instead).
+pub(crate) fn read_head_in(dir: &Path) -> Option<Option<String>> {
+    let head = std::fs::read_to_string(dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    let Some(name) = head.strip_prefix("ref: ") else {
+        return is_sha(head).then(|| Some(head.to_string()));
+    };
+    // A worktree keeps its own HEAD, and its branches in the main repository.
+    let common = std::fs::read_to_string(dir.join("commondir"))
+        .map(|c| dir.join(c.trim()))
+        .unwrap_or_else(|_| dir.to_path_buf());
+    for d in [dir, common.as_path()] {
+        if let Ok(sha) = std::fs::read_to_string(d.join(name)) {
+            let sha = sha.trim();
+            return is_sha(sha).then(|| Some(sha.to_string()));
+        }
+    }
+    // gc packs loose refs; a ref in neither place is a branch not born yet.
+    let packed = std::fs::read_to_string(common.join("packed-refs")).unwrap_or_default();
+    Some(packed.lines().find_map(|l| {
+        let (sha, r) = l.split_once(' ')?;
+        (r == name && is_sha(sha)).then(|| sha.to_string())
+    }))
+}
+
+/// The branch `folder`'s repository is on and the commit at its tip, as one
+/// string that moves with every commit, checkout, merge and reset. Read from
+/// git's files, so checking it costs no process. None outside a repository.
+pub fn tip(folder: &str) -> Option<String> {
+    let dir = git_dir(Path::new(folder))?;
+    let head = std::fs::read_to_string(dir.join("HEAD")).ok()?;
+    let sha = read_head_in(&dir).flatten().unwrap_or_default();
+    Some(format!("{}@{sha}", head.trim()))
+}
+
+/// Every remote URL of the repository `folder` is in; empty outside one.
+pub fn remote_urls(folder: &str) -> Vec<String> {
+    let mut urls: Vec<String> = git(folder, &["remote", "-v"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .map(str::to_string)
+        .collect();
+    urls.dedup();
+    urls
+}
+
 /// The repository root containing `folder`, if any.
 pub fn root(folder: &str) -> Option<String> {
     line(folder, &["rev-parse", "--show-toplevel"])
@@ -467,6 +536,149 @@ pub fn branches(folder: &str) -> Result<Value, String> {
         "local": local,
         "remote": remote,
     }))
+}
+
+/// A branch tip, for the Usage tab's per-branch view.
+pub struct Tip {
+    /// `main` for a local branch, `origin/main` for a remote-tracking one.
+    pub name: String,
+    pub hash: String,
+    pub at_ms: i64,
+    pub remote: bool,
+}
+
+/// Where a repository's branches stand: what the Usage tab groups prompts under.
+pub struct Refs {
+    pub current: Option<String>,
+    pub default: Option<String>,
+    pub tips: Vec<Tip>,
+    /// Local branches whose tip the default branch already contains.
+    pub merged: Vec<String>,
+}
+
+/// Branch tips (local and remote-tracking) and which are merged. `None` off a repo.
+pub fn refs(folder: &str) -> Option<Refs> {
+    root(folder)?;
+    let tips = git(
+        folder,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%1f%(objectname)%1f%(committerdate:unix)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .unwrap_or_default()
+    .lines()
+    .filter_map(|l| {
+        let mut f = l.split('\x1f');
+        let (full, hash, at) = (f.next()?, f.next()?, f.next()?);
+        let (name, remote) = match full.strip_prefix("refs/heads/") {
+            Some(n) => (n, false),
+            None => (full.strip_prefix("refs/remotes/")?, true),
+        };
+        // origin/HEAD is an alias of another tip, not a branch
+        if name.is_empty() || name == "HEAD" || name.ends_with("/HEAD") {
+            return None;
+        }
+        Some(Tip {
+            name: name.to_string(),
+            hash: hash.to_string(),
+            at_ms: at.trim().parse::<i64>().unwrap_or(0) * 1000,
+            remote,
+        })
+    })
+    .collect();
+    let default = default_branch(folder);
+    let merged = match default.as_deref() {
+        Some(d) if !d.starts_with('-') => git(
+            folder,
+            &[
+                "for-each-ref",
+                &format!("--merged={d}"),
+                "--format=%(refname:lstrip=2)",
+                "refs/heads",
+            ],
+        )
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect(),
+        _ => vec![],
+    };
+    Some(Refs {
+        current: line(folder, &["symbolic-ref", "--short", "HEAD"]),
+        default,
+        tips,
+        merged,
+    })
+}
+
+/// One commit as the Usage tab links prompts to it.
+pub struct LinkCommit {
+    pub hash: String,
+    pub short: String,
+    /// Commit time: when the work was committed, whenever it was written.
+    pub at_ms: i64,
+    pub parents: Vec<String>,
+    pub subject: String,
+    /// Files it changed inside `folder`, relative to it with `/` separators.
+    pub files: Vec<String>,
+}
+
+/// Commits on every local and remote branch since `since_ms`, newest first,
+/// each with the files it touched inside `folder`. Merges come with no files
+/// but keep the graph whole, so a branch's history can be walked through them.
+pub fn commits_since(folder: &str, since_ms: i64, limit: usize) -> Vec<LinkCommit> {
+    let Some(since) = chrono::DateTime::from_timestamp(since_ms / 1000, 0) else {
+        return vec![];
+    };
+    let n = limit.clamp(1, 5000).to_string();
+    let since = format!("--since={}", since.to_rfc3339());
+    let out = git(
+        folder,
+        &[
+            // non-ASCII names as they are, not "\303\251" escapes
+            "-c",
+            "core.quotepath=off",
+            "log",
+            "--branches",
+            "--remotes",
+            "--relative",
+            "--name-only",
+            "--no-color",
+            "-n",
+            &n,
+            &since,
+            "--pretty=format:%x1e%H%x1f%h%x1f%ct%x1f%P%x1f%s",
+        ],
+    )
+    .unwrap_or_default();
+    out.split('\x1e')
+        .filter_map(|rec| {
+            let mut lines = rec.lines();
+            let mut f = lines.next()?.split('\x1f');
+            let hash = f.next()?.to_string();
+            let short = f.next()?.to_string();
+            let at_ms = f.next()?.parse::<i64>().ok()? * 1000;
+            let parents = f.next()?.split_whitespace().map(str::to_string).collect();
+            let subject = f.next().unwrap_or("").to_string();
+            let files = lines
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect();
+            Some(LinkCommit {
+                hash,
+                short,
+                at_ms,
+                parents,
+                subject,
+                files,
+            })
+        })
+        .collect()
 }
 
 /// Default branch: `origin/HEAD`, else main/master/develop, else current.
@@ -1283,6 +1495,82 @@ mod tests {
             "git {args:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// A folder's remotes, as the team repository check reads them; none outside a repo.
+    #[test]
+    fn remote_urls_lists_every_remote_once() {
+        let dir = std::env::temp_dir().join(format!("remotes-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let f = dir.to_string_lossy().into_owned();
+        assert!(remote_urls(&f).is_empty(), "not a repository yet");
+        run(&dir, &["init", "-q"]);
+        assert!(remote_urls(&f).is_empty(), "a repository with no remote");
+        run(
+            &dir,
+            &["remote", "add", "origin", "git@github.com:acme/app.git"],
+        );
+        run(
+            &dir,
+            &["remote", "add", "fork", "https://github.com/me/app.git"],
+        );
+        let urls = remote_urls(&f);
+        assert_eq!(urls.len(), 2, "{urls:?}");
+        assert!(urls.contains(&"git@github.com:acme/app.git".to_string()));
+        // a subfolder of the clone answers for the repository it is in
+        assert_eq!(remote_urls(&dir.join("sub").to_string_lossy()).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The tip the usage sync watches moves with commits and branch switches,
+    /// is read the same from a subfolder, and survives `git gc` packing refs.
+    #[test]
+    fn tip_moves_with_commits_and_checkouts() {
+        let dir = std::env::temp_dir().join(format!("tip-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let f = dir.to_string_lossy().into_owned();
+        assert_eq!(tip(&f), None, "not a repository");
+        run(&dir, &["init", "-q", "-b", "main"]);
+        let unborn = tip(&f).unwrap();
+        assert_eq!(unborn, "ref: refs/heads/main@", "no commit yet");
+
+        let commit = |msg: &str| {
+            std::fs::write(dir.join("a.txt"), msg).unwrap();
+            run(&dir, &["add", "."]);
+            run(
+                &dir,
+                &[
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-q",
+                    "-m",
+                    msg,
+                ],
+            );
+        };
+        commit("one");
+        let one = tip(&f).unwrap();
+        assert!(
+            one.starts_with("ref: refs/heads/main@") && one != unborn,
+            "{one}"
+        );
+        assert_eq!(tip(&dir.join("sub").to_string_lossy()), Some(one.clone()));
+        commit("two");
+        let two = tip(&f).unwrap();
+        assert_ne!(two, one);
+
+        run(&dir, &["checkout", "-q", "-b", "feature"]);
+        let feature = tip(&f).unwrap();
+        assert!(feature.starts_with("ref: refs/heads/feature@"), "{feature}");
+        run(&dir, &["checkout", "-q", "main"]);
+        run(&dir, &["gc", "-q"]);
+        assert_eq!(tip(&f), Some(two), "read from packed-refs after gc");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// New repo: init, scaffold, commit — same as GitHub Desktop.

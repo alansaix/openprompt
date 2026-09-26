@@ -317,36 +317,12 @@ fn clear_stale_lock(repo: &Path) {
     }
 }
 
-fn is_sha(s: &str) -> bool {
-    matches!(s.len(), 40 | 64) && s.chars().all(|c| c.is_ascii_hexdigit())
-}
-
 /// HEAD from the files git keeps it in, so an unchanged tree costs no process.
-/// `Some(None)` is a repo with no commit yet; `None` a layout this can't read.
-fn read_head(repo: &Path) -> Option<Option<String>> {
-    let dir = repo.join(".git");
-    let head = std::fs::read_to_string(dir.join("HEAD")).ok()?;
-    let head = head.trim();
-    let Some(name) = head.strip_prefix("ref: ") else {
-        return is_sha(head).then(|| Some(head.to_string()));
-    };
-    if let Ok(sha) = std::fs::read_to_string(dir.join(name)) {
-        let sha = sha.trim();
-        return is_sha(sha).then(|| Some(sha.to_string()));
-    }
-    // gc packs loose refs; a ref in neither place is a branch not born yet.
-    let packed = std::fs::read_to_string(dir.join("packed-refs")).unwrap_or_default();
-    Some(packed.lines().find_map(|l| {
-        let (sha, r) = l.split_once(' ')?;
-        (r == name && is_sha(sha)).then(|| sha.to_string())
-    }))
-}
-
 fn head(repo: &Path) -> Option<String> {
-    read_head(repo).unwrap_or_else(|| {
+    crate::git::read_head_in(&repo.join(".git")).unwrap_or_else(|| {
         git(repo, &["rev-parse", "--verify", "-q", "HEAD"])
             .ok()
-            .filter(|s| is_sha(s))
+            .filter(|s| crate::git::is_sha(s))
     })
 }
 

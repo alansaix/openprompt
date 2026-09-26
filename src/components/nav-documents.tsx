@@ -30,6 +30,7 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar';
 import { exportProjectPrompts } from '@/lib/export-prompts';
+import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import {
   PauseIcon,
   PlayIcon,
@@ -67,6 +68,7 @@ export function NavDocuments({
   onOpenContext: (id: string) => void;
 }) {
   const { isMobile } = useSidebar();
+  const rules = useTeamRules();
   const [pendingDelete, setPendingDelete] = React.useState<Project | null>(null);
   const [renaming, setRenaming] = React.useState<{
     id: string;
@@ -139,8 +141,14 @@ export function NavDocuments({
                   <button
                     type="button"
                     className={iconBtn}
-                    disabled={isLocked(p)}
-                    title={isActive(p) ? 'Pause monitoring' : 'Resume monitoring'}
+                    disabled={isLocked(p) || (isActive(p) && !rules.can('pauseProjects'))}
+                    title={
+                      isActive(p) && !rules.can('pauseProjects')
+                        ? LOCKED_BY_TEAM
+                        : isActive(p)
+                          ? 'Pause monitoring'
+                          : 'Resume monitoring'
+                    }
                     onClick={e => {
                       e.stopPropagation();
                       onToggleActive(p.id, !isActive(p));
@@ -182,37 +190,46 @@ export function NavDocuments({
                         <PencilIcon />
                         <span>Rename</span>
                       </DropdownMenuItem>
-                      <DropdownMenuSub>
-                        <DropdownMenuSubTrigger>
-                          <DownloadIcon />
-                          <span>Export prompt</span>
-                        </DropdownMenuSubTrigger>
-                        <DropdownMenuSubContent>
+                      {rules.can('exportPrompts') && (
+                        <DropdownMenuSub>
+                          <DropdownMenuSubTrigger>
+                            <DownloadIcon />
+                            <span>Export prompt</span>
+                          </DropdownMenuSubTrigger>
+                          <DropdownMenuSubContent>
+                            <DropdownMenuItem
+                              onClick={() => {
+                                void exportProjectPrompts(p, 'md')
+                                  .then(() => toast('Exported as Markdown'))
+                                  .catch(e => toast.error(String(e)));
+                              }}
+                            >
+                              Markdown (.md)
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onClick={() => {
+                                void exportProjectPrompts(p, 'txt')
+                                  .then(() => toast('Exported as text'))
+                                  .catch(e => toast.error(String(e)));
+                              }}
+                            >
+                              Text (.txt)
+                            </DropdownMenuItem>
+                          </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                      )}
+                      {rules.can('deleteProjects') && (
+                        <>
+                          <DropdownMenuSeparator />
                           <DropdownMenuItem
-                            onClick={() => {
-                              void exportProjectPrompts(p, 'md')
-                                .then(() => toast('Exported as Markdown'))
-                                .catch(e => toast.error(String(e)));
-                            }}
+                            variant="destructive"
+                            onClick={() => setPendingDelete(p)}
                           >
-                            Markdown (.md)
+                            <Trash2Icon />
+                            <span>Delete</span>
                           </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={() => {
-                              void exportProjectPrompts(p, 'txt')
-                                .then(() => toast('Exported as text'))
-                                .catch(e => toast.error(String(e)));
-                            }}
-                          >
-                            Text (.txt)
-                          </DropdownMenuItem>
-                        </DropdownMenuSubContent>
-                      </DropdownMenuSub>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem variant="destructive" onClick={() => setPendingDelete(p)}>
-                        <Trash2Icon />
-                        <span>Delete</span>
-                      </DropdownMenuItem>
+                        </>
+                      )}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>

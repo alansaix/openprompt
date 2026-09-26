@@ -107,6 +107,7 @@ pub fn github_status() -> Value {
 /// Save a personal access token after verifying it with the GitHub API.
 #[tauri::command(async)]
 pub fn github_connect(token: String) -> Result<Value, String> {
+    crate::policy::check(crate::policy::Rule::ConnectGitHub)?;
     crate::github::connect(&token, "token")
 }
 
@@ -118,6 +119,7 @@ pub fn github_disconnect() -> Result<Value, String> {
 /// Start the browser sign-in: returns the code to show and the URL to open.
 #[tauri::command(async)]
 pub fn github_device_authorize(client_id: Option<String>) -> Result<Value, String> {
+    crate::policy::check(crate::policy::Rule::ConnectGitHub)?;
     crate::github::device_authorize(client_id.as_deref())
 }
 
@@ -130,6 +132,7 @@ pub fn github_device_poll(client_id: Option<String>, device_code: String) -> Res
 /// Clone a GitHub repository (`owner/repo` or a URL) into `dest_dir`.
 #[tauri::command(async)]
 pub fn github_clone(repo: String, dest_dir: String) -> Result<Value, String> {
+    crate::policy::check_clone(&repo)?;
     crate::git::clone_github(&repo, &dest_dir)
 }
 
@@ -143,6 +146,7 @@ pub fn git_init_repository(
     gitignore: Option<String>,
     license: Option<String>,
 ) -> Result<Value, String> {
+    crate::policy::check_new_repository()?;
     crate::git::init_repository(&crate::git::NewRepository {
         name: &name,
         parent: &parent_dir,

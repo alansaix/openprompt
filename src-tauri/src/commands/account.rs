@@ -70,3 +70,16 @@ pub fn account_sync() -> Value {
 pub fn auth_cancelled_message() -> &'static str {
     crate::auth::CANCELLED
 }
+
+/// The team rules this app enforces (none unless the account holds a team seat).
+#[tauri::command(async)]
+pub fn team_rules() -> Value {
+    crate::policy::status()
+}
+
+/// Whether these folders may become project folders under the team's repository list -
+/// the check `create_project` makes, asked early so a dialog can say so on Add.
+#[tauri::command(async)]
+pub fn team_check_folders(folders: Vec<String>) -> Result<(), String> {
+    crate::policy::check_folders(&folders)
+}

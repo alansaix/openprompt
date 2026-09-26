@@ -91,11 +91,37 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
             path TEXT NOT NULL,
             before TEXT,
             after TEXT,
-            reverted INTEGER NOT NULL DEFAULT 0
+            reverted INTEGER NOT NULL DEFAULT 0,
+            -- lines the change added/removed, counted when the Usage tab first
+            -- needs them; NULL = not counted yet
+            added INTEGER,
+            removed INTEGER
         );
         CREATE INDEX IF NOT EXISTS changes_prompt ON changes(prompt_id);
         CREATE INDEX IF NOT EXISTS changes_prompt_folder_path
             ON changes(prompt_id, folder, path);
+        -- a later edit to a change makes its counts stale
+        CREATE TRIGGER IF NOT EXISTS changes_counts_stale
+            AFTER UPDATE OF before, after ON changes
+            WHEN new.added IS NOT NULL BEGIN
+            UPDATE changes SET added = NULL, removed = NULL WHERE id = new.id;
+        END;
+        -- tokens each prompt's turn billed, as the tool's own transcript logs
+        -- them (see capture/tokens.rs); one row per prompt, summed over the turn
+        CREATE TABLE IF NOT EXISTS prompt_usage(
+            prompt_id INTEGER PRIMARY KEY,
+            -- the transcript the prompt was read from: the turn's usage lines
+            -- follow it there, also after a restart
+            transcript TEXT,
+            model TEXT,
+            input INTEGER NOT NULL DEFAULT 0,
+            output INTEGER NOT NULL DEFAULT 0,
+            cache_read INTEGER NOT NULL DEFAULT 0,
+            cache_write INTEGER NOT NULL DEFAULT 0,
+            requests INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS prompt_usage_transcript
+            ON prompt_usage(transcript, prompt_id);
         -- files the user indexed into a project's context (see context.rs);
         -- one row per (project, absolute path), refreshed by a context sync
         CREATE TABLE IF NOT EXISTS context_files(
@@ -414,6 +440,9 @@ pub fn insert(
                 params![project_id, text, source, at as i64, did, folder, branch, sha],
             )
             .map_err(err)?;
+        if n > 0 {
+            crate::usage_sync::changed();
+        }
         return Ok(n > 0);
     }
     // no dedupe id: coalesce same source+text within 3s only
@@ -434,6 +463,7 @@ pub fn insert(
         params![project_id, text, source, at as i64, folder, branch, sha],
     )
     .map_err(err)?;
+    crate::usage_sync::changed();
     Ok(true)
 }
 
@@ -550,9 +580,14 @@ pub fn delete_prompts(conn: &Connection, ids: &[i64]) -> Result<usize, String> {
         // the prompts row via the prompts_ad trigger.
         conn.execute("DELETE FROM changes WHERE prompt_id = ?1", params![id])
             .map_err(err)?;
+        conn.execute("DELETE FROM prompt_usage WHERE prompt_id = ?1", params![id])
+            .map_err(err)?;
         gone += conn
             .execute("DELETE FROM prompts WHERE id = ?1", params![id])
             .map_err(err)?;
+    }
+    if gone > 0 {
+        crate::usage_sync::changed();
     }
     Ok(gone)
 }
@@ -564,6 +599,101 @@ pub fn set_favorite(conn: &Connection, prompt_id: i64, favorite: bool) -> Result
     )
     .map_err(err)?;
     Ok(())
+}
+
+/// Open a prompt's token tally, noting the transcript its turn is logged in.
+/// A second call for the same prompt keeps the first row.
+pub fn begin_usage(conn: &Connection, prompt_id: i64, transcript: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR IGNORE INTO prompt_usage(prompt_id, transcript) VALUES (?1, ?2)",
+        params![prompt_id, transcript],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+/// Add tokens to a prompt's tally. `model` replaces the stored one when given.
+pub fn add_usage(
+    conn: &Connection,
+    prompt_id: i64,
+    t: &crate::usage::Tokens,
+    model: Option<&str>,
+) -> Result<(), String> {
+    if t.is_empty() {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO prompt_usage(prompt_id, model, input, output, cache_read, cache_write, requests)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(prompt_id) DO UPDATE SET
+             model = COALESCE(excluded.model, model),
+             input = input + excluded.input,
+             output = output + excluded.output,
+             cache_read = cache_read + excluded.cache_read,
+             cache_write = cache_write + excluded.cache_write,
+             requests = requests + excluded.requests",
+        params![
+            prompt_id,
+            model,
+            t.input as i64,
+            t.output as i64,
+            t.cache_read as i64,
+            t.cache_write as i64,
+            t.requests as i64
+        ],
+    )
+    .map_err(err)?;
+    crate::usage_sync::changed();
+    Ok(())
+}
+
+/// Replace a prompt's tally with a whole run's total - Agent Mode, which counts
+/// its own calls rather than reading them from a transcript.
+pub fn set_usage(
+    conn: &Connection,
+    prompt_id: i64,
+    t: &crate::usage::Tokens,
+    model: Option<&str>,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR REPLACE INTO prompt_usage(prompt_id, model, input, output, cache_read,
+             cache_write, requests)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            prompt_id,
+            model,
+            t.input as i64,
+            t.output as i64,
+            t.cache_read as i64,
+            t.cache_write as i64,
+            t.requests as i64
+        ],
+    )
+    .map_err(err)?;
+    crate::usage_sync::changed();
+    Ok(())
+}
+
+/// The newest prompt still on record that was read from `transcript` - where
+/// a turn already under way when the app started keeps adding its tokens.
+pub fn last_usage_prompt(conn: &Connection, transcript: &str) -> Option<i64> {
+    conn.query_row(
+        "SELECT u.prompt_id FROM prompt_usage u JOIN prompts p ON p.id = u.prompt_id
+         WHERE u.transcript = ?1 ORDER BY u.prompt_id DESC LIMIT 1",
+        [transcript],
+        |r| r.get(0),
+    )
+    .ok()
+}
+
+/// The stored prompt a transcript line became, by the line's dedupe id.
+pub fn prompt_by_dedupe(conn: &Connection, dedupe_id: &str) -> Option<i64> {
+    conn.query_row(
+        "SELECT id FROM prompts WHERE dedupe_id = ?1",
+        [dedupe_id],
+        |r| r.get(0),
+    )
+    .ok()
 }
 
 /// Chunk size: enough for a function, small enough a hit points at the relevant part.
@@ -767,6 +897,9 @@ pub fn rank_context_files(
 pub fn delete_project_data(conn: &Connection, project_id: &str, folders: &[String]) -> usize {
     let mut rows = 0;
     for sql in [
+        // before the prompts it hangs off, which is how it finds them
+        "DELETE FROM prompt_usage WHERE prompt_id IN
+             (SELECT id FROM prompts WHERE project_id = ?1)",
         "DELETE FROM prompts WHERE project_id = ?1",
         "DELETE FROM changes WHERE project_id = ?1",
         "DELETE FROM context_files WHERE project_id = ?1",
@@ -781,6 +914,7 @@ pub fn delete_project_data(conn: &Connection, project_id: &str, folders: &[Strin
             .unwrap_or(0);
     }
     crate::prompt_git::drop_repo(project_id);
+    crate::usage_sync::changed();
     rows
 }
 

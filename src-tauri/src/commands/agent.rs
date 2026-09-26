@@ -2,6 +2,8 @@
 
 use serde_json::{json, Value};
 
+use crate::policy::Rule;
+
 /// Installed, bound, and how each CLI would start.
 #[tauri::command(async)]
 pub fn acp_status() -> Value {
@@ -11,11 +13,13 @@ pub fn acp_status() -> Value {
 /// Add or refresh one agent: ACP handshake, then persist.
 #[tauri::command(async)]
 pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value, String> {
+    crate::policy::check(Rule::ConnectAgents)?;
     // Hosted agent: sign-in is the handshake; this flag is the Connect switch.
     if agent
         .as_deref()
         .is_some_and(|id| crate::acp::is_hosted(id.trim()))
     {
+        crate::policy::check_agent(crate::openprompt_agent::AGENT_ID)?;
         if !crate::openprompt_agent::available() {
             return Err(
                 "Sign in to OpenPrompt first - the OpenPrompt agent runs on your account.".into(),
@@ -34,6 +38,7 @@ pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value,
     }
     let binding = crate::acp::check(agent.as_deref(), command.as_deref())?;
     let id = binding["agentId"].as_str().unwrap_or("").to_string();
+    crate::policy::check_agent(&id)?;
     crate::store::update(|store| {
         let mut list = current_agents(store);
         if let Some(i) = list
@@ -92,6 +97,7 @@ pub fn acp_unbind(agent: Option<String>) -> Result<Value, String> {
 /// Point a connected CLI at a model; empty `model` restores the CLI default.
 #[tauri::command(async)]
 pub fn acp_set_model(agent: String, model: String) -> Result<Value, String> {
+    crate::policy::check(Rule::ConnectAgents)?;
     crate::store::update(|store| {
         let mut list = current_agents(store);
         let i = list
@@ -223,6 +229,7 @@ pub fn agent_cancel_task() -> Value {
 /// Forget the project's persisted agent chats.
 #[tauri::command(async)]
 pub fn agent_clear_context(project_id: String) -> Result<Value, String> {
+    crate::policy::check(Rule::DeleteChats)?;
     let sessions = crate::session::clear_project(&project_id)?;
     let viking = crate::agents::clear_context(&project_id).unwrap_or(0);
     Ok(json!({ "cleared": sessions + viking }))
@@ -231,6 +238,7 @@ pub fn agent_clear_context(project_id: String) -> Result<Value, String> {
 /// Drop one saved agent chat.
 #[tauri::command(async)]
 pub fn agent_delete_context_task(project_id: String, task_id: String) -> Result<Value, String> {
+    crate::policy::check(Rule::DeleteChats)?;
     match crate::session::delete(&task_id) {
         Ok(()) => Ok(json!({ "deleted": true })),
         Err(e) => {
@@ -327,6 +335,11 @@ pub fn save_team_agent(
     // `agent` or `agent:model` this member runs on; empty leaves it automatic.
     model: Option<String>,
 ) -> Result<Value, String> {
+    crate::policy::check(Rule::ManageTeamAgents)?;
+    // A remote agent is another app reached over the network.
+    if url.as_deref().is_some_and(|u| !u.trim().is_empty()) {
+        crate::policy::check(Rule::ConnectApps)?;
+    }
     let id = match id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) => Some(
             s.parse::<i64>()
@@ -411,6 +424,7 @@ pub fn enhance_team_agent(
 
 #[tauri::command(async)]
 pub fn delete_team_agent(id: String) -> Result<(), String> {
+    crate::policy::check(Rule::ManageTeamAgents)?;
     let id: i64 = id.parse().map_err(|_| "Agent not found".to_string())?;
     crate::db::delete_team_agent(&crate::db::open()?, id)
 }
@@ -432,6 +446,7 @@ pub fn openprompt_agent_set_model(
     model: Option<String>,
     patch: Option<Value>,
 ) -> Result<Value, String> {
+    crate::policy::check(Rule::ConnectAgents)?;
     let body = match patch {
         Some(p) => p,
         None => match (mode, model) {

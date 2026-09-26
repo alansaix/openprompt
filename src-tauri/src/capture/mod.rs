@@ -5,6 +5,7 @@ mod claude;
 mod codex;
 mod cursor;
 pub mod parse;
+mod tokens;
 mod vscode;
 mod watch;
 

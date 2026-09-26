@@ -639,12 +639,19 @@ fn hosted_binding() -> Value {
     })
 }
 
-/// Stored CLIs plus the hosted agent when the plan includes it and it is on.
+/// Stored CLIs plus the hosted agent when the plan includes it and it is on -
+/// less any agent the team does not allow. Every roster reads this, so an
+/// agent a team rules out runs nowhere: Agent Mode, Enhance, commit messages.
 fn bindings() -> Vec<Value> {
     let mut list = stored_bindings();
     if crate::openprompt_agent::connected() {
         list.insert(0, hosted_binding());
     }
+    list.retain(|b| {
+        b["agentId"]
+            .as_str()
+            .is_none_or(crate::policy::agent_allowed)
+    });
     list
 }
 
@@ -861,6 +868,8 @@ pub fn detect() -> Value {
                 "command": run.as_ref().map(|(_, c)| c.clone()),
                 "via": run.as_ref().map(|(s, _)| *s),
                 "connected": connected_ids.contains(&a.id),
+                // the team does not allow it: not connectable, and never run
+                "blocked": !crate::policy::agent_allowed(a.id),
                 // handshake metadata when this row is connected
                 "binding": binding,
             })

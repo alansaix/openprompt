@@ -2963,6 +2963,10 @@ fn finish(app: &tauri::AppHandle, mut task: Value, phase: &str, error: Option<St
     ) {
         if let Ok(conn) = crate::db::open() {
             let _ = crate::track::settle_prompt(&conn, project_id, id);
+            let (tokens, model) = run_tokens(&task);
+            if !tokens.is_empty() {
+                let _ = crate::db::set_usage(&conn, id, &tokens, model.as_deref());
+            }
         }
     }
     // Stopped and crashed runs still belong in the chat list, so New chat is
@@ -2981,6 +2985,42 @@ fn finish(app: &tauri::AppHandle, mut task: Value, phase: &str, error: Option<St
         }
     }
     publish(app, &task);
+}
+
+/// A run's tokens - the planner's plus every sub-task's - and the agent that
+/// wrote the most of them, for the goal's Usage tally.
+fn run_tokens(task: &Value) -> (crate::usage::Tokens, Option<String>) {
+    let n = |v: &Value, k: &str| v[k].as_u64().unwrap_or(0);
+    let mut t = crate::usage::Tokens::default();
+    let mut by_agent: std::collections::HashMap<String, u64> = Default::default();
+    let mut take = |agent: Option<&str>, input: u64, output: u64| {
+        if input + output == 0 {
+            return;
+        }
+        t.input += input;
+        t.output += output;
+        t.requests += 1;
+        if let Some(a) = agent.filter(|a| !a.is_empty() && *a != "pipeline") {
+            *by_agent.entry(a.to_string()).or_default() += output.max(1);
+        }
+    };
+    take(
+        task["planner"].as_str(),
+        n(task, "plannerInputTokens"),
+        n(task, "plannerOutputTokens"),
+    );
+    for st in task["subtasks"].as_array().into_iter().flatten() {
+        take(
+            st["agent"].as_str(),
+            n(st, "inputTokens"),
+            n(st, "outputTokens"),
+        );
+    }
+    let model = by_agent
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+        .map(|(a, _)| a);
+    (t, model)
 }
 
 fn push_message(task: &mut Value, from: &str, to: &str, kind: &str, text: &str) {

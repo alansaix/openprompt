@@ -28,6 +28,43 @@ pub fn prompt(line: &Value) -> Option<String> {
     })
 }
 
+/// When the user sent the turn [`prompt`] returns, in epoch ms, from the
+/// `<timestamp>` Cursor writes before the query ("Saturday, Sep 26, 2026,
+/// 12:35 PM (UTC+5:30)"). Cursor logs a turn once it is over, so its edits are
+/// already on disk; they are the files written after this. It is only to the
+/// minute, so this is the start of that minute.
+pub fn sent_at(line: &Value) -> Option<u64> {
+    if line["role"].as_str() != Some("user") {
+        return None;
+    }
+    let t = text_from_content(&line["message"]["content"]);
+    parse_timestamp(strip_tag(&t, "<timestamp>", "</timestamp>")?.trim())
+}
+
+fn parse_timestamp(s: &str) -> Option<u64> {
+    let (when, zone) = s.rsplit_once(" (UTC")?;
+    let zone = zone.strip_suffix(')')?;
+    let east = match zone.split_at_checked(1) {
+        None | Some(("", _)) => 0,
+        Some((sign, hm)) => {
+            let (h, m) = hm.split_once(':').unwrap_or((hm, "0"));
+            let secs = h.parse::<i32>().ok()? * 3600 + m.parse::<i32>().ok()? * 60;
+            match sign {
+                "+" => secs,
+                "-" => -secs,
+                _ => return None,
+            }
+        }
+    };
+    // Drop the weekday: "Sep 26, 2026, 12:35 PM".
+    let when = when.split_once(", ")?.1;
+    let local = chrono::NaiveDateTime::parse_from_str(when, "%b %d, %Y, %I:%M %p").ok()?;
+    let at = local
+        .and_local_timezone(chrono::FixedOffset::east_opt(east)?)
+        .single()?;
+    u64::try_from(at.timestamp_millis()).ok()
+}
+
 /// Cursor injects these as `<user_query>` after a task or subagent, not from the box.
 fn is_cursor_system(t: &str) -> bool {
     t.starts_with("Briefly inform the user about the task result")
@@ -153,6 +190,33 @@ fn decode_dashed_path_from(root: &std::path::Path, enc: &str) -> Option<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The send time comes from the line's `<timestamp>`, in its own zone.
+    #[test]
+    fn sent_at_reads_the_query_timestamp() {
+        let line = |stamp: &str| {
+            serde_json::json!({"role": "user", "message": {"content": [{"type": "text",
+                "text": format!("<timestamp>{stamp}</timestamp>\n<user_query>\nfix it\n</user_query>")}]}})
+        };
+        assert_eq!(
+            sent_at(&line("Saturday, Sep 26, 2026, 12:35 PM (UTC+5:30)")),
+            Some(1_790_406_300_000)
+        );
+        assert_eq!(
+            sent_at(&line("Sunday, Sep 6, 2026, 9:05 AM (UTC-4)")),
+            Some(1_788_699_900_000)
+        );
+        assert!(sent_at(&line("not a time")).is_none());
+        assert!(
+            sent_at(&serde_json::json!({"role": "user", "message": {"content": "hi"}})).is_none()
+        );
+        let reply = serde_json::json!({"role": "assistant", "message": {"content": [{"type": "text",
+            "text": "<timestamp>Saturday, Sep 26, 2026, 12:35 PM (UTC+5:30)</timestamp>"}]}});
+        assert!(
+            sent_at(&reply).is_none(),
+            "only the user's line carries the send time"
+        );
+    }
 
     /// No machine-specific paths: the test builds its own throwaway tree
     #[test]

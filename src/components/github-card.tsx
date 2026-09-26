@@ -11,10 +11,12 @@ import {
   settingsFieldLabelClass,
 } from '@/components/workspace/shared';
 import { useGithubConnect } from '@/lib/use-github';
+import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { openUrl } from '@/store';
 
 /** GitHub sign-in via device flow or a PAT — Git no longer accepts passwords. */
 export function GithubCard() {
+  const locked = !useTeamRules().can('connectGitHub');
   const [ghToken, setGhToken] = useState('');
   const [showToken, setShowToken] = useState(false);
   const {
@@ -103,15 +105,26 @@ export function GithubCard() {
         ) : (
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" disabled={ghBusy} onClick={() => void startOauth()}>
+              <Button
+                size="sm"
+                disabled={ghBusy || locked}
+                title={locked ? LOCKED_BY_TEAM : undefined}
+                onClick={() => void startOauth()}
+              >
                 {ghBusy ? 'Opening browser…' : 'Connect with GitHub'}
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => setShowToken(v => !v)}>
-                {showToken ? 'Hide token option' : 'Use a token instead'}
-              </Button>
+              {!locked && (
+                <Button variant="ghost" size="sm" onClick={() => setShowToken(v => !v)}>
+                  {showToken ? 'Hide token option' : 'Use a token instead'}
+                </Button>
+              )}
             </div>
-            <p className="text-sm text-muted-foreground">Opens GitHub in your browser.</p>
-            {showToken && (
+            <p className="text-sm text-muted-foreground">
+              {locked
+                ? 'Your team has turned off connecting a GitHub account.'
+                : 'Opens GitHub in your browser.'}
+            </p>
+            {showToken && !locked && (
               <div className="space-y-1.5 border-t pt-3">
                 <Label htmlFor="gh-token" className={settingsFieldLabelClass}>
                   Personal access token

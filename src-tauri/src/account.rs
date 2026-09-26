@@ -83,7 +83,9 @@ fn load_disk() -> Option<Value> {
     Some(v)
 }
 
+/// A fresh snapshot from the website: cache it, and take the team rules it carries.
 fn save_disk(v: &Value) {
+    crate::policy::remember(v);
     let p = cache_path();
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);

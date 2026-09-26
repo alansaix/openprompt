@@ -23,6 +23,7 @@ mod openprompt_agent;
 mod paths;
 mod permissions;
 mod platform;
+mod policy;
 mod proc;
 mod prompt_git;
 mod router;
@@ -32,6 +33,8 @@ mod session;
 mod store;
 mod track;
 mod tray;
+mod usage;
+mod usage_sync;
 
 use tauri::Manager;
 
@@ -85,6 +88,8 @@ pub fn run() {
             commands::auth_sign_out,
             commands::account_state,
             commands::account_sync,
+            commands::team_rules,
+            commands::team_check_folders,
             commands::auth_cancelled_message,
             commands::get_store,
             commands::store_revision,
@@ -110,6 +115,10 @@ pub fn run() {
             commands::sync_changes,
             commands::revert_prompt,
             commands::revert_change,
+            commands::get_usage,
+            commands::usage_sync_status,
+            commands::usage_sync_set,
+            commands::usage_sync_now,
             commands::git_project,
             commands::git_info,
             commands::git_log,
@@ -279,6 +288,9 @@ pub fn run() {
 
             // file-change scanning: its own thread, never the main one
             commands::spawn_scan_loop();
+
+            // Usage-tab numbers to openprompt.tech (Settings → App), counts only.
+            usage_sync::spawn();
 
             // A token revoked while closed should read as disconnected.
             std::thread::spawn(github::revalidate);

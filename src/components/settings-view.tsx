@@ -28,6 +28,9 @@ import { LegalView } from '@/components/legal-view';
 import { NotchSettingsCard } from '@/components/notch-settings-card';
 import { PermissionsCard } from '@/components/permissions-card';
 import { PlanCard } from '@/components/plan-card';
+import { UsageSyncCard } from '@/components/usage-sync-card';
+import { TeamRulesCard } from '@/components/team-rules-card';
+import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -105,6 +108,8 @@ export function SettingsView({
   // so the displayed value falls back to the same defaults the backend uses.
   const autostartOn = s.autostart === true;
   const backgroundOn = s.background !== false;
+  // A team can keep capture on: a switch that is on cannot be turned off.
+  const captureLocked = !useTeamRules().can('changeCapture');
   const [platform, setPlatform] = useState('');
   useEffect(() => {
     setMounted(true);
@@ -153,7 +158,12 @@ export function SettingsView({
       </Sidebar>
       <SidebarInset className="min-h-0 overflow-y-auto overscroll-none">
         <div className={settingsPageClass}>
-          {section === 'plan' && <PlanCard />}
+          {section === 'plan' && (
+            <>
+              <PlanCard />
+              <TeamRulesCard />
+            </>
+          )}
 
           {section === 'agents' && (
             <>
@@ -262,6 +272,7 @@ export function SettingsView({
                   </div>
                 </CardContent>
               </Card>
+              <UsageSyncCard />
               <UpdatesCard />
             </>
           )}
@@ -289,6 +300,8 @@ export function SettingsView({
                     <Checkbox
                       id="engine-disk"
                       checked={s.engines?.disk !== false}
+                      disabled={captureLocked && s.engines?.disk !== false}
+                      title={captureLocked ? LOCKED_BY_TEAM : undefined}
                       onCheckedChange={v => save({ engines: { ...s.engines, disk: v === true } })}
                     />
                     <div className="space-y-1">
@@ -302,6 +315,8 @@ export function SettingsView({
                     <Checkbox
                       id="engine-ax"
                       checked={s.engines?.ax !== false}
+                      disabled={captureLocked && s.engines?.ax !== false}
+                      title={captureLocked ? LOCKED_BY_TEAM : undefined}
                       onCheckedChange={v => save({ engines: { ...s.engines, ax: v === true } })}
                     />
                     <div className="space-y-1">
@@ -330,6 +345,8 @@ export function SettingsView({
                       <Checkbox
                         id={`src-${key}`}
                         checked={s.sources?.[key] !== false}
+                        disabled={captureLocked && s.sources?.[key] !== false}
+                        title={captureLocked ? LOCKED_BY_TEAM : undefined}
                         onCheckedChange={v =>
                           save({ sources: { ...s.sources, [key]: v === true } })
                         }

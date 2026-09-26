@@ -11,12 +11,14 @@ import {
   settingsFieldLabelClass,
 } from '@/components/workspace/shared';
 import { ideIndexSet, ideIndexStatus, type IdeIndexRow, type IdeIndexStatus } from '@/store';
+import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 
 /**
  * The project index as an MCP server in every installed IDE, so their agents
  * can search a whole project - every folder - not just the one they opened.
  */
 export function IdeIndexCard() {
+  const appsLocked = !useTeamRules().can('connectApps');
   const [status, setStatus] = useState<IdeIndexStatus | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -55,7 +57,9 @@ export function IdeIndexCard() {
           <Checkbox
             id="ide-index"
             checked={status?.on ?? true}
-            disabled={!status || busy}
+            // off, and connecting apps is locked: it stays off
+            disabled={!status || busy || (!status.on && appsLocked)}
+            title={!status?.on && appsLocked ? LOCKED_BY_TEAM : undefined}
             onCheckedChange={v => void toggle(v === true)}
           />
           <div className="space-y-1">

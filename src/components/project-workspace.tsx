@@ -2,6 +2,7 @@ import * as React from 'react';
 import { toast } from 'sonner';
 import {
   ArrowDownToLineIcon,
+  ChartColumnIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -62,6 +63,7 @@ import {
   useNotesListWidth,
 } from '@/components/project-picker';
 import { useDraft } from '@/lib/use-draft';
+import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { cn } from '@/lib/utils';
 import type { View } from '@/components/app-sidebar';
 import { AgentModeToolbar } from '@/components/agent-mode-view';
@@ -90,6 +92,7 @@ import {
 } from '@/components/workspace/git-actions';
 import { NoteEditor } from '@/components/workspace/note-editor';
 import { NotesPane } from '@/components/workspace/notes-pane';
+import { UsagePane } from '@/components/workspace/usage-pane';
 import {
   SORT_LABELS,
   SORT_OPTIONS,
@@ -134,6 +137,7 @@ import {
   type Project,
   type Prompt,
   type Store,
+  type UsagePrompt,
 } from '@/store';
 
 /**
@@ -238,6 +242,7 @@ export function ProjectWorkspace({
   onResumeOnboarding,
 }: Props) {
   const folders = React.useMemo(() => projectFolders(project), [project]);
+  const rules = useTeamRules();
   const [folder, setFolder] = React.useState(folders[0] ?? '');
   const [info, setInfo] = React.useState<GitInfo | null>(null);
   const [branches, setBranches] = React.useState<GitBranches | null>(null);
@@ -421,11 +426,41 @@ export function ProjectWorkspace({
     };
   }, [agentShowUsage, agentShowSettings]);
 
-  const [pane, setPane] = React.useState<'chat' | 'git' | 'notes' | 'prompt'>('chat');
+  const [pane, setPane] = React.useState<'chat' | 'git' | 'notes' | 'usage' | 'prompt'>('chat');
   const gitOpen = pane === 'git';
-  const togglePane = (next: 'git' | 'notes') => setPane(p => (p === next ? 'chat' : next));
+  const togglePane = (next: 'git' | 'notes' | 'usage') =>
+    setPane(p => (p === next ? 'chat' : next));
   const notesOpen = pane === 'notes';
-  const capturesOpen = viewingCaptures && !gitOpen && !notesOpen;
+  const usageOpen = pane === 'usage';
+  /** Where the prompt pane's Back goes: the chat, or the Usage tab it was opened from. */
+  const [promptFrom, setPromptFrom] = React.useState<'chat' | 'usage'>('chat');
+  // Switching project or folder drops the open prompt; go back rather than show nothing.
+  React.useEffect(() => {
+    if (pane === 'prompt' && !selectedPrompt) setPane(promptFrom);
+  }, [pane, selectedPrompt, promptFrom]);
+  const capturesOpen = viewingCaptures && !gitOpen && !notesOpen && !usageOpen;
+  const openPromptFromUsage = React.useCallback(
+    (u: UsagePrompt, promptFolder: string | null) => {
+      // The loaded prompt carries the whole text; the report only its opening.
+      const loaded = allPrompts.find(p => p.id === u.id);
+      setSelectedPrompt(
+        loaded ?? {
+          id: u.id,
+          text: u.text,
+          source: u.source,
+          at: u.at,
+          changes: u.files.length,
+          revertedChanges: u.files.filter(f => f[4]).length,
+          folder: promptFolder ?? undefined,
+          branch: u.branch ?? undefined,
+          commit: u.head ?? undefined,
+        }
+      );
+      setPromptFrom('usage');
+      setPane('prompt');
+    },
+    [allPrompts]
+  );
 
   React.useEffect(() => {
     setOpenPath('');
@@ -815,7 +850,8 @@ export function ProjectWorkspace({
             variant="ghost"
             size="sm"
             className="h-7 gap-1.5 rounded-sm px-2 text-sm font-normal text-muted-foreground hover:text-destructive"
-            title="Delete all captures"
+            title={rules.can('deletePrompts') ? 'Delete all captures' : LOCKED_BY_TEAM}
+            disabled={!rules.can('deletePrompts')}
             onClick={() => setConfirmCaptureDelete(activeSession.id)}
           >
             <Trash2Icon className="size-3.5" />
@@ -868,6 +904,7 @@ export function ProjectWorkspace({
                   className="mt-1 flex w-fit items-center gap-1.5 rounded-md border bg-background px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   onClick={() => {
                     setSelectedPrompt(p);
+                    setPromptFrom('chat');
                     setPane('prompt');
                   }}
                 >
@@ -1215,8 +1252,9 @@ export function ProjectWorkspace({
                 >
                   <button
                     type="button"
-                    className="h-full w-full border-r-0 text-left outline-none transition-colors hover:bg-muted/80"
-                    title="New note"
+                    className="h-full w-full border-r-0 text-left outline-none transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-50"
+                    title={rules.can('createNotes') ? 'New note' : LOCKED_BY_TEAM}
+                    disabled={!rules.can('createNotes')}
                     onClick={() => void createAndSelectNote()}
                   >
                     <ToolbarSegment compact label="New note" className="pointer-events-none w-full">
@@ -1527,6 +1565,24 @@ export function ProjectWorkspace({
                       <FileText className="size-4 shrink-0 opacity-70" />
                       <span className="min-w-0 flex-1 truncate">Notes</span>
                     </button>
+                    <button
+                      type="button"
+                      aria-pressed={usageOpen || (pane === 'prompt' && promptFrom === 'usage')}
+                      className={cn(
+                        sidebarItemClass,
+                        (usageOpen || (pane === 'prompt' && promptFrom === 'usage')) &&
+                          'bg-sidebar-accent hover:bg-sidebar-accent'
+                      )}
+                      title={
+                        usageOpen
+                          ? 'Hide usage'
+                          : 'AI tool usage across this project - by tool, branch and commit'
+                      }
+                      onClick={() => togglePane('usage')}
+                    >
+                      <ChartColumnIcon className="size-4 shrink-0 opacity-70" />
+                      <span className="min-w-0 flex-1 truncate">Usage</span>
+                    </button>
                   </>
                 }
                 projectId={project.id}
@@ -1568,9 +1624,9 @@ export function ProjectWorkspace({
                         variant="ghost"
                         size="sm"
                         className="h-7 gap-1.5 px-2 text-sm font-normal text-muted-foreground"
-                        onClick={() => setPane('chat')}
+                        onClick={() => setPane(promptFrom)}
                       >
-                        ← Back to chat
+                        {promptFrom === 'usage' ? '← Back to usage' : '← Back to chat'}
                       </Button>
                       <SourceMark
                         source={(selectedPrompt.source || '').trim().toLowerCase() as SourceFilter}
@@ -1774,6 +1830,14 @@ export function ProjectWorkspace({
                     </div>
                   </div>
                 ) : null}
+                {/* Kept mounted behind a prompt opened from it, so Back finds its filters. */}
+                {(usageOpen || (pane === 'prompt' && promptFrom === 'usage')) && (
+                  <div
+                    className={cn('min-h-0 min-w-0 flex-1 flex-col', usageOpen ? 'flex' : 'hidden')}
+                  >
+                    <UsagePane projectId={project.id} onOpenPrompt={openPromptFromUsage} />
+                  </div>
+                )}
                 <div
                   className={cn(
                     'min-h-0 min-w-0 flex-1 flex-col overflow-hidden',

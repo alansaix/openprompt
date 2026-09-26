@@ -20,6 +20,7 @@ pub fn get_note(id: String) -> Result<Value, String> {
 
 #[tauri::command(async)]
 pub fn create_note(project_id: String) -> Result<Value, String> {
+    crate::policy::check(crate::policy::Rule::CreateNotes)?;
     crate::db::create_note(&crate::db::open()?, &project_id)
 }
 
@@ -46,6 +47,7 @@ pub fn rename_note(id: String, title: String) -> Result<Value, String> {
 
 #[tauri::command(async)]
 pub fn delete_note(id: String) -> Result<(), String> {
+    crate::policy::check(crate::policy::Rule::DeleteNotes)?;
     let id = parse_id(&id)?;
     let conn = crate::db::open()?;
     let pid = crate::db::get_note(&conn, id)?["projectId"]

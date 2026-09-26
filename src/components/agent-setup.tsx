@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
@@ -436,6 +437,8 @@ export function OpenPromptAgentPanel({
   };
 
   const canSwitch = pro && allowed;
+  const rules = useTeamRules();
+  const connectLocked = !rules.can('connectAgents') || !rules.agentAllowed('openprompt');
 
   return (
     <div className="min-w-0 space-y-2">
@@ -477,7 +480,8 @@ export function OpenPromptAgentPanel({
             <Button
               size="sm"
               className="h-8 shrink-0"
-              disabled={busy}
+              disabled={busy || connectLocked}
+              title={connectLocked ? LOCKED_BY_TEAM : undefined}
               onClick={() => void toggle(true)}
             >
               {busy ? 'Connecting…' : 'Connect'}
@@ -601,6 +605,10 @@ function AgentLine({
 }) {
   const working = busy === agent.id;
   const binding = agent.connected ? agent.binding : undefined;
+  const rules = useTeamRules();
+  // The team rules out this agent, or connecting (and model changes) altogether.
+  const blocked = agent.blocked === true || !rules.agentAllowed(agent.id);
+  const connectLocked = blocked || !rules.can('connectAgents');
   // Hosted agent: "not ready" means sign in, not install a CLI.
   const hosted = agent.id === 'openprompt';
   /**
@@ -609,21 +617,23 @@ function AgentLine({
    * with, so it must not read as a working connection.
    */
   const needsSignIn = !!binding?.authError;
-  const detail = needsSignIn
-    ? 'Connected · not signed in'
-    : binding
-      ? hosted
-        ? 'Connected · hosted'
-        : `Connected · ${[binding.agent, binding.agentVersion].filter(Boolean).join(' ')}`
-      : agent.cliVersion
-        ? agent.cliVersion
-        : agent.command
-          ? hosted
-            ? 'Ready · nothing to install'
-            : 'Ready to connect'
-          : hosted
-            ? 'Recommended · no CLI to install'
-            : 'Not installed';
+  const detail = blocked
+    ? 'Not allowed by your team'
+    : needsSignIn
+      ? 'Connected · not signed in'
+      : binding
+        ? hosted
+          ? 'Connected · hosted'
+          : `Connected · ${[binding.agent, binding.agentVersion].filter(Boolean).join(' ')}`
+        : agent.cliVersion
+          ? agent.cliVersion
+          : agent.command
+            ? hosted
+              ? 'Ready · nothing to install'
+              : 'Ready to connect'
+            : hosted
+              ? 'Recommended · no CLI to install'
+              : 'Not installed';
 
   // Models from connect-time; onboarding hides the picker (choice is in Settings).
   const models = compact ? [] : (binding?.models ?? []);
@@ -679,7 +689,7 @@ function AgentLine({
         <ModelSelect
           label={`Model for ${agent.label}`}
           value={binding?.model ?? ''}
-          disabled={!!busy}
+          disabled={!!busy || connectLocked}
           onChange={onModel}
           options={models.map(m => ({ value: m.id, label: m.label }))}
         />
@@ -692,8 +702,12 @@ function AgentLine({
             <Button
               variant={needsSignIn ? 'default' : 'outline'}
               size="sm"
-              disabled={!!busy}
-              title="Re-run the handshake — use this after signing the CLI in"
+              disabled={!!busy || connectLocked}
+              title={
+                connectLocked
+                  ? LOCKED_BY_TEAM
+                  : 'Re-run the handshake — use this after signing the CLI in'
+              }
               onClick={onRefresh}
             >
               <RefreshCwIcon className={cn('size-3.5', working && 'animate-spin')} />
@@ -709,13 +723,15 @@ function AgentLine({
           className="relative shrink-0 overflow-hidden transition-colors"
           size="sm"
           // Hosted: sign in. CLI: the binary has to be on this machine.
-          disabled={!!busy || !agent.command}
+          disabled={!!busy || !agent.command || connectLocked}
           title={
-            agent.command
-              ? undefined
-              : hosted
-                ? 'Sign in to OpenPrompt first'
-                : 'Run the install command below first'
+            connectLocked
+              ? LOCKED_BY_TEAM
+              : agent.command
+                ? undefined
+                : hosted
+                  ? 'Sign in to OpenPrompt first'
+                  : 'Run the install command below first'
           }
           onClick={onConnect}
         >

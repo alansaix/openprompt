@@ -190,5 +190,8 @@ pub fn ide_index_status() -> Value {
 /// Register (or remove) the project index MCP server in every installed IDE.
 #[tauri::command(async)]
 pub fn ide_index_set(on: bool) -> Result<Value, String> {
+    if on {
+        crate::policy::check(crate::policy::Rule::ConnectApps)?;
+    }
     crate::mcp::install::set(on)
 }

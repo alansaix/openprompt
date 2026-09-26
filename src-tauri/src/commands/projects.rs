@@ -129,6 +129,8 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
         ));
     }
     crate::account::sync();
+    // A team that lists its repositories allows only clones of them.
+    crate::policy::check_folders(&folders)?;
     let id = crate::store::update(|store| {
         if let Some(clash) = folder_owner(store, &folders, "") {
             return Err(clash);
@@ -205,6 +207,15 @@ fn folder_owner(store: &Value, folders: &[String], skip_id: &str) -> Option<Stri
 #[tauri::command(async)]
 pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, String> {
     let folders = clean_folders(&folders)?;
+    // Only folders being added answer to the team's repository list; one the
+    // project already had stays, whatever it is.
+    let had = crate::store::project_folders(&read_store(), &id);
+    let added: Vec<String> = folders
+        .iter()
+        .filter(|f| !had.contains(f))
+        .cloned()
+        .collect();
+    crate::policy::check_folders(&added)?;
     if folders.is_empty() {
         return Err("A project needs at least one folder".into());
     }
@@ -240,6 +251,7 @@ pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, St
         }
     }
     mark_dirty(&id); // the folder set changed, so the index and context did too
+    crate::usage_sync::changed(); // and which repositories its branches come from
     Ok(get_store(None))
 }
 
@@ -268,6 +280,7 @@ pub fn rename_project(id: String, name: String) -> Result<Value, String> {
         proj["name"] = json!(name);
         Ok(())
     })?; // tray picks the new name up via the mtime watcher
+    crate::usage_sync::changed(); // the website shows the project by name
     Ok(get_store(None))
 }
 
@@ -289,6 +302,7 @@ pub fn set_favorite(id: String, favorite: bool) -> Result<Value, String> {
 /// Delete captured prompts by id - one IDE capture session at a time.
 #[tauri::command(async)]
 pub fn delete_prompts(ids: Vec<String>) -> Result<Value, String> {
+    crate::policy::check(crate::policy::Rule::DeletePrompts)?;
     let parsed: Vec<i64> = ids.iter().filter_map(|i| i.parse().ok()).collect();
     if parsed.is_empty() {
         return Err("No prompts to delete".into());
@@ -334,6 +348,7 @@ pub fn delete_prompts(ids: Vec<String>) -> Result<Value, String> {
 /// Delete a project and everything it owns.
 #[tauri::command(async)]
 pub fn delete_project(id: String) -> Result<Value, String> {
+    crate::policy::check(crate::policy::Rule::DeleteProjects)?;
     // Drop the project's grants so a reused id cannot inherit them.
     crate::permissions::forget_project(&id);
     crate::store::update(|store| {
@@ -377,6 +392,9 @@ fn over_limit_message(store: &Value) -> String {
 #[tauri::command(async)]
 pub fn set_project_active(id: String, active: bool) -> Result<Value, String> {
     crate::account::sync();
+    if !active {
+        crate::policy::check(crate::policy::Rule::PauseProjects)?;
+    }
     crate::store::update(|store| {
         // Refuse resuming a locked project; pausing one is still allowed.
         if active && crate::store::is_locked(store, &id) {

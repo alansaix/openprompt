@@ -96,6 +96,29 @@ a separate “indexing off” switch on Free.
 4. Every metered route re-checks server-side - a stale or edited local cache
    cannot bypass limits.
 
+## Team rules
+
+A team's root user can lock actions for seat holders on openprompt.tech
+(Team → Rules): deleting chats, prompts, notes or projects; creating chats
+and notes; managing team agents; connecting agents, GitHub or apps; pausing
+monitoring; turning capture or usage sync off; exporting. They can also limit
+which agents run, and which GitHub repositories may become projects. The full
+list and how it is delivered: `openprompt-web/docs/5-team-rules.md`.
+
+- The rules arrive as `rules` on `GET /api/desktop/account` (an ID-token claim
+  the sign-in trigger adds) and land in `src-tauri/src/policy.rs`, which keeps
+  them in `~/.openprompt/team-rules.json` with the account they came from.
+- Each rule is refused in the Rust command it guards (`policy::check` and
+  friends), not only hidden in the UI; `useTeamRules` locks the controls, and
+  Settings → Plan shows what is off.
+- With a repository list, a project folder must be a git clone whose remote is a
+  listed repository; New Repository is off and Clone offers only listed ones.
+- They stay on sign-out, offline, and when another account signs in. Only the
+  account they came from can lift them (seat taken back, or the team turns them
+  off); another team's rules replace them.
+- The root user is never restricted. This is a policy the app keeps, not a
+  sandbox: someone with admin rights on the machine can edit its files.
+
 ## Where this shows up in the apps
 
 | Surface                             | File / route                                               |
@@ -104,6 +127,7 @@ a separate “indexing off” switch on Free.
 | Quota arithmetic                    | `openprompt-web/lib/quota.ts`                              |
 | Desktop account cache / project cap | `src-tauri/src/account.rs`                                 |
 | Desktop plan card                   | `src/components/plan-card.tsx`                             |
+| Desktop team rules                  | `src-tauri/src/policy.rs`, `src/lib/use-team-rules.ts`     |
 | Web dashboard plan panel            | `openprompt-web/components/dashboard/plan-panel.tsx`       |
 | Metered enhance / commit            | `openprompt-web/app/api/desktop/{enhance,commit}/route.ts` |
 

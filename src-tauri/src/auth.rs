@@ -442,7 +442,10 @@ pub fn sign_in() -> Result<Value, String> {
             ("code_verifier", &verifier),
         ],
     )?;
-    store_tokens(&cfg.domain, &cfg.client_id, &tokens, None)
+    let signed_in = store_tokens(&cfg.domain, &cfg.client_id, &tokens, None)?;
+    // this account's usage goes up now, not at the next prompt
+    crate::usage_sync::changed();
+    Ok(signed_in)
 }
 
 /// Forget the session: best-effort revoke, then clear locally.

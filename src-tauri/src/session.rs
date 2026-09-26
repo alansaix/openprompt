@@ -445,6 +445,8 @@ fn run_turn(
     let mut last_err = String::new();
     let mut cancelled = false;
     let mut winner: Option<crate::acp::PromptOut> = None;
+    // The CLI (and model) the answer came from, for the prompt's token tally.
+    let mut ran_on = String::new();
 
     crate::live::begin_session(project_id, session_id, order[0]);
     'cli: for cli in order {
@@ -472,6 +474,10 @@ fn run_turn(
                             params![cli, session_id],
                         );
                     }
+                    ran_on = match &model {
+                        Some(m) => format!("{cli}:{m}"),
+                        None => cli.to_string(),
+                    };
                     winner = Some(out);
                     break 'cli;
                 }
@@ -503,6 +509,15 @@ fn run_turn(
 
     match winner {
         Some(out) => {
+            if let Some(id) = prompt_id.as_str().and_then(|s| s.parse::<i64>().ok()) {
+                let tokens = crate::usage::Tokens {
+                    input: out.input_tokens,
+                    output: out.output_tokens,
+                    requests: 1,
+                    ..Default::default()
+                };
+                let _ = crate::db::set_usage(&conn, id, &tokens, Some(&ran_on));
+            }
             let text = pick_answer(&out.text, live["text"].as_str().unwrap_or(""));
             let parts = parts_from_live(&live, &text, None, prompt_id.as_str());
             let _ = conn.execute(
@@ -678,6 +693,8 @@ fn resolve_session(
             text,
         );
     }
+    // No chat to continue: this is a new one.
+    crate::policy::check(crate::policy::Rule::CreateChats)?;
     let mode = normalize_mode(mode.unwrap_or("build"))?;
     let cli = cli
         .map(str::trim)

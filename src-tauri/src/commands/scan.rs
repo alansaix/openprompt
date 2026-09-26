@@ -8,7 +8,9 @@ use super::{log_line, INDEXING};
 
 /// Walk watched folders for file changes, forever, on a background thread.
 pub fn spawn_scan_loop() {
-    std::thread::spawn(|| loop {
+    // Where each watched folder's repository stood on the last tick.
+    let mut tips: std::collections::HashMap<String, Option<String>> = Default::default();
+    std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_secs(15));
         let store = read_store();
         let Ok(conn) = crate::db::open() else {
@@ -19,6 +21,13 @@ pub fn spawn_scan_loop() {
             if crate::track::scan_in_project(&conn, &folder, &project).unwrap_or(0) > 0 {
                 mark_dirty(&project);
             }
+            // A commit, checkout or reset, in the app or a terminal: the prompts
+            // it carried count as committed on the website now.
+            let tip = crate::git::tip(&folder);
+            if tips.get(&folder).is_some_and(|was| *was != tip) {
+                crate::usage_sync::changed();
+            }
+            tips.insert(folder, tip);
         }
         let _ = crate::track::seal_idle_prompts(&conn);
         crate::store::purge_unassigned(&conn);

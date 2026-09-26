@@ -19,6 +19,7 @@ import { PaneEmpty } from '@/components/workspace/shared';
 import { cn } from '@/lib/utils';
 import { Input } from '@/components/ui/input';
 import { deleteNote, listNotes, renameNote, type NoteListItem } from '@/store';
+import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 
 type Props = {
   projectId: string;
@@ -41,6 +42,7 @@ export function NotesPane({
   const [loading, setLoading] = React.useState(true);
   const [deleteTarget, setDeleteTarget] = React.useState<NoteListItem | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const rules = useTeamRules();
   const [renaming, setRenaming] = React.useState<{
     id: string;
     title: string;
@@ -107,7 +109,13 @@ export function NotesPane({
             title="No notes yet"
             description="Todos and project notes live here, per project."
           >
-            <Button variant="outline" size="sm" onClick={onCreate}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={onCreate}
+              disabled={!rules.can('createNotes')}
+              title={rules.can('createNotes') ? undefined : LOCKED_BY_TEAM}
+            >
               <PlusIcon className="size-3.5" />
               New note
             </Button>
@@ -169,19 +177,21 @@ export function NotesPane({
                         </p>
                       </button>
                     )}
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="size-7 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-destructive focus-visible:opacity-100"
-                      title="Delete this note"
-                      disabled={busy}
-                      onClick={e => {
-                        e.stopPropagation();
-                        setDeleteTarget(item);
-                      }}
-                    >
-                      <Trash2Icon className="size-3.5" />
-                    </Button>
+                    {rules.can('deleteNotes') && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="size-7 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-destructive focus-visible:opacity-100"
+                        title="Delete this note"
+                        disabled={busy}
+                        onClick={e => {
+                          e.stopPropagation();
+                          setDeleteTarget(item);
+                        }}
+                      >
+                        <Trash2Icon className="size-3.5" />
+                      </Button>
+                    )}
                   </div>
                 </li>
               );

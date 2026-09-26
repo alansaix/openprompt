@@ -11,7 +11,9 @@ use std::time::Duration;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::Value;
 
-use super::parse::{extract_folder, extract_prompt, source_for, turn_closing, turn_ended};
+use super::parse::{
+    extract_folder, extract_prompt, source_for, turn_closing, turn_ended, user_turn,
+};
 use crate::paths::{app_data_dir, log_line, transcript_roots};
 use crate::store::{self, read_store};
 
@@ -239,6 +241,8 @@ fn handle_path(path: &Path, states: &States) {
     }
     drop(guard);
 
+    // Tokens the batch billed, written once after it.
+    let mut billed = super::tokens::Billed::new();
     for line in lines {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -259,9 +263,11 @@ fn handle_path(path: &Path, states: &States) {
             let folder = extract_folder(source, path, &v)
                 .or_else(|| remembered_folder(path))
                 .or_else(|| folder_from_history(path));
-            let sent = (source == "vscode")
-                .then(|| super::vscode::sent_at(&v))
-                .flatten();
+            let sent = match source {
+                "vscode" => super::vscode::sent_at(&v),
+                "cursor" => super::cursor::sent_at(&v),
+                _ => None,
+            };
             match store::capture_prompt_deduped(&text, source, Some(&id), folder.as_deref(), sent) {
                 Ok(outcome) => log_line(&format!(
                     "disk capture source={source} chars={} {outcome}",
@@ -269,6 +275,13 @@ fn handle_path(path: &Path, states: &States) {
                 )),
                 Err(e) => log_line(&format!("disk capture source={source} err={e}")),
             }
+            // The turn's tokens are this prompt's from here - or nobody's, when
+            // it was dropped. A finished Copilot request bills on this very line.
+            let stored = super::tokens::counts(source)
+                .then(|| stored_prompt(&id, path))
+                .flatten();
+            super::tokens::begin_turn(path, stored);
+            super::tokens::observe(source, path, &v, &mut billed);
             // A finished Copilot request already includes the reply. An in-progress
             // one is only the user text; the file edits land in later patches.
             record_edits(source, path, &v);
@@ -277,10 +290,26 @@ fn handle_path(path: &Path, states: &States) {
             }
             continue;
         }
+        // An OpenPrompt ask or a slash command: what it bills is no prompt's.
+        if user_turn(source, &v).is_some() {
+            super::tokens::begin_turn(path, None);
+        }
+        super::tokens::observe(source, path, &v, &mut billed);
         record_edits(source, path, &v);
         note_turn(source, path, &v, folder_hint(source, path, &v).as_deref());
         note_folder_mention(source, path, &line);
     }
+    super::tokens::flush(billed);
+}
+
+/// The stored prompt a captured line became, with its token tally opened.
+fn stored_prompt(dedupe_id: &str, transcript: &Path) -> Option<i64> {
+    let conn = crate::db::open().ok()?;
+    let id = crate::db::prompt_by_dedupe(&conn, dedupe_id)?;
+    if let Err(e) = crate::db::begin_usage(&conn, id, &transcript.to_string_lossy()) {
+        log_line(&format!("usage begin err={e}"));
+    }
+    Some(id)
 }
 
 fn folder_hint(source: &str, path: &Path, line: &Value) -> Option<String> {
@@ -551,7 +580,7 @@ pub fn seed_offsets_to_eof() {
     save_offsets(&map);
 }
 
-fn walkdir_jsonl(root: &Path) -> Vec<PathBuf> {
+pub(super) fn walkdir_jsonl(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {

@@ -250,7 +250,9 @@ pub fn capture_prompt_deduped(
     if crate::db::insert(&conn, &project, text, source, now_ms(), dedupe_id, folder)? {
         if project != UNASSIGNED {
             let id = conn.last_insert_rowid();
-            let _ = if source == "vscode" {
+            // VS Code can append a request after its agent wrote files, and Cursor
+            // logs a whole turn once it is over: theirs are the writes since sent.
+            let _ = if source == "vscode" || source == "cursor" {
                 crate::track::begin_prompt_late(&conn, &project, id, sent_ms)
             } else {
                 crate::track::begin_prompt(&conn, &project, id)

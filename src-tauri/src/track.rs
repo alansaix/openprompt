@@ -930,12 +930,40 @@ pub fn adopt_unassigned(
     source: &str,
 ) -> Result<usize, String> {
     let cutoff = crate::store::now_ms().saturating_sub(10 * 60 * 1000);
-    conn.execute(
-        "UPDATE prompts SET folder = ?1, project_id = ?2
+    let waiting: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM prompts
+                WHERE project_id = ?1 AND source = ?2 AND at >= ?3)",
+            params![crate::store::UNASSIGNED, source, cutoff],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if !waiting {
+        return Ok(0);
+    }
+    // Captured with no folder, so with no branch either: the one the folder is
+    // on now is the one it was typed on, minutes ago.
+    let (branch, sha) = crate::git::head(folder);
+    let adopted = conn
+        .execute(
+            "UPDATE prompts SET folder = ?1, project_id = ?2,
+             branch = COALESCE(branch, ?6), commit_sha = COALESCE(commit_sha, ?7)
          WHERE project_id = ?3 AND source = ?4 AND at >= ?5",
-        params![folder, project_id, crate::store::UNASSIGNED, source, cutoff],
-    )
-    .map_err(err)
+            params![
+                folder,
+                project_id,
+                crate::store::UNASSIGNED,
+                source,
+                cutoff,
+                branch,
+                sha
+            ],
+        )
+        .map_err(err)?;
+    if adopted > 0 {
+        crate::usage_sync::changed();
+    }
+    Ok(adopted)
 }
 
 /// Record one transcript-reported edit.
@@ -1085,6 +1113,7 @@ fn record(
             .map_err(err)?;
         }
     }
+    crate::usage_sync::changed();
     Ok(())
 }
 
@@ -1143,6 +1172,9 @@ pub fn reconcile_project_changes(conn: &Connection, project_id: &str) -> Result<
         conn.execute("UPDATE changes SET reverted = 1 WHERE id = ?1", [id])
             .map_err(err)?;
         n += 1;
+    }
+    if n > 0 {
+        crate::usage_sync::changed();
     }
     Ok(n)
 }
@@ -1287,6 +1319,9 @@ fn revert_rows(conn: &Connection, rows: Vec<ChangeRow>) -> Result<Value, String>
         conn.execute("UPDATE changes SET reverted = 1 WHERE id = ?1", [id])
             .map_err(err)?;
         reverted.push(path);
+    }
+    if !reverted.is_empty() {
+        crate::usage_sync::changed();
     }
     Ok(json!({ "reverted": reverted, "skipped": skipped }))
 }
@@ -2247,6 +2282,58 @@ mod tests {
         assert_eq!(c[0]["path"], "keep.md");
         assert_eq!(c[0]["before"], "a\n");
         assert_eq!(c[0]["after"], "from the agent\n");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        prompt_git::drop_repo(pid);
+    }
+
+    /// Cursor logs a turn once it is over: its prompt arrives after the files
+    /// changed, and after the background scan took them as the baseline, so
+    /// the transcript's own hunk no longer applies. The edit is still its own.
+    #[test]
+    fn cursor_turn_logged_after_its_edits_keeps_them() {
+        let (conn, dir) = setup("cursor-late");
+        let pid = "p-cursor-late";
+        let folder = dir.to_string_lossy().into_owned();
+        let page = dir.join("index.html");
+        std::fs::write(&page, "<title>codex text</title>\n").unwrap();
+        scan(&conn, &folder).unwrap();
+        crate::db::insert(&conn, pid, "earlier", "codex", 1, None, Some(&folder)).unwrap();
+        begin_prompt(&conn, pid, conn.last_insert_rowid()).unwrap();
+
+        // Sent, then edited - and the 15 s scan got there before the transcript.
+        let sent = crate::store::now_ms();
+        std::fs::write(&page, "<title>cursor text</title>\n").unwrap();
+        scan(&conn, &folder).unwrap();
+
+        let now = crate::store::now_ms();
+        crate::db::insert(&conn, pid, "rename it", "cursor", now, None, Some(&folder)).unwrap();
+        let id = conn.last_insert_rowid();
+        begin_prompt_late(&conn, pid, id, Some(sent)).unwrap();
+        watch_turn(pid, "cursor", id);
+        record_edit(
+            &conn,
+            &folder,
+            pid,
+            "cursor",
+            &Edit {
+                path: page.to_string_lossy().into_owned(),
+                before: None,
+                change: Change::Replace {
+                    old: "<title>codex text</title>".into(),
+                    new: "<title>cursor text</title>".into(),
+                    all: false,
+                },
+            },
+        )
+        .unwrap();
+        end_turn(&conn, pid, "cursor").unwrap();
+
+        let c = changes_for_prompt(&conn, id);
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert_eq!(c[0]["path"], "index.html");
+        assert_eq!(c[0]["before"], "<title>codex text</title>\n");
+        assert_eq!(c[0]["after"], "<title>cursor text</title>\n");
 
         let _ = std::fs::remove_dir_all(&dir);
         prompt_git::drop_repo(pid);

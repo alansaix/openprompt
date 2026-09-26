@@ -2,6 +2,7 @@ import * as React from 'react';
 import { toast } from 'sonner';
 import { ChevronDownIcon, PlusIcon, XIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { sidebarNestedItemClass, sidebarSectionLabelClass } from '@/components/workspace/shared';
 import {
   AlertDialog,
@@ -51,6 +52,8 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
   }, []);
 
   const atLimit = limit !== null && team.length >= limit;
+  // Locked by the team: the roster shows, nothing in it changes.
+  const locked = !useTeamRules().can('manageTeamAgents');
 
   const reload = React.useCallback(() => {
     listTeamAgents(projectId)
@@ -125,11 +128,13 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
         </span>
         <button
           type="button"
-          disabled={atLimit}
+          disabled={atLimit || locked}
           title={
-            atLimit
-              ? `Your plan keeps up to ${limit} agents per project`
-              : 'Create an agent for this project'
+            locked
+              ? LOCKED_BY_TEAM
+              : atLimit
+                ? `Your plan keeps up to ${limit} agents per project`
+                : 'Create an agent for this project'
           }
           className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:opacity-40"
           onClick={() => setDraft({ name: '', description: '', url: '', model: '' })}
@@ -156,6 +161,7 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
                       type="button"
                       className="flex min-w-0 flex-1 items-center gap-2"
                       title={a.description || a.name}
+                      disabled={locked}
                       onClick={() =>
                         setDraft({
                           id: a.id,
@@ -168,14 +174,16 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
                     >
                       <span className="min-w-0 truncate">@{a.name}</span>
                     </button>
-                    <button
-                      type="button"
-                      aria-label={`Delete ${a.name}`}
-                      className="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground opacity-0 hover:text-destructive group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
-                      onClick={() => setConfirmDelete(a)}
-                    >
-                      <XIcon className="size-3.5" />
-                    </button>
+                    {!locked && (
+                      <button
+                        type="button"
+                        aria-label={`Delete ${a.name}`}
+                        className="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground opacity-0 hover:text-destructive group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
+                        onClick={() => setConfirmDelete(a)}
+                      >
+                        <XIcon className="size-3.5" />
+                      </button>
+                    )}
                   </div>
                 </li>
               ))}
@@ -183,11 +191,13 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
                 <li key={`pending-${name}`}>
                   <button
                     type="button"
-                    disabled={atLimit}
+                    disabled={atLimit || locked}
                     title={
-                      atLimit
-                        ? `Your plan keeps up to ${limit} agents per project`
-                        : `Create @${name}`
+                      locked
+                        ? LOCKED_BY_TEAM
+                        : atLimit
+                          ? `Your plan keeps up to ${limit} agents per project`
+                          : `Create @${name}`
                     }
                     className={cn(
                       sidebarNestedItemClass,

@@ -73,7 +73,10 @@ is never imported. Each new line is deduplicated by a hash of `(path, line)`
 - **Cursor** - `role=user` messages with `<user_query>`; the workspace folder
   is decoded from the dash-encoded project directory name by probing the
   filesystem. Assistant `tool_use` entries (Write / StrReplace / Delete)
-  become authoritative file-edit records.
+  become authoritative file-edit records. Cursor writes a turn once it is over,
+  so its files changed before the prompt arrives: like VS Code, its prompt
+  starts late (`track::begin_prompt_late`) and takes the files written since
+  the `<timestamp>` on its line (`cursor::sent_at`, to the minute).
 - **Claude** - `type=user` lines (not `isMeta`, not harness tags); the folder
   is the transcript's `cwd` (Cowork sandboxes resolve through the sibling
   `local_*.json` → `userSelectedFolders[0]`). `toolUseResult` Write/Replace
@@ -126,14 +129,15 @@ polls `ax_trusted` and shows the red banner until granted.
   on first read. The whole dir is `0700`.
 - **`~/.openprompt/prompts.db`** (SQLite, WAL) - tables:
 
-| Table                           | Purpose                                                                           |
-| ------------------------------- | --------------------------------------------------------------------------------- |
-| `prompts`                       | id, project_id, text, source, at, dedupe_id, favorite, folder, branch, commit_sha |
-| `prompts_fts`                   | FTS5 mirror of prompt text                                                        |
-| `baseline`                      | last-attributed content per `(folder, path)`                                      |
-| `changes`                       | per-prompt before/after file snapshots, `reverted` flag                           |
-| `context_files` / `context_fts` | indexed file bodies + FTS5                                                        |
-| `context_chunks` / `chunks_fts` | ~50-line chunks + FTS5 mirror for retrieval                                       |
+| Table                           | Purpose                                                                                       |
+| ------------------------------- | --------------------------------------------------------------------------------------------- |
+| `prompts`                       | id, project_id, text, source, at, dedupe_id, favorite, folder, branch, commit_sha             |
+| `prompts_fts`                   | FTS5 mirror of prompt text                                                                    |
+| `baseline`                      | last-attributed content per `(folder, path)`                                                  |
+| `changes`                       | per-prompt before/after file snapshots, `reverted` flag, cached `added`/`removed` line counts |
+| `prompt_usage`                  | tokens each prompt's turn billed (input, output, cache read/write, requests, model)           |
+| `context_files` / `context_fts` | indexed file bodies + FTS5                                                                    |
+| `context_chunks` / `chunks_fts` | ~50-line chunks + FTS5 mirror for retrieval                                                   |
 
 Prompts also record the git `branch` and short `commit` at capture time
 (shown as badges in the prompt detail pane).
@@ -228,4 +232,53 @@ whole prompt. Reverted changes are flagged, and prompt rows show
 | `src/components/workspace/detail-panes.tsx` | `PromptDiffPane` - the selected prompt's text, source/branch badges, per-file diffs, Copy and Revert.                                                                    |
 | `src/components/diff-sheet.tsx`             | `FileDiff` - unified GitHub-style diff (LCS line matching, collapsible context, side-by-side image diffs).                                                               |
 | `src/components/context-view.tsx`           | Per-project settings: instructions, context/index toggles, index paths (native file dialog), progress via `listen('context-index')`.                                     |
+| `src/components/workspace/usage-pane.tsx`   | The Usage tab (see [section 7](#7-usage)).                                                                                                                               |
 | `src/store.ts`                              | All types (`Prompt`, `Project`, `FileChange`, `ProjectContext`, `IndexProgress`…) and `invoke` wrappers.                                                                 |
+
+## 7. Usage
+
+The workspace's **Usage** item shows how each AI tool was used to build the
+project, and how that usage went into each branch - each branch being the
+feature it built. It joins three things OpenPrompt already records:
+
+- **Tokens** - `capture/tokens.rs` reads the usage lines of the same transcripts
+  prompts come from and bills them to the prompt the transcript's last user turn
+  became (`prompt_usage`). Claude logs `message.usage` once per content block,
+  so lines of one API message are folded by message id; Codex logs a running
+  thread total (`token_count`), billed by how far it grew; VS Code (Copilot)
+  puts `promptTokens` / `completionTokens` on each finished request. Cursor and
+  Antigravity log no token counts - their prompts show as prompts and code only.
+  A user turn that is not kept (an OpenPrompt ask, a paused project) stops the
+  billing until the next prompt. Agent Mode records its own runs' tokens on the
+  goal's prompt (`session.rs`, `agents.rs::run_tokens`).
+- **Code** - the prompt-attributed `changes` rows, counted into lines added and
+  removed the first time the tab needs them and cached on the row (a trigger
+  clears the counts when the row's `before`/`after` changes).
+- **Git** - every prompt already carries the branch it was typed on.
+  `usage.rs::report` reads each folder's branch tips, which branches the default
+  branch has merged, and the commits (with their files) since a day before the
+  oldest prompt that changed a file there. A prompt's work counts as
+  **committed** in the first commit after it, reachable from its branch, that
+  touches one of its files (any branch when the branch is gone).
+
+`get_usage` returns every prompt of the project as a compact row plus each repo's
+branches; `src/lib/usage.ts` slices that by time range, tool and branch in the
+page, so filters re-render without asking again. Picking a branch scopes every
+figure to it and lists its commits newest first, each with the prompts it
+carried, then the prompts whose changes are not committed yet; a prompt opens
+its file changes in the prompt pane.
+
+**On the web.** `usage_sync.rs` sends the same numbers to the user's account on
+openprompt.tech (`POST /api/desktop/usage`), where the dashboard's _Usage_ page shows them -
+on a team plan, the team owner's shows every member's too. Counts only - per project, local day,
+branch and tool: prompts, tokens, lines, commits, model names. Never prompt text, file
+paths or code; the project's name and branch names are the only words. It syncs when
+something it reports changes, not on a timer: a prompt captured, its tokens or files, a
+project renamed or deleted, and a commit, checkout or reset in a watched repository (the
+15 s scan reads each folder's branch tip from git's files). One agent turn is one sync -
+it waits for 5 s of quiet, or 30 s at most - and a failed sync is tried once more a minute
+later, then on the next change. It sends the project-days whose hash changed
+(`~/.openprompt/usage-sync.json`), in base64 bodies under the WAF's 8 KB cap. A
+random per-install id (`~/.openprompt/device-id`) keeps two machines on one account apart.
+Settings → App → _Usage on openprompt.tech_ turns it off (`settings.usageSync`). The web
+side is `openprompt-web/docs/4-usage.md`.

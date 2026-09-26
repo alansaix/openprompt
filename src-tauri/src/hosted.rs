@@ -43,7 +43,7 @@ pub const SIGN_IN_REQUIRED: &str =
     "Sign in to OpenPrompt to use the hosted Enhance and commit messages.";
 
 /// POST a body to one desktop route and return the parsed JSON.
-fn post(path: &str, body: &Value) -> Result<Value, String> {
+pub(crate) fn post(path: &str, body: &Value) -> Result<Value, String> {
     let token = crate::auth::id_token().ok_or(SIGN_IN_REQUIRED)?;
     let url = format!("{}{path}", base());
     let resp = ureq::post(&url)

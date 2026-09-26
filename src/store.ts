@@ -144,6 +144,8 @@ export type AgentRow = {
   /** How it would start here, or null when there is no way to. */
   command: string | null;
   via: 'path' | 'npx' | null;
+  /** The team does not allow this agent: it cannot be connected, and never runs. */
+  blocked?: boolean;
   connected: boolean;
   /** Handshake metadata when this row is connected. */
   binding?: Partial<AgentBinding> | null;
@@ -355,6 +357,117 @@ export const revertPrompt = (id: string) =>
 /** Per-file discard: undo a single change row of one prompt. */
 export const revertChange = (changeId: string) =>
   invoke<{ reverted: string[]; skipped: string[] }>('revert_change', { changeId });
+
+// Usage tab (usage.rs): every prompt of a project as a compact row - tokens,
+// file changes and the commit that carried them - plus each repo's branches.
+/** `[path index, folder index, lines added, lines removed, reverted]` */
+export type UsageFile = [number, number | null, number, number, 0 | 1];
+export type UsagePrompt = {
+  id: string;
+  source: string;
+  at: number;
+  /** The prompt's opening characters. */
+  text: string;
+  /** Branch it was typed on (null outside a repo or before branches were stamped). */
+  branch: string | null;
+  /** Index into `UsageReport.folders`. */
+  folder: number | null;
+  /** Short HEAD commit when it was typed. */
+  head: string | null;
+  model: string | null;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  requests: number;
+  /** The tool reported tokens for this prompt; false = none known. */
+  tallied: boolean;
+  files: UsageFile[];
+  /** Full hash of the first commit after it that carried its files. */
+  commit: string | null;
+};
+export type UsageBranch = {
+  name: string;
+  at: number;
+  current: boolean;
+  default: boolean;
+  merged: boolean;
+  /** Commits of its own (not on the default branch) since the first prompt. */
+  commits: number;
+  /** The newest of those, full hashes, newest first. */
+  recent: string[];
+};
+export type UsageRepo = {
+  folder: number;
+  isRepo: boolean;
+  current?: string | null;
+  default?: string | null;
+  branches: UsageBranch[];
+};
+export type UsageCommit = {
+  short: string;
+  subject: string;
+  at: number;
+  folder: number;
+  files: number;
+};
+export type UsageReport = {
+  generatedAt: number;
+  folders: string[];
+  paths: string[];
+  prompts: UsagePrompt[];
+  repos: UsageRepo[];
+  commits: Record<string, UsageCommit>;
+};
+export const getUsage = (projectId: string) => invoke<UsageReport>('get_usage', { projectId });
+
+/** Syncing those numbers (counts only) to openprompt.tech - usage_sync.rs. */
+export type UsageSyncStatus = {
+  enabled: boolean;
+  signedIn: boolean;
+  lastSyncAt: number | null;
+  lastError: string | null;
+  /** Project-days the website has from this device. */
+  days: number;
+};
+export const usageSyncStatus = () => invoke<UsageSyncStatus>('usage_sync_status');
+
+/**
+ * What a team owner lets this seat do (policy.rs; the contract is openprompt-web
+ * lib/shared/team-rules.ts). Each rule is also enforced in its command.
+ */
+export type TeamRuleKey =
+  | 'deleteChats'
+  | 'deletePrompts'
+  | 'deleteNotes'
+  | 'deleteProjects'
+  | 'createChats'
+  | 'createNotes'
+  | 'manageTeamAgents'
+  | 'connectAgents'
+  | 'connectGitHub'
+  | 'connectApps'
+  | 'pauseProjects'
+  | 'changeCapture'
+  /** Enforced in the app (export is a download from this window), not a command. */
+  | 'exportPrompts';
+export type TeamRules = {
+  /** A team's rules are in force on this app. */
+  managed: boolean;
+  deny: TeamRuleKey[];
+  /** Agent ids that may run; null = any. */
+  agents: string[] | null;
+  /** GitHub `owner/repo` a project folder must be a clone of; null = any folder. */
+  repos: string[] | null;
+  /** Email of the account whose team set them; only that account can lift them. */
+  from: string | null;
+};
+export const teamRules = () => invoke<TeamRules>('team_rules');
+/** Rejects with the reason when a folder is not a clone of a repository the team lists. */
+export const teamCheckFolders = (folders: string[]) =>
+  invoke<void>('team_check_folders', { folders });
+export const setUsageSync = (on: boolean) => invoke<UsageSyncStatus>('usage_sync_set', { on });
+export const syncUsageNow = () => invoke<UsageSyncStatus>('usage_sync_now');
 
 // Git working-tree of watched folders (git.rs). Not FileChange — trees can differ.
 

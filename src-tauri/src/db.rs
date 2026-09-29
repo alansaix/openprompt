@@ -17,6 +17,18 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+/// Give cached pages and the WAL back to the OS after a heavy write.
+pub fn release_memory(conn: &Connection) {
+    // Checkpoint returns a row; `execute` would refuse it. Draining the query
+    // is what actually runs it.
+    if let Ok(mut stmt) = conn.prepare("PRAGMA wal_checkpoint(TRUNCATE)") {
+        if let Ok(mut rows) = stmt.query([]) {
+            while rows.next().ok().flatten().is_some() {}
+        }
+    }
+    let _ = conn.execute_batch("PRAGMA shrink_memory");
+}
+
 /// Open the shared DB, creating the schema and migrating leftover store.json prompts.
 pub fn open() -> Result<Connection, String> {
     let p = db_path();
@@ -26,6 +38,13 @@ pub fn open() -> Result<Connection, String> {
     let conn = Connection::open(&p).map_err(err)?;
     conn.busy_timeout(Duration::from_secs(3)).map_err(err)?;
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
+    // A watched repo's index is a full extra copy of its source. Leave the
+    // page cache small and do not mmap the file, or a multi-gigabyte db
+    // becomes the process's working set. Temp tables spill to disk for the
+    // same reason.
+    let _ = conn.pragma_update(None, "cache_size", -4096i64);
+    let _ = conn.pragma_update(None, "mmap_size", 0i64);
+    let _ = conn.pragma_update(None, "temp_store", "FILE");
     // Schema setup once per process instead of on every open.
     static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     use std::sync::atomic::Ordering::{Acquire, Release};

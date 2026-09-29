@@ -1,6 +1,6 @@
 //! Discover indexable files under a folder (skip lists + reindex).
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -75,7 +75,7 @@ fn is_source(rel: &str, name: &str) -> bool {
 fn for_each_source(root: &Path, mut f: impl FnMut(&Path) -> bool) {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
+        let Ok(rd) = std::fs::read_dir(crate::paths::readable(&dir)) else {
             continue;
         };
         for e in rd.flatten() {
@@ -83,7 +83,7 @@ fn for_each_source(root: &Path, mut f: impl FnMut(&Path) -> bool) {
             if name.starts_with('.') {
                 continue;
             }
-            let p = e.path();
+            let p = crate::paths::logical_path(&e.path());
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
                 if !SKIP_DIRS.contains(&name.as_str()) {
@@ -135,7 +135,22 @@ fn remember(
     text: &str,
 ) -> Result<(), String> {
     if seen.insert(path.to_string()) {
-        upsert(conn, project_id, path, text)?;
+        // Same bytes already indexed: skip the replace. A replace rewrites the
+        // file, its chunks and both text indexes, and doing that for every
+        // file on every tick is what grew the database into gigabytes.
+        let unchanged = conn
+            .query_row(
+                "SELECT 1 FROM context_files
+                 WHERE project_id = ?1 AND path = ?2 AND content = ?3",
+                rusqlite::params![project_id, path, text],
+                |_| Ok(1i64),
+            )
+            .optional()
+            .map_err(err)?
+            .is_some();
+        if !unchanged {
+            upsert(conn, project_id, path, text)?;
+        }
         *added += 1;
         *last = path.to_string();
     }
@@ -240,16 +255,6 @@ pub fn reindex(
 
     conn.execute_batch("BEGIN").map_err(err)?;
     let done = (|| -> Result<(), String> {
-        conn.execute(
-            "DELETE FROM context_files WHERE project_id = ?1",
-            [project_id],
-        )
-        .map_err(err)?;
-        conn.execute(
-            "DELETE FROM context_chunks WHERE project_id = ?1",
-            [project_id],
-        )
-        .map_err(err)?;
         for (i, path) in disk.iter().enumerate() {
             if let Ok(text) = read_text(Path::new(path)) {
                 remember(
@@ -307,6 +312,28 @@ pub fn reindex(
             "agent",
             &mut agent_count,
         )?;
+        // Files that left the tree (or were never part of this index) go.
+        // Unchanged rows were left in place above, so this is the only delete.
+        let existing: Vec<String> = conn
+            .prepare("SELECT path FROM context_files WHERE project_id = ?1")
+            .map_err(err)?
+            .query_map([project_id], |r| r.get::<_, String>(0))
+            .map_err(err)?
+            .filter_map(Result::ok)
+            .filter(|path| !seen.contains(path))
+            .collect();
+        for path in existing {
+            conn.execute(
+                "DELETE FROM context_chunks WHERE project_id = ?1 AND path = ?2",
+                rusqlite::params![project_id, path],
+            )
+            .map_err(err)?;
+            conn.execute(
+                "DELETE FROM context_files WHERE project_id = ?1 AND path = ?2",
+                rusqlite::params![project_id, path],
+            )
+            .map_err(err)?;
+        }
         Ok(())
     })();
     if let Err(e) = done {
@@ -314,6 +341,7 @@ pub fn reindex(
         return Err(e);
     }
     conn.execute_batch("COMMIT").map_err(err)?;
+    crate::db::release_memory(conn);
     if !last.is_empty() {
         emit_progress(&mut on_progress, "indexing", added, added, &last, "write");
     }

@@ -34,14 +34,15 @@ pub fn index_on(store: &Value, project_id: &str) -> bool {
 
 /// Readable UTF-8 file small enough for a prompt; Err is user-facing.
 pub(super) fn read_text(p: &Path) -> Result<String, String> {
-    let meta = std::fs::metadata(p).map_err(|_| "not found".to_string())?;
+    let p = crate::paths::readable(p);
+    let meta = std::fs::metadata(&p).map_err(|_| "not found".to_string())?;
     if meta.is_dir() {
         return Err("is a folder".into());
     }
     if meta.len() > MAX_FILE_BYTES {
         return Err(format!("larger than {} KB", MAX_FILE_BYTES / 1024));
     }
-    let bytes = std::fs::read(p).map_err(err)?;
+    let bytes = std::fs::read(&p).map_err(err)?;
     String::from_utf8(bytes).map_err(|_| "not a text file".to_string())
 }
 

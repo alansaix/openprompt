@@ -83,32 +83,147 @@ pub fn edits(line: &Value) -> Vec<Edit> {
     if line["role"].as_str() != Some("assistant") {
         return vec![];
     }
-    let Some(parts) = line["message"]["content"].as_array() else {
+    let mut out = Vec::new();
+    if let Some(parts) = line["message"]["content"].as_array() {
+        for p in parts {
+            if p["type"].as_str() == Some("tool_use") {
+                out.extend(edits_from_tool(p));
+            }
+        }
+    }
+    out
+}
+
+fn tool_path(inp: &Value) -> Option<String> {
+    ["path", "file_path", "filePath", "target_file"]
+        .iter()
+        .find_map(|k| inp[k].as_str().map(str::to_string))
+        .filter(|s| !s.is_empty())
+}
+
+fn text_field<'a>(inp: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|k| inp[k].as_str())
+}
+
+fn edits_from_tool(p: &Value) -> Vec<Edit> {
+    let Some(name) = p["name"].as_str() else {
         return vec![];
     };
-    parts
-        .iter()
-        .filter(|p| p["type"].as_str() == Some("tool_use"))
-        .filter_map(|p| {
-            let inp = &p["input"];
-            let path = inp["path"].as_str()?.to_string();
-            let change = match p["name"].as_str()? {
-                "Write" => Change::Write(inp["contents"].as_str()?.to_string()),
-                "StrReplace" => Change::Replace {
-                    old: inp["old_string"].as_str()?.to_string(),
-                    new: inp["new_string"].as_str()?.to_string(),
-                    all: false,
-                },
-                "Delete" => Change::Delete,
-                _ => return None,
+    let inp = &p["input"];
+    match name {
+        "Write" | "write" => {
+            let Some(path) = tool_path(inp) else {
+                return vec![];
             };
-            Some(Edit {
-                path,
-                before: None,
-                change,
-            })
-        })
-        .collect()
+            let change = match text_field(inp, &["contents", "content"]) {
+                Some(text) => Change::Write(text.to_string()),
+                None => Change::Touch,
+            };
+            vec![one(path, change)]
+        }
+        "StrReplace" | "Edit" | "search_replace" | "edit_file" => {
+            let Some(path) = tool_path(inp) else {
+                return vec![];
+            };
+            match (
+                text_field(inp, &["old_string", "old_str"]),
+                text_field(inp, &["new_string", "new_str"]),
+            ) {
+                (Some(old), Some(new)) => vec![one(
+                    path,
+                    Change::Replace {
+                        old: old.to_string(),
+                        new: new.to_string(),
+                        all: inp["replace_all"].as_bool().unwrap_or(false),
+                    },
+                )],
+                _ => vec![one(path, Change::Touch)],
+            }
+        }
+        "MultiEdit" | "multi_edit" => {
+            let Some(path) = tool_path(inp) else {
+                return vec![];
+            };
+            let Some(edits) = inp["edits"].as_array() else {
+                return vec![one(path, Change::Touch)];
+            };
+            let mut out = Vec::new();
+            for e in edits {
+                match (
+                    text_field(e, &["old_string", "old_str"]),
+                    text_field(e, &["new_string", "new_str"]),
+                ) {
+                    (Some(old), Some(new)) => out.push(one(
+                        path.clone(),
+                        Change::Replace {
+                            old: old.to_string(),
+                            new: new.to_string(),
+                            all: false,
+                        },
+                    )),
+                    _ => {}
+                }
+            }
+            if out.is_empty() {
+                out.push(one(path, Change::Touch));
+            }
+            out
+        }
+        "Delete" | "delete_file" => tool_path(inp)
+            .map(|path| vec![one(path, Change::Delete)])
+            .unwrap_or_default(),
+        // A patch names every file it touches. The hunk text is not applied;
+        // the file is re-read, which is what a Write/StrReplace mix used to
+        // miss when the rest of the turn arrived as one ApplyPatch.
+        "ApplyPatch" | "apply_patch" => patch_files(inp),
+        _ => vec![],
+    }
+}
+
+fn one(path: String, change: Change) -> Edit {
+    Edit {
+        path,
+        before: None,
+        change,
+    }
+}
+
+fn patch_files(inp: &Value) -> Vec<Edit> {
+    let text = inp
+        .as_str()
+        .or_else(|| text_field(inp, &["patch", "input"]))
+        .unwrap_or("");
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let (delete, rest) = if let Some(rest) = line.strip_prefix("*** Delete File:") {
+            (true, rest)
+        } else if let Some(rest) = line.strip_prefix("*** Update File:") {
+            (false, rest)
+        } else if let Some(rest) = line.strip_prefix("*** Add File:") {
+            (false, rest)
+        } else {
+            continue;
+        };
+        let path = rest.trim().trim_matches('"').to_string();
+        if path.is_empty() {
+            continue;
+        }
+        out.push(one(
+            path,
+            if delete {
+                Change::Delete
+            } else {
+                Change::Touch
+            },
+        ));
+    }
+    if out.is_empty() {
+        if let Some(path) = tool_path(inp) {
+            out.push(one(path, Change::Touch));
+        }
+    }
+    out
 }
 
 /// Remove Cursor's element-selection context from a user query.
@@ -248,5 +363,34 @@ mod tests {
         );
         assert_eq!(dec("home-dev-nope"), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Names Cursor also uses, and a multi-file patch, are all captured.
+    #[test]
+    fn edit_aliases_and_apply_patch_name_every_file() {
+        let line = serde_json::json!({
+            "role": "assistant",
+            "message": {"content": [
+                {"type": "tool_use", "name": "Edit", "input": {
+                    "file_path": "/w/g.ts", "old_string": "a", "new_string": "b"
+                }},
+                {"type": "tool_use", "name": "ApplyPatch", "input":
+                    "*** Begin Patch\n*** Update File: /w/d.ts\n@@\n-a\n+b\n*** Add File: /w/e.ts\n+new\n*** Delete File: /w/f.ts\n*** End Patch"
+                }
+            ]}
+        });
+        let e = edits(&line);
+        assert_eq!(e.len(), 4);
+        assert_eq!(e[0].path, "/w/g.ts");
+        assert!(matches!(
+            &e[0].change,
+            Change::Replace { old, new, .. } if old == "a" && new == "b"
+        ));
+        assert_eq!(e[1].path, "/w/d.ts");
+        assert!(matches!(e[1].change, Change::Touch));
+        assert_eq!(e[2].path, "/w/e.ts");
+        assert!(matches!(e[2].change, Change::Touch));
+        assert_eq!(e[3].path, "/w/f.ts");
+        assert!(matches!(e[3].change, Change::Delete));
     }
 }

@@ -21,8 +21,19 @@ use crate::store::{self, read_store};
 struct FileState {
     /// Next byte to read. `None` = brand-new file → read from 0.
     offset: Option<u64>,
-    pending: String,
+    /// Bytes of the current line not yet ended by `\n`.
+    pending: Vec<u8>,
+    /// The current line is past [`MAX_LINE`]; discard until the next newline
+    /// so one huge record cannot pin the process.
+    skip_line: bool,
 }
+
+/// How much of a transcript to pull into memory on one pass.
+const READ_CHUNK: usize = 256 * 1024;
+/// Stop after this much per wake-up. The rest is read on the next tick.
+const READ_BUDGET: usize = 2 * 1024 * 1024;
+/// One JSONL record bigger than this is skipped, not stored.
+const MAX_LINE: usize = 32 * 1024 * 1024;
 
 type States = Arc<Mutex<HashMap<PathBuf, FileState>>>;
 
@@ -45,15 +56,20 @@ fn save_offsets(states: &HashMap<PathBuf, FileState>) {
         .iter()
         .filter_map(|(p, st)| st.offset.map(|o| (p.to_string_lossy().into_owned(), o)))
         .collect();
+    let Ok(body) = serde_json::to_string(&map) else {
+        return;
+    };
+    persist_offsets(&body);
+}
+
+fn persist_offsets(body: &str) {
     let p = offsets_path();
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Ok(body) = serde_json::to_string(&map) {
-        let tmp = p.with_extension("json.tmp");
-        if std::fs::write(&tmp, body).is_ok() {
-            let _ = std::fs::rename(tmp, p);
-        }
+    let tmp = p.with_extension("json.tmp");
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(tmp, p);
     }
 }
 
@@ -70,41 +86,81 @@ fn line_dedupe_id(path: &Path, line: &str) -> String {
 }
 
 fn read_new_lines(path: &Path, st: &mut FileState) -> Vec<String> {
-    let mut file = match File::open(path) {
+    let mut file = match File::open(crate::paths::readable(path)) {
         Ok(f) => f,
         Err(_) => return Vec::new(),
     };
     let len = file.metadata().ok().map(|m| m.len()).unwrap_or(0);
-    let start = match st.offset {
+    let mut start = match st.offset {
         Some(o) if o <= len => o,
-        Some(_) => 0,
+        // Rewritten (compacted) file. Read it again from the start, in
+        // chunks — the old code pulled the whole transcript into one String,
+        // which is how a long session reached several gigabytes and then died.
+        Some(_) => {
+            st.pending.clear();
+            st.skip_line = false;
+            0
+        }
         None => 0,
     };
     if start >= len {
         st.offset = Some(len);
         return Vec::new();
     }
-    if file.seek(SeekFrom::Start(start)).is_err() {
-        return Vec::new();
-    }
-    let mut buf = String::new();
-    if file.read_to_string(&mut buf).is_err() {
-        return Vec::new();
-    }
-    st.offset = Some(start + buf.len() as u64);
-    let combined = std::mem::take(&mut st.pending) + &buf;
     let mut lines = Vec::new();
-    if let Some((complete, incomplete)) = combined.rsplit_once('\n') {
-        for line in complete.lines() {
-            if !line.is_empty() {
-                lines.push(line.to_string());
-            }
+    let mut budget = READ_BUDGET;
+    while budget > 0 && start < len {
+        let want = ((len - start) as usize).clamp(1, READ_CHUNK.min(budget));
+        let mut buf = vec![0u8; want];
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            break;
         }
-        st.pending = incomplete.to_string();
-    } else {
-        st.pending = combined;
+        let n = match file.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        buf.truncate(n);
+        start += n as u64;
+        st.offset = Some(start);
+        budget = budget.saturating_sub(n);
+        lines.extend(take_lines(st, &buf));
     }
     lines
+}
+
+/// Complete lines in `bytes`. A line that never ends, past [`MAX_LINE`], is
+/// dropped so the bytes after its newline are still captured.
+fn take_lines(st: &mut FileState, bytes: &[u8]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for &b in bytes {
+        if st.skip_line {
+            if b == b'\n' {
+                st.skip_line = false;
+            }
+            continue;
+        }
+        st.pending.push(b);
+        if b == b'\n' {
+            let raw = std::mem::take(&mut st.pending);
+            push_line(&mut lines, &raw);
+        } else if st.pending.len() > MAX_LINE {
+            st.pending.clear();
+            st.skip_line = true;
+            log_line("transcript line skipped: larger than 32MB");
+        }
+    }
+    lines
+}
+
+fn push_line(lines: &mut Vec<String>, raw: &[u8]) {
+    let line = raw.strip_suffix(b"\n").unwrap_or(raw);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    if line.is_empty() {
+        return;
+    }
+    // Lossy, not `read_to_string`: one bad byte used to abandon the rest of
+    // the file, so every later edit in it was missed.
+    lines.push(String::from_utf8_lossy(line).into_owned());
 }
 
 /// Attribute the file writes an agent reported in one transcript line.
@@ -236,10 +292,22 @@ fn handle_path(path: &Path, states: &States) {
     };
     let st = guard.entry(path.to_path_buf()).or_default();
     let lines = read_new_lines(path, st);
-    if !lines.is_empty() {
-        save_offsets(&guard);
-    }
+    // Copy the offsets, then write them after the lock is gone. Saving while
+    // the watcher held the mutex stalled every other transcript behind a disk
+    // write.
+    let offsets = if lines.is_empty() {
+        None
+    } else {
+        let map: HashMap<String, u64> = guard
+            .iter()
+            .filter_map(|(p, st)| st.offset.map(|o| (p.to_string_lossy().into_owned(), o)))
+            .collect();
+        serde_json::to_string(&map).ok()
+    };
     drop(guard);
+    if let Some(body) = offsets {
+        persist_offsets(&body);
+    }
 
     // Tokens the batch billed, written once after it.
     let mut billed = super::tokens::Billed::new();
@@ -379,11 +447,19 @@ fn folder_mentioned(raw: &str, watched: &[(String, String)]) -> Option<(String, 
 // ponytail: a whole-file read per folderless prompt. Transcripts are a few KB
 // and this runs only until the memo is warm.
 fn folder_from_history(transcript: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(transcript).ok()?;
+    use std::io::BufRead;
+    let file = File::open(crate::paths::readable(transcript)).ok()?;
     let watched = crate::store::all_watched_folders(&read_store());
-    let (folder, _) = text.lines().find_map(|l| folder_mentioned(l, &watched))?;
-    remember_folder(transcript, &folder);
-    Some(folder)
+    // Line at a time: the old whole-file read held a multi-megabyte transcript
+    // just to find the first path that names a workspace.
+    for line in std::io::BufReader::new(file).lines() {
+        let Ok(line) = line else { continue };
+        if let Some((folder, _)) = folder_mentioned(&line, &watched) {
+            remember_folder(transcript, &folder);
+            return Some(folder);
+        }
+    }
+    None
 }
 
 /// Which watched folder an edit belongs to.
@@ -421,14 +497,6 @@ fn note_folder_mention(_source: &str, transcript: &Path, raw: &str) {
     };
     // Adopts on this first proof. A later line sees the memo and returns above.
     remember_folder(transcript, &folder);
-}
-
-fn watch_root(watcher: &mut RecommendedWatcher, root: &Path) {
-    if root.exists() {
-        let _ = watcher.watch(root, RecursiveMode::Recursive);
-    } else if let Some(parent) = root.parent() {
-        let _ = watcher.watch(parent, RecursiveMode::NonRecursive);
-    }
 }
 
 fn reconcile(states: &States) {
@@ -487,7 +555,7 @@ pub fn spawn() {
                     p,
                     FileState {
                         offset: Some(o),
-                        pending: String::new(),
+                        ..FileState::default()
                     },
                 )
             })
@@ -508,9 +576,8 @@ pub fn spawn() {
             }
         };
 
-        for root in transcript_roots() {
-            watch_root(&mut watcher, &root);
-        }
+        let mut watched = std::collections::HashSet::new();
+        refresh_watches(&mut watcher, &mut watched);
         log_line(&format!(
             "disk watcher started on {} (cursor/claude/antigravity/codex)",
             std::env::consts::OS
@@ -522,16 +589,18 @@ pub fn spawn() {
             reconcile(&states_reconcile);
         });
 
-        let mut known_roots = transcript_roots();
-        while let Ok(res) = rx.recv() {
-            let Ok(event) = res else { continue };
-            for root in &known_roots {
-                if root.exists() {
-                    let _ = watcher.watch(root, RecursiveMode::Recursive);
-                }
-            }
-            known_roots = transcript_roots();
-
+        loop {
+            // New transcript folders (a first Cursor project, a new VS Code
+            // window) are picked up on this timeout. Re-walking every root on
+            // every event did that too, and it did it for each write inside
+            // workspaceStorage — the desktop froze while the walk ran.
+            let event = match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(res) => res.ok(),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            refresh_watches(&mut watcher, &mut watched);
+            let Some(event) = event else { continue };
             match event.kind {
                 EventKind::Create(_) | EventKind::Modify(_) | EventKind::Any => {}
                 _ => continue,
@@ -544,6 +613,25 @@ pub fn spawn() {
             }
         }
     });
+}
+
+/// Watch each transcript root once. A root that does not exist yet watches
+/// its parent, and is tried again the next time this runs.
+fn refresh_watches(
+    watcher: &mut RecommendedWatcher,
+    watched: &mut std::collections::HashSet<PathBuf>,
+) {
+    for root in transcript_roots() {
+        if root.exists() {
+            if watched.insert(root.clone()) {
+                let _ = watcher.watch(&root, RecursiveMode::Recursive);
+            }
+        } else if let Some(parent) = root.parent() {
+            if parent.exists() && watched.insert(parent.to_path_buf()) {
+                let _ = watcher.watch(parent, RecursiveMode::NonRecursive);
+            }
+        }
+    }
 }
 
 /// Mark every existing transcript at EOF so first launch does not import history.
@@ -572,7 +660,7 @@ pub fn seed_offsets_to_eof() {
                 p,
                 FileState {
                     offset: Some(o),
-                    pending: String::new(),
+                    ..FileState::default()
                 },
             )
         })
@@ -584,14 +672,18 @@ pub(super) fn walkdir_jsonl(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
+        let Ok(rd) = std::fs::read_dir(crate::paths::readable(&dir)) else {
             continue;
         };
         for ent in rd.flatten() {
-            let p = ent.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+            let name = ent.file_name().to_string_lossy().into_owned();
+            let p = crate::paths::logical_path(&ent.path());
+            let is_dir = ent.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if is_dir {
+                if should_enter(root, &dir, &name) {
+                    stack.push(p);
+                }
+            } else if name.ends_with(".jsonl") {
                 out.push(p);
             }
         }
@@ -599,9 +691,106 @@ pub(super) fn walkdir_jsonl(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Directories that cannot hold a transcript we parse. VS Code's
+/// `workspaceStorage` and Cursor's project dir are mostly caches; walking
+/// them every tick was the disk storm.
+fn should_enter(root: &Path, dir: &Path, child: &str) -> bool {
+    const NEVER: &[&str] = &[
+        "subagents",
+        "node_modules",
+        "Cache",
+        "CachedData",
+        "CachedExtensions",
+        "GPUCache",
+        "Code Cache",
+        "DawnGraphiteCache",
+        "DawnWebGPUCache",
+    ];
+    if NEVER.contains(&child) {
+        return false;
+    }
+    let depth = dir
+        .strip_prefix(root)
+        .map(|r| r.components().count())
+        .unwrap_or(0);
+    let root_s = crate::paths::path_slash(root);
+    if root_s.contains("/.cursor/projects") && depth == 1 {
+        return child == "agent-transcripts";
+    }
+    if root_s.contains("/workspaceStorage") && depth == 1 {
+        return child == "chatSessions";
+    }
+    if root_s.contains("/antigravity") && root_s.contains("/brain") {
+        if depth == 1 {
+            return child == ".system_generated";
+        }
+        if depth == 2 {
+            return child == "logs";
+        }
+        if depth >= 3 {
+            return false;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A partial line stays pending, and a bad byte does not swallow the lines after it.
+    #[test]
+    fn transcript_reads_resume_and_survive_a_bad_byte() {
+        let dir = std::env::temp_dir().join(format!("op-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        std::fs::write(&path, b"{\"a\":1}\n\xff not json\n{\"b\":2}\n").unwrap();
+        let mut st = FileState::default();
+        let lines = read_new_lines(&path, &mut st);
+        assert_eq!(
+            lines,
+            vec![
+                "{\"a\":1}".to_string(),
+                "\u{FFFD} not json".to_string(),
+                "{\"b\":2}".to_string(),
+            ]
+        );
+        assert!(st.pending.is_empty());
+        assert!(read_new_lines(&path, &mut st).is_empty());
+        // A line that arrives in two writes is one line, read from the offset
+        // we already reached — not from the start of the file.
+        st.offset = Some(std::fs::metadata(&path).unwrap().len());
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        f.write_all(b"hel").unwrap();
+        assert!(read_new_lines(&path, &mut st).is_empty(), "no newline yet");
+        f.write_all(b"lo\n").unwrap();
+        assert_eq!(read_new_lines(&path, &mut st), vec!["hello".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Caches next to the transcripts are not walked. The jsonl we do parse is.
+    #[test]
+    fn walker_skips_caches_and_keeps_transcripts() {
+        let root = std::env::temp_dir().join(format!("op-walk-{}", std::process::id()));
+        let projects = root.join(".cursor").join("projects");
+        let _ = std::fs::remove_dir_all(&root);
+        let keep = projects.join("app").join("agent-transcripts");
+        let skip = projects.join("app").join("terminals");
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::create_dir_all(skip.join("Cache")).unwrap();
+        std::fs::write(keep.join("t.jsonl"), "{}\n").unwrap();
+        std::fs::write(skip.join("noise.jsonl"), "{}\n").unwrap();
+        std::fs::write(skip.join("Cache").join("x.jsonl"), "{}\n").unwrap();
+        let found = walkdir_jsonl(&projects);
+        assert_eq!(found.len(), 1, "found {found:?}");
+        assert!(found[0].ends_with("t.jsonl"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// Antigravity transcripts name no workspace; a quoted path can prove one.
     #[test]

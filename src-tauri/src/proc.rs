@@ -61,15 +61,85 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
 /// no extension next to `name.cmd`. CreateProcess on that script fails with
 /// os error 193 (`%1 is not a valid Win32 application`). The `.cmd` sibling
 /// is the launcher.
+///
+/// `git` on Windows is `cmd\git.exe`, a console wrapper that starts the real
+/// git without `CREATE_NO_WINDOW`. That child is the window that flashes open
+/// and then vanishes, and a burst of them (one snapshot is several git
+/// processes) is what freezes the desktop. Spawn `git-core\git.exe` directly.
 fn launch_program(program: &OsStr) -> OsString {
     #[cfg(windows)]
     {
-        return runnable(program);
+        let program = runnable(program);
+        return prefer_git_core(&program).unwrap_or(program);
     }
     #[cfg(not(windows))]
     {
         program.to_os_string()
     }
+}
+
+/// The real git binary next to a Git for Windows install, if `program` is git.
+#[cfg(windows)]
+fn prefer_git_core(program: &OsStr) -> Option<OsString> {
+    if !is_git_name(program) {
+        return None;
+    }
+    let path = Path::new(program);
+    if path.components().count() > 1 {
+        return git_core_beside(path).map(PathBuf::into_os_string);
+    }
+    cached_git_core()
+}
+
+#[cfg(windows)]
+fn is_git_name(program: &OsStr) -> bool {
+    Path::new(program)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("git"))
+}
+
+#[cfg(windows)]
+fn cached_git_core() -> Option<OsString> {
+    static FOUND: std::sync::Mutex<Option<Option<OsString>>> = std::sync::Mutex::new(None);
+    let mut slot = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(hit) = slot.as_ref() {
+        return hit.clone();
+    }
+    let found = find_git_core();
+    *slot = Some(found.clone());
+    found
+}
+
+#[cfg(windows)]
+fn find_git_core() -> Option<OsString> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        for name in ["git.exe", "git.cmd", "git"] {
+            let candidate = dir.join(name);
+            if !candidate.is_file() {
+                continue;
+            }
+            if let Some(core) = git_core_beside(&candidate) {
+                return Some(core.into_os_string());
+            }
+            if candidate.components().any(|c| c.as_os_str() == "git-core") {
+                return Some(candidate.into_os_string());
+            }
+        }
+    }
+    None
+}
+
+/// `…/cmd/git.exe` → `…/mingw64/libexec/git-core/git.exe`, when that file exists.
+fn git_core_beside(installed: &Path) -> Option<PathBuf> {
+    let parent = installed.parent()?;
+    let candidates = [
+        parent.join("../mingw64/libexec/git-core/git.exe"),
+        parent.join("../libexec/git-core/git.exe"),
+        parent.join("../../mingw64/libexec/git-core/git.exe"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 /// If `program` is an extensionless file and a `.cmd` / `.bat` / `.exe`
@@ -344,6 +414,25 @@ mod runnable_tests {
         assert_eq!(super::cursor_version_date("2026.9.18"), None);
         assert_eq!(super::cursor_version_date("26.9.18-abc"), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The console wrapper is not what we spawn. The real git lives beside it.
+    #[test]
+    fn git_cmd_wrapper_resolves_to_git_core() {
+        let root = std::env::temp_dir().join(format!("op-git-core-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cmd = root.join("cmd");
+        let core = root.join("mingw64").join("libexec").join("git-core");
+        std::fs::create_dir_all(&cmd).unwrap();
+        std::fs::create_dir_all(&core).unwrap();
+        std::fs::write(cmd.join("git.exe"), "").unwrap();
+        std::fs::write(core.join("git.exe"), "").unwrap();
+        let found = super::git_core_beside(&cmd.join("git.exe")).unwrap();
+        assert_eq!(
+            found.canonicalize().unwrap(),
+            core.join("git.exe").canonicalize().unwrap()
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

@@ -118,7 +118,7 @@ fn walk_files(
     let ignore = Ignore::load(root);
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
+        let Ok(rd) = std::fs::read_dir(crate::paths::readable(&dir)) else {
             continue;
         };
         for e in rd.flatten() {
@@ -126,7 +126,7 @@ fn walk_files(
             if name.starts_with('.') {
                 continue;
             }
-            let p = e.path();
+            let p = crate::paths::logical_path(&e.path());
             let Ok(ft) = e.file_type() else { continue };
             let rel = rel_of(root, &p);
             if ft.is_dir() {
@@ -158,7 +158,7 @@ pub(crate) fn for_each_text_file(
     mut f: impl FnMut(&str, &str) -> Result<(), String>,
 ) -> Result<(), String> {
     walk_files(root, |rel, path, _| {
-        let Ok(bytes) = std::fs::read(path) else {
+        let Some(bytes) = read_shared(path) else {
             return Ok(());
         };
         let Ok(text) = String::from_utf8(bytes) else {
@@ -397,18 +397,25 @@ pub fn snapshot(project_id: &str, folders: &[String]) -> Result<(Option<String>,
     let prev = head(&repo);
     let pending = pending_path(&repo);
     let mut changed = prev.is_none() || pending.exists();
+    // Repo-relative paths actually written or removed. `git add` of just
+    // these avoids hashing the whole mirror every time one file changes,
+    // which on Windows was a burst of console processes and a stuck machine.
+    let mut touched = Vec::new();
     for folder in folders {
         if !Path::new(folder).is_dir() {
             continue;
         }
         let prefix = prefix_for(&repo, folder)?;
-        changed |= sync_tree(&repo.join(&prefix), Path::new(folder))?;
+        for rel in sync_tree(&repo.join(&prefix), Path::new(folder))? {
+            changed = true;
+            touched.push(format!("{prefix}/{rel}"));
+        }
     }
     if let (false, Some(h)) = (changed, &prev) {
         return Ok((prev.clone(), h.clone()));
     }
     let _ = std::fs::write(&pending, "");
-    git(&repo, &["add", "-A"])?;
+    git_add(&repo, &touched)?;
     git(
         &repo,
         &[
@@ -428,13 +435,56 @@ pub fn snapshot(project_id: &str, folders: &[String]) -> Result<(Option<String>,
     Ok((prev, now))
 }
 
+/// Read a file another process may still be writing. A single sharing
+/// violation used to keep the previous copy, so that file never joined the
+/// turn's diff.
+fn read_shared(path: &Path) -> Option<Vec<u8>> {
+    let path = crate::paths::readable(path);
+    for attempt in 0..4 {
+        match std::fs::read(&path) {
+            Ok(bytes) => return Some(bytes),
+            Err(_) if attempt < 3 => std::thread::sleep(Duration::from_millis(30 * (attempt + 1))),
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// Stage `paths` (repo-relative, `/` separators). An empty list, or a change
+/// that touches most of the tree, falls back to `git add -A`.
+fn git_add(repo: &Path, paths: &[String]) -> Result<(), String> {
+    if paths.is_empty() || paths.len() > 200 {
+        git(repo, &["add", "-A"])?;
+        return Ok(());
+    }
+    for chunk in paths.chunks(48) {
+        let mut args = vec!["add", "-A", "--"];
+        args.extend(chunk.iter().map(String::as_str));
+        git(repo, &args)?;
+    }
+    Ok(())
+}
+
+/// `d0\src\a.ts` and `d0/src/a.ts` are the same mini-git path. Git for
+/// Windows sometimes prints the backslash form; dropping those rows is how a
+/// snapshot recorded only some of the files it had just copied.
+fn prefixed_rel(git_path: &str) -> Option<(String, String)> {
+    let git_path = git_path.trim().trim_matches('\0').replace('\\', "/");
+    let (prefix, rel) = git_path.split_once('/')?;
+    if prefix.is_empty() || rel.is_empty() || rel.split('/').any(|s| s == "..") {
+        return None;
+    }
+    Some((prefix.to_string(), rel.to_string()))
+}
+
 /// Mirror `root`'s text files into `dest`, writing only what changed so `git
-/// add` hashes only those. True when anything was written or removed.
-fn sync_tree(dest: &Path, root: &Path) -> Result<bool, String> {
+/// add` hashes only those. Each returned path (relative, `/`) was written or
+/// removed.
+fn sync_tree(dest: &Path, root: &Path) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(dest).map_err(err)?;
     let now = SystemTime::now();
     let mut keep = HashSet::new();
-    let mut changed = false;
+    let mut touched = Vec::new();
     walk_files(root, |rel, src, meta| {
         if rel.is_empty() || rel.split('/').any(|s| s == "..") {
             return Ok(());
@@ -452,9 +502,9 @@ fn sync_tree(dest: &Path, root: &Path) -> Result<bool, String> {
                 return Ok(());
             }
         }
-        let bytes = match std::fs::read(src) {
-            Ok(b) => b,
-            Err(_) => {
+        let bytes = match read_shared(src) {
+            Some(b) => b,
+            None => {
                 // Locked mid-write (Windows): keep the last copy rather than
                 // record a delete now and a create on the next snapshot.
                 if copy_meta.is_some() {
@@ -474,7 +524,7 @@ fn sync_tree(dest: &Path, root: &Path) -> Result<bool, String> {
                 std::fs::create_dir_all(dir).map_err(err)?;
             }
             std::fs::write(&copy, &bytes).map_err(err)?;
-            changed = true;
+            touched.push(rel.to_string());
         }
         if let (true, Some(t)) = (settled, src_time) {
             if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&copy) {
@@ -483,18 +533,18 @@ fn sync_tree(dest: &Path, root: &Path) -> Result<bool, String> {
         }
         Ok(())
     })?;
-    changed |= prune(dest, dest, &keep);
-    Ok(changed)
+    touched.extend(prune(dest, dest, &keep));
+    Ok(touched)
 }
 
 /// Drop files that disappeared since the last snapshot. Ignore lock errors
-/// (Windows Defender / OneDrive); the next snapshot will retry. True when a
-/// file was removed.
-fn prune(root: &Path, dir: &Path, keep: &HashSet<String>) -> bool {
+/// (Windows Defender / OneDrive); the next snapshot will retry. The paths
+/// that were removed, relative to `root`.
+fn prune(root: &Path, dir: &Path, keep: &HashSet<String>) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(dir) else {
-        return false;
+        return Vec::new();
     };
-    let mut removed = false;
+    let mut removed = Vec::new();
     for e in rd.flatten() {
         let p = e.path();
         let Ok(rel) = p.strip_prefix(root) else {
@@ -502,10 +552,10 @@ fn prune(root: &Path, dir: &Path, keep: &HashSet<String>) -> bool {
         };
         let rel = rel.to_string_lossy().replace('\\', "/");
         if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            removed |= prune(root, &p, keep);
+            removed.extend(prune(root, &p, keep));
             let _ = std::fs::remove_dir(&p);
-        } else if !keep.contains(&rel) {
-            removed |= std::fs::remove_file(&p).is_ok();
+        } else if !keep.contains(&rel) && std::fs::remove_file(&p).is_ok() {
+            removed.push(rel);
         }
     }
     removed
@@ -548,21 +598,14 @@ pub fn diff_snapshots(
         let Some(status) = status.trim().chars().next() else {
             break;
         };
-        let Some((prefix, rel)) = git_path.split_once('/') else {
+        let Some((prefix, rel)) = prefixed_rel(git_path) else {
             continue;
         };
-        if rel.split('/').any(|s| s == "..") {
-            continue;
-        }
-        let Some(folder) = folders.get(prefix) else {
+        let Some(folder) = folders.get(&prefix) else {
             continue;
         };
-        rows.push((
-            folder.clone(),
-            rel.to_string(),
-            git_path.to_string(),
-            status,
-        ));
+        let git_key = format!("{prefix}/{rel}");
+        rows.push((folder.clone(), rel, git_key, status));
     }
     let specs: Vec<Option<String>> = rows
         .iter()
@@ -670,6 +713,15 @@ mod tests {
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
         (pid, a, b)
+    }
+
+    #[test]
+    fn backslash_git_paths_still_split() {
+        let (prefix, rel) = prefixed_rel(r"d0\src\a ts.md").unwrap();
+        assert_eq!(prefix, "d0");
+        assert_eq!(rel, "src/a ts.md");
+        assert!(prefixed_rel("d0/../x").is_none());
+        assert!(prefixed_rel("noslash").is_none());
     }
 
     #[test]

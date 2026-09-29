@@ -50,6 +50,9 @@ pub fn spawn_scan_loop() {
                 log_line(&format!("autosync {project} failed: {e}"));
             }
         }
+        // The index write just finished; hand the pages and the WAL back so
+        // a long session does not keep the whole database mapped.
+        crate::db::release_memory(&conn);
     });
 }
 

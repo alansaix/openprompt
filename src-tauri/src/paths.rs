@@ -120,6 +120,34 @@ pub fn path_slash(path: &std::path::Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+/// A path `File::open` can use past the classic 260-character limit.
+///
+/// Short paths are returned unchanged. Only a long absolute Windows path is
+/// rewritten with the `\\?\` prefix, which is the difference between a deep
+/// file being captured and `read_dir` silently skipping its folder.
+pub fn readable(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if s.starts_with(r"\\?\") || !path.is_absolute() || s.len() < 240 {
+            return path.to_path_buf();
+        }
+        if let Some(rest) = s.strip_prefix(r"\\") {
+            return PathBuf::from(format!(r"\\?\UNC\{rest}"));
+        }
+        return PathBuf::from(format!(r"\\?\{s}"));
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
+/// Drop the `\\?\` prefix so a path can be compared with one an IDE wrote.
+pub fn logical_path(path: &Path) -> PathBuf {
+    PathBuf::from(plain(&path.to_string_lossy()))
+}
+
 /// A Windows extended-length path written the ordinary way.
 ///
 /// `canonicalize` returns the verbatim form - `\\?\C:\…`, or `\\?\UNC\srv\share`

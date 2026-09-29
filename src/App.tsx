@@ -20,6 +20,7 @@ import { ContextView } from '@/components/context-view';
 import { AgentLanding } from '@/components/agent-landing';
 import { ProjectWorkspace, type WorkspaceTab } from '@/components/project-workspace';
 import { restoreSession, signOut as endSession, type AuthSession } from '@/lib/auth';
+import { closeProjectTerminals } from '@/lib/terminals';
 import {
   createProject,
   setProjectActive,
@@ -443,6 +444,7 @@ function App() {
           onDeleteProject={async id => {
             try {
               const s = await invoke<Store>('delete_project', { id });
+              closeProjectTerminals(id);
               const next = s.projects ?? [];
               setStore(prev => absorbStore(prev, { ...s, projects: next }));
               if (selected === id || !next.some(p => p.id === selected)) {

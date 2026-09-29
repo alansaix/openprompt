@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { listen } from '@tauri-apps/api/event';
 import {
+  ArrowRightLeftIcon,
   BrainIcon,
   ChevronDownIcon,
   CircleDotIcon,
@@ -96,12 +97,13 @@ import {
 } from '@/components/agent-settings-view';
 import { FileDiff } from '@/components/diff-sheet';
 import { ToolbarSegment, topBarCellClass } from '@/components/project-picker';
-import { groupFileChanges, PaneEmpty } from '@/components/workspace/shared';
+import { AgentLogo, groupFileChanges } from '@/components/workspace/shared';
 import { PERMISSION_COPY, permissionKey } from '@/lib/legal';
 import { PermissionDialog } from '@/components/permission-dialog';
 import { useAgentStatus } from '@/lib/use-agent-status';
 import {
   agentModeStatus,
+  getStore,
   grantPermission,
   permissionStatus,
   ACCOUNT_EVENT,
@@ -126,6 +128,7 @@ import {
   setAgentSessionCli,
   setAgentSessionMode,
   AGENT_SESSION_EVENT,
+  SETTINGS_CHANGED,
   AGENT_WORK_STAGES,
   DEFAULT_STAGES,
   type AgentBinding,
@@ -142,6 +145,7 @@ import {
   type AgentWorkStage,
   type FileChange,
   type RtkStatus,
+  type Store,
   type TeamAgent,
   windowOnScreen,
 } from '@/store';
@@ -780,6 +784,7 @@ export function AgentModeView({
   const liveRunning = liveSession?.status === 'running';
   const running = liveRunning && (!viewingSaved || liveSession?.id === selectedChatId);
   const available = status?.available ?? [];
+  const failover = useFailoverOn();
   const statusLoading = status === null;
   const canRun = (statusLoading || available.length > 0) && !!folder && !starting;
   const showIdleEmpty =
@@ -1230,21 +1235,14 @@ export function AgentModeView({
               </>
             ) : available.length === 0 ? (
               <div className="mt-11">
-                <PaneEmpty
-                  title="Connect an agent to start"
-                  description="Agent Mode runs on a coding-agent CLI you connect, or the hosted OpenPrompt agent."
-                >
-                  <Button className="mt-3" onClick={onOpenAgentSettings}>
-                    <WaypointsIcon className="size-4" />
-                    Connect an agent
-                  </Button>
-                </PaneEmpty>
+                <ConnectIntro onConnect={onOpenAgentSettings} />
               </div>
             ) : (
               <div className="mt-11">
-                <PaneEmpty
-                  title="Start a chat"
-                  description="Ask a question or describe work. Plan answers without editing; Build can change files."
+                <ChatIntro
+                  available={available}
+                  failover={failover}
+                  onConnect={onOpenAgentSettings}
                 />
               </div>
             )}
@@ -1475,6 +1473,122 @@ export function AgentModeView({
 }
 
 /** "Plan · Build" - the stages a task would run through, as words. */
+/** Agent settings → "Switch agents when usage runs out". Missing means on. */
+function useFailoverOn() {
+  const [on, setOn] = React.useState(true);
+  React.useEffect(() => {
+    getStore()
+      .then(s => setOn(s.settings?.agentMode?.failover !== false))
+      .catch(() => {});
+    const onSaved = (e: Event) => {
+      const settings = (e as CustomEvent<Store>).detail?.settings;
+      if (settings) setOn(settings.agentMode?.failover !== false);
+    };
+    window.addEventListener(SETTINGS_CHANGED, onSaved);
+    return () => window.removeEventListener(SETTINGS_CHANGED, onSaved);
+  }, []);
+  return on;
+}
+
+/**
+ * The empty chat once something is connected: what to type, what it runs on,
+ * and the reason to use the chat over any one CLI - it outlasts their limits.
+ */
+function ChatIntro({
+  available,
+  failover,
+  onConnect,
+}: {
+  available: string[];
+  failover: boolean;
+  onConnect?: () => void;
+}) {
+  const several = available.length > 1;
+  return (
+    <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
+      <p className="text-sm font-medium">Start a chat</p>
+      <p className="max-w-sm text-sm text-muted-foreground">
+        Ask a question or describe work. Plan answers without editing; Build can change files.
+      </p>
+      <div className="flex flex-wrap items-center justify-center gap-1.5">
+        {available.map(id => (
+          <span
+            key={id}
+            className="inline-flex items-center gap-1.5 rounded-full border bg-card px-2 py-0.5 text-xs text-muted-foreground"
+          >
+            <AgentLogo id={id} className="size-3.5" />
+            {label(id)}
+          </span>
+        ))}
+      </div>
+      <div className="mt-2 flex max-w-sm items-start gap-2.5 rounded-lg border bg-muted/40 px-3 py-2.5 text-left">
+        <ArrowRightLeftIcon className="mt-0.5 size-4 shrink-0 text-primary" />
+        <div className="min-w-0 space-y-1 text-sm">
+          <p className="font-medium">Never stuck on a usage limit</p>
+          <p className="text-muted-foreground">
+            {several && failover
+              ? 'When one model runs out of usage, the chat switches to the next connected agent on its own and carries your conversation over.'
+              : several
+                ? 'Turn on "Switch agents when usage runs out" in Agent settings and the chat moves to the next model whenever one hits its limit.'
+                : 'Connect another agent and the chat switches to it on its own when this one runs out of usage - conversation and all.'}
+          </p>
+          {!several && onConnect && (
+            <button
+              type="button"
+              className="text-sm text-primary underline-offset-4 hover:underline"
+              onClick={onConnect}
+            >
+              Connect another agent
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Nothing connected yet. People who already installed Claude or Codex read
+ * "Connect" as "download something": say what it does, and what it does not.
+ */
+function ConnectIntro({ onConnect }: { onConnect?: () => void }) {
+  return (
+    <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
+      <p className="text-sm font-medium">Connect an agent to OpenPrompt</p>
+      <p className="max-w-sm text-sm text-muted-foreground">
+        The OpenPrompt chat runs on the coding agents you connect to it - Claude, Codex, Cursor and
+        the rest - or on OpenPrompt&apos;s hosted agent, with nothing to install.
+      </p>
+      <ul className="max-w-sm space-y-1.5 rounded-lg border bg-muted/40 px-3 py-2.5 text-left text-sm text-muted-foreground">
+        <li className="flex gap-2">
+          <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-primary" />
+          <span>
+            Already installed? Connecting downloads nothing - it lets OpenPrompt use the CLI you
+            have, signed in to your own account.
+          </span>
+        </li>
+        <li className="flex gap-2">
+          <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-primary" />
+          <span>
+            Connect two or more and the chat switches to the next one on its own when a model runs
+            out of usage.
+          </span>
+        </li>
+        <li className="flex gap-2">
+          <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-primary" />
+          <span>Terminal tabs above run a CLI on its own; they work without connecting.</span>
+        </li>
+      </ul>
+      {onConnect && (
+        <Button className="mt-1" onClick={onConnect}>
+          <WaypointsIcon className="size-4" />
+          Connect an agent
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export function stageLabel(stages: readonly AgentWorkStage[]): string {
   const list = stages.length ? stages : DEFAULT_STAGES;
   return list.map(s => AGENT_WORK_STAGES.find(m => m.id === s)?.label ?? s).join(' · ');

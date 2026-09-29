@@ -95,7 +95,7 @@ export function SettingsView({
 }: {
   settings?: Settings;
   onSaved: (s: Store) => void;
-  /** Deep link target, e.g. the nav's "Connect an agent CLI". */
+  /** Deep link target, e.g. the nav's "Connect to OpenPrompt". */
   initialSection?: SettingsNavId;
 }) {
   const s: Settings = settings ?? { autostart: false, background: true };
@@ -171,8 +171,7 @@ export function SettingsView({
                 <CardHeader className="border-b">
                   <CardTitle className={settingsCardTitleClass}>Agent CLIs</CardTitle>
                   <CardDescription className={settingsCardDescriptionClass}>
-                    Coding-agent CLIs on this machine. Connected ones run Enhance, commit messages,
-                    and Agent Mode on your own account.
+                    Connect a CLI to OpenPrompt to use it in the chat. Nothing is downloaded.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="pt-(--card-spacing)">

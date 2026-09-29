@@ -108,8 +108,8 @@ export function AgentSettingsView({
         <CardHeader className="-mt-(--card-spacing) border-b bg-muted pt-(--card-spacing)">
           <CardTitle className={settingsCardTitleClass}>Agents</CardTitle>
           <CardDescription className={settingsCardDescriptionClass}>
-            Connect coding-agent CLIs in Settings \u2192 Agent CLIs. Plan or Build, and which CLI
-            runs, are chosen on the chat. They run unmetered, on your own account.
+            Connect coding-agent CLIs to OpenPrompt in Settings \u2192 Agent CLIs. Plan or Build,
+            and which CLI runs, are chosen on the chat. They run unmetered, on your own account.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 pt-(--card-spacing)">
@@ -137,8 +137,8 @@ export function AgentSettingsView({
               />
               <FeatureToggle
                 id="agent-failover"
-                label="Continue when quota runs out"
-                description="Hand the turn to the next connected CLI instead of stopping."
+                label="Switch agents when usage runs out"
+                description="Move to the next connected agent when one hits its limit."
                 on={mode.failover !== false}
                 onChange={v => void save({ failover: v })}
               />

@@ -293,3 +293,22 @@ html.enhance-popup-root #root {
 .note-editor .ql-snow .ql-toolbar button.ql-active .ql-stroke {
   stroke: var(--foreground);
 }
+
+/* Agent CLI terminals (src/lib/terminals.ts). The host fills its tab pane; the
+   inset is padding on .xterm itself because FitAddon subtracts that, and only
+   that, when it sizes the grid. */
+.agent-terminal {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.agent-terminal .xterm {
+  height: 100%;
+  padding: 6px 0 0 10px;
+}
+/* xterm.css paints the viewport black across that padding; the theme colour
+   only reaches the grid. Let the pane's own background show instead (one class
+   more than xterm.css, which may load after this file). */
+.agent-terminal .xterm .xterm-viewport {
+  background-color: transparent;
+}

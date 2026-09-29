@@ -9,6 +9,7 @@ pub(crate) mod repo;
 pub(crate) mod scan;
 pub(crate) mod settings;
 pub(crate) mod system;
+pub(crate) mod terminal;
 pub(crate) mod usage;
 
 pub use account::*;
@@ -20,6 +21,7 @@ pub use repo::*;
 pub use scan::*;
 pub use settings::*;
 pub use system::*;
+pub use terminal::*;
 pub use usage::*;
 
 pub(crate) use crate::paths::log_line;

@@ -62,12 +62,14 @@ import {
   useGitFilesWidth,
   useNotesListWidth,
 } from '@/components/project-picker';
+import { CHAT_TAB, setActiveTab } from '@/lib/terminals';
 import { useDraft } from '@/lib/use-draft';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { cn } from '@/lib/utils';
 import type { View } from '@/components/app-sidebar';
 import { AgentModeToolbar } from '@/components/agent-mode-view';
 import { AgentChatsPane } from '@/components/workspace/agent-chats-pane';
+import { AgentTabs } from '@/components/workspace/agent-terminals';
 import { ConnectionsNav } from '@/components/workspace/connections-nav';
 import { TeamAgentsPane } from '@/components/workspace/team-agents-pane';
 import { CAPTURES_PANE_NAME, groupCaptures } from '@/components/workspace/capture-sessions';
@@ -390,11 +392,17 @@ export function ProjectWorkspace({
   // Passed to the Agent Mode pane, which keys effects off them. The 2s store
   // poll re-renders this component; an inline closure would re-run those effects
   // on every tick, reloading the open chat behind a spinner each time.
-  const selectAgentChat = React.useCallback((id: string | null) => {
-    setSelectedAgentChatId(id);
-    setViewingCaptures(false);
-    setPane('chat');
-  }, []);
+  /** The sidebar and the chat's panels act on the chat: bring its tab to the front. */
+  const showChatTab = React.useCallback(() => setActiveTab(project.id, CHAT_TAB), [project.id]);
+  const selectAgentChat = React.useCallback(
+    (id: string | null) => {
+      setSelectedAgentChatId(id);
+      setViewingCaptures(false);
+      setPane('chat');
+      showChatTab();
+    },
+    [showChatTab]
+  );
   const agentContextChanged = React.useCallback(() => setAgentChatsRefresh(n => n + 1), []);
 
   /** Which pane fills the main column. The sidebar buttons switch between them. */
@@ -1279,6 +1287,7 @@ export function ProjectWorkspace({
                       onToggleUsage={() => {
                         setAgentShowUsage(v => !v);
                         setAgentShowSettings(false);
+                        showChatTab();
                       }}
                       onToggleSettings={() => {}}
                       onRefresh={() => {}}
@@ -1451,6 +1460,7 @@ export function ProjectWorkspace({
                       onToggleSettings={() => {
                         setAgentShowSettings(v => !v);
                         setAgentShowUsage(false);
+                        showChatTab();
                       }}
                       onRefresh={() => setAgentToolbarRefreshKey(n => n + 1)}
                     />
@@ -1524,6 +1534,7 @@ export function ProjectWorkspace({
                           setSelectedAgentChatId(null);
                           setPane('chat');
                         }
+                        showChatTab();
                       }}
                     >
                       <InboxIcon className="size-4 shrink-0 opacity-70" />
@@ -1844,34 +1855,49 @@ export function ProjectWorkspace({
                     pane === 'chat' ? 'flex' : 'hidden'
                   )}
                 >
-                  {viewingCaptures && !activeSession && !agentShowUsage ? (
-                    <PaneEmpty
-                      title="No captures yet"
-                      description="Prompts you send in Cursor, Claude, VS Code, Codex, and Antigravity show up here."
-                    >
-                      <Button variant="outline" size="sm" disabled={scanning} onClick={onRescan}>
-                        <RefreshCwIcon className={`size-3.5 ${scanning ? 'animate-spin' : ''}`} />
-                        {scanning ? 'Checking…' : 'Check for prompts'}
-                      </Button>
-                    </PaneEmpty>
-                  ) : (
-                    <AgentModePane
-                      idePrompts={idePromptTurns}
-                      captureOnly={viewingCaptures}
-                      onOpenAgentSettings={onOpenAgentSettings}
-                      projectId={project.id}
-                      projectName={project.name}
-                      folder={folder || folders[0] || ''}
-                      selectedChatId={selectedAgentChatId}
-                      onSelectChat={selectAgentChat}
-                      onContextChanged={agentContextChanged}
-                      liveClearKey={agentLiveClearKey}
-                      forgetChatId={agentForgetChatId}
-                      showUsage={agentShowUsage}
-                      showSettings={agentShowSettings}
-                      toolbarRefreshKey={agentToolbarRefreshKey}
-                    />
-                  )}
+                  {/* The chat is the first tab; agent CLIs open as terminal tabs beside it. */}
+                  <AgentTabs
+                    projectId={project.id}
+                    cwd={folder || folders[0] || ''}
+                    onOpenAgentSettings={onOpenAgentSettings}
+                    chat={
+                      viewingCaptures && !activeSession && !agentShowUsage ? (
+                        <PaneEmpty
+                          title="No captures yet"
+                          description="Prompts you send in Cursor, Claude, VS Code, Codex, and Antigravity show up here."
+                        >
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={scanning}
+                            onClick={onRescan}
+                          >
+                            <RefreshCwIcon
+                              className={`size-3.5 ${scanning ? 'animate-spin' : ''}`}
+                            />
+                            {scanning ? 'Checking…' : 'Check for prompts'}
+                          </Button>
+                        </PaneEmpty>
+                      ) : (
+                        <AgentModePane
+                          idePrompts={idePromptTurns}
+                          captureOnly={viewingCaptures}
+                          onOpenAgentSettings={onOpenAgentSettings}
+                          projectId={project.id}
+                          projectName={project.name}
+                          folder={folder || folders[0] || ''}
+                          selectedChatId={selectedAgentChatId}
+                          onSelectChat={selectAgentChat}
+                          onContextChanged={agentContextChanged}
+                          liveClearKey={agentLiveClearKey}
+                          forgetChatId={agentForgetChatId}
+                          showUsage={agentShowUsage}
+                          showSettings={agentShowSettings}
+                          toolbarRefreshKey={agentToolbarRefreshKey}
+                        />
+                      )
+                    }
+                  />
                 </div>
               </>
             )}

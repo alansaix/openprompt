@@ -5,6 +5,28 @@ import { CheckIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { GitFile } from '@/store';
 
+/** Brand marks per agent id; the dark ones are inverted on a dark background. */
+const AGENT_LOGOS: Record<string, { src: string; invertDark?: boolean }> = {
+  claude: { src: '/sources/claude.svg' },
+  codex: { src: '/sources/codex.svg', invertDark: true },
+  cursor: { src: '/sources/cursor.svg', invertDark: true },
+  antigravity: { src: '/sources/antigravity.svg' },
+  copilot: { src: '/sources/copilot.svg', invertDark: true },
+  openprompt: { src: '/logo-mark.png', invertDark: true },
+};
+
+export function AgentLogo({ id, className }: { id: string; className?: string }) {
+  const logo = AGENT_LOGOS[id];
+  if (!logo) return <span className={cn('size-4 shrink-0', className)} aria-hidden />;
+  return (
+    <img
+      src={logo.src}
+      alt=""
+      className={cn('size-4 shrink-0', logo.invertDark && 'dark:invert', className)}
+    />
+  );
+}
+
 /** Sidebar empty state - same centered title + copy as the Git changes pane. */
 export function PaneEmpty({
   title,

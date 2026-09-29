@@ -625,15 +625,13 @@ function AgentLine({
         ? hosted
           ? 'Connected · hosted'
           : `Connected · ${[binding.agent, binding.agentVersion].filter(Boolean).join(' ')}`
-        : agent.cliVersion
-          ? agent.cliVersion
-          : agent.command
-            ? hosted
-              ? 'Ready · nothing to install'
-              : 'Ready to connect'
-            : hosted
-              ? 'Recommended · no CLI to install'
-              : 'Not installed';
+        : hosted
+          ? agent.command
+            ? 'Ready · nothing to install'
+            : 'Recommended · no CLI to install'
+          : agent.command || agent.cliFound
+            ? (agent.cliVersion ?? 'Installed')
+            : 'Not installed';
 
   // Models from connect-time; onboarding hides the picker (choice is in Settings).
   const models = compact ? [] : (binding?.models ?? []);
@@ -728,18 +726,21 @@ function AgentLine({
             connectLocked
               ? LOCKED_BY_TEAM
               : agent.command
-                ? undefined
+                ? hosted
+                  ? 'Use the hosted agent in the chat'
+                  : `Use ${agent.label} in the OpenPrompt chat. Nothing is downloaded.`
                 : hosted
                   ? 'Sign in to OpenPrompt first'
                   : 'Run the install command below first'
           }
           onClick={onConnect}
         >
+          {/* Names what it connects to: an installed CLI reads a bare "Connect" as a download. */}
           <span className="invisible" aria-hidden>
-            Connecting…
+            {hosted ? 'Connecting…' : 'Connect to OpenPrompt'}
           </span>
           <span className="absolute inset-0 grid place-items-center">
-            {working ? 'Connecting…' : 'Connect'}
+            {working ? 'Connecting…' : hosted ? 'Connect' : 'Connect to OpenPrompt'}
           </span>
         </Button>
       )}

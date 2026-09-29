@@ -26,6 +26,7 @@ mod platform;
 mod policy;
 mod proc;
 mod prompt_git;
+mod pty;
 mod router;
 mod rtk;
 mod secrets;
@@ -141,6 +142,10 @@ pub fn run() {
             commands::git_repository_options,
             commands::open_url,
             commands::acp_status,
+            commands::terminal_open,
+            commands::terminal_write,
+            commands::terminal_resize,
+            commands::terminal_close,
             commands::ide_index_status,
             commands::ide_index_set,
             commands::acp_bind,
@@ -206,6 +211,14 @@ pub fn run() {
             notch::notch_drag_begin,
             notch::notch_drag_end,
         ])
+        .on_page_load(|webview, payload| {
+            // A reload drops every terminal tab; the programs behind them go too.
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Started
+            {
+                pty::close_all();
+            }
+        })
         .on_window_event(|window, event| {
             if window.label() == "enhance-popup" {
                 if let tauri::WindowEvent::Focused(false) = event {
@@ -326,6 +339,7 @@ pub fn run() {
         .run(|_app, _event| {
             if let tauri::RunEvent::Exit = _event {
                 notch::hooks::stop();
+                pty::close_all();
             }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen {

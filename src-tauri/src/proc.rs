@@ -30,23 +30,13 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 ///
 /// Use this instead of `Command::new` for anything that can run on Windows.
 pub fn command(program: impl AsRef<OsStr>) -> Command {
-    let program = launch_program(program.as_ref());
-    // A `.cmd` shim is cmd.exe. Connecting an agent runs several of them
-    // (`--version`, then the adapter), and each one paints a console for a
-    // frame even with CREATE_NO_WINDOW. The shim's only job is to run node
-    // on a script, so do that directly and cmd.exe never starts.
+    let launch = launch(program);
     #[allow(unused_mut)]
-    let mut cmd = match direct(Path::new(&program)) {
-        Some(d) => {
-            let mut cmd = Command::new(d.program);
-            cmd.arg(d.script);
-            for (key, value) in d.env {
-                cmd.env(key, value);
-            }
-            cmd
-        }
-        None => Command::new(program),
-    };
+    let mut cmd = Command::new(launch.program);
+    cmd.args(launch.args);
+    for (key, value) in launch.env {
+        cmd.env(key, value);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -55,6 +45,36 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
         cmd.stdin(Stdio::null());
     }
     cmd
+}
+
+/// What [`command`] starts for a program: the executable, the arguments that go
+/// before the caller's, and the environment its launcher would have set.
+pub(crate) struct Launch {
+    pub program: OsString,
+    pub args: Vec<OsString>,
+    pub env: Vec<(&'static str, OsString)>,
+}
+
+/// [`command`]'s choice of what to run, for a spawner that is not a
+/// [`Command`] - the agent terminal's pseudo console.
+pub(crate) fn launch(program: impl AsRef<OsStr>) -> Launch {
+    let program = launch_program(program.as_ref());
+    // A `.cmd` shim is cmd.exe. Connecting an agent runs several of them
+    // (`--version`, then the adapter), and each one paints a console for a
+    // frame even with CREATE_NO_WINDOW. The shim's only job is to run node
+    // on a script, so do that directly and cmd.exe never starts.
+    match direct(Path::new(&program)) {
+        Some(d) => Launch {
+            program: d.program,
+            args: vec![d.script],
+            env: d.env,
+        },
+        None => Launch {
+            program,
+            args: vec![],
+            env: vec![],
+        },
+    }
 }
 
 /// Program to actually spawn. On Windows, npm and nvm lay a Unix script with

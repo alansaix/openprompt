@@ -154,7 +154,7 @@ export function ConnectionsNav({
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={onOpenSettings}>
               <TerminalIcon className="size-3.5 shrink-0" />
-              Connect an agent CLI
+              Connect to OpenPrompt
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

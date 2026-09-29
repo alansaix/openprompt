@@ -220,7 +220,7 @@ pub(crate) fn login_path() -> Option<&'static str> {
             ),
         ]
         .into_iter()
-        .filter_map(|(root, subkey)| registry_path(root, subkey))
+        .filter_map(|(root, subkey)| registry_string(root, subkey, "Path"))
         .collect::<Vec<_>>()
         .join(";");
         if persisted.is_empty() {
@@ -250,15 +250,20 @@ pub(crate) fn login_path() -> Option<&'static str> {
     .as_deref()
 }
 
-/// One `PATH` value out of the registry, with `%VAR%` references expanded.
+/// One string value out of the registry (a `PATH`, say), with `%VAR%`
+/// references expanded.
 #[cfg(windows)]
-fn registry_path(root: windows::Win32::System::Registry::HKEY, subkey: &str) -> Option<String> {
+pub(crate) fn registry_string(
+    root: windows::Win32::System::Registry::HKEY,
+    subkey: &str,
+    name: &str,
+) -> Option<String> {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::{RegGetValueW, RRF_RT_ANY};
 
     let subkey = HSTRING::from(subkey);
-    let name = HSTRING::from("Path");
+    let name = HSTRING::from(name);
     let mut bytes: u32 = 0;
     unsafe {
         // Size first: PATH has no useful upper bound to guess at.

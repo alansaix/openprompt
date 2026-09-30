@@ -409,6 +409,11 @@ fn note_turn(source: &str, path: &Path, line: &Value, folder: Option<&str>) {
     else {
         return;
     };
+    // Any line, including a tool call that names no file. The idle seal is
+    // from the last line, so a long Claude turn stays open while it works.
+    if let Some(project) = crate::store::project_for_folder(&read_store(), &folder) {
+        crate::track::note_turn_seen(&project, source);
+    }
     if turn_ended(source, line) {
         settle_folder(source, Some(&folder));
         return;

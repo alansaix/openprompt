@@ -258,16 +258,80 @@ fn close_open(conn: &Connection, project_id: &str, source: Option<&str>) -> Resu
     Ok(())
 }
 
-/// Close IDE captures that have been open past the attribution window so
+/// Close IDE captures that have been quiet past the attribution window so
 /// later hand edits stay on the Git tab. Agent Mode turns seal themselves.
+///
+/// A turn the transcript is still writing is timed from its last line, not
+/// from when the prompt was sent. Claude often writes the first file many
+/// minutes into the turn; sealing from the send time dropped that whole turn.
 pub fn seal_idle_prompts(conn: &Connection) -> Result<usize, String> {
-    let cutoff = crate::store::now_ms().saturating_sub(ATTR_WINDOW_MS) as i64;
-    conn.execute(
-        "UPDATE prompts SET sealed = 1
-         WHERE COALESCE(sealed, 0) = 0 AND source != 'agent' AND at < ?1",
-        [cutoff],
-    )
-    .map_err(err)
+    let now = crate::store::now_ms();
+    let cutoff = now.saturating_sub(ATTR_WINDOW_MS) as i64;
+    let (live, stale) = split_open_turns(now);
+    let mut n = 0;
+    for (project_id, prompt_id, saw_tools) in stale {
+        if prompt_is_sealed(conn, prompt_id) {
+            continue;
+        }
+        finish_prompt(conn, &project_id, prompt_id, saw_tools)?;
+        n += 1;
+    }
+    let ids: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM prompts
+             WHERE COALESCE(sealed, 0) = 0 AND source != 'agent' AND at < ?1",
+        )
+        .map_err(err)?
+        .query_map([cutoff], |r| r.get(0))
+        .map_err(err)?
+        .filter_map(Result::ok)
+        .collect();
+    for id in ids {
+        if live.contains(&id) {
+            continue;
+        }
+        seal_prompt(conn, id)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Turns still receiving transcript lines, and turns quiet long enough to close.
+/// The quiet ones are removed from the open set.
+fn split_open_turns(now: u64) -> (HashSet<i64>, Vec<(String, i64, bool)>) {
+    with_turns(|m| {
+        let mut live = HashSet::new();
+        let mut quiet = Vec::new();
+        for (key, turn) in m.iter() {
+            if now.saturating_sub(turn.last_ms) < ATTR_WINDOW_MS {
+                live.insert(turn.prompt_id);
+            } else {
+                quiet.push(key.clone());
+            }
+        }
+        let stale = quiet
+            .into_iter()
+            .filter_map(|key| {
+                let turn = m.remove(&key)?;
+                Some((key.0, turn.prompt_id, turn.saw_tools))
+            })
+            .collect();
+        (live, stale)
+    })
+}
+
+/// A transcript line arrived for this turn. Keeps a long tool loop from being
+/// sealed as idle while Claude is still working.
+pub fn note_turn_seen(project_id: &str, source: &str) {
+    if project_id.is_empty() || source == "agent" {
+        return;
+    }
+    let now = crate::store::now_ms();
+    with_turns(|m| {
+        if let Some(turn) = m.get_mut(&(project_id.to_string(), source.to_string())) {
+            turn.last_ms = now;
+        }
+    });
 }
 
 /// Snapshot all project folders as this prompt's starting tree (mini-git before).
@@ -1937,6 +2001,41 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         prompt_git::drop_repo("p-hello");
+    }
+
+    /// A Claude turn is still the open one long after the prompt was sent.
+    /// Sealing from the send time dropped every file it wrote after minute ten.
+    #[test]
+    fn a_live_turn_is_not_sealed_for_being_old() {
+        let (conn, dir) = setup("idle-live");
+        let folder = dir.to_string_lossy().into_owned();
+        crate::db::insert(
+            &conn,
+            "p-idle-live",
+            "still working",
+            "claude",
+            1,
+            None,
+            Some(&folder),
+        )
+        .unwrap();
+        let live_id = conn.last_insert_rowid();
+        super::watch_turn("p-idle-live", "claude", live_id);
+        crate::db::insert(
+            &conn,
+            "p-idle-live",
+            "abandoned",
+            "claude",
+            1,
+            None,
+            Some(&folder),
+        )
+        .unwrap();
+        let old_id = conn.last_insert_rowid();
+        super::seal_idle_prompts(&conn).unwrap();
+        assert!(!super::prompt_is_sealed(&conn, live_id));
+        assert!(super::prompt_is_sealed(&conn, old_id));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// When the IDE turn actually ends, mini-git owns files changed in that

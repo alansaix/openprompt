@@ -160,8 +160,21 @@ pub fn turn_closing(source: &str, line: &Value) -> bool {
                 && !content_has_tool(&line["message"]["content"])
         }
         "claude" => {
-            line["type"].as_str() == Some("assistant")
-                && !content_has_tool(&line["message"]["content"])
+            if line["type"].as_str() != Some("assistant") {
+                return false;
+            }
+            // Narration in the middle of a tool loop. Claude sets stop_reason
+            // to tool_use on the text line, then the tool call arrives as the
+            // next line, often many seconds later. Treating the text as the
+            // end sealed the prompt and every file the rest of the turn wrote
+            // was dropped.
+            let stop = line["message"]["stop_reason"]
+                .as_str()
+                .or_else(|| line["stop_reason"].as_str());
+            if stop == Some("tool_use") {
+                return false;
+            }
+            !content_has_tool(&line["message"]["content"])
         }
         // Codex writes "I'll edit…" before FileChange and shell writes.
         // Treating that text as the end sealed the prompt and dropped the edits.
@@ -895,6 +908,18 @@ mod tests {
             &serde_json::json!({
                 "type": "assistant",
                 "message": { "content": [{ "type": "text", "text": "done" }] }
+            })
+        ));
+        // Text while the model is still calling tools is not the end. The
+        // tool call is the next line, and it can be seconds away.
+        assert!(!turn_closing(
+            "claude",
+            &serde_json::json!({
+                "type": "assistant",
+                "message": {
+                    "stop_reason": "tool_use",
+                    "content": [{ "type": "text", "text": "This touches all four repos." }]
+                }
             })
         ));
     }

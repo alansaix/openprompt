@@ -8,7 +8,8 @@ use std::process::Command;
 ///
 /// That is only a fallback. A child started this way has nothing for *its*
 /// children to inherit, so Windows opens a new console for those (the window
-/// that appears and then closes). [`prepare_hidden_console`] avoids that.
+/// that appears and then closes). [`prepare_hidden_console`] avoids that, and
+/// [`watch_child_consoles`] hides one that still gets created.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -32,9 +33,12 @@ static KEEP_CONSOLE_HIDDEN: std::sync::atomic::AtomicBool =
 ///
 /// Call this only from the GUI entry. The same binary is also the Claude hook
 /// and the MCP server; allocating a console there would flash on every run.
+/// Hiding consoles those processes' children open is safe, and [`command`]
+/// starts that on its own.
 pub(crate) fn prepare_hidden_console() {
     #[cfg(windows)]
     {
+        watch_child_consoles();
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(attach_hidden_console);
     }
@@ -60,9 +64,11 @@ fn attach_hidden_console() {
     }
 
     unsafe {
-        if !GetConsoleWindow().is_invalid() || stdio_is_console() {
-            // Started from a terminal (or a host that already attached one).
-            // Children inherit that console; hiding it would hide the user's.
+        if !GetConsoleWindow().is_invalid() {
+            // Started from a terminal. Children inherit that console; hiding
+            // it would hide the user's. A std handle that merely looks like a
+            // console is not enough: a GUI process can inherit one without a
+            // window, and then every child opens a visible console of its own.
             SHARE_CONSOLE.store(true, Ordering::Release);
             return;
         }
@@ -107,12 +113,7 @@ fn attach_hidden_console() {
         let _ = SetConsoleCtrlHandler(Some(ignore_console_ctrl), true);
         KEEP_CONSOLE_HIDDEN.store(true, Ordering::Release);
         SHARE_CONSOLE.store(true, Ordering::Release);
-        std::thread::spawn(|| loop {
-            std::thread::sleep(std::time::Duration::from_millis(30));
-            if KEEP_CONSOLE_HIDDEN.load(Ordering::Relaxed) {
-                hide_console_window();
-            }
-        });
+        hide_console_window();
     }
 }
 
@@ -140,13 +141,321 @@ fn stdio_is_console() -> bool {
 #[cfg(windows)]
 fn hide_console_window() {
     use windows::Win32::System::Console::GetConsoleWindow;
-    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
     unsafe {
         let hwnd = GetConsoleWindow();
         if !hwnd.is_invalid() {
-            let _ = ShowWindow(hwnd, SW_HIDE);
+            conceal(hwnd);
         }
     }
+}
+
+/// Hide every console window that belongs to a process this one started.
+///
+/// The shared console stops most of them. It does not stop a program that
+/// asks for its own (`cmd.exe`, and `agy` starting something under it). That
+/// window is a different one from this process's own console, so hiding ours leaves
+/// it on screen until the program exits. Walk the process tree and conceal
+/// those too. A console that was already open (the user's terminal, VS Code's)
+/// is not a child of this process, so it stays.
+#[cfg(windows)]
+fn watch_child_consoles() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::Builder::new()
+            .name("console-hide".into())
+            .spawn(|| unsafe { console_hide_loop() })
+            .ok();
+    });
+}
+
+#[cfg(windows)]
+unsafe fn console_hide_loop() {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+    };
+    use windows::Win32::UI::Accessibility::SetWinEventHook;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, MSG,
+        PM_REMOVE, QS_ALLINPUT,
+    };
+
+    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    // A console window is created already visible, then shown again.
+    const EVENT_OBJECT_CREATE: u32 = 0x8000;
+    const EVENT_OBJECT_SHOW: u32 = 0x8002;
+    const WINEVENT_OUTOFCONTEXT: u32 = 0;
+    let _hook = SetWinEventHook(
+        EVENT_OBJECT_CREATE,
+        EVENT_OBJECT_SHOW,
+        None,
+        Some(on_console_event),
+        0,
+        0,
+        WINEVENT_OUTOFCONTEXT,
+    );
+    let mut msg = MSG::default();
+    loop {
+        hide_owned_consoles();
+        let _ = MsgWaitForMultipleObjects(None, false, 30, QS_ALLINPUT);
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            let _ = DispatchMessageW(&msg);
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn on_console_event(
+    _hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+    event: u32,
+    hwnd: windows::Win32::Foundation::HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    const EVENT_OBJECT_DESTROY: u32 = 0x8001;
+    // `OBJID_WINDOW` / `CHILDID_SELF`. Anything else is a caret, menu, or
+    // tooltip, and looking those up is wasted work on every window in the session.
+    if event == EVENT_OBJECT_DESTROY || id_object != 0 || id_child != 0 {
+        return;
+    }
+    conceal_if_ours(hwnd);
+}
+
+#[cfg(windows)]
+fn hide_owned_consoles() {
+    use std::sync::atomic::Ordering;
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::EnumWindows;
+
+    if KEEP_CONSOLE_HIDDEN.load(Ordering::Relaxed) {
+        hide_console_window();
+    }
+    let parents = process_parents();
+    let ours = descendant_pids(std::process::id(), &parents);
+    if ours.is_empty() {
+        return;
+    }
+    let sweep = Sweep {
+        ours,
+        start: our_start(),
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(on_console_window),
+            LPARAM(&sweep as *const Sweep as isize),
+        );
+    }
+}
+
+#[cfg(windows)]
+struct Sweep {
+    ours: std::collections::HashSet<u32>,
+    start: u64,
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn on_console_window(
+    hwnd: windows::Win32::Foundation::HWND,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::core::BOOL {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindowVisible};
+
+    let sweep = &*(lparam.0 as *const Sweep);
+    if hwnd.is_invalid() || !IsWindowVisible(hwnd).as_bool() || !is_console_hwnd(hwnd) {
+        return windows::core::BOOL(1);
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid != 0 && sweep.ours.contains(&pid) && !started_before(pid, sweep.start) {
+        conceal(hwnd);
+    }
+    windows::core::BOOL(1)
+}
+
+/// Hide `hwnd` when it is a console one of our children opened.
+#[cfg(windows)]
+fn conceal_if_ours(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow};
+
+    unsafe {
+        if hwnd.is_invalid() || !IsWindow(Some(hwnd)).as_bool() || !is_console_hwnd(hwnd) {
+            return;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return;
+        }
+        let parents = process_parents();
+        if !descendant_pids(std::process::id(), &parents).contains(&pid) {
+            return;
+        }
+        if started_before(pid, our_start()) {
+            return;
+        }
+        conceal(hwnd);
+    }
+}
+
+#[cfg(windows)]
+fn conceal(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, ShowWindowAsync, HWND_BOTTOM, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW,
+        SWP_NOACTIVATE, SWP_NOSIZE, SW_HIDE,
+    };
+    unsafe {
+        // Async: a hung console must not stall this thread, or the next
+        // window stays up. Off-screen as well as hidden, so a later
+        // ShowWindow(SW_SHOW) from cmd.exe does not put it back on the desktop.
+        let _ = ShowWindowAsync(hwnd, SW_HIDE);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_BOTTOM),
+            -32_000,
+            -32_000,
+            0,
+            0,
+            SWP_ASYNCWINDOWPOS | SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOSIZE,
+        );
+    }
+}
+
+#[cfg(windows)]
+fn is_console_hwnd(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
+    let mut buf = [0u16; 48];
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if n <= 0 {
+        return false;
+    }
+    let name = &buf[..n as usize];
+    wide_eq(name, "ConsoleWindowClass") || wide_eq(name, "CASCADIA_HOSTING_WINDOW_CLASS")
+}
+
+#[cfg(windows)]
+fn wide_eq(buf: &[u16], ascii: &str) -> bool {
+    let bytes = ascii.as_bytes();
+    buf.len() == bytes.len() && buf.iter().zip(bytes).all(|(&c, &a)| c == a as u16)
+}
+
+#[cfg(windows)]
+fn process_parents() -> std::collections::HashMap<u32, u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut parents = std::collections::HashMap::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return parents;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..PROCESSENTRY32W::default()
+        };
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    parents
+}
+
+/// Process ids started (directly or further down) by `us`.
+#[cfg(windows)]
+fn descendant_pids(
+    us: u32,
+    parents: &std::collections::HashMap<u32, u32>,
+) -> std::collections::HashSet<u32> {
+    let mut kids: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    for (&pid, &parent) in parents {
+        if pid != 0 && pid != parent {
+            kids.entry(parent).or_default().push(pid);
+        }
+    }
+    let mut out = std::collections::HashSet::new();
+    let mut stack = vec![us];
+    while let Some(id) = stack.pop() {
+        let Some(children) = kids.get(&id) else {
+            continue;
+        };
+        for &child in children {
+            if out.insert(child) {
+                stack.push(child);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+fn our_start() -> u64 {
+    static START: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *START.get_or_init(|| unsafe {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let mut created = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let mut exit = created;
+        let mut kernel = created;
+        let mut user = created;
+        if GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+        .is_ok()
+        {
+            filetime_ticks(created)
+        } else {
+            0
+        }
+    })
+}
+
+/// True when `pid` was already running before this process. A recycled parent
+/// id can make an old console look like our child; its start time does not.
+#[cfg(windows)]
+fn started_before(pid: u32, ours: u64) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    if ours == 0 || pid == 0 {
+        return false;
+    }
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut created = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let mut exit = created;
+        let mut kernel = created;
+        let mut user = created;
+        let ok = GetProcessTimes(handle, &mut created, &mut exit, &mut kernel, &mut user).is_ok();
+        let _ = CloseHandle(handle);
+        ok && filetime_ticks(created) < ours
+    }
+}
+
+#[cfg(windows)]
+fn filetime_ticks(t: windows::Win32::Foundation::FILETIME) -> u64 {
+    ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64
 }
 
 /// A [`Command`] that runs without opening a console window.
@@ -169,6 +478,9 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
         use std::os::windows::process::CommandExt;
         use std::process::Stdio;
         use std::sync::atomic::Ordering;
+        // The hook and the MCP server never allocate a console. They still
+        // start programs, and those programs' consoles get hidden here.
+        watch_child_consoles();
         cmd.stdin(Stdio::null());
         if SHARE_CONSOLE.load(Ordering::Acquire) {
             // Inherit the hidden console. `CREATE_NO_WINDOW` would detach this
@@ -595,6 +907,20 @@ mod runnable_tests {
 #[cfg(all(test, windows))]
 mod tests {
     use std::process::Stdio;
+
+    #[test]
+    fn descendants_are_children_not_unrelated_processes() {
+        let mut parents = std::collections::HashMap::new();
+        parents.insert(2, 1);
+        parents.insert(3, 2);
+        parents.insert(9, 8);
+        parents.insert(4, 4);
+        let found = super::descendant_pids(1, &parents);
+        assert!(found.contains(&2) && found.contains(&3));
+        assert!(!found.contains(&1));
+        assert!(!found.contains(&9));
+        assert!(!found.contains(&4));
+    }
 
     /// The flag must not disturb stdio: these processes are spawned for their
     /// output, and a silent regression here would be worse than the flashing.

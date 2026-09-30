@@ -67,6 +67,10 @@ pub(crate) fn main_window_on_screen() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before any CLI spawn. Connect and the later health checks start agy
+    // and git, and those start more programs. Each of those opened a console
+    // window. One hidden console, inherited, is what they attach to instead.
+    proc::prepare_hidden_console();
     // Pull OPENPROMPT_API_BASE (etc.) from the project `.env` - Vite won't.
     paths::load_dotenv();
 

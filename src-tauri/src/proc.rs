@@ -4,29 +4,156 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// `CREATE_NO_WINDOW` - the child gets no console of its own.
+/// `CREATE_NO_WINDOW` — the child gets no console of its own.
+///
+/// That is only a fallback. A child started this way has nothing for *its*
+/// children to inherit, so Windows opens a new console for those (the window
+/// that appears and then closes). [`prepare_hidden_console`] avoids that.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Children attach to this process's console instead of getting `CREATE_NO_WINDOW`.
+#[cfg(windows)]
+static SHARE_CONSOLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The shared console is one we allocated, so it has to stay hidden.
+#[cfg(windows)]
+static KEEP_CONSOLE_HIDDEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// One hidden console for the GUI process, shared with every program it starts.
+///
+/// OpenPrompt is a GUI process, so it starts with no console. `agy models`
+/// (Connect, and the health check that runs again about once a minute while
+/// the window is open) and git then start their own programs. Windows gives
+/// each of those a console window and closes it when the program exits.
+/// Attaching one hidden console here lets those programs use it, and no window
+/// is created.
+///
+/// Call this only from the GUI entry. The same binary is also the Claude hook
+/// and the MCP server; allocating a console there would flash on every run.
+pub(crate) fn prepare_hidden_console() {
+    #[cfg(windows)]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(attach_hidden_console);
+    }
+}
+
+#[cfg(windows)]
+fn attach_hidden_console() {
+    use std::sync::atomic::Ordering;
+    use windows::core::BOOL;
+    use windows::Win32::System::Console::{
+        AllocConsole, GetConsoleWindow, GetStdHandle, SetConsoleCtrlHandler, SetStdHandle,
+        STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_BOTTOM,
+        SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOSIZE, WS_EX_TOOLWINDOW,
+    };
+
+    unsafe extern "system" fn ignore_console_ctrl(_ctrl: u32) -> BOOL {
+        // The hidden console is ours for the life of the process. A Ctrl+C
+        // aimed at a child sharing it must not tear the app down.
+        BOOL(1)
+    }
+
+    unsafe {
+        if !GetConsoleWindow().is_invalid() || stdio_is_console() {
+            // Started from a terminal (or a host that already attached one).
+            // Children inherit that console; hiding it would hide the user's.
+            SHARE_CONSOLE.store(true, Ordering::Release);
+            return;
+        }
+        let saved = [
+            GetStdHandle(STD_INPUT_HANDLE).ok(),
+            GetStdHandle(STD_OUTPUT_HANDLE).ok(),
+            GetStdHandle(STD_ERROR_HANDLE).ok(),
+        ];
+        if AllocConsole().is_err() {
+            if stdio_is_console() {
+                SHARE_CONSOLE.store(true, Ordering::Release);
+            }
+            return;
+        }
+        // AllocConsole points the process std handles at the new console.
+        // Put back whatever the process had, so logs and pipes stay put.
+        // Children still inherit the console itself.
+        for (slot, handle) in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
+            .into_iter()
+            .zip(saved)
+        {
+            if let Some(handle) = handle {
+                let _ = SetStdHandle(slot, handle);
+            }
+        }
+        let hwnd = GetConsoleWindow();
+        if !hwnd.is_invalid() {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW.0 as isize);
+            // Off-screen as well as hidden: AllocConsole has already shown it.
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_BOTTOM),
+                -32_000,
+                -32_000,
+                0,
+                0,
+                SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOSIZE,
+            );
+            hide_console_window();
+        }
+        let _ = SetConsoleCtrlHandler(Some(ignore_console_ctrl), true);
+        KEEP_CONSOLE_HIDDEN.store(true, Ordering::Release);
+        SHARE_CONSOLE.store(true, Ordering::Release);
+        std::thread::spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            if KEEP_CONSOLE_HIDDEN.load(Ordering::Relaxed) {
+                hide_console_window();
+            }
+        });
+    }
+}
+
+/// True when a std handle is already a console, even if it has no window.
+#[cfg(windows)]
+fn stdio_is_console() -> bool {
+    use windows::Win32::System::Console::{
+        GetConsoleMode, GetStdHandle, CONSOLE_MODE, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+        STD_OUTPUT_HANDLE,
+    };
+    unsafe {
+        for slot in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let Ok(handle) = GetStdHandle(slot) else {
+                continue;
+            };
+            let mut mode = CONSOLE_MODE(0);
+            if GetConsoleMode(handle, &mut mode).is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[cfg(windows)]
+fn hide_console_window() {
+    use windows::Win32::System::Console::GetConsoleWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    unsafe {
+        let hwnd = GetConsoleWindow();
+        if !hwnd.is_invalid() {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
 /// A [`Command`] that runs without opening a console window.
 ///
-/// OpenPrompt is a GUI process and has no console. Windows hands a
-/// console-*subsystem* child one anyway and puts it on screen: `git.exe`,
-/// `agy.exe`, and every npm `.cmd` shim (which runs through `cmd.exe`). The
-/// Agent and Applications tabs ask each installed CLI for its `--version` and
-/// poll git as they open, so that arrived as a burst of windows flashing open
-/// and shut.
-///
-/// The flag suppresses only the console. Stdio is still piped or inherited
-/// exactly as the caller sets it, so output capture is unaffected - which is
-/// why this is safe to use for every spawn rather than only the noisy ones.
-/// Off Windows it is a plain `Command::new`.
-///
-/// On Windows, stdin starts as null. A GUI process has no console; leaving
-/// stdin inherited makes Windows allocate one for `cmd.exe`, `git.exe`, and
-/// npm `.cmd` shims even with `CREATE_NO_WINDOW`, which is the window that
-/// flashes open and shut. `output()` still captures stdout and stderr.
-/// Callers that need a pipe set it afterwards.
+/// Off Windows it is a plain `Command::new`. On Windows, stdin starts as null
+/// so a missing console handle is not inherited. Stdout and stderr stay as the
+/// caller sets them, so `output()` still captures both.
 ///
 /// Use this instead of `Command::new` for anything that can run on Windows.
 pub fn command(program: impl AsRef<OsStr>) -> Command {
@@ -41,8 +168,17 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     {
         use std::os::windows::process::CommandExt;
         use std::process::Stdio;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        use std::sync::atomic::Ordering;
         cmd.stdin(Stdio::null());
+        if SHARE_CONSOLE.load(Ordering::Acquire) {
+            // Inherit the hidden console. `CREATE_NO_WINDOW` would detach this
+            // process, and the program it starts would open a visible one.
+            if KEEP_CONSOLE_HIDDEN.load(Ordering::Acquire) {
+                hide_console_window();
+            }
+        } else {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
     }
     cmd
 }

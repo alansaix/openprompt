@@ -20,12 +20,19 @@ import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Spinner } from '@/components/ui/spinner';
-import { PaneEmpty, folderBasename, sourceMeta } from '@/components/workspace/shared';
+import {
+  PaneEmpty,
+  folderBasename,
+  groupFileChanges,
+  sourceMeta,
+} from '@/components/workspace/shared';
 import {
   METRIC_LABELS,
   NO_BRANCH,
@@ -35,6 +42,8 @@ import {
   TOOL_ORDER,
   branchCommits,
   branchKey,
+  branchMenuGroups,
+  branchParts,
   byBranch,
   byModel,
   byTool,
@@ -54,6 +63,7 @@ import {
   toolOf,
   topFiles,
   totals,
+  type FileRow,
   type BranchRow,
   type Bucket,
   type Metric,
@@ -215,7 +225,13 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
           }}
         />
         <ToolFilter value={tool} options={toolChoices} onChange={setTool} />
-        <BranchFilter value={branch} rows={branchChoices} onChange={pickBranch} />
+        <BranchFilter
+          value={branch}
+          rows={branchChoices}
+          folders={report.folders}
+          repos={report.repos}
+          onChange={pickBranch}
+        />
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <Segmented
             label="Measure"
@@ -319,7 +335,10 @@ function Dashboard({
   const models = React.useMemo(() => byModel(prompts), [prompts]);
   const branches = React.useMemo(() => byBranch(prompts, report.repos), [prompts, report.repos]);
   const series = React.useMemo(() => timeline(prompts, range, now), [prompts, range, now]);
-  const files = React.useMemo(() => topFiles(prompts, report, 12), [prompts, report]);
+  const fileGroups = React.useMemo(() => {
+    const rows = topFiles(prompts, report, Number.MAX_SAFE_INTEGER);
+    return groupFileChanges(rows).map(g => ({ ...g, items: g.items.slice(0, 12) }));
+  }, [prompts, report]);
   const present = tools.map(x => x.tool);
   const untracked = present.filter(x => !TOKEN_TOOLS.has(x));
 
@@ -431,7 +450,13 @@ function Dashboard({
           description="Each branch is a feature: the AI work that went into it, and the commits that carried it"
           action={<Legend tools={present} />}
         >
-          <BranchTable rows={branches} metric={metric} now={now} onBranch={onBranch} />
+          <BranchTable
+            rows={branches}
+            folders={report.folders}
+            metric={metric}
+            now={now}
+            onBranch={onBranch}
+          />
         </Section>
       ) : (
         <BranchStory
@@ -445,9 +470,13 @@ function Dashboard({
 
       <Section
         title="Most-changed files"
-        description="Where the AI's edits landed, by lines changed"
+        description={
+          fileGroups.some(g => g.label)
+            ? "Where the AI's edits landed, under each repository"
+            : "Where the AI's edits landed, by lines changed"
+        }
       >
-        <FileList rows={files} multiFolder={report.folders.length > 1} now={now} />
+        <FileList groups={fileGroups} now={now} />
       </Section>
 
       <p className="px-1 pb-2 text-xs leading-relaxed text-muted-foreground">
@@ -595,49 +624,93 @@ function ToolFilter({
   );
 }
 
-const branchName = (key: string) => (key === NO_BRANCH ? 'No branch' : key);
+function branchTitle(key: string, folders: readonly string[]) {
+  if (key === NO_BRANCH) return 'No branch';
+  const { folder, name } = branchParts(key);
+  if (folders.length > 1 && folder != null) {
+    const repo = folderBasename(folders[folder] ?? '');
+    if (repo) return `${repo} / ${name}`;
+  }
+  return name;
+}
 
 function BranchFilter({
   value,
   rows,
+  folders,
+  repos,
   onChange,
 }: {
   value: string | 'all';
   rows: BranchRow[];
+  folders: readonly string[];
+  repos: UsageReport['repos'];
   onChange: (key: string | 'all') => void;
 }) {
+  const multi = folders.length > 1;
+  const groups = branchMenuGroups(rows, repos).map(group => ({
+    ...group,
+    label:
+      multi && group.folder != null ? folderBasename(folders[group.folder] ?? '') || null : null,
+  }));
+  const none = rows.find(r => r.key === NO_BRANCH);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
           <button
             type="button"
-            className={cn(filterTrigger, 'max-w-60', value !== 'all' && 'bg-row-selected')}
+            className={cn(filterTrigger, 'max-w-80', value !== 'all' && 'bg-row-selected')}
           />
         }
       >
         <GitBranchIcon className="size-3.5 opacity-70" />
-        <span className="truncate">{value === 'all' ? 'All branches' : branchName(value)}</span>
+        <span className="truncate">
+          {value === 'all' ? 'All branches' : branchTitle(value, folders)}
+        </span>
         <ChevronDownIcon className="size-3.5 opacity-50" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-96 w-72 overflow-y-auto">
+      <DropdownMenuContent align="start" className="w-80">
         <DropdownMenuItem onClick={() => onChange('all')}>
           All branches
           {value === 'all' && <CheckIcon className="ml-auto" />}
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        {rows.map(r => (
-          <DropdownMenuItem key={r.key} onClick={() => onChange(r.key)}>
-            <GitBranchIcon className={r.status.current ? 'opacity-100' : 'opacity-30'} />
-            <span className={cn('truncate', r.key === NO_BRANCH && 'text-muted-foreground')}>
-              {branchName(r.key)}
-            </span>
-            <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
-              {fmtInt(r.totals.prompts)}
-            </span>
-            {value === r.key && <CheckIcon />}
-          </DropdownMenuItem>
+        {groups.map(group => (
+          <DropdownMenuGroup key={group.folder ?? 'branch'}>
+            <DropdownMenuSeparator />
+            {group.label ? <DropdownMenuLabel>{group.label}</DropdownMenuLabel> : null}
+            {group.rows.length === 0 ? (
+              <DropdownMenuItem disabled>
+                <span className="truncate text-muted-foreground">No prompts yet</span>
+              </DropdownMenuItem>
+            ) : (
+              group.rows.map(r => (
+                <DropdownMenuItem key={r.key} onClick={() => onChange(r.key)}>
+                  <GitBranchIcon className={r.current ? 'opacity-100' : 'opacity-30'} />
+                  <span className="truncate">{r.name}</span>
+                  <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
+                    {fmtInt(r.prompts)}
+                  </span>
+                  {value === r.key && <CheckIcon />}
+                </DropdownMenuItem>
+              ))
+            )}
+          </DropdownMenuGroup>
         ))}
+        {none && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => onChange(none.key)}>
+              <span className="truncate text-muted-foreground">
+                {branchTitle(none.key, folders)}
+              </span>
+              <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
+                {fmtInt(none.totals.prompts)}
+              </span>
+              {value === none.key && <CheckIcon />}
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -1181,11 +1254,13 @@ function commitRatio(row: BranchRow) {
 
 function BranchTable({
   rows,
+  folders,
   metric,
   now,
   onBranch,
 }: {
   rows: BranchRow[];
+  folders: readonly string[];
   metric: Metric;
   now: number;
   onBranch: (key: string) => void;
@@ -1233,10 +1308,10 @@ function BranchTable({
                     title={
                       r.key === NO_BRANCH
                         ? 'Typed outside a git repository, or before branches were recorded'
-                        : r.key
+                        : branchTitle(r.key, folders)
                     }
                   >
-                    {branchName(r.key)}
+                    {branchTitle(r.key, folders)}
                   </span>
                   <BranchBadges row={r} />
                 </span>
@@ -1282,7 +1357,6 @@ function BranchBanner({
   now: number;
   onClear: () => void;
 }) {
-  const repos = row?.status.folders.map(f => folderBasename(report.folders[f] ?? '')) ?? [];
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border bg-card px-4 py-3">
       <GitBranchIcon className="size-4 shrink-0 opacity-70" />
@@ -1292,13 +1366,12 @@ function BranchBanner({
           key === NO_BRANCH && 'text-muted-foreground'
         )}
       >
-        {branchName(key)}
+        {branchTitle(key, report.folders)}
       </span>
       {row && <BranchBadges row={row} />}
       {row && (
         <span className="text-sm text-muted-foreground">
           {fmtDate(row.first, now)} → {fmtAgo(row.last, now)}
-          {report.folders.length > 1 && repos.length > 0 ? ` · ${repos.join(', ')}` : ''}
         </span>
       )}
       <Button variant="ghost" size="sm" className="ml-auto text-muted-foreground" onClick={onClear}>
@@ -1500,14 +1573,13 @@ function BranchStory({
 }
 
 function FileList({
-  rows,
-  multiFolder,
+  groups,
   now,
 }: {
-  rows: ReturnType<typeof topFiles>;
-  multiFolder: boolean;
+  groups: { folder: string | null; label: string | null; items: FileRow[] }[];
   now: number;
 }) {
+  const rows = groups.flatMap(g => g.items);
   if (rows.length === 0)
     return (
       <p className="px-4 pb-4 text-sm text-muted-foreground">No file changes in this slice.</p>
@@ -1525,34 +1597,42 @@ function FileList({
           </tr>
         </thead>
         <tbody>
-          {rows.map(f => (
-            <tr key={`${f.folder}\0${f.path}`} className="border-b last:border-0">
-              <td className={cn(td, 'max-w-96 pl-4')}>
-                <span
-                  className="block truncate font-mono text-xs"
-                  title={f.folder ? `${f.folder}/${f.path}` : f.path}
-                >
-                  {multiFolder && f.folder && (
-                    <span className="text-muted-foreground">{folderBasename(f.folder)}/</span>
-                  )}
-                  {f.path}
-                </span>
-              </td>
-              <td className={td}>
-                <span className="flex items-center gap-1">
-                  {f.tools.map(t => (
-                    <span key={t} title={toolLabel(t)}>
-                      <ToolMark tool={t} className="size-3.5" />
+          {groups.map(group => (
+            <React.Fragment key={group.folder ?? 'files'}>
+              {group.label ? (
+                <tr className="border-b bg-muted/40">
+                  <td colSpan={5} className="px-4 py-1.5 text-xs text-muted-foreground">
+                    {group.label}
+                  </td>
+                </tr>
+              ) : null}
+              {group.items.map(f => (
+                <tr key={`${f.folder}\0${f.path}`} className="border-b last:border-0">
+                  <td className={cn(td, 'max-w-96 pl-4')}>
+                    <span
+                      className="block truncate font-mono text-xs"
+                      title={f.folder ? `${f.folder}/${f.path}` : f.path}
+                    >
+                      {f.path}
                     </span>
-                  ))}
-                </span>
-              </td>
-              <td className={tdNum}>{fmtInt(f.prompts)}</td>
-              <td className={tdNum}>
-                <Lines added={f.added} removed={f.removed} />
-              </td>
-              <td className={cn(tdNum, 'pr-4 text-muted-foreground')}>{fmtAgo(f.last, now)}</td>
-            </tr>
+                  </td>
+                  <td className={td}>
+                    <span className="flex items-center gap-1">
+                      {f.tools.map(t => (
+                        <span key={t} title={toolLabel(t)}>
+                          <ToolMark tool={t} className="size-3.5" />
+                        </span>
+                      ))}
+                    </span>
+                  </td>
+                  <td className={tdNum}>{fmtInt(f.prompts)}</td>
+                  <td className={tdNum}>
+                    <Lines added={f.added} removed={f.removed} />
+                  </td>
+                  <td className={cn(tdNum, 'pr-4 text-muted-foreground')}>{fmtAgo(f.last, now)}</td>
+                </tr>
+              ))}
+            </React.Fragment>
           ))}
         </tbody>
       </table>

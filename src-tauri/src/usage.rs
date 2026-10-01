@@ -267,6 +267,23 @@ fn key(folder: &str) -> String {
     crate::paths::folder_key(folder)
 }
 
+/// Index of the project folder that is `path` or contains it.
+///
+/// A prompt typed in `repo/docs` belongs to `repo`, not to a new folder. The
+/// longest match wins, so `repo/pkg` is not claimed by `repo`.
+fn project_folder(path: &str, folders: &[String]) -> Option<usize> {
+    let path = key(path);
+    let mut best: Option<(usize, usize)> = None;
+    for (i, folder) in folders.iter().enumerate() {
+        let folder = key(folder);
+        let inside = path == folder || path.starts_with(&format!("{folder}/"));
+        if inside && best.is_none_or(|(n, _)| folder.len() > n) {
+            best = Some((folder.len(), i));
+        }
+    }
+    best.map(|(_, i)| i)
+}
+
 /// Everything the Usage tab shows for one project.
 pub fn report(conn: &Connection, project_id: &str) -> Value {
     fill_line_counts(conn, project_id);
@@ -339,13 +356,17 @@ pub fn report(conn: &Connection, project_id: &str) -> Value {
         .enumerate()
         .map(|(i, f)| (key(f), i))
         .collect();
+    let connected = folders.len();
     let mut folder_of = |f: &str, folders: &mut Vec<String>| -> usize {
+        // A nested path stays on the project repo that contains it.
+        if let Some(i) = project_folder(f, &folders[..connected]) {
+            return i;
+        }
         *folder_ix.entry(key(f)).or_insert_with(|| {
             folders.push(f.to_string());
             folders.len() - 1
         })
     };
-    let connected = folders.len();
 
     // Git reaches back to a day before the oldest prompt that changed a file there.
     let mut since: HashMap<usize, i64> = HashMap::new();
@@ -375,7 +396,7 @@ pub fn report(conn: &Connection, project_id: &str) -> Value {
     let mut linked: HashSet<(usize, usize)> = HashSet::new();
     let mut rows = Vec::with_capacity(prompts.len());
     for p in &prompts {
-        let own = p.folder.as_deref().map(key);
+        let own_ix = p.folder.as_deref().map(|f| folder_of(f, &mut folders));
         let mine = files.get(&p.id).map(Vec::as_slice).unwrap_or(&[]);
         let mut by_folder: HashMap<usize, Vec<&str>> = HashMap::new();
         let mut out_files = vec![];
@@ -397,7 +418,7 @@ pub fn report(conn: &Connection, project_id: &str) -> Value {
             let Some(repo) = repos.get_mut(*fx).and_then(Option::as_mut) else {
                 continue;
             };
-            let on_branch = own.as_deref() == Some(key(&folders[*fx]).as_str());
+            let on_branch = own_ix == Some(*fx);
             let branch = p.branch.as_deref().filter(|_| on_branch);
             if let Some(b) = branch {
                 repo.reach(b);
@@ -415,7 +436,7 @@ pub fn report(conn: &Connection, project_id: &str) -> Value {
         if let Some(c) = commit {
             linked.insert(c);
         }
-        let folder = p.folder.as_deref().map(|f| folder_of(f, &mut folders));
+        let folder = own_ix;
         rows.push(json!({
             "id": p.id.to_string(),
             "source": p.source,
@@ -523,6 +544,18 @@ pub fn report(conn: &Connection, project_id: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nested_path_stays_on_the_project_repo() {
+        let folders = vec!["C:/work/frontend".to_string(), "C:/work/ota".to_string()];
+        assert_eq!(project_folder("C:/work/ota", &folders), Some(1));
+        assert_eq!(
+            project_folder("C:\\work\\ota\\docs\\cloud-ota", &folders),
+            Some(1)
+        );
+        assert_eq!(project_folder("C:/work/ota-other", &folders), None);
+        assert_eq!(project_folder("C:/work/frontend/src", &folders), Some(0));
+    }
 
     #[test]
     fn line_counts_follow_the_edit_not_the_file_size() {

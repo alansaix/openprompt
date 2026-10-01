@@ -259,7 +259,7 @@ export function ProjectWorkspace({
   const [noteTitle, setNoteTitle] = React.useState('');
   const [notesRefresh, setNotesRefresh] = React.useState(0);
   const [selectedAgentChatId, setSelectedAgentChatId] = React.useState<string | null>(null);
-  const [viewingCaptures, setViewingCaptures] = React.useState(false);
+  const [viewingCaptures, setViewingCaptures] = React.useState(true);
   const [agentChatsRefresh, setAgentChatsRefresh] = React.useState(0);
   const [agentLiveClearKey, setAgentLiveClearKey] = React.useState(0);
   const [agentForgetChatId, setAgentForgetChatId] = React.useState<string | null>(null);
@@ -372,7 +372,7 @@ export function ProjectWorkspace({
   }, []);
 
   React.useEffect(() => {
-    setViewingCaptures(false);
+    setViewingCaptures(true);
   }, [project.id]);
 
   React.useEffect(() => {
@@ -1855,10 +1855,12 @@ export function ProjectWorkspace({
                     pane === 'chat' ? 'flex' : 'hidden'
                   )}
                 >
-                  {/* The chat is the first tab; agent CLIs open as terminal tabs beside it. */}
+                  {/* The chat is the first tab; agent CLIs open as terminal tabs beside it.
+                      Captures shares this pane and does not show those terminals. */}
                   <AgentTabs
                     projectId={project.id}
                     cwd={folder || folders[0] || ''}
+                    terminals={!viewingCaptures}
                     onOpenAgentSettings={onOpenAgentSettings}
                     chat={
                       viewingCaptures && !activeSession && !agentShowUsage ? (

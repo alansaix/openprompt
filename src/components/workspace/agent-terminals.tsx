@@ -52,12 +52,18 @@ export function AgentTabs({
   cwd,
   chat,
   onOpenAgentSettings,
+  terminals = true,
 }: {
   projectId: string;
   /** Where a new terminal starts: the project's folder. */
   cwd: string;
   chat: React.ReactNode;
   onOpenAgentSettings: () => void;
+  /**
+   * Captures uses this pane too. The CLI tabs and their windows belong to the
+   * agent view; sessions stay mounted so they are still there on the way back.
+   */
+  terminals?: boolean;
 }) {
   const snap = React.useSyncExternalStore(subscribeTerminals, terminalSnapshot);
   const tabs = React.useMemo(
@@ -66,26 +72,29 @@ export function AgentTabs({
   );
   const wanted = snap.active.get(projectId) ?? CHAT_TAB;
   const active = tabs.some(t => t.id === wanted) ? wanted : CHAT_TAB;
+  const showing = terminals ? active : CHAT_TAB;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <TabStrip
-        projectId={projectId}
-        cwd={cwd}
-        tabs={tabs}
-        active={active}
-        onOpenAgentSettings={onOpenAgentSettings}
-      />
+      {terminals && (
+        <TabStrip
+          projectId={projectId}
+          cwd={cwd}
+          tabs={tabs}
+          active={active}
+          onOpenAgentSettings={onOpenAgentSettings}
+        />
+      )}
       <div
         className={cn(
           'min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
-          active === CHAT_TAB ? 'flex' : 'hidden'
+          showing === CHAT_TAB ? 'flex' : 'hidden'
         )}
       >
         {chat}
       </div>
       {tabs.map(t => (
-        <TerminalPane key={t.id} id={t.id} visible={t.id === active} />
+        <TerminalPane key={t.id} id={t.id} visible={terminals && t.id === active} />
       ))}
     </div>
   );

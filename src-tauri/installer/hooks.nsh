@@ -9,11 +9,12 @@
 ; paths from variables NSIS_HOOK_POSTINSTALL fills in at run time.
 
 ; ---------------------------------------------------------------------------
-; Header logo on the right
+; No logo in the page header
 ;
-; Modern UI puts the header bitmap on the left by default, which leaves the
-; logo sitting in front of the page title. On the right it sits where installers
-; usually carry it, with the title and subtitle reading from the left edge.
+; The header bitmap used to sit beside the page title. The title already names
+; the page, and the same icon is what the app's title bar no longer draws.
+; `headerImage` is unset in tauri.conf.json, so this only matters if a build
+; puts the bitmap back on the left.
 !define MUI_HEADERIMAGE_RIGHT
 
 ; ---------------------------------------------------------------------------
@@ -42,6 +43,11 @@
   System::Call "user32::SetWindowLongW(p $HWNDPARENT, i -20, i r0)"
   ; NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED: re-lay the frame now.
   System::Call "user32::SetWindowPos(p $HWNDPARENT, p 0, i 0, i 0, i 0, i 0, i 0x37)"
+  ; WTA_NONCLIENT = 1, WTNCA_NODRAWICON = 2. The frame keeps drawing the
+  ; executable's icon after WM_SETICON(0) on current Windows 11.
+  System::Call "*(i 2, i 2) p .r0"
+  System::Call "uxtheme::SetWindowThemeAttribute(p $HWNDPARENT, i 1, p r0, i 8)"
+  System::Free $0
   Pop $0
 !macroend
 

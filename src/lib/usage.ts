@@ -42,6 +42,25 @@ export const METRIC_LABELS: Record<Metric, string> = {
 /** Branch key of prompts typed outside a repository, or before branches were recorded. */
 export const NO_BRANCH = '';
 
+/**
+ * `${folder index}\\0${branch name}`. The same name in two repos of one project
+ * is two branches. A prompt with no branch is `NO_BRANCH`.
+ */
+export const branchKey = (p: UsagePrompt) =>
+  p.branch ? `${p.folder ?? ''}\0${p.branch}` : NO_BRANCH;
+
+export function branchParts(key: string): { folder: number | null; name: string } {
+  if (!key) return { folder: null, name: '' };
+  const at = key.indexOf('\0');
+  if (at < 0) return { folder: null, name: key };
+  const raw = key.slice(0, at);
+  const folder = raw === '' ? null : Number(raw);
+  return {
+    folder: Number.isInteger(folder) ? folder : null,
+    name: key.slice(at + 1),
+  };
+}
+
 export type Filter = { range: Range; tool: Tool | 'all'; branch: string | 'all' };
 
 const DAY = 86_400_000;
@@ -57,8 +76,6 @@ export function rangeStart(range: Range, now: number, first = now) {
   const days = RANGE_DAYS[range];
   return days == null ? startOfDay(first) : startOfDay(now - (days - 1) * DAY);
 }
-
-export const branchKey = (p: UsagePrompt) => p.branch ?? NO_BRANCH;
 
 /** When the first and last of these prompts were sent. A loop, not a spread: a long history is more arguments than a call takes. */
 export function span(prompts: UsagePrompt[]) {
@@ -246,7 +263,8 @@ export type BranchRow = {
   status: BranchStatus;
 };
 
-export function branchStatus(name: string, repos: UsageRepo[]): BranchStatus {
+export function branchStatus(key: string, repos: UsageRepo[]): BranchStatus {
+  const { folder, name } = branchParts(key);
   const s: BranchStatus = {
     exists: false,
     current: false,
@@ -256,8 +274,9 @@ export function branchStatus(name: string, repos: UsageRepo[]): BranchStatus {
     recent: [],
     folders: [],
   };
-  if (name === NO_BRANCH) return s;
-  for (const r of repos) {
+  if (!name) return s;
+  const scoped = folder == null ? repos : repos.filter(r => r.folder === folder);
+  for (const r of scoped) {
     const b = r.branches.find(b => b.name === name);
     if (!b) continue;
     s.exists = true;
@@ -271,9 +290,61 @@ export function branchStatus(name: string, repos: UsageRepo[]): BranchStatus {
   return s;
 }
 
+export type BranchMenuRow = {
+  key: string;
+  name: string;
+  prompts: number;
+  current: boolean;
+};
+
 /**
- * One row per branch the prompts were typed on - the feature each one built -
- * newest activity first, with prompts on no branch last.
+ * Every repository in the project, in folder order. Repos that already have
+ * prompts keep those branches. A repo with none still appears, on the branch
+ * it is on now, so it is not missing from the menu.
+ */
+export function branchMenuGroups(
+  rows: BranchRow[],
+  repos: UsageRepo[]
+): { folder: number | null; rows: BranchMenuRow[] }[] {
+  const byFolder = new Map<number | null, BranchMenuRow[]>();
+  for (const row of rows) {
+    if (row.key === NO_BRANCH) continue;
+    const { folder, name } = branchParts(row.key);
+    const item: BranchMenuRow = {
+      key: row.key,
+      name,
+      prompts: row.totals.prompts,
+      current: row.status.current,
+    };
+    const list = byFolder.get(folder);
+    if (list) list.push(item);
+    else byFolder.set(folder, [item]);
+  }
+  for (const repo of repos) {
+    if (byFolder.has(repo.folder)) continue;
+    const name = repo.current || repo.default || '';
+    if (!name) {
+      byFolder.set(repo.folder, []);
+      continue;
+    }
+    const key = `${repo.folder}\0${name}`;
+    byFolder.set(repo.folder, [
+      {
+        key,
+        name,
+        prompts: 0,
+        current: branchStatus(key, repos).current,
+      },
+    ]);
+  }
+  return [...byFolder.entries()]
+    .sort(([a], [b]) => (a ?? 1e9) - (b ?? 1e9))
+    .map(([folder, menuRows]) => ({ folder, rows: menuRows }));
+}
+
+/**
+ * One row per repository branch the prompts were typed on. The same name in
+ * two repos stays two rows. Newest activity first, prompts on no branch last.
  */
 export function byBranch(prompts: UsagePrompt[], repos: UsageRepo[]): BranchRow[] {
   const groups = new Map<string, UsagePrompt[]>();

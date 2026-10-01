@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   NO_BRANCH,
   branchCommits,
+  branchMenuGroups,
   byBranch,
   byModel,
   byTool,
@@ -160,7 +161,7 @@ test('the range counts today as one of its days', () => {
   assert.equal(f('all'), 6);
   const onBranch = filterPrompts(
     sample(),
-    { range: 'all', tool: 'claude', branch: 'feature/login' },
+    { range: 'all', tool: 'claude', branch: '0\0feature/login' },
     NOW
   );
   assert.equal(onBranch.length, 2);
@@ -199,7 +200,7 @@ test('branches: newest activity first, git state attached, no-branch last', () =
   const rows = byBranch(sample(), repos);
   assert.deepEqual(
     rows.map(r => r.key),
-    ['feature/login', 'main', NO_BRANCH]
+    ['0\0feature/login', '0\0main', NO_BRANCH]
   );
   const feature = rows[0];
   assert.equal(feature.totals.prompts, 4);
@@ -210,9 +211,85 @@ test('branches: newest activity first, git state attached, no-branch last', () =
     ['claude', 'codex', 'cursor']
   );
   assert.equal(rows[1].status.default, true);
+  assert.deepEqual(rows[0].status.folders, [0]);
   assert.equal(rows[2].status.exists, false);
   // a merged branch with no prompts in range simply is not a row
-  assert.ok(!rows.some(r => r.key === 'fix/typo'));
+  assert.ok(!rows.some(r => r.key.endsWith('\0fix/typo') || r.key === 'fix/typo'));
+});
+
+test('the same branch name in two repos stays two branches', () => {
+  const two: UsageRepo[] = [
+    repos[0],
+    {
+      folder: 1,
+      isRepo: true,
+      current: 'main',
+      default: 'main',
+      branches: [
+        {
+          name: 'main',
+          at: NOW,
+          current: true,
+          default: true,
+          merged: false,
+          commits: 1,
+          recent: ['s1'],
+        },
+      ],
+    },
+  ];
+  const ps = [
+    prompt({ branch: 'main', folder: 0, at: NOW }),
+    prompt({ branch: 'main', folder: 1, at: NOW - DAY }),
+  ];
+  const rows = byBranch(ps, two);
+  assert.deepEqual(
+    rows.map(r => r.key),
+    ['0\0main', '1\0main']
+  );
+  assert.equal(rows[0].status.current, false);
+  assert.equal(rows[1].status.current, true);
+  assert.deepEqual(rows[0].status.folders, [0]);
+  assert.deepEqual(rows[1].status.folders, [1]);
+});
+
+test('a repository with no prompts still shows, on the branch it is on', () => {
+  const idle: UsageRepo = {
+    folder: 2,
+    isRepo: true,
+    current: 'esp-dev',
+    default: 'main',
+    branches: [
+      {
+        name: 'esp-dev',
+        at: NOW,
+        current: true,
+        default: false,
+        merged: false,
+        commits: 1,
+        recent: [],
+      },
+      {
+        name: 'main',
+        at: NOW,
+        current: false,
+        default: true,
+        merged: false,
+        commits: 0,
+        recent: [],
+      },
+    ],
+  };
+  const all = [...repos, idle];
+  const groups = branchMenuGroups(byBranch(sample(), all), all);
+  assert.deepEqual(
+    groups.map(g => g.folder),
+    [0, 2]
+  );
+  assert.deepEqual(groups[1].rows, [
+    { key: '2\0esp-dev', name: 'esp-dev', prompts: 0, current: true },
+  ]);
+  assert.ok(groups[0].rows.every(r => r.prompts > 0));
 });
 
 test("a branch's story: commits with their prompts, then what is not committed", () => {

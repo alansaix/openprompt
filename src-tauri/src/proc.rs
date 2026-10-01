@@ -4,163 +4,44 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// `CREATE_NO_WINDOW` — the child gets no console of its own.
+/// `CREATE_NO_WINDOW` — do not hand this child a console window.
 ///
-/// That is only a fallback. A child started this way has nothing for *its*
-/// children to inherit, so Windows opens a new console for those (the window
-/// that appears and then closes). [`prepare_hidden_console`] avoids that, and
-/// [`watch_child_consoles`] hides one that still gets created.
+/// With Windows Terminal as the default host, that flag is not enough: a
+/// console program started from this GUI still gets a Terminal window, and
+/// the window belongs to Terminal, not to the child, so hiding our own
+/// process's windows never sees it. [`install_conpty_hook`] gives those
+/// children a pseudoconsole instead, which has no window for Terminal to open.
+/// [`watch_child_consoles`] is the backstop for a window that still appears.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Children attach to this process's console instead of getting `CREATE_NO_WINDOW`.
+/// CreateProcess flag: `STARTUPINFOEX` carries a pseudoconsole.
 #[cfg(windows)]
-static SHARE_CONSOLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
 
-/// The shared console is one we allocated, so it has to stay hidden.
-#[cfg(windows)]
-static KEEP_CONSOLE_HIDDEN: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// One hidden console for the GUI process, shared with every program it starts.
+/// Start watching for console windows our children open.
 ///
-/// OpenPrompt is a GUI process, so it starts with no console. `agy models`
-/// (Connect, and the health check that runs again about once a minute while
-/// the window is open) and git then start their own programs. Windows gives
-/// each of those a console window and closes it when the program exits.
-/// Attaching one hidden console here lets those programs use it, and no window
-/// is created.
-///
-/// Call this only from the GUI entry. The same binary is also the Claude hook
-/// and the MCP server; allocating a console there would flash on every run.
-/// Hiding consoles those processes' children open is safe, and [`command`]
-/// starts that on its own.
+/// Call this from the GUI entry, before the first spawn. The same binary is
+/// also the Claude hook and the MCP server; [`command`] starts the watch on
+/// its own there, so a hook does not sit on a thread it never needs.
 pub(crate) fn prepare_hidden_console() {
     #[cfg(windows)]
-    {
-        watch_child_consoles();
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(attach_hidden_console);
-    }
-}
-
-#[cfg(windows)]
-fn attach_hidden_console() {
-    use std::sync::atomic::Ordering;
-    use windows::core::BOOL;
-    use windows::Win32::System::Console::{
-        AllocConsole, GetConsoleWindow, GetStdHandle, SetConsoleCtrlHandler, SetStdHandle,
-        STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_BOTTOM,
-        SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOSIZE, WS_EX_TOOLWINDOW,
-    };
-
-    unsafe extern "system" fn ignore_console_ctrl(_ctrl: u32) -> BOOL {
-        // The hidden console is ours for the life of the process. A Ctrl+C
-        // aimed at a child sharing it must not tear the app down.
-        BOOL(1)
-    }
-
-    unsafe {
-        if !GetConsoleWindow().is_invalid() {
-            // Started from a terminal. Children inherit that console; hiding
-            // it would hide the user's. A std handle that merely looks like a
-            // console is not enough: a GUI process can inherit one without a
-            // window, and then every child opens a visible console of its own.
-            SHARE_CONSOLE.store(true, Ordering::Release);
-            return;
-        }
-        let saved = [
-            GetStdHandle(STD_INPUT_HANDLE).ok(),
-            GetStdHandle(STD_OUTPUT_HANDLE).ok(),
-            GetStdHandle(STD_ERROR_HANDLE).ok(),
-        ];
-        if AllocConsole().is_err() {
-            if stdio_is_console() {
-                SHARE_CONSOLE.store(true, Ordering::Release);
-            }
-            return;
-        }
-        // AllocConsole points the process std handles at the new console.
-        // Put back whatever the process had, so logs and pipes stay put.
-        // Children still inherit the console itself.
-        for (slot, handle) in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
-            .into_iter()
-            .zip(saved)
-        {
-            if let Some(handle) = handle {
-                let _ = SetStdHandle(slot, handle);
-            }
-        }
-        let hwnd = GetConsoleWindow();
-        if !hwnd.is_invalid() {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW.0 as isize);
-            // Off-screen as well as hidden: AllocConsole has already shown it.
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_BOTTOM),
-                -32_000,
-                -32_000,
-                0,
-                0,
-                SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOSIZE,
-            );
-            hide_console_window();
-        }
-        let _ = SetConsoleCtrlHandler(Some(ignore_console_ctrl), true);
-        KEEP_CONSOLE_HIDDEN.store(true, Ordering::Release);
-        SHARE_CONSOLE.store(true, Ordering::Release);
-        hide_console_window();
-    }
-}
-
-/// True when a std handle is already a console, even if it has no window.
-#[cfg(windows)]
-fn stdio_is_console() -> bool {
-    use windows::Win32::System::Console::{
-        GetConsoleMode, GetStdHandle, CONSOLE_MODE, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
-        STD_OUTPUT_HANDLE,
-    };
-    unsafe {
-        for slot in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-            let Ok(handle) = GetStdHandle(slot) else {
-                continue;
-            };
-            let mut mode = CONSOLE_MODE(0);
-            if GetConsoleMode(handle, &mut mode).is_ok() {
-                return true;
-            }
-        }
-        false
-    }
-}
-
-#[cfg(windows)]
-fn hide_console_window() {
-    use windows::Win32::System::Console::GetConsoleWindow;
-    unsafe {
-        let hwnd = GetConsoleWindow();
-        if !hwnd.is_invalid() {
-            conceal(hwnd);
-        }
-    }
+    watch_child_consoles();
 }
 
 /// Hide every console window that belongs to a process this one started.
 ///
-/// The shared console stops most of them. It does not stop a program that
-/// asks for its own (`cmd.exe`, and `agy` starting something under it). That
-/// window is a different one from this process's own console, so hiding ours leaves
-/// it on screen until the program exits. Walk the process tree and conceal
-/// those too. A console that was already open (the user's terminal, VS Code's)
-/// is not a child of this process, so it stays.
+/// `CREATE_NO_WINDOW` covers the program we start. A program *it* starts
+/// (`cmd.exe`, and `agy` launching something under it) still gets a console
+/// of its own, and that window stays up until the program exits. Walk the
+/// process tree and conceal those. A console that was already open (the
+/// user's terminal, VS Code's) is not a child of this process, so it stays.
 #[cfg(windows)]
 fn watch_child_consoles() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        install_conpty_hook();
+        remember_open_consoles();
         std::thread::Builder::new()
             .name("console-hide".into())
             .spawn(|| unsafe { console_hide_loop() })
@@ -196,7 +77,7 @@ unsafe fn console_hide_loop() {
     let mut msg = MSG::default();
     loop {
         hide_owned_consoles();
-        let _ = MsgWaitForMultipleObjects(None, false, 30, QS_ALLINPUT);
+        let _ = MsgWaitForMultipleObjects(None, false, 8, QS_ALLINPUT);
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
             let _ = TranslateMessage(&msg);
             let _ = DispatchMessageW(&msg);
@@ -225,13 +106,9 @@ unsafe extern "system" fn on_console_event(
 
 #[cfg(windows)]
 fn hide_owned_consoles() {
-    use std::sync::atomic::Ordering;
     use windows::Win32::Foundation::LPARAM;
     use windows::Win32::UI::WindowsAndMessaging::EnumWindows;
 
-    if KEEP_CONSOLE_HIDDEN.load(Ordering::Relaxed) {
-        hide_console_window();
-    }
     let parents = process_parents();
     let ours = descendant_pids(std::process::id(), &parents);
     if ours.is_empty() {
@@ -268,7 +145,7 @@ unsafe extern "system" fn on_console_window(
     }
     let mut pid = 0u32;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    if pid != 0 && sweep.ours.contains(&pid) && !started_before(pid, sweep.start) {
+    if console_is_ours(hwnd, pid, &sweep.ours, sweep.start) {
         conceal(hwnd);
     }
     windows::core::BOOL(1)
@@ -285,17 +162,11 @@ fn conceal_if_ours(hwnd: windows::Win32::Foundation::HWND) {
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == 0 {
-            return;
-        }
         let parents = process_parents();
-        if !descendant_pids(std::process::id(), &parents).contains(&pid) {
-            return;
+        let ours = descendant_pids(std::process::id(), &parents);
+        if console_is_ours(hwnd, pid, &ours, our_start()) {
+            conceal(hwnd);
         }
-        if started_before(pid, our_start()) {
-            return;
-        }
-        conceal(hwnd);
     }
 }
 
@@ -338,6 +209,131 @@ fn is_console_hwnd(hwnd: windows::Win32::Foundation::HWND) -> bool {
 fn wide_eq(buf: &[u16], ascii: &str) -> bool {
     let bytes = ascii.as_bytes();
     buf.len() == bytes.len() && buf.iter().zip(bytes).all(|(&c, &a)| c == a as u16)
+}
+
+/// Console windows already on screen when the hider starts. A Terminal window
+/// the user had open is in this set; one created for a child of ours is not.
+#[cfg(windows)]
+fn open_consoles() -> &'static std::sync::Mutex<std::collections::HashSet<isize>> {
+    static OPEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<isize>>> =
+        std::sync::OnceLock::new();
+    OPEN.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+#[cfg(windows)]
+fn remember_open_consoles() {
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::EnumWindows;
+    unsafe {
+        let _ = EnumWindows(Some(remember_console), LPARAM(0));
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn remember_console(
+    hwnd: windows::Win32::Foundation::HWND,
+    _lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::core::BOOL {
+    if is_console_hwnd(hwnd) {
+        if let Ok(mut set) = open_consoles().lock() {
+            set.insert(hwnd.0 as isize);
+        }
+    }
+    windows::core::BOOL(1)
+}
+
+#[cfg(windows)]
+fn console_was_already_open(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    open_consoles()
+        .lock()
+        .map(|set| set.contains(&(hwnd.0 as isize)))
+        .unwrap_or(false)
+}
+
+/// A console window this process caused.
+///
+/// The window's own process is ours when it is conhost. Windows Terminal is
+/// not: it owns the window and is not a child of this process, so the title
+/// (the program it was opened for) is what ties it back.
+#[cfg(windows)]
+fn console_is_ours(
+    hwnd: windows::Win32::Foundation::HWND,
+    pid: u32,
+    ours: &std::collections::HashSet<u32>,
+    start: u64,
+) -> bool {
+    if pid != 0 && ours.contains(&pid) && !started_before(pid, start) {
+        return true;
+    }
+    if console_was_already_open(hwnd) {
+        return false;
+    }
+    let title = window_text(hwnd);
+    if title.is_empty() {
+        return false;
+    }
+    ours.iter().any(|&child| {
+        !started_before(child, start)
+            && image_path(child).is_some_and(|path| wide_path_eq(&title, &path))
+    })
+}
+
+#[cfg(windows)]
+fn window_text(hwnd: windows::Win32::Foundation::HWND) -> Vec<u16> {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+    let mut buf = [0u16; 520];
+    let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    if n <= 0 {
+        Vec::new()
+    } else {
+        buf[..n as usize].to_vec()
+    }
+}
+
+#[cfg(windows)]
+fn image_path(pid: u32) -> Option<Vec<u16>> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle.0, 0, buf.as_mut_ptr(), &mut len) != 0;
+        let _ = CloseHandle(handle);
+        (ok && len > 0).then(|| buf[..len as usize].to_vec())
+    }
+}
+
+#[cfg(windows)]
+fn wide_path_eq(title: &[u16], path: &[u16]) -> bool {
+    if title.len() < path.len() {
+        return false;
+    }
+    title[..path.len()]
+        .iter()
+        .zip(path)
+        .all(|(&t, &p)| fold_ascii(t) == fold_ascii(p))
+        && (title.len() == path.len() || title[path.len()] == ' ' as u16 || title[path.len()] == '-' as u16)
+}
+
+#[cfg(windows)]
+fn fold_ascii(c: u16) -> u16 {
+    if c < 128 {
+        (c as u8).to_ascii_lowercase() as u16
+    } else {
+        c
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn QueryFullProcessImageNameW(
+        process: *mut core::ffi::c_void,
+        flags: u32,
+        name: *mut u16,
+        size: *mut u32,
+    ) -> i32;
 }
 
 #[cfg(windows)]
@@ -460,9 +456,10 @@ fn filetime_ticks(t: windows::Win32::Foundation::FILETIME) -> u64 {
 
 /// A [`Command`] that runs without opening a console window.
 ///
-/// Off Windows it is a plain `Command::new`. On Windows, stdin starts as null
-/// so a missing console handle is not inherited. Stdout and stderr stay as the
-/// caller sets them, so `output()` still captures both.
+/// Off Windows it is a plain `Command::new`. On Windows, stdin starts at NUL
+/// so a missing console is not inherited, and [`install_conpty_hook`] attaches
+/// a pseudoconsole at `CreateProcess` time. Stdout and stderr are left for the
+/// caller: `output()` only captures them when they have not been set already.
 ///
 /// Use this instead of `Command::new` for anything that can run on Windows.
 pub fn command(program: impl AsRef<OsStr>) -> Command {
@@ -477,22 +474,522 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     {
         use std::os::windows::process::CommandExt;
         use std::process::Stdio;
-        use std::sync::atomic::Ordering;
-        // The hook and the MCP server never allocate a console. They still
-        // start programs, and those programs' consoles get hidden here.
+        // The hook and the MCP server never reach `prepare_hidden_console`.
+        // They still start programs, and those programs' consoles get hidden here.
         watch_child_consoles();
         cmd.stdin(Stdio::null());
-        if SHARE_CONSOLE.load(Ordering::Acquire) {
-            // Inherit the hidden console. `CREATE_NO_WINDOW` would detach this
-            // process, and the program it starts would open a visible one.
-            if KEEP_CONSOLE_HIDDEN.load(Ordering::Acquire) {
-                hide_console_window();
-            }
-        } else {
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+/// Point this process's `CreateProcessW` at [`create_process_hook`].
+///
+/// Only the calls this exe makes. WebView's own DLL keeps its import, so a
+/// browser it starts is untouched.
+#[cfg(windows)]
+fn install_conpty_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let ok = unsafe { patch_create_process() };
+        crate::paths::log_line(if ok {
+            "child consoles go to a pseudoconsole"
+        } else {
+            "could not hook CreateProcessW; a console window may still appear"
+        });
+    });
+}
+
+#[cfg(windows)]
+unsafe fn patch_create_process() -> bool {
+    let module = GetModuleHandleW(std::ptr::null());
+    let base = module.0 as *const u8;
+    if base.is_null() {
+        return false;
+    }
+    let e_lfanew = *(base.add(0x3C) as *const i32);
+    if e_lfanew <= 0 {
+        return false;
+    }
+    let optional = base.offset(e_lfanew as isize).add(24);
+    if *(optional as *const u16) != 0x20B {
+        return false;
+    }
+    let import_rva = *(optional.add(120) as *const u32);
+    if import_rva == 0 {
+        return false;
+    }
+    allow_cfg_target(create_process_hook as *const ());
+    let mut desc = base.add(import_rva as usize) as *const ImageImport;
+    while (*desc).name != 0 {
+        let mut i = 0usize;
+        loop {
+            let ilt = base.add((*desc).original_first_thunk as usize) as *const u64;
+            let thunk = *ilt.add(i);
+            if thunk == 0 {
+                break;
+            }
+            // High bit set: import by ordinal, no name.
+            if thunk & (1 << 63) == 0 {
+                let name = base.add((thunk as u32) as usize).add(2);
+                if cstr_eq(name, b"CreateProcessW") {
+                    let slot = base.add((*desc).first_thunk as usize) as *mut u64;
+                    let slot = slot.add(i);
+                    ORIG_CREATE_PROCESS.store(*slot as *mut (), std::sync::atomic::Ordering::Relaxed);
+                    if rewrite_iat(slot, create_process_hook as *const () as usize as u64) {
+                        return true;
+                    }
+                }
+            }
+            i += 1;
+        }
+        desc = desc.add(1);
+    }
+    false
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct ImageImport {
+    original_first_thunk: u32,
+    time_date_stamp: u32,
+    forwarder_chain: u32,
+    name: u32,
+    first_thunk: u32,
+}
+
+#[cfg(windows)]
+fn cstr_eq(ptr: *const u8, ascii: &[u8]) -> bool {
+    unsafe {
+        for (i, &b) in ascii.iter().enumerate() {
+            if *ptr.add(i) != b {
+                return false;
+            }
+        }
+        *ptr.add(ascii.len()) == 0
+    }
+}
+
+#[cfg(windows)]
+unsafe fn rewrite_iat(slot: *mut u64, value: u64) -> bool {
+    let mut old = 0u32;
+    if VirtualProtect(slot as *mut _, 8, 0x04, &mut old) == 0 {
+        return false;
+    }
+    *slot = value;
+    let mut now = 0u32;
+    VirtualProtect(slot as *mut _, 8, old, &mut now);
+    true
+}
+
+/// `SetProcessValidCallTargets`, so the indirect call through the patched
+/// import is a legal CFG target.
+#[cfg(windows)]
+unsafe fn allow_cfg_target(func: *const ()) {
+    type SetTargets = unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *const core::ffi::c_void,
+        usize,
+        u32,
+        *mut CfgTarget,
+    ) -> i32;
+    let name: Vec<u16> = "kernelbase.dll".encode_utf16().chain([0]).collect();
+    let module = GetModuleHandleW(name.as_ptr());
+    if module.is_invalid() {
+        return;
+    }
+    let Some(set) = GetProcAddress(module, b"SetProcessValidCallTargets\0".as_ptr()) else {
+        return;
+    };
+    let set: SetTargets = std::mem::transmute(set);
+    let page = (func as usize) & !0xFFF;
+    let mut info = CfgTarget {
+        offset: func as usize - page,
+        flags: 1,
+    };
+    let _ = set(
+        GetCurrentProcess(),
+        page as *const _,
+        0x1000,
+        1,
+        &mut info,
+    );
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct CfgTarget {
+    offset: usize,
+    flags: usize,
+}
+
+#[cfg(windows)]
+static ORIG_CREATE_PROCESS: std::sync::atomic::AtomicPtr<()> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+#[cfg(windows)]
+type CreateProcessWFn = unsafe extern "system" fn(
+    *const u16,
+    *mut u16,
+    *mut core::ffi::c_void,
+    *mut core::ffi::c_void,
+    i32,
+    u32,
+    *mut core::ffi::c_void,
+    *const u16,
+    *mut core::ffi::c_void,
+    *mut windows::Win32::System::Threading::PROCESS_INFORMATION,
+) -> i32;
+
+#[cfg(windows)]
+std::thread_local! {
+    static IN_CREATE_PROCESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `CreateProcessW` for this exe. A child that asked for no window is started
+/// on a pseudoconsole instead, so it and anything it starts already have a
+/// console and Windows Terminal is not opened.
+#[cfg(windows)]
+unsafe extern "system" fn create_process_hook(
+    app: *const u16,
+    cmdline: *mut u16,
+    process_attrs: *mut core::ffi::c_void,
+    thread_attrs: *mut core::ffi::c_void,
+    inherit: i32,
+    mut flags: u32,
+    env: *mut core::ffi::c_void,
+    cwd: *const u16,
+    startup: *mut core::ffi::c_void,
+    info: *mut windows::Win32::System::Threading::PROCESS_INFORMATION,
+) -> i32 {
+    let orig = ORIG_CREATE_PROCESS.load(std::sync::atomic::Ordering::Relaxed);
+    if orig.is_null() {
+        return 0;
+    }
+    let orig: CreateProcessWFn = std::mem::transmute(orig);
+    let reentered = IN_CREATE_PROCESS.with(|c| c.replace(true));
+    if reentered {
+        IN_CREATE_PROCESS.with(|c| c.set(true));
+        return orig(
+            app,
+            cmdline,
+            process_attrs,
+            thread_attrs,
+            inherit,
+            flags,
+            env,
+            cwd,
+            startup,
+            info,
+        );
+    }
+    let mut pty = if flags & CREATE_NO_WINDOW != 0 && flags & EXTENDED_STARTUPINFO_PRESENT == 0 {
+        ConPty::open()
+    } else {
+        None
+    };
+    let mut ex;
+    let startup_ptr = if let Some(pty) = pty.as_mut() {
+        flags = (flags & !CREATE_NO_WINDOW) | EXTENDED_STARTUPINFO_PRESENT;
+        ex = pty.startup(startup);
+        &mut ex.StartupInfo as *mut _ as *mut _
+    } else {
+        ex = windows::Win32::System::Threading::STARTUPINFOEXW::default();
+        startup
+    };
+    // `ex` has to stay alive through the call: its attribute-list pointer is
+    // what the extended startup info refers to.
+    let _keep = &ex;
+    let code = orig(
+        app,
+        cmdline,
+        process_attrs,
+        thread_attrs,
+        inherit,
+        flags,
+        env,
+        cwd,
+        startup_ptr,
+        info,
+    );
+    if let Some(pty) = pty {
+        if code != 0 && !info.is_null() {
+            pty.keep_until((*info).hProcess.0 as isize);
+        }
+    }
+    IN_CREATE_PROCESS.with(|c| c.set(false));
+    code
+}
+
+/// Pipes and the pseudoconsole a child is attached to.
+#[cfg(windows)]
+struct ConPty {
+    hpc: isize,
+    input_read: isize,
+    input_write: isize,
+    output_read: isize,
+    output_write: isize,
+    list: Vec<u8>,
+}
+
+#[cfg(windows)]
+impl ConPty {
+    unsafe fn open() -> Option<Self> {
+        use windows::Win32::System::Console::{ClosePseudoConsole, CreatePseudoConsole, COORD};
+        let mut input_read = std::ptr::null_mut();
+        let mut input_write = std::ptr::null_mut();
+        let mut output_read = std::ptr::null_mut();
+        let mut output_write = std::ptr::null_mut();
+        if CreatePipe(&mut input_read, &mut input_write, std::ptr::null(), 0) == 0
+            || CreatePipe(&mut output_read, &mut output_write, std::ptr::null(), 0) == 0
+        {
+            close_raw(input_read);
+            close_raw(input_write);
+            close_raw(output_read);
+            close_raw(output_write);
+            return None;
+        }
+        let hpc = CreatePseudoConsole(
+            COORD { X: 80, Y: 24 },
+            windows::Win32::Foundation::HANDLE(input_read),
+            windows::Win32::Foundation::HANDLE(output_write),
+            0,
+        );
+        let Ok(hpc) = hpc else {
+            close_raw(input_read);
+            close_raw(input_write);
+            close_raw(output_read);
+            close_raw(output_write);
+            return None;
+        };
+        let mut bytes = 0usize;
+        InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut bytes);
+        if bytes == 0 {
+            let _ = ClosePseudoConsole(hpc);
+            close_raw(input_read);
+            close_raw(input_write);
+            close_raw(output_read);
+            close_raw(output_write);
+            return None;
+        }
+        let mut list = vec![0u8; bytes];
+        if InitializeProcThreadAttributeList(list.as_mut_ptr() as *mut _, 1, 0, &mut bytes) == 0 {
+            let _ = ClosePseudoConsole(hpc);
+            close_raw(input_read);
+            close_raw(input_write);
+            close_raw(output_read);
+            close_raw(output_write);
+            return None;
+        }
+        // The value is the handle itself. A pointer to the handle fails the
+        // new process with STATUS_DLL_INIT_FAILED.
+        let handle_bits = hpc.0 as *const core::ffi::c_void;
+        if UpdateProcThreadAttribute(
+            list.as_mut_ptr() as *mut _,
+            0,
+            0x0002_0016,
+            handle_bits,
+            std::mem::size_of::<isize>(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            DeleteProcThreadAttributeList(list.as_mut_ptr() as *mut _);
+            let _ = ClosePseudoConsole(hpc);
+            close_raw(input_read);
+            close_raw(input_write);
+            close_raw(output_read);
+            close_raw(output_write);
+            return None;
+        }
+        Some(Self {
+            hpc: hpc.0,
+            input_read: input_read as isize,
+            input_write: input_write as isize,
+            output_read: output_read as isize,
+            output_write: output_write as isize,
+            list,
+        })
+    }
+
+    unsafe fn startup(
+        &mut self,
+        original: *mut core::ffi::c_void,
+    ) -> windows::Win32::System::Threading::STARTUPINFOEXW {
+        use windows::Win32::System::Threading::{STARTUPINFOEXW, STARTUPINFOW};
+        let mut ex = STARTUPINFOEXW::default();
+        if !original.is_null() {
+            ex.StartupInfo = *(original as *const STARTUPINFOW);
+        }
+        ex.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        ex.lpAttributeList = windows::Win32::System::Threading::LPPROC_THREAD_ATTRIBUTE_LIST(
+            self.list.as_mut_ptr() as *mut _,
+        );
+        ex
+    }
+
+    /// Close the attribute list now, and the pseudoconsole once `process` exits.
+    ///
+    /// The output pipe is drained on the side. Waiting first fills that pipe
+    /// and the child never reaches its exit.
+    unsafe fn keep_until(mut self, process: isize) {
+        DeleteProcThreadAttributeList(self.list.as_mut_ptr() as *mut _);
+        self.list.clear();
+        let hpc = std::mem::replace(&mut self.hpc, 0);
+        let input_read = std::mem::replace(&mut self.input_read, 0);
+        let input_write = std::mem::replace(&mut self.input_write, 0);
+        let output_read = std::mem::replace(&mut self.output_read, 0);
+        let output_write = std::mem::replace(&mut self.output_write, 0);
+        drop(self);
+        let mut dup = std::ptr::null_mut();
+        let duplicated = DuplicateHandle(
+            GetCurrentProcess(),
+            process as *mut _,
+            GetCurrentProcess(),
+            &mut dup,
+            0,
+            0,
+            0x2,
+        ) != 0;
+        if !duplicated {
+            close_pty(hpc, input_read, input_write, output_read, output_write);
+            return;
+        }
+        let dup = dup as isize;
+        std::thread::spawn(move || {
+            let dup = dup as *mut core::ffi::c_void;
+            let reader = std::thread::spawn(move || drain_output(output_read));
+            WaitForSingleObject(dup, 0xFFFF_FFFF);
+            close_raw(dup);
+            if hpc != 0 {
+                windows::Win32::System::Console::ClosePseudoConsole(
+                    windows::Win32::System::Console::HPCON(hpc),
+                );
+            }
+            // Our copy of the write end keeps the drain blocked after the
+            // pseudoconsole's copy is closed.
+            close_raw(output_write as *mut _);
+            let _ = reader.join();
+            close_raw(input_read as *mut _);
+            close_raw(input_write as *mut _);
+            close_raw(output_read as *mut _);
+        });
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ConPty {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.list.is_empty() {
+                DeleteProcThreadAttributeList(self.list.as_mut_ptr() as *mut _);
+            }
+            close_pty(
+                self.hpc,
+                self.input_read,
+                self.input_write,
+                self.output_read,
+                self.output_write,
+            );
+            self.hpc = 0;
+            self.list.clear();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn drain_output(output_read: isize) {
+    let handle = output_read as *mut core::ffi::c_void;
+    if handle.is_null() {
+        return;
+    }
+    let mut buf = [0u8; 1024];
+    loop {
+        let mut n = 0u32;
+        if unsafe { ReadFile(handle, buf.as_mut_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut()) }
+            == 0
+            || n == 0
+        {
+            break;
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe fn close_pty(
+    hpc: isize,
+    input_read: isize,
+    input_write: isize,
+    output_read: isize,
+    output_write: isize,
+) {
+    use windows::Win32::System::Console::{ClosePseudoConsole, HPCON};
+    if hpc != 0 {
+        ClosePseudoConsole(HPCON(hpc));
+    }
+    close_raw(input_read as *mut _);
+    close_raw(input_write as *mut _);
+    close_raw(output_read as *mut _);
+    close_raw(output_write as *mut _);
+}
+
+#[cfg(windows)]
+unsafe fn close_raw(handle: *mut core::ffi::c_void) {
+    if !handle.is_null() && handle as isize != -1 {
+        CloseHandle(handle);
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreatePipe(
+        read: *mut *mut core::ffi::c_void,
+        write: *mut *mut core::ffi::c_void,
+        attrs: *const core::ffi::c_void,
+        size: u32,
+    ) -> i32;
+    fn ReadFile(
+        file: *mut core::ffi::c_void,
+        buf: *mut u8,
+        len: u32,
+        read: *mut u32,
+        overlapped: *mut core::ffi::c_void,
+    ) -> i32;
+    fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+    fn DuplicateHandle(
+        from: *mut core::ffi::c_void,
+        source: *mut core::ffi::c_void,
+        to: *mut core::ffi::c_void,
+        target: *mut *mut core::ffi::c_void,
+        access: u32,
+        inherit: i32,
+        options: u32,
+    ) -> i32;
+    fn WaitForSingleObject(handle: *mut core::ffi::c_void, millis: u32) -> u32;
+    fn GetCurrentProcess() -> *mut core::ffi::c_void;
+    fn VirtualProtect(addr: *mut core::ffi::c_void, size: usize, prot: u32, old: *mut u32) -> i32;
+    fn GetModuleHandleW(name: *const u16) -> windows::Win32::Foundation::HMODULE;
+    fn GetProcAddress(
+        module: windows::Win32::Foundation::HMODULE,
+        name: *const u8,
+    ) -> Option<unsafe extern "system" fn()>;
+    fn InitializeProcThreadAttributeList(
+        list: *mut core::ffi::c_void,
+        count: u32,
+        flags: u32,
+        size: *mut usize,
+    ) -> i32;
+    fn UpdateProcThreadAttribute(
+        list: *mut core::ffi::c_void,
+        flags: u32,
+        attribute: usize,
+        value: *const core::ffi::c_void,
+        size: usize,
+        previous: *mut core::ffi::c_void,
+        returned: *mut usize,
+    ) -> i32;
+    fn DeleteProcThreadAttributeList(list: *mut core::ffi::c_void);
 }
 
 /// What [`command`] starts for a program: the executable, the arguments that go

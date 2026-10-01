@@ -1,7 +1,8 @@
 // Regenerates the Windows-only icon assets:
 //
 //   src-tauri/icons/icon.ico             app icon (taskbar, alt-tab, installer)
-//   public/menu-bar-<n>.png              tray marks at the sizes Windows asks for
+//   public/tray-app-<n>.png              Windows tray, the app icon at each size
+//   public/menu-bar-<n>.png              macOS/Linux tray marks
 //   src-tauri/installer/logo-<n>.png     logos for installer/make-artwork.ps1
 //
 // Both exist because `tauri icon` generates every platform from one macOS
@@ -95,6 +96,14 @@ write(
 console.log('installer logos (placed 1:1 by installer/make-artwork.ps1):');
 for (const size of [44, 88]) {
   write(`src-tauri/installer/logo-${size}.png`, encodePng(appIcon(size)), 'drawing as drawn');
+}
+
+// --- tray: the app icon, at the sizes the notification area asks for --------
+// Same tile as the taskbar and the installer. A glyph-only mark read as a
+// different app next to that icon.
+console.log('tray app icon:');
+for (const size of TRAY_SIZES) {
+  write(`public/tray-app-${size}.png`, encodePng(appIcon(size)), 'app icon');
 }
 
 // --- tray marks -----------------------------------------------------------

@@ -16,6 +16,16 @@ use crate::paths::log_line;
 use crate::platform::shared::{disarm, report_draft, watched_front, TICK};
 use crate::platform::vscode;
 
+#[link(name = "uxtheme")]
+extern "system" {
+    fn SetWindowThemeAttribute(
+        hwnd: windows::Win32::Foundation::HWND,
+        attribute: i32,
+        data: *const core::ffi::c_void,
+        size: u32,
+    ) -> i32;
+}
+
 /// How far up the ancestors to look for the text element, as macOS walks
 /// `AXParent`: the focused node is often an inner span of the real input.
 const PARENT_WALK: usize = 5;
@@ -522,20 +532,34 @@ pub fn set_click_through(window: &tauri::WebviewWindow, ignore: bool) {
 /// Take the logo out of the main window's title bar, keeping it on the taskbar.
 ///
 /// Beside the title it only ever rendered at 16px, too small to make out, and
-/// the title already says OpenPrompt. The flag meant for this,
-/// `WTNCA_NODRAWICON`, reports success and changes nothing on current Windows
-/// builds, so this takes the dialog route instead: clear both icon slots Tauri
-/// filled, and set `WS_EX_DLGMODALFRAME` so the frame does not draw a generic
-/// placeholder in their place. tao registers its window class without an icon,
-/// so nothing else steps in, and a window with no icon of its own gets its
-/// taskbar button icon from the executable.
+/// the title already says OpenPrompt. Clearing the icon once is not enough:
+/// the webview sets it again as the page loads, and Windows 11 then draws the
+/// executable's icon in the hole. Refuse later sets, tell the frame not to
+/// draw one, and drop the class icon so nothing is left to fall back on.
 pub fn hide_title_bar_icon(window: &tauri::WebviewWindow) {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, SUBCLASSPROC};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SendMessageW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, ICON_BIG,
-        ICON_SMALL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        WM_SETICON, WS_EX_DLGMODALFRAME,
+        GetWindowLongPtrW, SendMessageW, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos,
+        GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, ICON_BIG, ICON_SMALL, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_GETICON, WM_SETICON,
+        WS_EX_DLGMODALFRAME,
     };
+
+    unsafe extern "system" fn reject_icon(
+        hwnd: windows::Win32::Foundation::HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> windows::Win32::Foundation::LRESULT {
+        // A later `WM_SETICON` is what puts the logo back next to the title.
+        if msg == WM_SETICON || msg == WM_GETICON {
+            return windows::Win32::Foundation::LRESULT(0);
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
 
     let Ok(hwnd) = window.hwnd() else { return };
     unsafe {
@@ -549,7 +573,21 @@ pub fn hide_title_bar_icon(window: &tauri::WebviewWindow) {
                 Some(LPARAM(0)),
             );
         }
-        // Style changes to the frame only take effect once it is laid out again.
+        SetClassLongPtrW(hwnd, GCLP_HICON, 0);
+        SetClassLongPtrW(hwnd, GCLP_HICONSM, 0);
+        // WTA_NONCLIENT = 1, WTNCA_NODRAWICON = 2. dwFlags and dwMask.
+        let nodraw: [u32; 2] = [2, 2];
+        let _ = SetWindowThemeAttribute(
+            hwnd,
+            1,
+            nodraw.as_ptr().cast(),
+            std::mem::size_of_val(&nodraw) as u32,
+        );
+        static SUBCLASS: std::sync::Once = std::sync::Once::new();
+        SUBCLASS.call_once(|| {
+            let proc: SUBCLASSPROC = Some(reject_icon);
+            let _ = SetWindowSubclass(hwnd, proc, 1, 0);
+        });
         let _ = SetWindowPos(
             hwnd,
             None,

@@ -52,6 +52,9 @@ pub(crate) fn show_main_window(app: &tauri::AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        // Showing the window is when the frame paints its caption icon again.
+        #[cfg(windows)]
+        platform::windows::hide_title_bar_icon(&w);
     }
 }
 
@@ -68,8 +71,8 @@ pub(crate) fn main_window_on_screen() -> bool {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Before any CLI spawn. Connect and the later health checks start agy
-    // and git, and those start more programs. Each of those opened a console
-    // window. One hidden console, inherited, is what they attach to instead.
+    // and git, and those start more programs. Each of those opened a Terminal
+    // window. Children are started on a pseudoconsole, which has none.
     proc::prepare_hidden_console();
     // Pull OPENPROMPT_API_BASE (etc.) from the project `.env` - Vite won't.
     paths::load_dotenv();
@@ -240,6 +243,10 @@ pub fn run() {
                     tray::apply_icon(window.app_handle());
                 }
                 if let tauri::WindowEvent::Focused(true) = event {
+                    #[cfg(windows)]
+                    if let Some(main) = window.app_handle().get_webview_window("main") {
+                        platform::windows::hide_title_bar_icon(&main);
+                    }
                     // Coming back: mint now so a dashboard downgrade is visible.
                     std::thread::spawn(|| {
                         if crate::auth::id_token().is_some() {
@@ -263,9 +270,8 @@ pub fn run() {
         .setup(|app| {
             permissions::backfill_cli_grants();
             let menu = tray::build_menu(app.handle())?;
-            // macOS: black template (system tints it). Windows/Linux: a white
-            // mark on a dark bar, a black mark on a light one — template is
-            // ignored there, so a black PNG stays black.
+            // macOS: black template (system tints it). Windows: the app icon.
+            // Linux: a white mark on a dark bar, a black mark on a light one.
             let tray_b = tauri::tray::TrayIconBuilder::with_id("tray")
                 .menu(&menu)
                 .icon(tray::icon_for(app.handle()))

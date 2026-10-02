@@ -104,10 +104,6 @@ function readWidth(b: WidthBounds): number {
   return b.initial;
 }
 
-export function readSidebarWidth(): number {
-  return readWidth(SIDEBAR_BOUNDS);
-}
-
 export function useWorkspaceSidebarWidth() {
   return useResizableWidth(SIDEBAR_BOUNDS);
 }
@@ -366,12 +362,6 @@ export function ResizableToolbarSegment({
     </div>
   );
 }
-
-/** Mobile-only fallback when sidebar width is not applied. */
-export const WORKSPACE_SIDEBAR_MOBILE = 'w-full min-w-0 shrink-0';
-
-/** @deprecated use pixel width via useWorkspaceSidebarWidth */
-export const WORKSPACE_SIDEBAR = 'w-full min-w-0 shrink-0 sm:w-[15rem] md:w-[16rem] lg:w-[17.5rem]';
 
 /** @deprecated use pixel width for project toolbar cell on sm+ */
 export const WORKSPACE_SIDEBAR_TOOLBAR =

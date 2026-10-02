@@ -26,7 +26,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Spinner } from '@/components/ui/spinner';
 import {
   PaneEmpty,
   folderBasename,
@@ -99,6 +98,9 @@ function remember(key: string, value: string) {
 
 const METRICS: Metric[] = ['prompts', 'tokens', 'lines'];
 
+/** Last report per project, so leaving Usage and coming back does not flash a spinner. */
+const usageCache = new Map<string, UsageReport>();
+
 export const toolLabel = (t: Tool) => (t === 'other' ? 'Other' : sourceMeta(t).label);
 
 /** A tool's logo; Agent Mode is OpenPrompt's own run. */
@@ -135,9 +137,11 @@ type Props = {
 };
 
 export function UsagePane({ projectId, onOpenPrompt }: Props) {
-  const [report, setReport] = React.useState<UsageReport | null>(null);
+  const [report, setReport] = React.useState<UsageReport | null>(
+    () => usageCache.get(projectId) ?? null
+  );
   const [error, setError] = React.useState('');
-  const [loading, setLoading] = React.useState(false);
+  const [loading, setLoading] = React.useState(() => !usageCache.has(projectId));
   const [range, setRange] = React.useState<Range>(() => stored(RANGE_KEY, RANGES, 'all'));
   const [metric, setMetric] = React.useState<Metric>(() => stored(METRIC_KEY, METRICS, 'prompts'));
   const [tool, setTool] = React.useState<Tool | 'all'>('all');
@@ -145,9 +149,11 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
   const scroller = React.useRef<HTMLDivElement>(null);
 
   const load = React.useCallback(() => {
-    setLoading(true);
+    const quiet = usageCache.has(projectId);
+    if (!quiet) setLoading(true);
     return getUsage(projectId)
       .then(r => {
+        usageCache.set(projectId, r);
         setReport(r);
         setError('');
       })
@@ -156,7 +162,9 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
   }, [projectId]);
 
   React.useEffect(() => {
-    setReport(null);
+    const cached = usageCache.get(projectId) ?? null;
+    setReport(cached);
+    setLoading(!cached);
     setTool('all');
     setBranch('all');
     void load();
@@ -200,10 +208,7 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
             </Button>
           </>
         ) : (
-          <>
-            <Spinner />
-            Reading this project's usage…
-          </>
+          <p>Reading this project's usage…</p>
         )}
       </div>
     );

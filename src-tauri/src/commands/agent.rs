@@ -6,8 +6,12 @@ use crate::policy::Rule;
 
 /// Installed, bound, and how each CLI would start.
 #[tauri::command(async)]
-pub fn acp_status() -> Value {
-    crate::acp::detect_fresh()
+pub fn acp_status(refresh: Option<bool>) -> Value {
+    if refresh == Some(true) {
+        crate::acp::detect_probed()
+    } else {
+        crate::acp::detect_fresh()
+    }
 }
 
 /// Add or refresh one agent: ACP handshake, then persist.
@@ -139,35 +143,12 @@ pub fn agent_mode_status(project_id: String, refresh: Option<bool>) -> Value {
     if refresh == Some(true) {
         crate::gateway::invalidate_usage_cache();
         crate::account::snapshot(true);
+        // Sign-in probes start the CLIs. Only the Refresh button asks for that.
+        crate::acp::refresh_probes();
     } else {
         crate::account::sync();
     }
     crate::agents::status(&project_id)
-}
-
-/// Start a session turn; progress streams on `agent-session`.
-/// `stages` / `chat` are ignored: Agent Mode is Plan or Build on one CLI.
-#[tauri::command(async)]
-pub fn agent_run_task(
-    app: tauri::AppHandle,
-    project_id: String,
-    folder: String,
-    goal: String,
-    stages: Option<Vec<String>>,
-    chat: Option<bool>,
-) -> Result<Value, String> {
-    crate::account::sync();
-    let mode = if chat == Some(true) {
-        Some("plan".into())
-    } else if stages.as_ref().is_some_and(|s| {
-        s.iter().any(|x| x.eq_ignore_ascii_case("plan"))
-            && !s.iter().any(|x| x.eq_ignore_ascii_case("build"))
-    }) {
-        Some("plan".into())
-    } else {
-        Some("build".into())
-    };
-    crate::session::prompt(app, project_id, folder, goal, None, mode, None)
 }
 
 /// Send a message in an Agent Mode session (creates one when `session_id` is empty).
@@ -186,11 +167,6 @@ pub fn agent_session_prompt(
 }
 
 #[tauri::command(async)]
-pub fn agent_session_list(project_id: String) -> Result<Vec<Value>, String> {
-    crate::session::list(&project_id)
-}
-
-#[tauri::command(async)]
 pub fn agent_session_get(session_id: String) -> Result<Value, String> {
     crate::session::get(&session_id)
 }
@@ -205,17 +181,6 @@ pub fn agent_session_set_mode(session_id: String, mode: String) -> Result<Value,
 pub fn agent_session_set_cli(session_id: String, cli: String) -> Result<Value, String> {
     crate::session::set_cli(&session_id, &cli)?;
     crate::session::get(&session_id)
-}
-
-/// Whether a message would be answered as chat or run as a task, and which
-/// stages the task would go through - the same reads Send makes, so the
-/// composer can say what will happen before the user presses it.
-#[tauri::command]
-pub fn agent_classify_goal(goal: String) -> Value {
-    json!({
-        "chat": crate::agents::is_chat(&goal),
-        "stages": crate::agents::infer_stages(&goal),
-    })
 }
 
 /// Stop the in-flight Agent Mode turn.
@@ -261,24 +226,6 @@ pub fn agent_rename_context_task(
     Ok(json!({ "title": title }))
 }
 
-/// Load one saved session so Agent Mode can show that chat in the detail pane.
-#[tauri::command(async)]
-pub fn agent_get_context_task(project_id: String, task_id: String) -> Result<Value, String> {
-    let _ = project_id;
-    crate::session::get(&task_id)
-}
-
-/// Reopen a saved chat as the live one so the next message continues its thread.
-#[tauri::command(async)]
-pub fn agent_resume_chat(
-    project_id: String,
-    folder: String,
-    task_id: String,
-) -> Result<Value, String> {
-    let _ = folder;
-    crate::session::resume(&project_id, &task_id)
-}
-
 /// New chat: drop the in-memory session pointer; saved chats stay.
 #[tauri::command(async)]
 pub fn agent_new_chat() -> Result<Value, String> {
@@ -300,7 +247,7 @@ pub fn agent_enhance_draft(
     // A Stop pressed earlier must not cancel this one before it starts.
     crate::acp::clear_abort();
     let out = if quick.unwrap_or(false) {
-        crate::enhance::enhance_chat_draft_quick(&text)?
+        crate::enhance::enhance_chat_draft_quick(&project_id, &folder, &text)?
     } else {
         crate::enhance::enhance_chat_draft(&project_id, &folder, &text)?
     };
@@ -437,24 +384,6 @@ pub fn openprompt_agent_config() -> Result<Value, String> {
     // Mint first so Cognito attributes (plan/allowance) are current.
     crate::auth::refresh_id_token();
     crate::openprompt_agent::config()
-}
-
-/// Point modes at a different model; stored on the account.
-#[tauri::command(async)]
-pub fn openprompt_agent_set_model(
-    mode: Option<String>,
-    model: Option<String>,
-    patch: Option<Value>,
-) -> Result<Value, String> {
-    crate::policy::check(Rule::ConnectAgents)?;
-    let body = match patch {
-        Some(p) => p,
-        None => match (mode, model) {
-            (Some(mode), Some(model)) => json!({ mode: model }),
-            _ => return Err("Need a mode and model, or a patch.".into()),
-        },
-    };
-    crate::openprompt_agent::set_config(&body)
 }
 
 // ---- rtk, the token saver (see crate::rtk) ----

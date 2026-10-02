@@ -50,16 +50,43 @@ export type SourceFilter =
   'all' | 'claude' | 'cursor' | 'antigravity' | 'codex' | 'vscode' | 'agent';
 export type DateSort = 'newest' | 'oldest';
 
-export const selectClass =
-  'h-9 shrink-0 rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
-
 /** Horizontal toolbar row - matches Changes / Prompts filter bars. */
 export const paneToolbarClass =
   'flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain border-b px-3 py-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden';
 
 /** Settings / profile / project context - same scale as workspace UI. */
-export const settingsPageClass =
-  'mx-auto flex w-full max-w-5xl flex-col gap-4 px-4 py-4 md:gap-5 md:py-5 lg:px-6';
+export const settingsPageClass = 'mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 py-6 md:px-6';
+
+/** One settings block: a title, a line of explanation, then the controls. */
+export function SettingsSection({
+  title,
+  description,
+  action,
+  children,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="flex flex-col gap-3">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-sm font-medium leading-snug">{title}</h2>
+          {description ? (
+            <div className="mt-1 text-sm leading-relaxed text-muted-foreground">{description}</div>
+          ) : null}
+        </div>
+        {action ? <div className="shrink-0">{action}</div> : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** A row of exclusive choices, one track instead of a grid of cards. */
+export const settingsChoiceRowClass = 'grid gap-1 rounded-lg bg-muted/60 p-1';
 
 export const settingsCardTitleClass = 'text-base font-medium leading-snug';
 
@@ -95,8 +122,8 @@ export function SettingsChoiceTile({
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        'flex flex-col justify-between rounded-xl border p-3 text-left transition-all outline-none hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50',
-        active ? 'border-primary bg-primary/5 shadow-sm' : 'border-border/60 hover:border-border',
+        'flex flex-col gap-1 rounded-md px-3 py-2 text-left outline-none hover:bg-background/80 focus-visible:ring-2 focus-visible:ring-ring/50',
+        active && 'bg-background',
         disabled && 'pointer-events-none opacity-50'
       )}
     >

@@ -4,12 +4,7 @@ import { ExternalLinkIcon, RefreshCwIcon } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import {
-  settingsCardDescriptionClass,
-  settingsCardTitleClass,
-  settingsSectionTitleClass,
-} from '@/components/workspace/shared';
+import { SettingsSection, settingsSectionTitleClass } from '@/components/workspace/shared';
 import { ACCOUNT_EVENT, accountState, openUrl, type AccountState, type MeteredOp } from '@/store';
 import { cn } from '@/lib/utils';
 
@@ -17,14 +12,12 @@ const METERS: { key: MeteredOp; label: string }[] = [
   { key: 'commit', label: 'Commit messages' },
   { key: 'enhance', label: 'Smart Enhance' },
   { key: 'wording', label: 'Quick Enhance' },
-  { key: 'model', label: 'All model calls' },
 ];
 
 const DASHBOARD_URL = 'https://openprompt.tech/dashboard';
 
 /** "in 5h 51m" / "in 12 min" — floor hours so 5h 51m is not shown as 6h. */
-function resetsIn(iso: string | null): string {
-  if (!iso) return 'No limit on Pro';
+function resetsIn(iso: string): string {
   const mins = Math.round((new Date(iso).getTime() - Date.now()) / 60_000);
   if (Number.isNaN(mins)) return 'Unknown';
   return formatMins(mins);
@@ -90,6 +83,7 @@ export function PlanCard() {
 
   const pro = account?.tier === 'pro';
   const free = account?.tier === 'free';
+  const daily = account?.limits.commit;
   const team = account?.tier === 'team';
   const teamOwner = team && account?.team?.owner === true;
   const projects = account?.projects;
@@ -97,59 +91,54 @@ export function PlanCard() {
     projects != null && projects.limit !== null && projects.count >= projects.limit;
 
   return (
-    <Card>
-      <CardHeader className="border-b">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <CardTitle className={cn(settingsCardTitleClass, 'flex items-center gap-2')}>
-              Plan &amp; usage
-              {account ? (
-                <Badge
-                  variant={pro || team ? 'default' : 'secondary'}
-                  className="h-5 px-1.5 text-xs"
-                >
-                  {team ? (teamOwner ? 'Team owner' : 'Team seat') : pro ? 'Pro' : 'Free'}
-                </Badge>
-              ) : null}
-            </CardTitle>
-            <CardDescription className={settingsCardDescriptionClass}>
-              {team
-                ? teamOwner
-                  ? 'Your team plan. Seats and allowances are managed on the website.'
-                  : 'Your seat on this team - already active, nothing to subscribe to.'
-                : pro
-                  ? 'Unlimited hosted calls.'
-                  : 'Hosted calls reset each period. Plan changes go through OpenPrompt support.'}
-            </CardDescription>
-          </div>
-          <Button
-            size="icon"
-            variant="ghost"
-            className="size-7 shrink-0"
-            title="Refresh from the website"
-            disabled={loading}
-            onClick={() => load(true)}
-          >
-            <RefreshCwIcon className={cn('size-3.5', loading && 'animate-spin')} />
-          </Button>
-        </div>
-      </CardHeader>
-
-      <CardContent className="space-y-6 pt-(--card-spacing)">
+    <SettingsSection
+      title={
+        <span className="inline-flex items-center gap-2">
+          Plan &amp; usage
+          {account ? (
+            <Badge variant={pro || team ? 'default' : 'secondary'} className="h-5 px-1.5 text-xs">
+              {team ? (teamOwner ? 'Team owner' : 'Team seat') : pro ? 'Pro' : 'Free'}
+            </Badge>
+          ) : null}
+        </span>
+      }
+      description={
+        team
+          ? teamOwner
+            ? 'Your team plan. Seats and allowances are managed on the website.'
+            : 'Your seat on this team - already active, nothing to subscribe to.'
+          : pro
+            ? `${daily?.toLocaleString() ?? '1,000'} of each a day, and up to ${account?.projects.limit ?? 10} projects.`
+            : 'A daily allowance of each. Upgrade on the website for more.'
+      }
+      action={
+        <Button
+          size="icon"
+          variant="ghost"
+          className="size-7 shrink-0"
+          title="Refresh from the website"
+          disabled={loading}
+          onClick={() => load(true)}
+        >
+          <RefreshCwIcon className={cn('size-3.5', loading && 'animate-spin')} />
+        </Button>
+      }
+    >
+      <div className="space-y-6">
         {!account ? (
           <p className="text-sm text-muted-foreground">Checking your plan…</p>
         ) : (
           <>
             <section className="space-y-3">
               <SectionHead
-                title="Hosted calls"
+                title="Today"
                 detail={
-                  pro
-                    ? 'Unlimited on Pro. Local CLIs are free.'
-                    : `Resets ${resetsIn(account.resetsAt).toLowerCase()}. Local CLIs are free.`
+                  account.resetsAt
+                    ? `Resets ${resetsIn(account.resetsAt).toLowerCase()}.`
+                    : 'Today across OpenPrompt and connected agents.'
                 }
               />
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-3">
                 {METERS.map(m => (
                   <Meter
                     key={m.key}
@@ -189,8 +178,8 @@ export function PlanCard() {
             </Button>
           </>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </SettingsSection>
   );
 }
 

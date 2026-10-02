@@ -6,16 +6,10 @@ import { FeatureToggle, OpenPromptAgentPanel, ModelSelect } from '@/components/a
 import { PermissionsCard } from '@/components/permissions-card';
 import { AgentMeter } from '@/components/plan-card';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { SparklesIcon } from 'lucide-react';
-import {
-  settingsCardDescriptionClass,
-  settingsCardTitleClass,
-  settingsSectionTitleClass,
-  settingsPageClass,
-} from '@/components/workspace/shared';
+import { SettingsSection, settingsPageClass } from '@/components/workspace/shared';
 import {
   ACCOUNT_EVENT,
   accountState,
@@ -104,18 +98,14 @@ export function AgentSettingsView({
 
   return (
     <div className={cn(settingsPageClass, className)}>
-      <Card>
-        <CardHeader className="-mt-(--card-spacing) border-b bg-muted pt-(--card-spacing)">
-          <CardTitle className={settingsCardTitleClass}>Agents</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            Connect coding-agent CLIs to OpenPrompt in Settings \u2192 Agent CLIs. Plan or Build,
-            and which CLI runs, are chosen on the chat. They run unmetered, on your own account.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4 pt-(--card-spacing)">
+      <SettingsSection
+        title="Agents"
+        description="Connect CLIs in Settings. The chat picks which one runs."
+      >
+        <div className="space-y-4">
           {/* Hide the 0/0 bar on Free — the hosted agent is not on that plan. */}
           {account?.agent && account.agent.limit > 0 ? <AgentMeter agent={account.agent} /> : null}
-          <div className="min-w-0 space-y-1">
+          <div className="min-w-0 divide-y overflow-hidden rounded-lg border border-border/70">
             <OpenPromptAgentPanel
               allowed={allowed}
               pro={subscribed}
@@ -126,32 +116,33 @@ export function AgentSettingsView({
                 });
               }}
             />
-            <div className="min-w-0 divide-y">
-              <FeatureToggle
-                id="prefer-openprompt"
-                label="Prioritize OpenPrompt"
-                description="Lean towards the hosted agent while it has quota. Off, connected CLIs and the hosted agent compete on fit and cost alone."
-                on={hostedOn && mode.preferOpenPrompt !== false}
-                disabled={!hostedOn}
-                onChange={v => void save({ preferOpenPrompt: v })}
-              />
-              <FeatureToggle
-                id="agent-failover"
-                label="Switch agents when usage runs out"
-                description="Move to the next connected agent when one hits its limit."
-                on={mode.failover !== false}
-                onChange={v => void save({ failover: v })}
-              />
-            </div>
+            <FeatureToggle
+              id="prefer-openprompt"
+              label="Prioritize OpenPrompt"
+              description="Prefer the hosted agent while it has quota."
+              on={hostedOn && mode.preferOpenPrompt !== false}
+              disabled={!hostedOn}
+              className="px-3"
+              onChange={v => void save({ preferOpenPrompt: v })}
+            />
+            <FeatureToggle
+              id="agent-failover"
+              label="Switch agents when usage runs out"
+              description="Move to the next connected agent when one hits its limit."
+              on={mode.failover !== false}
+              className="px-3"
+              onChange={v => void save({ failover: v })}
+            />
           </div>
-          {projectId ? <TeamAgentsCard projectId={projectId} /> : null}
-        </CardContent>
-      </Card>
+        </div>
+      </SettingsSection>
+
+      {projectId ? <TeamAgentsCard projectId={projectId} /> : null}
 
       <PermissionsCard
         kinds={['project']}
         title="Project folders"
-        description="Access to folders added to each project. Needed for Agent Mode to read and change files there."
+        description="So Agent Mode can read and change project files."
       />
     </div>
   );
@@ -226,41 +217,32 @@ function TeamAgentsCard({ projectId }: { projectId: string }) {
   const endpointOf = (name: string) => endpoints.find(e => e.name === name);
 
   return (
-    <div className="min-w-0 space-y-1 border-t pt-4">
-      <p className={settingsSectionTitleClass}>Team</p>
-      <p className={settingsCardDescriptionClass}>
-        Name roles like Frontend, Backend, QA or Security, then <code className="text-xs">@</code>{' '}
-        mention them in the composer - or type a new name after <code className="text-xs">@</code>{' '}
-        to create one there. Mentioned agents work the goal in rounds, asking each other with{' '}
-        <code className="text-xs">@Name: …</code>, until a coordinator confirms it is reached.
-      </p>
-      <div className="min-w-0 pt-1">
-        <div className="min-w-0 divide-y">
-          {team.length === 0 && (
-            <p className="py-3 text-sm text-muted-foreground">
-              No named agents yet. Create them from the Agents section in the project sidebar.
-            </p>
-          )}
-          {team.map(a => (
-            <div key={a.id} className="flex items-center gap-3 py-3">
-              <div className="min-w-0 flex-1 text-left">
-                <p className="truncate text-sm leading-relaxed">
-                  @{a.name}
-                  {a.url && <span className="ml-2 text-xs text-muted-foreground">remote</span>}
-                </p>
-                <p className="truncate text-sm text-muted-foreground">
-                  {a.description || 'No description'}
-                </p>
-                {/* the A2A address - any A2A client can call this agent here */}
-                <p className="truncate font-mono text-xs text-muted-foreground/70">
-                  {endpointOf(a.name)?.card ?? a.url}
-                </p>
-              </div>
+    <SettingsSection title="Team" description="Named roles you @mention in the chat.">
+      <div className="min-w-0 divide-y overflow-hidden rounded-lg border border-border/70">
+        {team.length === 0 && (
+          <p className="px-3 py-3 text-sm text-muted-foreground">
+            No named agents yet. Create them from the Agents section in the project sidebar.
+          </p>
+        )}
+        {team.map(a => (
+          <div key={a.id} className="flex items-center gap-3 px-3 py-3">
+            <div className="min-w-0 flex-1 text-left">
+              <p className="truncate text-sm leading-relaxed">
+                @{a.name}
+                {a.url && <span className="ml-2 text-xs text-muted-foreground">remote</span>}
+              </p>
+              <p className="truncate text-sm text-muted-foreground">
+                {a.description || 'No description'}
+              </p>
+              {/* the A2A address - any A2A client can call this agent here */}
+              <p className="truncate font-mono text-xs text-muted-foreground">
+                {endpointOf(a.name)?.card ?? a.url}
+              </p>
             </div>
-          ))}
-        </div>
+          </div>
+        ))}
       </div>
-    </div>
+    </SettingsSection>
   );
 }
 

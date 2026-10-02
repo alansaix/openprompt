@@ -3,13 +3,11 @@ import { toast } from 'sonner';
 import { ExternalLinkIcon, RefreshCwIcon } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import {
+  SettingsSection,
   settingsBodyTextClass,
-  settingsCardDescriptionClass,
-  settingsCardTitleClass,
   settingsFieldLabelClass,
 } from '@/components/workspace/shared';
 import { fmtAgo } from '@/lib/usage';
@@ -74,14 +72,11 @@ export function UsageSyncCard() {
             : '';
 
   return (
-    <Card>
-      <CardHeader className="border-b">
-        <CardTitle className={settingsCardTitleClass}>Usage on openprompt.tech</CardTitle>
-        <CardDescription className={settingsCardDescriptionClass}>
-          See your AI tool usage on the web - and, on a team plan, let your team owner see it.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4 pt-(--card-spacing)">
+    <SettingsSection
+      title="Usage on openprompt.tech"
+      description="Your usage numbers on the web, including for a team owner."
+    >
+      <div className="space-y-4">
         <div className="flex items-start gap-3">
           <Checkbox
             id="usage-sync"
@@ -95,9 +90,7 @@ export function UsageSyncCard() {
               Sync usage to my account
             </Label>
             <p className={settingsBodyTextClass}>
-              The Usage tab&apos;s numbers - prompts, tokens, lines and commits per project, branch
-              and tool. Never the prompts, file names or code. Turning it off stops new syncs; what
-              was sent stays on your dashboard.
+              Counts only. Never prompts, file names, or code.
             </p>
           </div>
         </div>
@@ -125,7 +118,7 @@ export function UsageSyncCard() {
             </span>
           )}
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </SettingsSection>
   );
 }

@@ -1152,39 +1152,6 @@ fn viking_rebuild_levels(project_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Saved agent tasks for one project - what the Agent Mode context manager lists.
-pub fn list_context_tasks(project_id: &str) -> Vec<Value> {
-    let dir = viking_session_dir(project_id);
-    if !dir.exists() {
-        return vec![];
-    }
-    let titles = read_titles(&dir);
-    viking_task_entries(&dir)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(ts, body)| {
-            json!({
-                "id": ts.to_string(),
-                "at": ts,
-                "goal": task_goal(&body),
-                "title": titles.get(&ts.to_string()).cloned().unwrap_or(Value::Null),
-            })
-        })
-        .collect()
-}
-
-/// Rename one saved chat. An empty name reverts to the goal-based title.
-/// Returns the stored name, or null when it was cleared.
-pub fn rename_context_task(project_id: &str, task_id: i64, title: &str) -> Result<Value, String> {
-    let dir = viking_session_dir(project_id);
-    if !dir.join(format!("task-{task_id}.md")).exists() {
-        return Err("That saved chat wasn't found.".into());
-    }
-    let title = clean_title(title);
-    write_title(&dir, task_id, title.as_deref())?;
-    Ok(title.map(Value::String).unwrap_or(Value::Null))
-}
-
 /// Drop one saved task and rebuild the summary levels from what remains.
 pub fn delete_context_task(project_id: &str, task_id: i64) -> Result<(), String> {
     let dir = viking_session_dir(project_id);
@@ -1201,34 +1168,6 @@ pub fn delete_context_task(project_id: &str, task_id: i64) -> Result<(), String>
         let _ = crate::context::autosync(&conn, project_id);
     }
     Ok(())
-}
-
-/// Load one saved task transcript for the Agent Mode chat view.
-pub fn get_context_task(project_id: &str, task_id: i64) -> Result<Value, String> {
-    let dir = viking_session_dir(project_id);
-    // Chats saved since threads landed round-trip exactly; older ones are parsed.
-    if let Ok(raw) = std::fs::read_to_string(dir.join(format!("task-{task_id}.json"))) {
-        if let Ok(task) = serde_json::from_str::<Value>(&raw) {
-            return Ok(task);
-        }
-    }
-    let body = std::fs::read_to_string(dir.join(format!("task-{task_id}.md")))
-        .map_err(|_| "That saved task wasn't found.".to_string())?;
-    Ok(parse_task_transcript(project_id, task_id, &body))
-}
-
-/// Reopen a saved chat as the live one, so the next message continues its thread
-/// instead of starting a new one.
-pub fn resume_chat(project_id: &str, folder: &str, task_id: i64) -> Result<Value, String> {
-    if RUNNING.load(Ordering::SeqCst) {
-        return Err("A task is running - stop it before opening another chat.".into());
-    }
-    let mut task = get_context_task(project_id, task_id)?;
-    // A chat parsed from old markdown has no folder; a follow-up needs one.
-    task["projectId"] = json!(project_id);
-    task["folder"] = json!(folder);
-    *TASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(task.clone());
-    Ok(task)
 }
 
 /// `"800 in / 400 out"` from a saved transcript line.
@@ -1531,8 +1470,6 @@ pub(crate) fn record_success(id: &str) {
 
 /// Agent Mode view payload: running/last task, roster, and gateway state.
 pub fn status(project_id: &str) -> Value {
-    // Off-thread, once a minute; HEALTH_EVENT brings the view back for the answer.
-    crate::acp::refresh_probes();
     let available = runnable_agents();
     let routes: Vec<Value> = ROUTES
         .iter()

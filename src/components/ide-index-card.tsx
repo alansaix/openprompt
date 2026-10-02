@@ -1,15 +1,9 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Checkbox } from '@/components/ui/checkbox';
+import { SwitchToggle } from '@/components/agent-setup';
 import { Label } from '@/components/ui/label';
-import {
-  settingsBodyTextClass,
-  settingsCardDescriptionClass,
-  settingsCardTitleClass,
-  settingsFieldLabelClass,
-} from '@/components/workspace/shared';
+import { SettingsSection } from '@/components/workspace/shared';
 import { ideIndexSet, ideIndexStatus, type IdeIndexRow, type IdeIndexStatus } from '@/store';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 
@@ -44,49 +38,42 @@ export function IdeIndexCard() {
 
   const found = status?.ides.filter(i => i.found) ?? [];
   return (
-    <Card>
-      <CardHeader className="border-b">
-        <CardTitle className={settingsCardTitleClass}>Project index in your IDEs</CardTitle>
-        <CardDescription className={settingsCardDescriptionClass}>
-          Agents in your IDEs can search the whole project - every folder, past prompts, notes and
-          agent transcripts - through OpenPrompt&apos;s MCP server. Agent Mode always has it.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4 pt-(--card-spacing)">
-        <div className="flex items-start gap-3">
-          <Checkbox
-            id="ide-index"
-            checked={status?.on ?? true}
-            // off, and connecting apps is locked: it stays off
-            disabled={!status || busy || (!status.on && appsLocked)}
-            title={!status?.on && appsLocked ? LOCKED_BY_TEAM : undefined}
-            onCheckedChange={v => void toggle(v === true)}
-          />
-          <div className="space-y-1">
-            <Label htmlFor="ide-index" className={settingsFieldLabelClass}>
+    <SettingsSection
+      title="Project index in your IDEs"
+      description="IDE agents can search this whole project. Agent Mode already can."
+    >
+      <div className="min-w-0 divide-y overflow-hidden rounded-lg border border-border/70">
+        <div className="flex items-center justify-between gap-4 px-3 py-3">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <Label htmlFor="ide-index" className="font-normal">
               Share the project index with IDE agents
             </Label>
-            <p className={settingsBodyTextClass}>
-              Adds an <code>openprompt</code> MCP server to each IDE&apos;s own config. It answers
-              only in folders of a monitored project.
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              Adds an openprompt server to each IDE.
             </p>
           </div>
+          <span title={!status?.on && appsLocked ? LOCKED_BY_TEAM : undefined}>
+            <SwitchToggle
+              id="ide-index"
+              checked={status?.on ?? true}
+              disabled={!status || busy || (!status.on && appsLocked)}
+              onCheckedChange={v => void toggle(v)}
+            />
+          </span>
         </div>
-        {status && (
-          <ul className="space-y-1.5 pl-7">
-            {found.length === 0 && (
-              <li className={settingsBodyTextClass}>No supported IDE found on this machine.</li>
-            )}
-            {found.map(ide => (
-              <li key={ide.id} className="flex items-center justify-between gap-3 text-sm">
-                <span>{ide.label}</span>
-                <span className="text-muted-foreground">{stateLabel(ide)}</span>
-              </li>
-            ))}
-          </ul>
+        {status && found.length === 0 && (
+          <p className="px-3 py-3 text-sm text-muted-foreground">
+            No supported IDE found on this machine.
+          </p>
         )}
-      </CardContent>
-    </Card>
+        {found.map(ide => (
+          <div key={ide.id} className="flex items-center justify-between gap-3 px-3 py-3">
+            <span className="min-w-0 truncate text-sm">{ide.label}</span>
+            <span className="shrink-0 text-sm text-muted-foreground">{stateLabel(ide)}</span>
+          </div>
+        ))}
+      </div>
+    </SettingsSection>
   );
 }
 

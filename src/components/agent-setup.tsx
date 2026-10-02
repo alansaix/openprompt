@@ -208,7 +208,7 @@ export function AgentSetup({
     setScanning(true);
     setError('');
     try {
-      const next = await agentStatus();
+      const next = await agentStatus(true);
       setStatus(next);
       onLoaded?.(next);
       const ready = next.agents.filter(a => a.id !== 'openprompt' && a.command && !a.connected);
@@ -328,7 +328,13 @@ export function AgentSetup({
         </div>
       )}
       {showRoster && (
-        <div className={framed ? 'min-w-0 divide-y overflow-hidden rounded-xl border' : 'contents'}>
+        <div
+          className={
+            framed
+              ? 'min-w-0 divide-y overflow-hidden rounded-lg border border-border/70'
+              : 'contents'
+          }
+        >
           {rows.map(a => (
             <AgentLine
               key={a.id}
@@ -441,13 +447,8 @@ export function OpenPromptAgentPanel({
   const connectLocked = !rules.can('connectAgents') || !rules.agentAllowed('openprompt');
 
   return (
-    <div className="min-w-0 space-y-2">
-      <div
-        className={cn(
-          'my-1 flex min-w-0 flex-wrap items-center gap-2 rounded-lg border px-3 py-3 sm:gap-3',
-          canSwitch ? 'border-border bg-muted/40' : 'border-primary/30 bg-primary/5'
-        )}
-      >
+    <div className="min-w-0">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-3 sm:gap-3">
         <div className="min-w-0 flex-1 basis-[min(100%,10rem)]">
           <p className="flex items-center gap-2 truncate text-sm font-normal leading-relaxed">
             OpenPrompt

@@ -13,15 +13,16 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 
+import { cn } from '@/lib/utils';
+
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import {
   SettingsChoiceTile,
+  SettingsSection,
   settingsBodyTextClass,
-  settingsCardDescriptionClass,
-  settingsCardTitleClass,
+  settingsChoiceRowClass,
   settingsFieldLabelClass,
 } from '@/components/workspace/shared';
 import {
@@ -127,18 +128,12 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
 
   if (!snap) {
     return (
-      <Card>
-        <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Usage notch</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            A small pill on the left or right edge of your screen: how much of each agent&apos;s
-            limit is used, and whether it is working, done, or waiting on you.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="pt-(--card-spacing)">
-          <p className={settingsBodyTextClass}>Loading...</p>
-        </CardContent>
-      </Card>
+      <SettingsSection
+        title="Usage notch"
+        description="A pill on the screen edge showing each agent's usage."
+      >
+        <p className={settingsBodyTextClass}>Loading...</p>
+      </SettingsSection>
     );
   }
 
@@ -175,15 +170,11 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
 
   return (
     <>
-      <Card>
-        <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Usage notch</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            A small pill on the left or right edge of your screen: how much of each agent&apos;s
-            limit is used, and whether it is working, done, or waiting on you.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4 pt-(--card-spacing)">
+      <SettingsSection
+        title="Usage notch"
+        description="A pill on the screen edge showing each agent's usage."
+      >
+        <div className="space-y-4">
           <div className="flex items-start gap-3">
             <Checkbox
               id="notch-visible"
@@ -195,10 +186,7 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
               <Label htmlFor="notch-visible" className={settingsFieldLabelClass}>
                 Show the notch
               </Label>
-              <p className={settingsBodyTextClass}>
-                Hover a ring for its limits and sessions, click it for the provider&apos;s usage
-                page, drag it up or down, right-click for more.
-              </p>
+              <p className={settingsBodyTextClass}>Hover, click, or drag a ring.</p>
               {snoozed && (
                 <p className={settingsBodyTextClass}>
                   Hidden until{' '}
@@ -221,24 +209,20 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
 
           {!snap.monitoring && (
             <p className={settingsBodyTextClass}>
-              Working and waiting states come from your IDEs&apos; chat logs, which needs IDE
-              monitoring in Settings › Permissions. Usage rings work without it.
+              Working state needs IDE monitoring in Permissions.
             </p>
           )}
-        </CardContent>
-      </Card>
+        </div>
+      </SettingsSection>
 
-      <Card>
-        <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Display</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            Size, which edge, and the weekly ring. Drag still moves the pill up or down.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4 pt-(--card-spacing)">
+      <SettingsSection
+        title="Display"
+        description="Size, which edge, and the weekly ring. Drag still moves the pill up or down."
+      >
+        <div className="space-y-4">
           <div className="space-y-2">
             <p className={settingsFieldLabelClass}>Size</p>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className={cn(settingsChoiceRowClass, 'sm:grid-cols-3')}>
               {SIZES.map(o => (
                 <SettingsChoiceTile
                   key={o.id}
@@ -255,7 +239,7 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
 
           <div className="space-y-2">
             <p className={settingsFieldLabelClass}>Screen edge</p>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className={cn(settingsChoiceRowClass, 'sm:grid-cols-2')}>
               {EDGES.map(o => (
                 <SettingsChoiceTile
                   key={o.id}
@@ -269,16 +253,13 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
               ))}
             </div>
             {platform === 'linux' && (
-              <p className={settingsBodyTextClass}>
-                On Wayland the compositor decides where the notch sits, so Left and Right may not
-                apply, and a desktop without a compositor draws its transparent area black.
-              </p>
+              <p className={settingsBodyTextClass}>On Wayland, Left and Right may not apply.</p>
             )}
           </div>
 
           <div className="space-y-2">
             <p className={settingsFieldLabelClass}>Weekly limit ring</p>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className={cn(settingsChoiceRowClass, 'sm:grid-cols-3')}>
               {WEEKLY.map(o => (
                 <SettingsChoiceTile
                   key={o.id}
@@ -292,17 +273,11 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
               ))}
             </div>
           </div>
-        </CardContent>
-      </Card>
+        </div>
+      </SettingsSection>
 
-      <Card>
-        <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Agents on the notch</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            Which agents get a ring.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3 pt-(--card-spacing)">
+      <SettingsSection title="Agents on the notch" description="Which agents get a ring.">
+        <div className="space-y-3">
           {snap.roster.length === 0 ? (
             <p className={settingsBodyTextClass}>
               Connect an agent CLI in Settings › Agents to give it a ring.
@@ -322,17 +297,14 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
               </div>
             ))
           )}
-        </CardContent>
-      </Card>
+        </div>
+      </SettingsSection>
 
-      <Card>
-        <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Position &amp; usage</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            Put the pill back in the middle, or fetch the latest limits.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-wrap gap-2 pt-(--card-spacing)">
+      <SettingsSection
+        title="Position & usage"
+        description="Put the pill back in the middle, or fetch the latest limits."
+      >
+        <div className="flex flex-wrap gap-2">
           <Button
             variant="outline"
             size="sm"
@@ -349,8 +321,8 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
           >
             Refresh usage now
           </Button>
-        </CardContent>
-      </Card>
+        </div>
+      </SettingsSection>
     </>
   );
 }

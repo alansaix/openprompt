@@ -2,11 +2,7 @@ import * as React from 'react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import {
-  settingsCardDescriptionClass,
-  settingsCardTitleClass,
-} from '@/components/workspace/shared';
+import { SettingsSection } from '@/components/workspace/shared';
 import { PermissionDialog } from '@/components/permission-dialog';
 import { PERMISSION_COPY, permissionKey, type PermissionKind } from '@/lib/legal';
 import { useAgentStatus } from '@/lib/use-agent-status';
@@ -33,7 +29,7 @@ type Row = {
 export function PermissionsCard({
   kinds,
   title = 'Permissions',
-  description = 'What you have allowed OpenPrompt to do on this machine. Revoking takes effect immediately.',
+  description = 'What this machine is allowed to do. Revoke asks again next time.',
 }: {
   kinds: PermissionKind[];
   title?: string;
@@ -99,86 +95,76 @@ export function PermissionsCard({
   const rows: Row[] = catalogue.map(row => ({ ...row, grantedAt: granted[row.key]?.grantedAt }));
 
   return (
-    <Card>
-      <CardHeader className="border-b">
-        <CardTitle className={settingsCardTitleClass}>{title}</CardTitle>
-        <p className={settingsCardDescriptionClass}>{description}</p>
-      </CardHeader>
-      <CardContent className="pt-(--card-spacing)">
-        {/* Cap height so a long project list scrolls inside the card. */}
-        {rows.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            {kinds.includes('project')
-              ? 'No projects yet. Add a project to grant folder access.'
-              : 'No connected CLIs yet.'}
-          </p>
-        ) : (
-          <ul className="max-h-80 divide-y overflow-y-auto overscroll-contain">
-            {rows.map(row => {
-              const copy = PERMISSION_COPY[row.kind];
-              const on = (row.grantedAt ?? 0) > 0;
-              return (
-                <li
-                  key={row.key}
-                  className="flex flex-wrap items-center gap-3 py-3 pr-1 first:pt-0"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-normal">
-                      {copy.title}
-                      {row.subject ? (
-                        <span className="text-muted-foreground"> · {row.subject}</span>
-                      ) : null}
-                    </p>
-                    <p className="truncate text-sm text-muted-foreground">
-                      {on
-                        ? `Granted ${new Date(row.grantedAt!).toLocaleDateString()}`
-                        : 'Not granted - OpenPrompt will ask when it needs this'}
-                    </p>
-                  </div>
+    <SettingsSection title={title} description={description}>
+      {rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          {kinds.includes('project')
+            ? 'No projects yet. Add a project to grant folder access.'
+            : 'No connected CLIs yet.'}
+        </p>
+      ) : (
+        <ul className="divide-y">
+          {rows.map(row => {
+            const copy = PERMISSION_COPY[row.kind];
+            const on = (row.grantedAt ?? 0) > 0;
+            return (
+              <li key={row.key} className="flex flex-wrap items-center gap-3 py-3 pr-1 first:pt-0">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-normal">
+                    {copy.title}
+                    {row.subject ? (
+                      <span className="text-muted-foreground"> · {row.subject}</span>
+                    ) : null}
+                  </p>
+                  <p className="truncate text-sm text-muted-foreground">
+                    {on
+                      ? `Granted ${new Date(row.grantedAt!).toLocaleDateString()}`
+                      : 'Not granted - OpenPrompt will ask when it needs this'}
+                  </p>
+                </div>
 
-                  {!on ? (
-                    <Button size="sm" variant="outline" onClick={() => setGranting(row)}>
-                      Grant
-                    </Button>
-                  ) : confirming === row.key ? (
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm text-muted-foreground">Revoke?</span>
-                      <Button size="sm" variant="destructive" onClick={() => void revoke(row.key)}>
-                        Revoke
-                      </Button>
-                      <Button size="sm" variant="outline" onClick={() => setConfirming('')}>
-                        Cancel
-                      </Button>
-                    </div>
-                  ) : row.key === 'ide' && captureLocked ? (
-                    <span className="text-sm text-muted-foreground" title={LOCKED_BY_TEAM}>
-                      Kept on by your team
-                    </span>
-                  ) : (
-                    <Button size="sm" variant="outline" onClick={() => setConfirming(row.key)}>
+                {!on ? (
+                  <Button size="sm" variant="outline" onClick={() => setGranting(row)}>
+                    Grant
+                  </Button>
+                ) : confirming === row.key ? (
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm text-muted-foreground">Revoke?</span>
+                    <Button size="sm" variant="destructive" onClick={() => void revoke(row.key)}>
                       Revoke
                     </Button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
+                    <Button size="sm" variant="outline" onClick={() => setConfirming('')}>
+                      Cancel
+                    </Button>
+                  </div>
+                ) : row.key === 'ide' && captureLocked ? (
+                  <span className="text-sm text-muted-foreground" title={LOCKED_BY_TEAM}>
+                    Kept on by your team
+                  </span>
+                ) : (
+                  <Button size="sm" variant="outline" onClick={() => setConfirming(row.key)}>
+                    Revoke
+                  </Button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
 
-        {granting && (
-          <PermissionDialog
-            open
-            kind={granting.kind}
-            id={granting.id}
-            subject={granting.subject}
-            onOpenChange={open => !open && setGranting(null)}
-            onGranted={() => {
-              setGranting(null);
-              load();
-            }}
-          />
-        )}
-      </CardContent>
-    </Card>
+      {granting && (
+        <PermissionDialog
+          open
+          kind={granting.kind}
+          id={granting.id}
+          subject={granting.subject}
+          onOpenChange={open => !open && setGranting(null)}
+          onGranted={() => {
+            setGranting(null);
+            load();
+          }}
+        />
+      )}
+    </SettingsSection>
   );
 }

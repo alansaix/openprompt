@@ -577,11 +577,12 @@ export function AgentModeView({
 
   const loadStatus = React.useCallback(
     (force = false) => {
-      // rtk answers on its own: its status starts the rtk binary, and the
-      // roster and composer must not wait for that.
-      void rtkStatus()
-        .then(setRtk)
-        .catch(() => {});
+      // rtk starts its own binary. A tab change must not. Refresh still checks it.
+      if (force) {
+        void rtkStatus()
+          .then(setRtk)
+          .catch(() => {});
+      }
       return agentModeStatus(projectId, force)
         .then(s => {
           statusCache.set(projectId, s);
@@ -1093,14 +1094,6 @@ export function AgentModeView({
     setMention(mentionAt(value, caret, teamNames));
   };
 
-  if (!status) {
-    return (
-      <div className="flex flex-1 items-center justify-center p-12">
-        <Shimmer className="text-sm">Checking which agents can run here…</Shimmer>
-      </div>
-    );
-  }
-
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* Usage overlays the chat so opening the panel does not shift it. */}
@@ -1125,7 +1118,7 @@ export function AgentModeView({
                   />
                   <div className="-mx-1 overflow-x-auto overscroll-x-contain px-1 pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                     <div className="flex w-max items-stretch gap-3">
-                      {status.usage.map(u => (
+                      {(status?.usage ?? []).map(u => (
                         <div key={u.id} className="flex w-60 shrink-0">
                           <UsageCard usage={u} />
                         </div>
@@ -1139,10 +1132,7 @@ export function AgentModeView({
         )}
 
         {showSettings && (
-          <div
-            data-agent-panel
-            className="absolute inset-0 z-20 overflow-y-auto border-b bg-card/95 shadow-md backdrop-blur-sm"
-          >
+          <div data-agent-panel className="absolute inset-0 z-20 overflow-y-auto bg-background">
             <AgentSettingsView
               className="py-4"
               projectId={projectId}
@@ -1170,9 +1160,9 @@ export function AgentModeView({
         )}
 
         <Conversation className="min-h-0 flex-1">
-          {showIdleEmpty && !captureOnly && status.contextAbstract.trim() ? (
+          {showIdleEmpty && !captureOnly && status?.contextAbstract.trim() ? (
             <div className="absolute right-3 top-3 z-10">
-              <RememberedDropdown text={status.contextAbstract.trim()} />
+              <RememberedDropdown text={status?.contextAbstract.trim() ?? ''} />
             </div>
           ) : null}
           <ConversationContent
@@ -1308,7 +1298,7 @@ export function AgentModeView({
       {!captureOnly && (
         <div className="shrink-0 bg-background p-3">
           <div className="relative mx-auto w-full max-w-3xl">
-            <PreflightNotes usage={status.usage} available={available} onRefresh={refresh} />
+            <PreflightNotes usage={status?.usage ?? []} available={available} onRefresh={refresh} />
             <MentionMenu
               matches={mentionMatches}
               index={mentionIndex}

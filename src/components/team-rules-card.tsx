@@ -1,11 +1,6 @@
 import { LockIcon, ShieldCheckIcon } from 'lucide-react';
 
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import {
-  settingsBodyTextClass,
-  settingsCardDescriptionClass,
-  settingsCardTitleClass,
-} from '@/components/workspace/shared';
+import { SettingsSection, settingsBodyTextClass } from '@/components/workspace/shared';
 import { useTeamRules } from '@/lib/use-team-rules';
 import type { TeamRuleKey } from '@/store';
 
@@ -42,19 +37,18 @@ export function TeamRulesCard() {
   const locked = rules.deny.filter(k => k in LABELS);
 
   return (
-    <Card>
-      <CardHeader className="border-b">
-        <CardTitle className={`${settingsCardTitleClass} flex items-center gap-2`}>
+    <SettingsSection
+      title={
+        <span className="inline-flex items-center gap-2">
           <ShieldCheckIcon className="size-4 text-muted-foreground" />
           Managed by your team
-        </CardTitle>
-        <CardDescription className={settingsCardDescriptionClass}>
-          {rules.from ? `Set by the team ${rules.from} belongs to` : 'Set by your team owner'} on
-          openprompt.tech. They update within a minute of a change, and stay on this device if you
-          sign out or switch accounts.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4 pt-(--card-spacing)">
+        </span>
+      }
+      description={
+        <>{rules.from ? `Set by ${rules.from}'s team` : 'Set by your team'} on openprompt.tech.</>
+      }
+    >
+      <div className="space-y-4">
         {locked.length > 0 && (
           <div className="space-y-1.5">
             <p className="text-sm font-medium">Turned off</p>
@@ -94,7 +88,7 @@ export function TeamRulesCard() {
             )}
           </div>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </SettingsSection>
   );
 }

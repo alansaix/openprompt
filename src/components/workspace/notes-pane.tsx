@@ -21,6 +21,9 @@ import { Input } from '@/components/ui/input';
 import { deleteNote, listNotes, renameNote, type NoteListItem } from '@/store';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 
+/** Last list per project, so opening Notes again does not replace it with "Loading…". */
+const notesCache = new Map<string, NoteListItem[]>();
+
 type Props = {
   projectId: string;
   selectedId: string | null;
@@ -38,8 +41,8 @@ export function NotesPane({
   onRenamed,
   refreshKey = 0,
 }: Props) {
-  const [items, setItems] = React.useState<NoteListItem[]>([]);
-  const [loading, setLoading] = React.useState(true);
+  const [items, setItems] = React.useState<NoteListItem[]>(() => notesCache.get(projectId) ?? []);
+  const [loading, setLoading] = React.useState(() => !notesCache.has(projectId));
   const [deleteTarget, setDeleteTarget] = React.useState<NoteListItem | null>(null);
   const [busy, setBusy] = React.useState(false);
   const rules = useTeamRules();
@@ -59,9 +62,14 @@ export function NotesPane({
   }, [renaming?.id]);
 
   const load = React.useCallback(() => {
-    setLoading(true);
+    const cached = notesCache.get(projectId);
+    if (cached) setItems(cached);
+    else setLoading(true);
     return listNotes(projectId)
-      .then(setItems)
+      .then(next => {
+        notesCache.set(projectId, next);
+        setItems(next);
+      })
       .catch(e => toast.error(String(e)))
       .finally(() => setLoading(false));
   }, [projectId]);

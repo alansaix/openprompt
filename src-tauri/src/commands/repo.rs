@@ -197,18 +197,23 @@ pub fn suggest_commit(folder: String, paths: Vec<String>) -> Result<Value, Strin
         .unwrap_or_default();
     let instructions = crate::context::instructions_for("", Some(&folder)).unwrap_or_default();
 
+    // One allowance, whichever model writes it. Spent, the prompt index still answers.
+    if let Err(why) = crate::account::check(crate::account::Op::Commit) {
+        return from_prompts(&folder, &paths, &why);
+    }
     let cli = || {
         let (summary, description) = crate::acp::commit_message(&folder, &diff, &context)?;
         if summary.is_empty() {
             return Err("The agent returned no summary.".to_string());
         }
+        crate::account::record(crate::account::Op::Commit);
         Ok(format!("{summary}\n\n{description}"))
     };
-    // Only the hosted commit-message step is metered.
+    // The hosted route counts its own call.
     let api = || {
-        crate::account::check(crate::account::Op::Commit)?;
         let (summary, description) = crate::hosted::commit_message(
             &crate::acp::diff_with_conventions(&diff, &instructions),
+            &crate::hosted::place(project.as_deref(), &folder),
         )?;
         Ok(format!("{summary}\n\n{description}"))
     };

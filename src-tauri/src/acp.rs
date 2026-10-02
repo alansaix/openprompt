@@ -900,16 +900,22 @@ static CLI_VERSIONS: Mutex<(u64, Vec<(String, Option<String>)>)> = Mutex::new((0
 /// How long a version scan stands before a status call redoes it.
 const VERSIONS_EVERY_MS: u64 = 5 * 60_000;
 
-/// [`detect`] plus each installed CLI's `--version`, read from the last scan.
+/// [`detect`] plus each installed CLI's last known `--version`.
 ///
-/// Asking every installed CLI for its version before answering held each agent
-/// list for seconds: they start one after another, and a Node CLI can take over
-/// a second on its own (cursor-agent on Windows). The version is only ever a
-/// label, so it comes from the last scan, and a stale or incomplete one is redone
-/// off-thread - [`HEALTH_EVENT`] brings the views back when it finds something new.
+/// The version is only a label. Starting every CLI to read it — and the sign-in
+/// probe beside it — is [`detect_probed`], which the Refresh button calls.
+/// [`HEALTH_EVENT`] still brings the views back when that scan finds something new.
 pub fn detect_fresh() -> Value {
+    // Reading the roster must not start a CLI. A tab opening this used to launch
+    // every connected agent (`--version`, `models`) and a console flashed open.
+    apply_cached_versions(detect())
+}
+
+/// The roster, plus a fresh version and sign-in check. The Refresh button asks
+/// for this. A tab opening the same list does not.
+pub fn detect_probed() -> Value {
     refresh_probes();
-    let mut out = detect();
+    let out = detect();
     let paths: Vec<String> = out["agents"]
         .as_array()
         .into_iter()
@@ -918,20 +924,24 @@ pub fn detect_fresh() -> Value {
         .collect();
     let stale = {
         let scan = CLI_VERSIONS.lock().unwrap_or_else(|e| e.into_inner());
-        for a in out["agents"].as_array_mut().into_iter().flatten() {
-            let known = a["cliPath"]
-                .as_str()
-                .and_then(|p| scan.1.iter().find(|(q, _)| q == p));
-            if let Some((_, version)) = known {
-                a["cliVersion"] = json!(version);
-            }
-        }
         crate::store::now_ms() >= scan.0 + VERSIONS_EVERY_MS
             || paths.iter().any(|p| !scan.1.iter().any(|(q, _)| q == p))
     };
-    // Every installed CLI starts for its version; only worth it for a view on screen.
     if stale && crate::main_window_on_screen() {
         rescan_versions(paths);
+    }
+    apply_cached_versions(out)
+}
+
+fn apply_cached_versions(mut out: Value) -> Value {
+    let scan = CLI_VERSIONS.lock().unwrap_or_else(|e| e.into_inner());
+    for a in out["agents"].as_array_mut().into_iter().flatten() {
+        let known = a["cliPath"]
+            .as_str()
+            .and_then(|p| scan.1.iter().find(|(q, _)| q == p));
+        if let Some((_, version)) = known {
+            a["cliVersion"] = json!(version);
+        }
     }
     out
 }
@@ -1674,7 +1684,8 @@ pub fn oneshot(
     for (i, run) in order.iter().enumerate() {
         match run() {
             Ok(out) => return Ok(out),
-            Err(e) if is_cancel(&e) => return Err(e),
+            // a spent daily allowance covers the next provider too
+            Err(e) if is_cancel(&e) || crate::account::is_spent(&e) => return Err(e),
             Err(e) => {
                 if i == 0 && !failover {
                     return Err(e);

@@ -80,15 +80,49 @@ pub(crate) fn post(path: &str, body: &Value) -> Result<Value, String> {
     Ok(v)
 }
 
+/// Where a hosted call is made from, for its row on the usage page: the local
+/// day, and inside a project its id and name, the repository's folder name
+/// (never its path) and the branch it is on. `project` when the caller knows
+/// it; otherwise the project `folder` is in, if any.
+pub fn place(project: Option<&str>, folder: &str) -> Value {
+    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let store = crate::store::read_store();
+    let id = project
+        .map(str::to_string)
+        .or_else(|| crate::store::project_for_folder(&store, folder));
+    let Some(id) = id.filter(|id| !id.is_empty()) else {
+        return json!({ "day": day });
+    };
+    let name = store["projects"]
+        .as_array()
+        .and_then(|a| a.iter().find(|p| p["id"].as_str() == Some(id.as_str())))
+        .and_then(|p| p["name"].as_str())
+        .unwrap_or(&id)
+        .to_string();
+    // the project folder holding `folder` is the repository, as the usage sync names it
+    let root = crate::store::project_folders(&store, &id)
+        .into_iter()
+        .filter(|f| !folder.is_empty() && std::path::Path::new(folder).starts_with(f))
+        .max_by_key(String::len);
+    let repo = root.as_deref().and_then(|r| {
+        r.rsplit(['/', '\\'])
+            .find(|s| !s.is_empty())
+            .map(str::to_string)
+    });
+    let branch = root.as_deref().and_then(|_| crate::git::current_branch(folder));
+    json!({ "day": day, "projectId": id, "project": name, "repo": repo, "branch": branch })
+}
+
 /// Rewrite a prompt, with the project's context as a separate field.
 pub fn enhance(
     prompt: &str,
     context: &str,
     target_words: usize,
     mode: &str,
+    place: &Value,
 ) -> Result<String, String> {
     let p64 = b64(prompt.as_bytes());
-    // Trim context, not the user's words.de
+    // Trim context, not the user's words.
     let (body, _) = fit(context, MAX_BODY_BYTES, |ctx| {
         json!({
             "prompt64": p64,
@@ -96,6 +130,7 @@ pub fn enhance(
             "language": "English",
             "targetWords": target_words,
             "mode": mode,
+            "place": place,
         })
     });
     let v = post("/api/desktop/enhance", &body)?;
@@ -107,12 +142,10 @@ pub fn enhance(
 }
 
 /// Write a commit message from a diff.
-pub fn commit_message(diff: &str) -> Result<(String, String), String> {
-    let (body, _) = fit(
-        diff,
-        MAX_COMMIT_BODY_BYTES,
-        |d| json!({ "diff64": b64(d.as_bytes()) }),
-    );
+pub fn commit_message(diff: &str, place: &Value) -> Result<(String, String), String> {
+    let (body, _) = fit(diff, MAX_COMMIT_BODY_BYTES, |d| {
+        json!({ "diff64": b64(d.as_bytes()), "place": place })
+    });
     let v = post("/api/desktop/commit", &body)?;
     let summary = v["summary"].as_str().unwrap_or("").trim().to_string();
     if summary.is_empty() {

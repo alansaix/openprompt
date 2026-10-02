@@ -271,8 +271,9 @@ its file changes in the prompt pane.
 **On the web.** `usage_sync.rs` sends the same numbers to the user's account on
 openprompt.tech (`POST /api/desktop/usage`), where the dashboard's _Usage_ page shows them -
 on a team plan, the team owner's shows every member's too. Counts only - per project, local day,
-branch and tool: prompts, tokens, lines, commits, model names. Never prompt text, file
-paths or code; the project's name and branch names are the only words. It syncs when
+repository, branch and tool: prompts, tokens, lines, commits, model names. Never prompt text,
+file paths or code; the project's name, its repositories' folder names (never their paths)
+and branch names are the only words. It syncs when
 something it reports changes, not on a timer: a prompt captured, its tokens or files, a
 project renamed or deleted, and a commit, checkout or reset in a watched repository (the
 15 s scan reads each folder's branch tip from git's files). One agent turn is one sync -

@@ -31,7 +31,6 @@ import { PlanCard } from '@/components/plan-card';
 import { UsageSyncCard } from '@/components/usage-sync-card';
 import { TeamRulesCard } from '@/components/team-rules-card';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
@@ -48,12 +47,13 @@ import {
 } from '@/components/ui/sidebar';
 import {
   SettingsChoiceTile,
+  SettingsSection,
   settingsBodyTextClass,
-  settingsCardDescriptionClass,
-  settingsCardTitleClass,
+  settingsChoiceRowClass,
   settingsFieldLabelClass,
   settingsPageClass,
 } from '@/components/workspace/shared';
+import { cn } from '@/lib/utils';
 import { getStore, saveSettings, type Settings, type Store } from '@/store';
 
 /** The Settings page: appearance, Enhance/Commit, GitHub, capture, app behaviour. */
@@ -167,28 +167,18 @@ export function SettingsView({
 
           {section === 'agents' && (
             <>
-              <Card>
-                <CardHeader className="border-b">
-                  <CardTitle className={settingsCardTitleClass}>Agent CLIs</CardTitle>
-                  <CardDescription className={settingsCardDescriptionClass}>
-                    Connect a CLI to OpenPrompt to use it in the chat. Nothing is downloaded.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="pt-(--card-spacing)">
-                  <AgentSetup />
-                </CardContent>
-              </Card>
-              <Card>
-                <CardHeader className="border-b">
-                  <CardTitle className={settingsCardTitleClass}>Enhance &amp; Commit</CardTitle>
-                  <CardDescription className={settingsCardDescriptionClass}>
-                    Use a connected CLI, or the OpenPrompt API.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="pt-(--card-spacing)">
-                  <AgentSetup showRoster={false} onFeature={patch => void save(patch)} />
-                </CardContent>
-              </Card>
+              <SettingsSection
+                title="Agent CLIs"
+                description="Connect a CLI to OpenPrompt to use it in the chat. Nothing is downloaded."
+              >
+                <AgentSetup />
+              </SettingsSection>
+              <SettingsSection
+                title="Enhance & Commit"
+                description="Use a connected CLI, or the OpenPrompt API."
+              >
+                <AgentSetup showRoster={false} onFeature={patch => void save(patch)} />
+              </SettingsSection>
               <IdeIndexCard />
             </>
           )}
@@ -196,51 +186,37 @@ export function SettingsView({
           {section === 'notch' && <NotchSettingsCard platform={platform} />}
 
           {section === 'appearance' && (
-            <Card>
-              <CardHeader className="border-b">
-                <CardTitle className={settingsCardTitleClass}>Appearance</CardTitle>
-                <CardDescription className={settingsCardDescriptionClass}>
-                  Light, dark, or match the system.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="pt-(--card-spacing)">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <SettingsChoiceTile
-                    active={mounted && theme === 'light'}
-                    icon={<SunIcon className="size-4 text-amber-500" />}
-                    title="Light"
-                    description="Bright."
-                    onClick={() => setTheme('light')}
-                  />
-                  <SettingsChoiceTile
-                    active={mounted && theme === 'dark'}
-                    icon={<MoonIcon className="size-4 text-sky-400" />}
-                    title="Dark"
-                    description="Dim."
-                    onClick={() => setTheme('dark')}
-                  />
-                  <SettingsChoiceTile
-                    active={mounted && theme === 'system'}
-                    icon={<MonitorIcon className="size-4 text-emerald-500" />}
-                    title="System"
-                    description="Follow the OS."
-                    onClick={() => setTheme('system')}
-                  />
-                </div>
-              </CardContent>
-            </Card>
+            <SettingsSection title="Appearance" description="Light, dark, or match the system.">
+              <div className={cn(settingsChoiceRowClass, 'sm:grid-cols-3')}>
+                <SettingsChoiceTile
+                  active={mounted && theme === 'light'}
+                  icon={<SunIcon className="size-4 text-amber-500" />}
+                  title="Light"
+                  description="Bright."
+                  onClick={() => setTheme('light')}
+                />
+                <SettingsChoiceTile
+                  active={mounted && theme === 'dark'}
+                  icon={<MoonIcon className="size-4 text-sky-400" />}
+                  title="Dark"
+                  description="Dim."
+                  onClick={() => setTheme('dark')}
+                />
+                <SettingsChoiceTile
+                  active={mounted && theme === 'system'}
+                  icon={<MonitorIcon className="size-4 text-emerald-500" />}
+                  title="System"
+                  description="Follow the OS."
+                  onClick={() => setTheme('system')}
+                />
+              </div>
+            </SettingsSection>
           )}
 
           {section === 'app' && (
             <>
-              <Card>
-                <CardHeader className="border-b">
-                  <CardTitle className={settingsCardTitleClass}>App behavior</CardTitle>
-                  <CardDescription className={settingsCardDescriptionClass}>
-                    Startup and closing the window.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4 pt-(--card-spacing)">
+              <SettingsSection title="App behavior" description="Startup and closing the window.">
+                <div className="space-y-4">
                   <div className="flex items-start gap-3">
                     <Checkbox
                       id="autostart"
@@ -269,8 +245,8 @@ export function SettingsView({
                       </p>
                     </div>
                   </div>
-                </CardContent>
-              </Card>
+                </div>
+              </SettingsSection>
               <UsageSyncCard />
               <UpdatesCard />
             </>
@@ -281,20 +257,17 @@ export function SettingsView({
           {section === 'permissions' && (
             <PermissionsCard
               kinds={['ide', 'cli']}
-              description="Connected CLIs and IDE file monitoring. Revoking takes effect immediately — OpenPrompt will ask again when it needs this."
+              description="Connected CLIs and IDE monitoring. Revoke asks again next time."
             />
           )}
 
           {section === 'capture' && (
             <>
-              <Card>
-                <CardHeader className="border-b">
-                  <CardTitle className={settingsCardTitleClass}>Capture engines</CardTitle>
-                  <CardDescription className={settingsCardDescriptionClass}>
-                    How prompts are saved from your IDEs.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4 pt-(--card-spacing)">
+              <SettingsSection
+                title="Capture engines"
+                description="How prompts are saved from your IDEs."
+              >
+                <div className="space-y-4">
                   <div className="flex items-start gap-3">
                     <Checkbox
                       id="engine-disk"
@@ -329,16 +302,13 @@ export function SettingsView({
                       </p>
                     </div>
                   </div>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardHeader className="border-b">
-                  <CardTitle className={settingsCardTitleClass}>Capture sources</CardTitle>
-                  <CardDescription className={settingsCardDescriptionClass}>
-                    Which apps save prompts to the active project.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-3 pt-(--card-spacing)">
+                </div>
+              </SettingsSection>
+              <SettingsSection
+                title="Capture sources"
+                description="Which apps save prompts to the active project."
+              >
+                <div className="space-y-3">
                   {CAPTURE_SOURCES.map(([key, label]) => (
                     <div key={key} className="flex items-center gap-3">
                       <Checkbox
@@ -355,8 +325,8 @@ export function SettingsView({
                       </Label>
                     </div>
                   ))}
-                </CardContent>
-              </Card>
+                </div>
+              </SettingsSection>
             </>
           )}
 
@@ -394,18 +364,13 @@ function UpdatesCard() {
     }
   };
   return (
-    <Card>
-      <CardHeader className="border-b">
-        <CardTitle className={settingsCardTitleClass}>Updates</CardTitle>
-        <CardDescription className={settingsCardDescriptionClass}>
-          {version ? `Version ${version}.` : 'Check for a newer version.'}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="pt-(--card-spacing)">
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => void run()}>
-          {busy ? 'Checking...' : 'Check for updates'}
-        </Button>
-      </CardContent>
-    </Card>
+    <SettingsSection
+      title="Updates"
+      description={version ? `Version ${version}.` : 'Check for a newer version.'}
+    >
+      <Button variant="outline" size="sm" disabled={busy} onClick={() => void run()}>
+        {busy ? 'Checking...' : 'Check for updates'}
+      </Button>
+    </SettingsSection>
   );
 }

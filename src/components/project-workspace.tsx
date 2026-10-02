@@ -18,7 +18,6 @@ import {
   MoreHorizontalIcon,
   PlusIcon,
   RefreshCwIcon,
-  SearchIcon,
   StarIcon,
   Trash2Icon,
   UploadIcon,
@@ -41,6 +40,9 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
@@ -499,12 +501,14 @@ export function ProjectWorkspace({
   }, [folder]);
 
   React.useEffect(() => {
+    // Git status is a handful of console programs. Running them on Captures,
+    // Notes, or Usage flashed those windows and turned the pointer into the
+    // busy cursor. The Git tab is the one that shows this.
+    if (!gitOpen) return;
     refresh();
-    // Each refresh starts several git processes - none while the window is in
-    // the tray or minimized. The first tick after it comes back catches up.
     const t = setInterval(() => void windowOnScreen().then(on => on && refresh()), 5000);
     return () => clearInterval(t);
-  }, [refresh]);
+  }, [refresh, gitOpen]);
 
   // Diffs already fetched, so a click paints at once. A commit's never changes;
   // a working-tree one is shown from here and then refreshed.
@@ -1278,172 +1282,24 @@ export function ProjectWorkspace({
                 {viewingCaptures ? (
                   <>
                     <ConnectionsNav showAgents={false} onOpenSettings={onOpenAgentSettings} />
-                    <AgentModeToolbar
-                      projectId={project.id}
-                      showUsage={agentShowUsage}
-                      showSettings={false}
-                      showSettingsToggle={false}
-                      showRefresh={false}
+                    <CaptureViewMenu
+                      sourceFilter={sourceFilter}
+                      onSourceFilter={onSourceFilter}
+                      dateSort={dateSort}
+                      onDateSort={onDateSort}
+                      query={query}
+                      onQuery={onQuery}
+                      favOnly={favOnly}
+                      onFavOnly={onFavOnly}
+                      scanning={scanning}
+                      onRescan={onRescan}
+                      usageOpen={agentShowUsage}
                       onToggleUsage={() => {
                         setAgentShowUsage(v => !v);
                         setAgentShowSettings(false);
                         showChatTab();
                       }}
-                      onToggleSettings={() => {}}
-                      onRefresh={() => {}}
                     />
-                    <DropdownMenu>
-                      <DropdownMenuTrigger
-                        render={
-                          <button
-                            type="button"
-                            className={cn(
-                              topBarCellClass,
-                              sourceFilter !== 'all' && 'bg-row-selected hover:bg-row-selected'
-                            )}
-                            title="Filter by source"
-                          />
-                        }
-                      >
-                        <ToolbarSegment
-                          compact
-                          label="Source"
-                          active={sourceFilter !== 'all'}
-                          className="pointer-events-none"
-                        >
-                          <SourceMark source={sourceFilter} />
-                          <span className="min-w-0 truncate">
-                            {sourceFilter === 'all' ? 'Sources' : SOURCE_LABELS[sourceFilter]}
-                          </span>
-                          <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
-                        </ToolbarSegment>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="w-56">
-                        {SOURCE_OPTIONS.map(o => (
-                          <DropdownMenuItem
-                            key={o}
-                            onClick={() => onSourceFilter(o)}
-                            className={sourceFilter === o ? 'font-medium' : ''}
-                          >
-                            <SourceMark source={o} />
-                            <span className="min-w-0 flex-1 truncate">{SOURCE_LABELS[o]}</span>
-                            {sourceFilter === o && <CheckIcon className="size-3.5 shrink-0" />}
-                          </DropdownMenuItem>
-                        ))}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger
-                        render={
-                          <button
-                            type="button"
-                            className={cn(
-                              topBarCellClass,
-                              dateSort !== 'newest' && 'bg-row-selected hover:bg-row-selected'
-                            )}
-                            title="Sort captures"
-                          />
-                        }
-                      >
-                        <ToolbarSegment
-                          compact
-                          label="Sort"
-                          active={dateSort !== 'newest'}
-                          className="pointer-events-none"
-                        >
-                          <span className="min-w-0 truncate">{SORT_LABELS[dateSort]}</span>
-                          <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
-                        </ToolbarSegment>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="w-44">
-                        {SORT_OPTIONS.map(o => (
-                          <DropdownMenuItem
-                            key={o}
-                            onClick={() => onDateSort(o)}
-                            className={dateSort === o ? 'font-medium' : ''}
-                          >
-                            <span className="min-w-0 flex-1 truncate">{SORT_LABELS[o]}</span>
-                            {dateSort === o && <CheckIcon className="size-3.5 shrink-0" />}
-                          </DropdownMenuItem>
-                        ))}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger
-                        render={
-                          <button
-                            type="button"
-                            className={cn(
-                              topBarCellClass,
-                              query.trim() !== '' && 'bg-row-selected hover:bg-row-selected'
-                            )}
-                            title="Search captures"
-                          />
-                        }
-                      >
-                        <ToolbarSegment
-                          compact
-                          label="Search"
-                          active={query.trim() !== ''}
-                          className="pointer-events-none"
-                        >
-                          <SearchIcon className="size-4 shrink-0 opacity-70" />
-                        </ToolbarSegment>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="w-60">
-                        <div className="p-1">
-                          <Input
-                            className="h-7 text-xs"
-                            placeholder="Search prompts"
-                            value={query}
-                            autoFocus
-                            onKeyDown={e => e.stopPropagation()}
-                            onChange={e => onQuery(e.target.value)}
-                          />
-                        </div>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    <button
-                      type="button"
-                      className={cn(
-                        topBarCellClass,
-                        favOnly && 'bg-row-selected hover:bg-row-selected'
-                      )}
-                      title={favOnly ? 'Show all captures' : 'Show favourites only'}
-                      aria-pressed={favOnly}
-                      onClick={() => onFavOnly(!favOnly)}
-                    >
-                      <ToolbarSegment
-                        compact
-                        label="Favourites"
-                        active={favOnly}
-                        className="pointer-events-none"
-                      >
-                        <StarIcon
-                          className={cn(
-                            'size-4 shrink-0',
-                            favOnly ? 'fill-yellow-400 text-yellow-400' : 'opacity-70'
-                          )}
-                        />
-                      </ToolbarSegment>
-                    </button>
-                    <button
-                      type="button"
-                      className={topBarCellClass}
-                      title="Check for file changes"
-                      disabled={scanning}
-                      onClick={onRescan}
-                    >
-                      <ToolbarSegment
-                        compact
-                        label="Check for file changes"
-                        className="pointer-events-none"
-                      >
-                        <RefreshCwIcon
-                          className={cn('size-4 opacity-70', scanning && 'animate-spin')}
-                        />
-                      </ToolbarSegment>
-                    </button>
                   </>
                 ) : (
                   <>
@@ -2478,6 +2334,144 @@ export function ProjectWorkspace({
         </AlertDialog>
       </div>
     </div>
+  );
+}
+
+/**
+ * One bar button for the capture tools that used to each take a cell:
+ * source, sort, search, favourites, usage, and the file check.
+ */
+function CaptureViewMenu({
+  sourceFilter,
+  onSourceFilter,
+  dateSort,
+  onDateSort,
+  query,
+  onQuery,
+  favOnly,
+  onFavOnly,
+  scanning,
+  onRescan,
+  usageOpen,
+  onToggleUsage,
+}: {
+  sourceFilter: SourceFilter;
+  onSourceFilter: (s: SourceFilter) => void;
+  dateSort: DateSort;
+  onDateSort: (d: DateSort) => void;
+  query: string;
+  onQuery: (q: string) => void;
+  favOnly: boolean;
+  onFavOnly: (v: boolean) => void;
+  scanning: boolean;
+  onRescan: () => void;
+  usageOpen: boolean;
+  onToggleUsage: () => void;
+}) {
+  const narrowed =
+    sourceFilter !== 'all' || dateSort !== 'newest' || query.trim() !== '' || favOnly;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            data-agent-panel-toggle
+            className={cn(
+              topBarCellClass,
+              (narrowed || usageOpen) && 'bg-row-selected hover:bg-row-selected'
+            )}
+            title="Source, sort, search, favourites, and usage"
+          />
+        }
+      >
+        <ToolbarSegment
+          compact
+          label="View"
+          active={narrowed || usageOpen}
+          className="pointer-events-none"
+        >
+          <FilterIcon className="size-4 shrink-0 opacity-70" />
+          <span className="min-w-0 truncate">View</span>
+          <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
+        </ToolbarSegment>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-64">
+        <div className="p-1">
+          <Input
+            className="h-8 text-sm"
+            placeholder="Search prompts"
+            value={query}
+            autoFocus
+            onKeyDown={e => e.stopPropagation()}
+            onChange={e => onQuery(e.target.value)}
+          />
+        </div>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem data-agent-panel-toggle onClick={onToggleUsage}>
+          <ChartColumnIcon className="opacity-70" />
+          <span className="min-w-0 flex-1 truncate">Usage</span>
+          {usageOpen && <CheckIcon className="size-3.5 shrink-0" />}
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => onFavOnly(!favOnly)}>
+          <StarIcon
+            className={cn(
+              'size-4 shrink-0',
+              favOnly ? 'fill-yellow-400 text-yellow-400' : 'opacity-70'
+            )}
+          />
+          <span className="min-w-0 flex-1 truncate">Favourites</span>
+          {favOnly && <CheckIcon className="size-3.5 shrink-0" />}
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={scanning} onClick={onRescan}>
+          <RefreshCwIcon className={cn('size-4 opacity-70', scanning && 'animate-spin')} />
+          <span className="min-w-0 flex-1 truncate">
+            {scanning ? 'Checking…' : 'Check for file changes'}
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>
+            <SourceMark source={sourceFilter} />
+            <span className="min-w-0 flex-1 truncate">Source</span>
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {sourceFilter === 'all' ? 'All' : SOURCE_LABELS[sourceFilter]}
+            </span>
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="w-56">
+            {SOURCE_OPTIONS.map(o => (
+              <DropdownMenuItem
+                key={o}
+                onClick={() => onSourceFilter(o)}
+                className={sourceFilter === o ? 'font-medium' : ''}
+              >
+                <SourceMark source={o} />
+                <span className="min-w-0 flex-1 truncate">{SOURCE_LABELS[o]}</span>
+                {sourceFilter === o && <CheckIcon className="size-3.5 shrink-0" />}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>
+            <span className="min-w-0 flex-1 truncate">Sort</span>
+            <span className="shrink-0 text-xs text-muted-foreground">{SORT_LABELS[dateSort]}</span>
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="w-44">
+            {SORT_OPTIONS.map(o => (
+              <DropdownMenuItem
+                key={o}
+                onClick={() => onDateSort(o)}
+                className={dateSort === o ? 'font-medium' : ''}
+              >
+                <span className="min-w-0 flex-1 truncate">{SORT_LABELS[o]}</span>
+                {dateSort === o && <CheckIcon className="size-3.5 shrink-0" />}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

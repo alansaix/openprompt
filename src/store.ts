@@ -70,9 +70,6 @@ export const AGENT_WORK_STAGES: { id: AgentWorkStage; label: string; hint: strin
 ];
 /** What a task runs through when its text says nothing more (see `infer_stages`). */
 export const DEFAULT_STAGES: AgentWorkStage[] = ['plan', 'build'];
-/** The mode a stage combination briefs the agents in (mirrors `Stages::mode`). */
-export const modeOfStages = (stages: readonly AgentWorkStage[]): AgentWorkMode =>
-  stages.includes('build') ? 'build' : stages.includes('test') ? 'test' : 'plan';
 export type AgentModeSettings = {
   /** Default stages for the composer's next run. Missing = Plan and Build. */
   stages?: AgentWorkStage[];
@@ -203,8 +200,8 @@ export const grantPermission = (key: string) =>
 export const revokePermission = (key: string) =>
   invoke<PermissionState>('permission_revoke', { key });
 
-/** The four metered operations. `model` is the umbrella over the other three. */
-export type MeteredOp = 'commit' | 'enhance' | 'wording' | 'model';
+/** The metered operations: a daily allowance each, whichever model writes it. */
+export type MeteredOp = 'commit' | 'enhance' | 'wording';
 
 /** Plan and quota from the website (see `lib/quota.ts` in openprompt-web). */
 export type AccountState = {
@@ -221,6 +218,7 @@ export type AccountState = {
   agent: AgentAllowance;
   /** Set only on the team plan: which team, and whether this account runs it. */
   team?: { teamId: string; owner: boolean; overage: boolean } | null;
+  /** When the daily allowances start over; null offline, before any window began. */
   resetsAt: string | null;
   resetSeconds: number;
   stale?: boolean;
@@ -661,13 +659,21 @@ export const rememberAgentStatus = (status: AgentStatus) => {
   window.dispatchEvent(new CustomEvent<AgentStatus>(AGENT_STATUS_CHANGED, { detail: status }));
   return status;
 };
-/** One request at a time: several open screens asking together share the answer. */
-export const agentStatus = () =>
-  (agentStatusInFlight ??= invoke<AgentStatus>('acp_status')
+/**
+ * One request at a time: several open screens asking together share the answer.
+ * `refresh` starts each CLI to recheck version and sign-in. A tab opening the
+ * list passes false, so switching panes does not launch those programs.
+ */
+export const agentStatus = (refresh = false) => {
+  if (!refresh && agentStatusInFlight) return agentStatusInFlight;
+  const request = invoke<AgentStatus>('acp_status', { refresh })
     .then(rememberAgentStatus)
     .finally(() => {
-      agentStatusInFlight = null;
-    }));
+      if (!refresh) agentStatusInFlight = null;
+    });
+  if (!refresh) agentStatusInFlight = request;
+  return request;
+};
 
 // -- The hosted OpenPrompt agent: Bedrock models, no local CLI --
 
@@ -706,12 +712,6 @@ export type OpenPromptAgentConfig = {
 };
 /** Account agent config. Stored server-side so the web app shows the same choice. */
 export const openpromptAgentConfig = () => invoke<OpenPromptAgentConfig>('openprompt_agent_config');
-/** Point one mode at a different model. */
-export const setOpenpromptAgentModel = (mode: string, model: string) =>
-  invoke<OpenPromptAgentConfig>('openprompt_agent_set_model', { mode, model });
-/** Point several modes at once - Build writes plan + code together. */
-export const setOpenpromptAgentModels = (patch: Record<string, string>) =>
-  invoke<OpenPromptAgentConfig>('openprompt_agent_set_model', { patch });
 
 // Agent Mode: CLIs on one task (agents.rs). Plan, route, fail over, persist.
 
@@ -909,8 +909,6 @@ export const promptAgentSession = (
     mode: mode ?? null,
     cli: cli ?? null,
   });
-export const listAgentSessions = (projectId: string) =>
-  invoke<AgentContextItem[]>('agent_session_list', { projectId });
 export const getAgentSession = (sessionId: string) =>
   invoke<AgentSession>('agent_session_get', { sessionId });
 export const setAgentSessionMode = (sessionId: string, mode: AgentSessionMode) =>
@@ -940,28 +938,6 @@ export type AgentModeStatus = {
 
 export const agentModeStatus = (projectId: string, refresh = false) =>
   invoke<AgentModeStatus>('agent_mode_status', { projectId, refresh });
-/**
- * Start a run. Agent Mode sends one connected CLI a Plan or Build turn.
- * Prefer `promptAgentSession`. `chat: true` is Plan; otherwise Build.
- */
-export const runAgentTask = (
-  projectId: string,
-  folder: string,
-  goal: string,
-  stages?: AgentWorkStage[],
-  chat?: boolean | null
-) =>
-  invoke<{ started: boolean }>('agent_run_task', {
-    projectId,
-    folder,
-    goal,
-    stages: stages ?? null,
-    chat: chat ?? null,
-  });
-/** Would this message be answered as chat, or run as a task? Same rule Send uses. */
-/** What Send would do with this text: answer in chat, or run these stages. */
-export const classifyAgentGoal = (goal: string) =>
-  invoke<{ chat: boolean; stages: AgentWorkStage[] }>('agent_classify_goal', { goal });
 
 /** One tool the running agent used: what, on which file, and whether it is done. */
 export type AgentLiveTool = {
@@ -1004,12 +980,6 @@ export const deleteAgentContextTask = (projectId: string, taskId: string) =>
 /** Rename a saved chat. An empty title reverts to the goal-based one. */
 export const renameAgentContextTask = (projectId: string, taskId: string, title: string) =>
   invoke<{ title: string | null }>('agent_rename_context_task', { projectId, taskId, title });
-/** Load one saved session as the chat detail view. */
-export const getAgentContextTask = (projectId: string, taskId: string) =>
-  invoke<AgentSession>('agent_get_context_task', { projectId, taskId });
-/** Reopen a saved chat as the live one, so the next message continues its thread. */
-export const resumeAgentChat = (projectId: string, folder: string, taskId: string) =>
-  invoke<AgentSession>('agent_resume_chat', { projectId, folder, taskId });
 /** Clear the in-memory task. Viking context is kept; fails while a task runs. */
 export const newAgentChat = () => invoke<{ cleared: boolean }>('agent_new_chat');
 /** A named agent ("Frontend Developer") the composer can @mention. Per project. */
@@ -1350,7 +1320,6 @@ export type NotchOpenRequest = { projectId: string | null; section: string | nul
 export const notchState = () => invoke<NotchSnapshot>('notch_state');
 /** The notch page has painted; Rust can show the window without a white flash. */
 export const notchReady = () => invoke<void>('notch_ready');
-export const getNotchConfig = () => invoke<NotchConfig>('notch_get_config');
 export const setNotchConfig = (config: NotchConfig) =>
   invoke<NotchConfig>('notch_set_config', { config });
 export const refreshNotch = () => invoke<void>('notch_refresh');

@@ -19,6 +19,13 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
 const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
 
+/// `STARTF_FORCEOFFFEEDBACK`. Without it, every child this window starts
+/// flips the pointer to the busy cursor (arrow plus the spinning circle)
+/// until that child settles. A tab that starts a few programs makes the
+/// pointer flicker.
+#[cfg(windows)]
+const STARTF_FORCEOFFFEEDBACK: u32 = 0x0000_0080;
+
 /// Start watching for console windows our children open.
 ///
 /// Call this from the GUI entry, before the first spawn. The same binary is
@@ -670,6 +677,7 @@ unsafe extern "system" fn create_process_hook(
     let reentered = IN_CREATE_PROCESS.with(|c| c.replace(true));
     if reentered {
         IN_CREATE_PROCESS.with(|c| c.set(true));
+        quiet_starting_cursor(startup);
         return orig(
             app,
             cmdline,
@@ -700,6 +708,7 @@ unsafe extern "system" fn create_process_hook(
     // `ex` has to stay alive through the call: its attribute-list pointer is
     // what the extended startup info refers to.
     let _keep = &ex;
+    quiet_starting_cursor(startup_ptr);
     let code = orig(
         app,
         cmdline,
@@ -719,6 +728,19 @@ unsafe extern "system" fn create_process_hook(
     }
     IN_CREATE_PROCESS.with(|c| c.set(false));
     code
+}
+
+/// Keep the foreground pointer as it is while `startup`'s process starts.
+#[cfg(windows)]
+unsafe fn quiet_starting_cursor(startup: *mut core::ffi::c_void) {
+    if startup.is_null() {
+        return;
+    }
+    let info = &mut *(startup as *mut windows::Win32::System::Threading::STARTUPINFOW);
+    if info.cb == 0 {
+        return;
+    }
+    info.dwFlags |= windows::Win32::System::Threading::STARTUPINFOW_FLAGS(STARTF_FORCEOFFFEEDBACK);
 }
 
 /// Pipes and the pseudoconsole a child is attached to.

@@ -255,6 +255,11 @@ pub fn root(folder: &str) -> Option<String> {
     line(folder, &["rev-parse", "--show-toplevel"])
 }
 
+/// The branch checked out in `folder`; None outside git or on a detached HEAD.
+pub fn current_branch(folder: &str) -> Option<String> {
+    line(folder, &["symbolic-ref", "--short", "HEAD"])
+}
+
 /// Branch and short commit at this instant - stamped onto each captured prompt
 pub fn head(folder: &str) -> (Option<String>, Option<String>) {
     if root(folder).is_none() {

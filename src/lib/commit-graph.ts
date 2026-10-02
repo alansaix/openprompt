@@ -92,21 +92,3 @@ export const LANE_COLORS = [
 ] as const;
 
 export const laneColor = (lane: number) => LANE_COLORS[lane % LANE_COLORS.length]!;
-
-export type CommitRef = { label: string; kind: 'head' | 'branch' | 'remote' | 'tag' };
-
-/** `%D` from git log ("HEAD -> main, origin/main, tag: v1.0") as chips. */
-export function parseRefs(refs?: string | null): CommitRef[] {
-  if (!refs) return [];
-  const out: CommitRef[] = [];
-  for (const raw of refs.split(',')) {
-    const ref = raw.trim();
-    if (!ref || ref === 'HEAD') continue;
-    if (ref.startsWith('tag: ')) out.push({ label: ref.slice(5), kind: 'tag' });
-    else if (ref.startsWith('HEAD -> ')) out.push({ label: ref.slice(8), kind: 'head' });
-    else if (ref.includes('/')) out.push({ label: ref, kind: 'remote' });
-    else out.push({ label: ref, kind: 'branch' });
-  }
-  const rank = { head: 0, branch: 1, tag: 2, remote: 3 };
-  return out.sort((a, b) => rank[a.kind] - rank[b.kind]);
-}

@@ -2,9 +2,10 @@
 //! openprompt.tech shows it - and, on a team plan, so does the team owner's.
 //!
 //! What leaves the machine is the Usage tab's numbers and nothing under them:
-//! per project, local day, branch and tool - prompts, tokens, lines, commits.
-//! Never a prompt, a file name or a line of code; the project's name and its
-//! branch names are the only words. Off with Settings → App (`usageSync`).
+//! per project, local day, repository, branch and tool - prompts, tokens,
+//! lines, commits. Never a prompt, a file name or a line of code; the project's
+//! name, its repositories' folder names (never their paths) and branch names
+//! are the only words. Off with Settings → App (`usageSync`).
 //!
 //! It syncs when something it reports changes - a prompt captured, its tokens,
 //! its files, a project, a commit ([`changed`]) - once that burst goes quiet.
@@ -292,8 +293,9 @@ impl Cell {
         }
     }
 
-    fn to_json(&self, branch: &Option<String>, tool: &str) -> Value {
+    fn to_json(&self, repo: &Option<String>, branch: &Option<String>, tool: &str) -> Value {
         json!({
+            "repo": repo,
             "branch": branch,
             "tool": tool,
             "prompts": self.prompts,
@@ -326,12 +328,23 @@ fn day_key(project: &str, day: &str) -> String {
     format!("{project}\u{0}{day}")
 }
 
-/// One project's report as project-days of branch × tool cells, and the git
-/// state of the branches its prompts were on.
+/// The folder name of the report's folder at `folder` - `openprompt-web`, never
+/// the path it sits at. None for a prompt in no folder.
+fn repo_of(report: &Value, folder: &Value) -> Option<String> {
+    let path = report["folders"].get(folder.as_u64()? as usize)?.as_str()?;
+    path.rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// One project's report as project-days of repository × branch × tool cells,
+/// and the git state of the branches its prompts were on, repository by
+/// repository: `main` in two repos of one project is two branches.
 fn fold_report(report: &Value, project_id: &str, name: &str, since: &str, out: &mut Built) {
-    let mut cells: BTreeMap<(String, Option<String>, String), Cell> = BTreeMap::new();
-    // branch → last day a prompt was on it
-    let mut used: BTreeMap<String, String> = BTreeMap::new();
+    type Key = (String, Option<String>, Option<String>, String);
+    let mut cells: BTreeMap<Key, Cell> = BTreeMap::new();
+    // (repo, branch) → last day a prompt was on it
+    let mut used: BTreeMap<(Option<String>, String), String> = BTreeMap::new();
     for p in report["prompts"].as_array().into_iter().flatten() {
         let Some(day) = p["at"].as_i64().and_then(local_day) else {
             continue;
@@ -339,21 +352,22 @@ fn fold_report(report: &Value, project_id: &str, name: &str, since: &str, out: &
         if day.as_str() < since {
             continue;
         }
+        let repo = repo_of(report, &p["folder"]);
         let branch = p["branch"].as_str().map(str::to_string);
         if let Some(b) = &branch {
-            let last = used.entry(b.clone()).or_default();
+            let last = used.entry((repo.clone(), b.clone())).or_default();
             if day > *last {
                 *last = day.clone();
             }
         }
         let tool = tool_of(p["source"].as_str().unwrap_or("")).to_string();
-        cells.entry((day, branch, tool)).or_default().add(p);
+        cells.entry((day, repo, branch, tool)).or_default().add(p);
     }
     let mut days: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for ((day, branch, tool), cell) in &cells {
+    for ((day, repo, branch, tool), cell) in &cells {
         days.entry(day.clone())
             .or_default()
-            .push(cell.to_json(branch, tool));
+            .push(cell.to_json(repo, branch, tool));
     }
     for (day, list) in days {
         out.days.insert(
@@ -362,16 +376,21 @@ fn fold_report(report: &Value, project_id: &str, name: &str, since: &str, out: &
         );
     }
 
-    // Where those branches stand, merged across the project's repos.
-    let mut states: BTreeMap<String, Value> = BTreeMap::new();
+    // Where those branches stand, each in its own repository.
+    let mut states: BTreeMap<(Option<String>, String), Value> = BTreeMap::new();
     for repo in report["repos"].as_array().into_iter().flatten() {
+        let repo_name = repo_of(report, &repo["folder"]);
         for b in repo["branches"].as_array().into_iter().flatten() {
-            let Some(bn) = b["name"].as_str().filter(|n| used.contains_key(*n)) else {
+            let Some(bn) = b["name"].as_str() else {
                 continue;
             };
-            let s = states.entry(bn.to_string()).or_insert_with(|| {
-                json!({ "project": project_id, "name": bn, "current": false, "default": false,
-                        "merged": false, "exists": true, "commits": 0 })
+            let key = (repo_name.clone(), bn.to_string());
+            if !used.contains_key(&key) {
+                continue;
+            }
+            let s = states.entry(key).or_insert_with(|| {
+                json!({ "project": project_id, "repo": repo_name, "name": bn, "current": false,
+                        "default": false, "merged": false, "exists": true, "commits": 0 })
             });
             for k in ["current", "default", "merged"] {
                 if b[k] == true {
@@ -382,14 +401,14 @@ fn fold_report(report: &Value, project_id: &str, name: &str, since: &str, out: &
                 json!(s["commits"].as_u64().unwrap_or(0) + b["commits"].as_u64().unwrap_or(0));
         }
     }
-    for bn in used.keys() {
-        states.entry(bn.clone()).or_insert_with(|| {
+    for (repo, bn) in used.keys() {
+        states.entry((repo.clone(), bn.clone())).or_insert_with(|| {
             // on a prompt, in no repo now: deleted (or merged and deleted)
-            json!({ "project": project_id, "name": bn, "exists": false })
+            json!({ "project": project_id, "repo": repo, "name": bn, "exists": false })
         });
     }
     out.branches
-        .extend(states.into_iter().map(|(bn, s)| (used[&bn].clone(), s)));
+        .extend(states.into_iter().map(|(key, s)| (used[&key].clone(), s)));
 }
 
 fn build(conn: &rusqlite::Connection) -> Built {
@@ -472,13 +491,13 @@ fn fit(device_id: &str, device: &Value, mut entry: Value) -> Value {
         let Some(cells) = entry["cells"].as_array_mut() else {
             break;
         };
-        // the named branch with the fewest prompts
+        // the named branch (of its repo) with the fewest prompts
         let quietest = cells
             .iter()
             .filter(|c| c["branch"].is_string() && c["branch"] != "(other branches)")
             .min_by_key(|c| c["prompts"].as_u64().unwrap_or(0))
-            .and_then(|c| c["branch"].as_str().map(str::to_string));
-        let Some(quietest) = quietest else {
+            .map(|c| (c["repo"].clone(), c["branch"].clone()));
+        let Some((quiet_repo, quiet_branch)) = quietest else {
             // one branch and still too big: its per-commit and per-model detail goes
             for c in cells.iter_mut() {
                 c["commits"] = json!([]);
@@ -488,13 +507,14 @@ fn fit(device_id: &str, device: &Value, mut entry: Value) -> Value {
         };
         let mut folded: HashMap<String, Value> = HashMap::new();
         cells.retain(|c| {
-            if c["branch"].as_str() == Some(quietest.as_str())
+            if (c["repo"] == quiet_repo && c["branch"] == quiet_branch)
                 || c["branch"] == "(other branches)"
             {
                 let tool = c["tool"].as_str().unwrap_or("other").to_string();
-                let f = folded
-                    .entry(tool.clone())
-                    .or_insert_with(|| json!({ "branch": "(other branches)", "tool": tool, "commits": [], "models": {} }));
+                // folded rows span repos, so they belong to none
+                let f = folded.entry(tool.clone()).or_insert_with(|| {
+                    json!({ "repo": null, "branch": "(other branches)", "tool": tool, "commits": [], "models": {} })
+                });
                 for k in [
                     "prompts", "tallied", "input", "output", "cacheRead", "cacheWrite",
                     "requests", "added", "removed", "changed", "committed", "reverted",
@@ -678,6 +698,7 @@ mod tests {
         let cells = day["cells"].as_array().unwrap();
         assert_eq!(cells.len(), 2, "feature/x × claude, feature/x × cursor");
         let claude = cells.iter().find(|c| c["tool"] == "claude").unwrap();
+        assert_eq!(claude["repo"], "app", "the repo's folder name");
         assert_eq!(claude["prompts"], 2);
         assert_eq!(claude["tallied"], 2);
         assert_eq!(
@@ -708,6 +729,7 @@ mod tests {
         let everything = json!({ "days": b.days, "branches": b.branches }).to_string();
         assert!(!everything.contains("secret prompt text"));
         assert!(!everything.contains("src/a.ts"), "no file names");
+        assert!(!everything.contains("/w/app"), "never the folder's path");
 
         // git state only for branches a prompt was on
         let names: Vec<&str> = b
@@ -719,6 +741,53 @@ mod tests {
         assert_eq!(b.branches[0].0, "2026-09-24", "with its last active day");
         assert_eq!(b.branches[0].1["current"], true);
         assert_eq!(b.branches[0].1["commits"], 3);
+        assert_eq!(b.branches[0].1["repo"], "app");
+    }
+
+    /// `main` in two repos of one project is two branches, each with its own git state.
+    #[test]
+    fn the_same_branch_in_two_repos_stays_two() {
+        let mut front = prompt(noon(2026, 9, 24), "claude", Some("main"), json!([]), None);
+        let mut ota = prompt(noon(2026, 9, 24), "claude", Some("main"), json!([]), None);
+        front["folder"] = json!(0);
+        ota["folder"] = json!(1);
+        let rep = json!({
+            "folders": ["C:\\work\\frontend", "/home/me/work/ota/"],
+            "prompts": [front, ota],
+            "repos": [
+                { "folder": 0, "isRepo": true, "branches": [
+                    { "name": "main", "current": true, "default": true, "merged": false, "commits": 2 },
+                ] },
+                { "folder": 1, "isRepo": true, "branches": [
+                    { "name": "main", "current": false, "default": true, "merged": false, "commits": 5 },
+                ] },
+            ],
+        });
+        let mut out = Built {
+            days: BTreeMap::new(),
+            branches: vec![],
+        };
+        fold_report(&rep, "p1", "Clavda", "2026-01-01", &mut out);
+        let day = &out.days[&day_key("p1", "2026-09-24")];
+        let repos: Vec<&str> = day["cells"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["repo"].as_str().unwrap())
+            .collect();
+        assert_eq!(repos, ["frontend", "ota"]);
+        let states: Vec<(&str, bool, u64)> = out
+            .branches
+            .iter()
+            .map(|(_, s)| {
+                (
+                    s["repo"].as_str().unwrap(),
+                    s["current"] == true,
+                    s["commits"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(states, [("frontend", true, 2), ("ota", false, 5)]);
     }
 
     /// Only changed days go; a day gone here goes empty; branch states only when they moved.

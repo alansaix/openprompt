@@ -728,11 +728,6 @@ pub fn notch_state() -> Snapshot {
     snapshot()
 }
 
-#[tauri::command]
-pub fn notch_get_config() -> Config {
-    config()
-}
-
 /// Save the whole config and put it into effect.
 #[tauri::command]
 pub fn notch_set_config(app: AppHandle, config: Config) -> Result<Config, String> {

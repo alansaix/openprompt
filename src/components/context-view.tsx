@@ -27,7 +27,6 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   DropdownMenu,
@@ -67,11 +66,10 @@ import {
   type Store,
 } from '@/store';
 import { useTeamRules } from '@/lib/use-team-rules';
-import { MAX_PROJECT_FOLDERS } from '@/components/nav-main';
+import { MAX_PROJECT_FOLDERS } from '@/components/create-project-dialog';
 import {
+  SettingsSection,
   settingsBodyTextClass,
-  settingsCardDescriptionClass,
-  settingsCardTitleClass,
   settingsFieldLabelClass,
   settingsPageClass,
 } from '@/components/workspace/shared';
@@ -378,19 +376,13 @@ export function ContextView({
       <SidebarInset className="min-h-0 overflow-y-auto overscroll-none">
         <div className={settingsPageClass}>
           {section === 'folders' && (
-            <Card>
-              <CardHeader className="border-b">
-                <CardTitle className={settingsCardTitleClass}>Project folders</CardTitle>
-                <CardDescription className={settingsCardDescriptionClass}>
-                  IDE prompts are saved here only if they were typed in one of these folders.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3 pt-(--card-spacing)">
+            <SettingsSection
+              title="Project folders"
+              description="IDE prompts are saved here only if they were typed in one of these folders."
+            >
+              <div className="space-y-3">
                 {folders.map(f => (
-                  <div
-                    key={f}
-                    className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2"
-                  >
+                  <div key={f} className="flex items-center gap-2 py-1">
                     <FolderIcon
                       className={`size-4 shrink-0 ${
                         missing.has(f) ? 'text-destructive' : 'text-muted-foreground'
@@ -458,19 +450,16 @@ export function ContextView({
                     {listed.length ? listed.join(', ') : 'none listed yet'}.
                   </p>
                 )}
-              </CardContent>
-            </Card>
+              </div>
+            </SettingsSection>
           )}
 
           {section === 'instructions' && (
-            <Card>
-              <CardHeader className="border-b">
-                <CardTitle className={settingsCardTitleClass}>Instructions</CardTitle>
-                <CardDescription className={settingsCardDescriptionClass}>
-                  Standing rules for this project: stack, conventions, and what never to do.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-5 pt-(--card-spacing)">
+            <SettingsSection
+              title="Instructions"
+              description="Standing rules for this project: stack, conventions, and what never to do."
+            >
+              <div className="space-y-5">
                 <div className="flex items-start gap-3">
                   <Checkbox
                     id="context-on"
@@ -512,21 +501,16 @@ export function ContextView({
                     </Button>
                   )}
                 </div>
-              </CardContent>
-            </Card>
+              </div>
+            </SettingsSection>
           )}
 
           {section === 'index' && (
-            <Card>
-              <CardHeader className="border-b">
-                <CardTitle className={settingsCardTitleClass}>Index</CardTitle>
-                <CardDescription className={settingsCardDescriptionClass}>
-                  Indexes saved prompts, notes, chats, project files, and paths you add, across
-                  every folder of the project. Agent Mode and the OpenPrompt MCP server read it
-                  directly. Sync rebuilds it; Delete index clears it.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3 pt-(--card-spacing)">
+            <SettingsSection
+              title="Index"
+              description="Saved prompts, notes, chats, and files. Sync rebuilds it."
+            >
+              <div className="space-y-3">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     {progress ? (
@@ -628,10 +612,7 @@ export function ContextView({
                 {paths.length > 0 && (
                   <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto">
                     {paths.map(p => (
-                      <li
-                        key={p.path}
-                        className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2 text-sm font-normal"
-                      >
+                      <li key={p.path} className="flex items-center gap-2 py-2 text-sm font-normal">
                         {p.kind === 'folder' ? (
                           <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
                         ) : (
@@ -659,8 +640,8 @@ export function ContextView({
                     ))}
                   </ul>
                 )}
-              </CardContent>
-            </Card>
+              </div>
+            </SettingsSection>
           )}
         </div>
       </SidebarInset>

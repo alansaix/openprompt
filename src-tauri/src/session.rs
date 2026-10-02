@@ -56,22 +56,6 @@ pub fn new_chat() -> Result<(), String> {
     Ok(())
 }
 
-/// Make this session the one the next prompt continues, if none is running.
-pub fn resume(project_id: &str, session_id: &str) -> Result<Value, String> {
-    if RUNNING.load(Ordering::SeqCst) {
-        return Err("Stop the running task before continuing another chat.".into());
-    }
-    let snap = get(session_id)?;
-    if snap["projectId"].as_str() != Some(project_id) {
-        return Err("That chat belongs to another project.".into());
-    }
-    *live_lock() = Some(LivePtr {
-        session_id: session_id.to_string(),
-        project_id: project_id.to_string(),
-    });
-    Ok(snap)
-}
-
 pub fn live_snapshot() -> Option<Value> {
     let id = live_lock().as_ref()?.session_id.clone();
     get(&id).ok()

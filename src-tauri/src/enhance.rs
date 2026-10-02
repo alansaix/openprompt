@@ -166,29 +166,36 @@ pub enum Mode {
     Wording,
 }
 
+impl Mode {
+    /// The allowance this mode draws on.
+    fn op(self) -> crate::account::Op {
+        match self {
+            Mode::Full => crate::account::Op::Enhance,
+            Mode::Wording => crate::account::Op::Wording,
+        }
+    }
+}
+
+/// Enhance on the connected agent; counted against the day's allowance once it answers.
 fn call_agent(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
-    if mode == Mode::Wording {
+    let out = if mode == Mode::Wording {
         // no files and no workspace needed - the draft is the whole input
         let cwd = crate::paths::home_dir().to_string_lossy().into_owned();
-        let out = strip_fences(&crate::acp::prompt(&cwd, &quick_ask(prompt))?);
-        if out.is_empty() {
-            return Err("The agent returned an empty result.".into());
-        }
-        return Ok(out);
-    }
-    let found = crate::context::enhance_context(source, prompt, CONTEXT_BUDGET);
-    let (folder, context) = found.unwrap_or_default();
-    let cwd = if std::path::Path::new(&folder).is_dir() {
-        folder
+        strip_fences(&crate::acp::prompt(&cwd, &quick_ask(prompt))?)
     } else {
-        crate::paths::home_dir().to_string_lossy().into_owned()
+        let found = crate::context::enhance_context(source, prompt, CONTEXT_BUDGET);
+        let (folder, context) = found.unwrap_or_default();
+        let cwd = if std::path::Path::new(&folder).is_dir() {
+            folder
+        } else {
+            crate::paths::home_dir().to_string_lossy().into_owned()
+        };
+        strip_fences(&crate::acp::prompt(&cwd, &full_ask(prompt, &context))?)
     };
-    let ask = full_ask(prompt, &context);
-    let out = crate::acp::prompt(&cwd, &ask)?;
-    let out = strip_fences(&out);
     if out.is_empty() {
         return Err("The agent returned an empty result.".into());
     }
+    crate::account::record(mode.op());
     Ok(out)
 }
 
@@ -346,18 +353,26 @@ pub fn enhance_chat_draft(project_id: &str, folder: &str, draft: &str) -> Result
 }
 
 /// Quick Enhance for an Agent Mode draft: the draft alone, no project files -
-/// the notch's Quick Enhance, in-app.
-pub fn enhance_chat_draft_quick(draft: &str) -> Result<String, String> {
+/// the notch's Quick Enhance, in-app. The project only says where it was made.
+pub fn enhance_chat_draft_quick(
+    project_id: &str,
+    folder: &str,
+    draft: &str,
+) -> Result<String, String> {
     let draft = draft.trim();
     if draft.is_empty() {
         return Err("Type a task first.".into());
     }
+    crate::account::check(crate::account::Op::Wording)?;
     let api = || {
-        crate::account::check(crate::account::Op::Wording)?;
-        crate::hosted::enhance(draft, "", quick_target_words(draft), "wording")
+        let place = crate::hosted::place(Some(project_id), folder);
+        crate::hosted::enhance(draft, "", quick_target_words(draft), "wording", &place)
     };
     let cwd = crate::paths::home_dir().to_string_lossy().into_owned();
-    let cli = || crate::acp::prompt(&cwd, &quick_ask(draft));
+    let cli = || {
+        crate::acp::prompt(&cwd, &quick_ask(draft))
+            .inspect(|_| crate::account::record(crate::account::Op::Wording))
+    };
     let out = strip_fences(&crate::acp::oneshot(crate::acp::enhance_on(), &cli, &api)?);
     if out.is_empty() {
         return Err("The rewrite came back empty.".into());
@@ -366,6 +381,7 @@ pub fn enhance_chat_draft_quick(draft: &str) -> Result<String, String> {
 }
 
 /// Connected CLI first; hosted API as fallback. `hosted_prompt` is the API mode.
+/// Either way it is one Smart Enhance against the day's allowance.
 fn enhance_draft_with(
     project_id: &str,
     folder: &str,
@@ -373,20 +389,23 @@ fn enhance_draft_with(
     ask: &dyn Fn(&str) -> String,
     hosted_prompt: &str,
 ) -> Result<String, String> {
+    crate::account::check(crate::account::Op::Enhance)?;
     // Digest across every folder of the project plus the indexed files that
     // match the draft - the same context the tray Enhance gets.
     let context = crate::context::request_context(project_id, draft, CONTEXT_BUDGET);
-    // Only the hosted path is metered.
     let api = || {
-        crate::account::check(crate::account::Op::Enhance)?;
-        crate::hosted::enhance(hosted_prompt, &context, target_words(draft), "full")
+        let place = crate::hosted::place(Some(project_id), folder);
+        crate::hosted::enhance(hosted_prompt, &context, target_words(draft), "full", &place)
     };
     let cwd = if std::path::Path::new(folder).is_dir() {
         folder.to_string()
     } else {
         crate::paths::home_dir().to_string_lossy().into_owned()
     };
-    let cli = || crate::acp::prompt(&cwd, &ask(&context));
+    let cli = || {
+        crate::acp::prompt(&cwd, &ask(&context))
+            .inspect(|_| crate::account::record(crate::account::Op::Enhance))
+    };
     let out = crate::acp::oneshot(crate::acp::enhance_on(), &cli, &api)?;
     let out = strip_fences(&out);
     if out.is_empty() {
@@ -410,16 +429,18 @@ fn strip_fences(text: &str) -> String {
         .to_string()
 }
 
-/// Enhance through the hosted API.
+/// Enhance through the hosted API, which counts the call itself.
 fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
-    // Check free-plan allowance before the request.
-    crate::account::check(match mode {
-        Mode::Wording => crate::account::Op::Wording,
-        Mode::Full => crate::account::Op::Enhance,
-    })?;
+    // Where the user is typing, for the call's row on the usage page.
+    let store = crate::store::read_store();
+    let workspace = crate::db::open()
+        .ok()
+        .and_then(|conn| crate::context::current_workspace(&store, &conn, source))
+        .unwrap_or_default();
+    let place = crate::hosted::place(None, &workspace);
     if mode == Mode::Wording {
         // The draft alone: the hosted side applies the Quick Enhance rules from `mode`.
-        return crate::hosted::enhance(prompt, "", quick_target_words(prompt), "wording");
+        return crate::hosted::enhance(prompt, "", quick_target_words(prompt), "wording", &place);
     }
     let found = crate::context::enhance_context(source, prompt, CONTEXT_BUDGET);
     if let Some((folder, ctx)) = &found {
@@ -433,6 +454,7 @@ fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
         &found.map(|(_, body)| body).unwrap_or_default(),
         target_words(prompt),
         "full",
+        &place,
     )
 }
 
@@ -599,13 +621,16 @@ pub fn run(handle: tauri::AppHandle, mode: Mode) {
         let result = if pid == 0 || draft.len() < MIN_CHARS {
             Err("The draft is no longer available.".to_string())
         } else {
-            // Every activated provider in turn - connected CLIs and the hosted
-            // route - continuing past the ones that are out of quota.
-            crate::acp::oneshot(
-                crate::acp::enhance_on(),
-                &|| call_agent(&draft, &source, mode),
-                &|| call_api(&draft, &source, mode),
-            )
+            // One allowance for every provider: refused here once it is spent.
+            // Then every activated provider in turn - connected CLIs and the
+            // hosted route - continuing past the ones that are out of quota.
+            crate::account::check(mode.op()).and_then(|()| {
+                crate::acp::oneshot(
+                    crate::acp::enhance_on(),
+                    &|| call_agent(&draft, &source, mode),
+                    &|| call_api(&draft, &source, mode),
+                )
+            })
         };
         if RUN.load(Ordering::SeqCst) != run {
             return; // stopped - `cancel` already cleared BUSY and the tray

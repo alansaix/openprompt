@@ -1,4 +1,9 @@
 //! Plan/quota cache from `GET /api/desktop/account`. Server re-checks.
+//!
+//! Commit messages, Smart Enhance and Quick Enhance each have a daily
+//! allowance that counts every call, whichever model wrote it: the hosted
+//! routes count their own, and [`record`] reports the ones a connected agent
+//! wrote.
 
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -17,7 +22,8 @@ const SYNC_MS: u64 = 60_000;
 /// Event the UI listens on when the plan actually changed (or was re-fetched).
 const ACCOUNT_EVENT: &str = "account";
 
-/// Free-plan project cap; an unreachable server must not hand out Pro.
+/// Free-plan allowances; an unreachable server must not hand out more.
+const FREE_DAILY_CALLS: u64 = 500;
 const FREE_PROJECT_LIMIT: u64 = 5;
 /// Named agents a free project may define. Mirrors FREE_TEAM_AGENTS on the site.
 const FREE_TEAM_AGENT_LIMIT: u64 = 3;
@@ -48,9 +54,9 @@ fn cache_path() -> std::path::PathBuf {
 fn offline_default() -> Value {
     json!({
         "tier": "free",
-        "used": { "commit": 0, "enhance": 0, "wording": 0, "model": 0 },
-        "limits": { "commit": 10, "enhance": 10, "wording": 20, "model": 30 },
-        "remaining": { "commit": 10, "enhance": 10, "wording": 20, "model": 30 },
+        "used": { "commit": 0, "enhance": 0, "wording": 0 },
+        "limits": { "commit": FREE_DAILY_CALLS, "enhance": FREE_DAILY_CALLS, "wording": FREE_DAILY_CALLS },
+        "remaining": { "commit": FREE_DAILY_CALLS, "enhance": FREE_DAILY_CALLS, "wording": FREE_DAILY_CALLS },
         "projects": { "count": 0, "limit": FREE_PROJECT_LIMIT },
         "teamAgents": { "limit": FREE_TEAM_AGENT_LIMIT },
         "features": { "promptContext": true, "codebaseIndexing": true },
@@ -117,6 +123,43 @@ fn fetch() -> Option<Value> {
     }
     v["stale"] = json!(false);
     Some(v)
+}
+
+/// POST to the account route and keep the snapshot it answers with - a spent
+/// allowance (429) carries one too - so the next reader need not fetch again.
+fn post(body: Value) {
+    let Some(token) = crate::auth::id_token() else {
+        return;
+    };
+    let url = format!("{}/api/desktop/account", crate::hosted::base());
+    let Ok(resp) = ureq::post(&url)
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .header("Content-Type", "application/json")
+        .header("Authorization", &format!("Bearer {token}"))
+        .header(
+            "User-Agent",
+            concat!("OpenPrompt/", env!("CARGO_PKG_VERSION"), " (desktop)"),
+        )
+        .send_json(body)
+    else {
+        return;
+    };
+    let Some(mut v) = resp
+        .into_body()
+        .read_to_string()
+        .ok()
+        .and_then(|b| serde_json::from_str::<Value>(&b).ok())
+        .filter(|v| v["tier"].is_string())
+    else {
+        return;
+    };
+    v["stale"] = json!(false);
+    save_disk(&v);
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((now_ms(), v));
+    }
 }
 
 /// The current snapshot, refetched when the cached one has aged out.
@@ -200,7 +243,7 @@ pub fn spawn_sync_loop(app: AppHandle) {
     });
 }
 
-pub fn is_pro(snap: &Value) -> bool {
+fn is_pro(snap: &Value) -> bool {
     snap["tier"].as_str() == Some("pro")
 }
 
@@ -245,7 +288,7 @@ fn iso_to_ms(iso: &str) -> Option<u64> {
     u64::try_from(secs * 1_000).ok()
 }
 
-/// The four metered operations, named as the API names them.
+/// The three metered operations, named as the API names them.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Op {
     Commit,
@@ -265,65 +308,60 @@ impl Op {
     fn label(self) -> &'static str {
         match self {
             Op::Commit => "commit messages",
-            Op::Enhance => "Smart Enhance",
-            Op::Wording => "Quick Enhance",
+            Op::Enhance => "Smart Enhance calls",
+            Op::Wording => "Quick Enhance calls",
         }
     }
 }
 
-/// `Ok(())` if `op` may run; `Err` when the free allowance is spent.
+/// `Ok(())` if one more `op` may run, on any model; `Err` once today's is spent.
 pub fn check(op: Op) -> Result<(), String> {
     verdict(&snapshot(false), op)
 }
 
-/// Which allowance has run out, if any - the umbrella before the per-feature one.
-fn spent_message(snap: &Value, op: Op) -> Option<String> {
-    let spent = |key: &str| snap["remaining"][key].as_u64() == Some(0);
-    if spent("model") {
-        Some("hosted model calls".into())
-    } else if spent(op.key()) {
-        Some(op.label().into())
-    } else {
-        None
-    }
+/// Count one `op` a connected agent wrote against the same allowance the
+/// hosted routes draw on. Off-thread: the user is not kept waiting on it.
+pub fn record(op: Op) {
+    std::thread::spawn(move || post(json!({ "spend": op.key() })));
+}
+
+/// Opening of every spent-allowance refusal, the website's and [`verdict`]'s.
+const SPENT: &str = "You've used all ";
+
+/// Is `err` a spent daily allowance? It covers every model, so trying the
+/// next provider would only spend past it.
+pub fn is_spent(err: &str) -> bool {
+    err.contains(SPENT)
 }
 
 /// The decision, split from [`snapshot`] so it can be tested without a network.
 fn verdict(snap: &Value, op: Op) -> Result<(), String> {
-    if is_pro(snap) {
-        return Ok(());
-    }
     // Stale (unreachable server): do not guess a local allowance.
     if snap["stale"].as_bool() == Some(true) {
         return Ok(());
     }
-    // Team seats have real numbers and no Pro upgrade of their own.
-    let team = snap["tier"].as_str() == Some("team");
-    match spent_message(snap, op) {
-        None => Ok(()),
-        Some(what) => Err(format!(
-            "You've used all of this period's {what} on {}. Quota resets {}. \
-             Connect a coding agent in Settings to keep working - what your own agent does \
-             locally is never metered{}",
-            if team {
-                "your team seat"
-            } else {
-                "the free plan"
-            },
-            resets_in(snap),
-            if team {
-                " - or ask your team owner for a larger allowance."
-            } else {
-                " - or upgrade to Pro for unlimited use."
-            }
-        )),
+    if snap["remaining"][op.key()].as_u64() != Some(0) {
+        return Ok(());
     }
+    let tier = snap["tier"].as_str().unwrap_or("free");
+    let limit = snap["limits"][op.key()].as_u64().unwrap_or(0);
+    Err(format!(
+        "{SPENT}{limit} of today's {} - OpenPrompt's and your own agent's alike. \
+         They reset {}. {}",
+        op.label(),
+        resets_in(snap),
+        match tier {
+            "team" => "Ask your team owner for a larger allowance.",
+            "pro" => "The Team plan has 5,000 a day per seat.",
+            _ => "Upgrade to Pro for 1,000 a day.",
+        }
+    ))
 }
 
 /// Cap for existing projects (`None` = lock nothing). Stale snapshots must not lock.
 pub fn lock_limit() -> Option<u64> {
     let snap = snapshot(false);
-    if snap["stale"].as_bool() == Some(true) || is_pro(&snap) {
+    if snap["stale"].as_bool() == Some(true) {
         return None;
     }
     snap["projects"]["limit"].as_u64()
@@ -359,63 +397,22 @@ fn agent_allowed_in(snap: &Value) -> bool {
 /// Named agents a project may define, or `None` for unlimited. Stale allows.
 pub fn team_agent_limit() -> Option<u64> {
     let snap = snapshot(false);
-    if snap["stale"].as_bool() == Some(true) || is_pro(&snap) {
+    if snap["stale"].as_bool() == Some(true) {
         return None;
     }
-    // A number is the cap; an absent field falls back to the free allowance.
-    match snap["teamAgents"]["limit"] {
-        serde_json::Value::Null => Some(FREE_TEAM_AGENT_LIMIT),
-        ref v => v.as_u64().or(Some(FREE_TEAM_AGENT_LIMIT)),
-    }
+    // A number is the cap; null is unlimited (Pro, Team).
+    snap["teamAgents"]["limit"].as_u64()
 }
 
-/// How many projects this plan allows, or `None` for unlimited.
+/// How many projects this plan allows, or `None` for unlimited (a team seat
+/// its owner uncapped). Offline, the last known plan - or Free's.
 pub fn project_limit() -> Option<u64> {
-    let snap = snapshot(false);
-    if is_pro(&snap) {
-        return None;
-    }
-    // Number is the cap; missing/null falls back to the free cap.
-    Some(
-        snap["projects"]["limit"]
-            .as_u64()
-            .unwrap_or(FREE_PROJECT_LIMIT),
-    )
+    snapshot(false)["projects"]["limit"].as_u64()
 }
 
 /// Tell the website how many projects exist (best-effort display).
 pub fn report_projects(count: usize) {
-    let Some(token) = crate::auth::id_token() else {
-        return;
-    };
-    let url = format!("{}/api/desktop/account", crate::hosted::base());
-    let sent = ureq::post(&url)
-        .config()
-        .http_status_as_error(false)
-        .build()
-        .header("Content-Type", "application/json")
-        .header("Authorization", &format!("Bearer {token}"))
-        .header(
-            "User-Agent",
-            concat!("OpenPrompt/", env!("CARGO_PKG_VERSION"), " (desktop)"),
-        )
-        .send_json(json!({ "projectCount": count }));
-    // Use the updated snapshot instead of making the next reader fetch again.
-    if let Ok(resp) = sent {
-        if resp.status().as_u16() < 400 {
-            if let Ok(body) = resp.into_body().read_to_string() {
-                if let Ok(mut v) = serde_json::from_str::<Value>(&body) {
-                    if v["tier"].is_string() {
-                        v["stale"] = json!(false);
-                        save_disk(&v);
-                        if let Ok(mut guard) = CACHE.lock() {
-                            *guard = Some((now_ms(), v));
-                        }
-                    }
-                }
-            }
-        }
-    }
+    post(json!({ "projectCount": count }));
 }
 
 /// Drop the cache - after sign-out, or a sign-in as somebody else.
@@ -462,58 +459,58 @@ mod tests {
         assert_ne!(d["agent"]["resetSeconds"], d["resetSeconds"]);
     }
 
-    #[test]
-    fn spent_quota_names_the_right_limit() {
-        let base = |model: u64, commit: u64| {
-            json!({
-                "tier": "free",
-                "remaining": { "commit": commit, "enhance": 5, "wording": 5, "model": model },
-                "resetsAt": Value::Null,
-                "stale": false,
-            })
-        };
-        assert!(spent_message(&base(9, 9), Op::Commit).is_none());
-        let msg = spent_message(&base(9, 0), Op::Commit).unwrap();
-        assert!(msg.contains("commit messages"), "{msg}");
-        let msg = spent_message(&base(0, 9), Op::Commit).unwrap();
-        assert!(msg.contains("hosted model calls"), "{msg}");
+    fn snap(tier: &str, commit: u64) -> Value {
+        json!({
+            "tier": tier,
+            "limits": { "commit": 500, "enhance": 500, "wording": 500 },
+            "remaining": { "commit": commit, "enhance": 5, "wording": 5 },
+            "resetsAt": Value::Null,
+            "stale": false,
+        })
     }
 
     #[test]
-    fn stale_snapshot_does_not_block() {
-        let stale = json!({
-            "tier": "free",
-            "remaining": { "commit": 0, "enhance": 0, "wording": 0, "model": 0 },
-            "resetsAt": Value::Null,
-            "stale": true,
-        });
+    fn each_allowance_is_its_own() {
+        assert!(verdict(&snap("free", 9), Op::Commit).is_ok());
+        let err = verdict(&snap("free", 0), Op::Commit).unwrap_err();
+        assert!(is_spent(&err), "{err}");
+        // the website's refusal, as the hosted client reports it
+        assert!(is_spent(
+            "HTTP 429: You've used all 500 commit messages for today on the free plan."
+        ));
+        assert!(!is_spent(
+            "HTTP 429: Too many requests. Please wait a moment and try again."
+        ));
+        assert!(err.contains("500 of today's commit messages"), "{err}");
+        assert!(err.contains("your own agent"), "{err}");
+        assert!(err.contains("Upgrade to Pro"), "{err}");
+        // the other two are untouched by a spent commit allowance
+        assert!(verdict(&snap("free", 0), Op::Enhance).is_ok());
+        assert!(verdict(&snap("free", 0), Op::Wording).is_ok());
+    }
+
+    #[test]
+    fn every_plan_is_metered_and_a_stale_snapshot_does_not_block() {
+        let err = verdict(&snap("pro", 0), Op::Commit).unwrap_err();
+        assert!(err.contains("Team plan"), "{err}");
+        // an uncapped seat has no number to run out of
+        let mut open = snap("team", 0);
+        open["remaining"]["commit"] = Value::Null;
+        assert!(verdict(&open, Op::Commit).is_ok());
+        let mut stale = snap("free", 0);
+        stale["stale"] = json!(true);
         assert!(verdict(&stale, Op::Commit).is_ok());
-        let pro = json!({ "tier": "pro", "remaining": {}, "stale": false });
-        assert!(verdict(&pro, Op::Enhance).is_ok());
     }
 
     #[test]
     fn team_seat_is_metered_with_its_own_wording() {
-        let seat = json!({
-            "tier": "team",
-            "remaining": { "commit": 0, "enhance": 5, "wording": 5, "model": 5 },
-            "resetsAt": Value::Null,
-            "stale": false,
-        });
-        let err = verdict(&seat, Op::Commit).unwrap_err();
-        assert!(err.contains("team seat"), "{err}");
+        let err = verdict(&snap("team", 0), Op::Commit).unwrap_err();
         assert!(err.contains("team owner"), "{err}");
         assert!(
-            !err.contains("Pro"),
+            !err.contains("Upgrade"),
             "a seat holder has no Pro upgrade to take: {err}"
         );
-        let ok = json!({
-            "tier": "team",
-            "remaining": { "commit": 3, "enhance": 5, "wording": 5, "model": 5 },
-            "resetsAt": Value::Null,
-            "stale": false,
-        });
-        assert!(verdict(&ok, Op::Commit).is_ok());
+        assert!(verdict(&snap("team", 3), Op::Commit).is_ok());
     }
 
     #[test]

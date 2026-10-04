@@ -257,6 +257,14 @@ fn step_of(source: &str, line: &Value, user: bool) -> Option<Step> {
             }
         }
         "codex" => codex_step(line),
+        // VS Code on the Copilot agent host: an event log written as it works
+        "vscode" if line["data"].is_object() => match line["type"].as_str() {
+            Some("user.message") => Some(Step::User),
+            Some("tool.execution_start") => Some(Step::Tool),
+            Some("assistant.message") => Some(Step::Text),
+            Some("hook.start") if line["data"]["hookType"] == "agentStop" => Some(Step::End),
+            _ => None,
+        },
         "vscode" => match line["kind"].as_u64() {
             // a request is appended once its reply has finished
             Some(2) if user => Some(Step::End),

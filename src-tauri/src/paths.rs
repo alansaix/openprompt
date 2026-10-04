@@ -247,11 +247,13 @@ pub fn transcript_roots() -> Vec<PathBuf> {
     for code in ["Code", "Code - Insiders"] {
         roots.push(code_user_dir(code).join("User").join("workspaceStorage"));
     }
+    // ...and, on the Copilot agent host, as Copilot SDK sessions.
+    roots.push(h.join(".copilot").join("session-state"));
     roots
 }
 
 /// VS Code's user-data dir for one install (`Code`, `Code - Insiders`).
-fn code_user_dir(name: &str) -> PathBuf {
+pub(crate) fn code_user_dir(name: &str) -> PathBuf {
     let h = home_dir();
     if cfg!(target_os = "macos") {
         h.join("Library").join("Application Support").join(name)

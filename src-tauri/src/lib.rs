@@ -119,6 +119,7 @@ pub fn run() {
             commands::set_project_active,
             commands::set_project_folders,
             commands::scan_project,
+            commands::rescan_captures,
             commands::get_changes,
             commands::sync_changes,
             commands::revert_prompt,

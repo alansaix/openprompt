@@ -41,7 +41,7 @@ fn offsets_path() -> PathBuf {
     app_data_dir().join("transcript-offsets.json")
 }
 
-fn load_offsets() -> HashMap<PathBuf, u64> {
+pub(super) fn load_offsets() -> HashMap<PathBuf, u64> {
     std::fs::read_to_string(offsets_path())
         .ok()
         .and_then(|s| serde_json::from_str::<HashMap<String, u64>>(&s).ok())
@@ -74,11 +74,11 @@ fn persist_offsets(body: &str) {
 }
 
 /// True if disk capture is on and IDE monitoring is granted.
-fn engine_on() -> bool {
+pub(super) fn engine_on() -> bool {
     store::engine_on("disk") && crate::permissions::granted("ide")
 }
 
-fn line_dedupe_id(path: &Path, line: &str) -> String {
+pub(super) fn line_dedupe_id(path: &Path, line: &str) -> String {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut h);
     line.hash(&mut h);
@@ -161,6 +161,24 @@ fn push_line(lines: &mut Vec<String>, raw: &[u8]) {
     // Lossy, not `read_to_string`: one bad byte used to abandon the rest of
     // the file, so every later edit in it was missed.
     lines.push(String::from_utf8_lossy(line).into_owned());
+}
+
+/// Where to start a transcript this app has never read. One last written
+/// over a day ago is history - a source an update just added, files synced
+/// from elsewhere - and starts at its end, as on first launch; a newer one is
+/// a session that began while the app was not looking, read from the start.
+fn first_sight(path: &Path) -> FileState {
+    const HISTORY: Duration = Duration::from_secs(24 * 3600);
+    let meta = std::fs::metadata(path).ok();
+    let old = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age > HISTORY);
+    FileState {
+        offset: old.then(|| meta.map_or(0, |m| m.len())),
+        ..FileState::default()
+    }
 }
 
 /// Attribute the file writes an agent reported in one transcript line.
@@ -290,7 +308,9 @@ fn handle_path(path: &Path, states: &States) {
         Ok(g) => g,
         Err(_) => return,
     };
-    let st = guard.entry(path.to_path_buf()).or_default();
+    let st = guard
+        .entry(path.to_path_buf())
+        .or_insert_with(|| first_sight(path));
     let lines = read_new_lines(path, st);
     // Copy the offsets, then write them after the lock is gone. Saving while
     // the watcher held the mutex stalled every other transcript behind a disk
@@ -316,9 +336,7 @@ fn handle_path(path: &Path, states: &States) {
             continue;
         };
         // The notch reads the same lines for "working / waiting / done".
-        crate::notch::sessions::observe(source, path, &v, || {
-            extract_folder(source, path, &v).or_else(|| remembered_folder(path))
-        });
+        crate::notch::sessions::observe(source, path, &v, || workspace(source, path, &v));
         if let Some(text) = extract_prompt(source, &v) {
             // Sent: stop offering Enhance for it, even if the box still reads stale.
             if crate::enhance::sent(&text) {
@@ -327,10 +345,8 @@ fn handle_path(path: &Path, states: &States) {
                 }
             }
             let id = line_dedupe_id(path, &line);
-            // No folder on the line → workspace this transcript already proved.
-            let folder = extract_folder(source, path, &v)
-                .or_else(|| remembered_folder(path))
-                .or_else(|| folder_from_history(path));
+            // No usable folder on the line → workspace this transcript proved.
+            let folder = folder_hint(source, path, &v);
             let sent = match source {
                 "vscode" => super::vscode::sent_at(&v),
                 "cursor" => super::cursor::sent_at(&v),
@@ -348,6 +364,10 @@ fn handle_path(path: &Path, states: &States) {
             let stored = super::tokens::counts(source)
                 .then(|| stored_prompt(&id, path))
                 .flatten();
+            // VS Code's agent host keeps the request's tokens outside this log.
+            if let (Some(p), Some(ev)) = (stored, super::copilot::event_id(&v)) {
+                super::copilot::asked(path, p, ev);
+            }
             super::tokens::begin_turn(path, stored);
             super::tokens::observe(source, path, &v, &mut billed);
             // A finished Copilot request already includes the reply. An in-progress
@@ -366,6 +386,9 @@ fn handle_path(path: &Path, states: &States) {
         record_edits(source, path, &v);
         note_turn(source, path, &v, folder_hint(source, path, &v).as_deref());
         note_folder_mention(source, path, &line);
+        if source == "vscode" && turn_ended(source, &v) {
+            super::copilot::bill_when_done(path);
+        }
     }
     super::tokens::flush(billed);
 }
@@ -381,9 +404,33 @@ fn stored_prompt(dedupe_id: &str, transcript: &Path) -> Option<i64> {
 }
 
 fn folder_hint(source: &str, path: &Path, line: &Value) -> Option<String> {
-    extract_folder(source, path, line)
-        .or_else(|| remembered_folder(path))
-        .or_else(|| folder_from_history(path))
+    workspace(source, path, line).or_else(|| folder_from_history(path))
+}
+
+/// The workspace a line names, unless it is only a parent of watched folders
+/// (VS Code opened on `Project/` with `Frontend/` and `Backend/` connected):
+/// then the folder this transcript proved, if any. Every such prompt used to
+/// be dropped as "folder not watched"; unproved it is saved unassigned and the
+/// first edit or path inside a watched folder adopts it.
+fn workspace(source: &str, path: &Path, line: &Value) -> Option<String> {
+    match extract_folder(source, path, line) {
+        Some(f) if !holds_watched(&crate::store::all_watched_folders(&read_store()), &f) => Some(f),
+        _ => remembered_folder(path),
+    }
+}
+
+/// `folder` is not watched itself but has a watched folder inside it.
+pub(super) fn holds_watched(watched: &[(String, String)], folder: &str) -> bool {
+    let key = crate::paths::folder_key(folder);
+    let inside = format!("{key}/");
+    let keys: Vec<String> = watched
+        .iter()
+        .map(|(w, _)| crate::paths::folder_key(w))
+        .collect();
+    !keys
+        .iter()
+        .any(|w| key == *w || key.starts_with(&format!("{w}/")))
+        && keys.iter().any(|w| w.starts_with(&inside))
 }
 
 fn settle_folder(source: &str, folder: Option<&str>) {
@@ -439,7 +486,10 @@ fn note_turn(source: &str, path: &Path, line: &Value, folder: Option<&str>) {
 }
 
 /// The first watched folder a transcript line quotes, with its project.
-fn folder_mentioned(raw: &str, watched: &[(String, String)]) -> Option<(String, String)> {
+pub(super) fn folder_mentioned(
+    raw: &str,
+    watched: &[(String, String)],
+) -> Option<(String, String)> {
     // Flatten Windows escaped separators in JSON lines before comparing.
     let raw = raw.replace("\\\\", "/").replace('\\', "/");
     watched
@@ -448,21 +498,45 @@ fn folder_mentioned(raw: &str, watched: &[(String, String)]) -> Option<(String, 
         .cloned()
 }
 
+/// How far [`folder_from_history`] has read each transcript without a proof.
+static HISTORY_READ: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
 /// The workspace a transcript proved in lines we no longer replay.
-// ponytail: a whole-file read per folderless prompt. Transcripts are a few KB
-// and this runs only until the memo is warm.
+///
+/// Resumes where the last unproved read stopped. It runs for every line of a
+/// session that never names a watched folder (a Claude started in `~`), and a
+/// whole-file read each time was quadratic in the transcript.
+// ponytail: a project added later is not looked for in lines already read;
+// the next line naming it still proves it.
 fn folder_from_history(transcript: &Path) -> Option<String> {
     use std::io::BufRead;
-    let file = File::open(crate::paths::readable(transcript)).ok()?;
+    let mut file = File::open(crate::paths::readable(transcript)).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut at = HISTORY_READ
+        .lock()
+        .ok()?
+        .get(transcript)
+        .copied()
+        .filter(|&n| n <= len)
+        .unwrap_or(0);
+    file.seek(SeekFrom::Start(at)).ok()?;
     let watched = crate::store::all_watched_folders(&read_store());
-    // Line at a time: the old whole-file read held a multi-megabyte transcript
-    // just to find the first path that names a workspace.
-    for line in std::io::BufReader::new(file).lines() {
-        let Ok(line) = line else { continue };
-        if let Some((folder, _)) = folder_mentioned(&line, &watched) {
+    let mut reader = std::io::BufReader::new(file);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        // A line still being written is read again next time.
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(n) if n > 0 && buf.ends_with(b"\n") => at += n as u64,
+            _ => break,
+        }
+        if let Some((folder, _)) = folder_mentioned(&String::from_utf8_lossy(&buf), &watched) {
             remember_folder(transcript, &folder);
             return Some(folder);
         }
+    }
+    if let Ok(mut m) = HISTORY_READ.lock() {
+        m.insert(transcript.to_path_buf(), at);
     }
     None
 }
@@ -474,7 +548,7 @@ fn folder_from_history(transcript: &Path) -> Option<String> {
 /// lives in a *different* connected folder of the same project is tracked
 /// there: Claude's `cwd` and Cursor's workspace name only one of the folders,
 /// and using that one made `relative_to` drop every edit in the others.
-fn edit_folder(store: &Value, from_line: Option<&str>, path: &str) -> Option<String> {
+pub(super) fn edit_folder(store: &Value, from_line: Option<&str>, path: &str) -> Option<String> {
     let line = from_line.filter(|f| crate::store::project_for_folder(store, f).is_some());
     let by_path = crate::track::folder_for_path(store, path);
     match (line, by_path) {
@@ -725,6 +799,10 @@ fn should_enter(root: &Path, dir: &Path, child: &str) -> bool {
     if root_s.contains("/workspaceStorage") && depth == 1 {
         return child == "chatSessions";
     }
+    // `<id>/events.jsonl`; checkpoints and file copies below it are not logs
+    if root_s.contains("/.copilot/session-state") && depth >= 1 {
+        return false;
+    }
     if root_s.contains("/antigravity") && root_s.contains("/brain") {
         if depth == 1 {
             return child == ".system_generated";
@@ -931,6 +1009,23 @@ mod tests {
             edit_folder(&store, Some(backend), "/work/other/main.ts").as_deref(),
             Some(backend)
         );
+    }
+
+    /// VS Code opened on `Project/`, with `Frontend/` and `Backend/` connected:
+    /// the workspace only holds watched folders, so a proof decides which.
+    #[test]
+    fn a_parent_of_watched_folders_waits_for_proof() {
+        let watched = vec![
+            ("/w/Project/Frontend".to_string(), "p".to_string()),
+            ("/w/Project/Backend".to_string(), "p".to_string()),
+        ];
+        assert!(holds_watched(&watched, "/w/Project"));
+        assert!(holds_watched(&watched, "/w/Project/"));
+        // watched itself, inside one, a same-prefix sibling, unrelated
+        assert!(!holds_watched(&watched, "/w/Project/Frontend"));
+        assert!(!holds_watched(&watched, "/w/Project/Frontend/src"));
+        assert!(!holds_watched(&watched, "/w/Proj"));
+        assert!(!holds_watched(&watched, "/elsewhere"));
     }
 
     /// The first proof of a workspace is the moment unassigned prompts can move.

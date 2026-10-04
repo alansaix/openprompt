@@ -382,6 +382,48 @@ pub fn commit_snapshot(project_id: &str, folders: &[String]) -> Result<String, S
     snapshot(project_id, folders).map(|(_, now)| now)
 }
 
+/// The newest snapshot committed at or before `ms` (epoch ms), if any.
+///
+/// A turn logged after it ended (Cursor) has to be diffed from the tree as it
+/// stood when the prompt was sent. HEAD before the capture is not that tree:
+/// a background or other-agent snapshot may already hold the turn's writes.
+pub fn snapshot_before(project_id: &str, ms: u64) -> Option<String> {
+    if project_id.is_empty() {
+        return None;
+    }
+    // Git reads a number as epoch seconds only from 100000000 (1973) up; a
+    // smaller one is a relative date and matched HEAD. No snapshot is older.
+    let secs = ms / 1000;
+    let repo = repo_dir(project_id);
+    if secs < 100_000_000 || !repo.join(".git").is_dir() {
+        return None;
+    }
+    let m = repo_lock(&repo);
+    let _guard = m.lock().unwrap_or_else(|e| e.into_inner());
+    let before = format!("--before={secs}");
+    git(&repo, &["rev-list", "-1", &before, "HEAD"])
+        .ok()
+        .filter(|s| crate::git::is_sha(s))
+}
+
+/// Every snapshot as (commit time in epoch ms, sha), oldest first.
+pub fn snapshots(project_id: &str) -> Vec<(u64, String)> {
+    let repo = repo_dir(project_id);
+    if project_id.is_empty() || !repo.join(".git").is_dir() {
+        return vec![];
+    }
+    let m = repo_lock(&repo);
+    let _guard = m.lock().unwrap_or_else(|e| e.into_inner());
+    git(&repo, &["log", "--reverse", "--format=%ct %H"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (t, sha) = l.split_once(' ')?;
+            Some((t.parse::<u64>().ok()? * 1000, sha.to_string()))
+        })
+        .collect()
+}
+
 /// Snapshot every watched folder. Returns HEAD before and after; they are the
 /// same commit when nothing changed since the last snapshot, which then costs
 /// a walk of file sizes and times and no git process at all.
@@ -631,6 +673,24 @@ pub fn diff_snapshots(
         });
     }
     Ok(diffs)
+}
+
+/// One file of `folder` as snapshot `sha` holds it.
+pub fn file_at(project_id: &str, sha: &str, folder: &str, rel: &str) -> Option<String> {
+    let repo = repo_dir(project_id);
+    let m = repo_lock(&repo);
+    let _guard = m.lock().unwrap_or_else(|e| e.into_inner());
+    let want = crate::paths::folder_key(folder);
+    let prefix = load_map(&repo)
+        .into_iter()
+        .find(|(f, _)| crate::paths::folder_key(f) == want)?
+        .1
+        .as_str()?
+        .to_string();
+    cat_blobs(&repo, &[Some(format!("{sha}:{prefix}/{rel}"))])
+        .ok()?
+        .pop()
+        .flatten()
 }
 
 /// Every requested blob through one `git cat-file --batch`, in order; `None`

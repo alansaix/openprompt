@@ -188,7 +188,7 @@ fn one(path: String, change: Change) -> Edit {
     }
 }
 
-fn patch_files(inp: &Value) -> Vec<Edit> {
+pub(super) fn patch_files(inp: &Value) -> Vec<Edit> {
     let text = inp
         .as_str()
         .or_else(|| text_field(inp, &["patch", "input"]))

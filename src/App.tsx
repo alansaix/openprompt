@@ -32,6 +32,7 @@ import {
   storeRevision,
   isLocked,
   scanProject,
+  rescanCaptures,
   syncAccount,
   NOTCH_OPEN_EVENT,
   type NotchOpenRequest,
@@ -258,10 +259,16 @@ function App() {
   const rescan = () => {
     if (scanning) return;
     setScanning(true);
-    scanProject(selected)
-      .then(s => {
+    rescanCaptures(selected)
+      .then(found => scanProject(selected).then(s => ({ found, s })))
+      .then(({ found, s }) => {
         setStore(prev => retainPrompts(prev, s, selected));
-        toast('Checked for file changes');
+        const parts = [
+          found.prompts && `${found.prompts} prompt${found.prompts === 1 ? '' : 's'}`,
+          found.changes && `${found.changes} file change${found.changes === 1 ? '' : 's'}`,
+          found.usage && `usage for ${found.usage}`,
+        ].filter(Boolean);
+        toast(parts.length ? `Recovered ${parts.join(', ')}` : 'Nothing was missing');
       })
       .catch(e => toast.error(String(e)))
       .finally(() => setScanning(false));

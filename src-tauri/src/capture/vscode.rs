@@ -21,6 +21,9 @@ pub fn matches(path: &str) -> bool {
 /// snapshot (`kind 0`, written when the store compacts) yields its newest, the
 /// older ones having been captured as they were appended.
 pub fn prompt(line: &Value) -> Option<String> {
+    if super::copilot::is_event(line) {
+        return super::copilot::prompt(line);
+    }
     prompts(line).pop()
 }
 
@@ -63,6 +66,9 @@ fn requests(line: &Value) -> Vec<Value> {
 /// (`../../Desktop/Project/Frontend`). The `..` segments have to be collapsed
 /// or the path never matches a watched folder and every prompt is dropped.
 pub fn folder(path: &std::path::Path) -> Option<String> {
+    if super::copilot::matches(&crate::paths::path_slash(path)) {
+        return super::copilot::folder(path);
+    }
     let meta = path.parent()?.parent()?.join("workspace.json");
     let v: Value = serde_json::from_str(&std::fs::read_to_string(meta).ok()?).ok()?;
     if let Some(uri) = v["folder"].as_str() {
@@ -133,6 +139,9 @@ fn percent_decode(s: &str) -> String {
 /// `timestamp`, else its end time less `elapsedMs` for a finished one. Writes
 /// on disk from before this are not the agent's.
 pub fn sent_at(line: &Value) -> Option<u64> {
+    if super::copilot::is_event(line) {
+        return super::copilot::sent_at(line);
+    }
     let r = requests(line).into_iter().rev().find(|r| {
         r["message"]["text"]
             .as_str()
@@ -166,21 +175,23 @@ pub fn reply_landed(line: &Value) -> bool {
     matches!(key, "result" | "elapsedMs")
 }
 
-/// Files the agent edited during a request (`editedFileEvents`); the session
-/// keeps no diff, so each is a `Touch` re-read from disk.
+/// Files the agent edited in this reply: its `textEditGroup` response parts.
+/// The session keeps no diff, so each is a `Touch` re-read from disk.
+///
+/// Not `editedFileEvents`: those are the user's Keep / Undo of the *previous*
+/// reply, sent along with the next request, so reading them put one turn's
+/// files on the turn after it.
 pub fn edits(line: &Value) -> Vec<Edit> {
-    requests(line)
+    if super::copilot::is_event(line) {
+        return super::copilot::edits(line);
+    }
+    response_parts(line)
         .iter()
-        .flat_map(|r| {
-            r["editedFileEvents"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
-        .filter_map(|e| {
-            let path = e["uri"]["fsPath"]
+        .filter(|p| p["kind"].as_str() == Some("textEditGroup"))
+        .filter_map(|p| {
+            let path = p["uri"]["fsPath"]
                 .as_str()
-                .or_else(|| e["uri"]["path"].as_str())?
+                .or_else(|| p["uri"]["path"].as_str())?
                 .to_string();
             Some(Edit {
                 path,
@@ -188,6 +199,23 @@ pub fn edits(line: &Value) -> Vec<Edit> {
                 change: Change::Touch,
             })
         })
+        .collect()
+}
+
+/// Reply parts streamed onto `requests/<n>/response`, or carried by a request
+/// appended already answered. A `kind 0` snapshot repeats old replies, so it
+/// yields none.
+fn response_parts(line: &Value) -> Vec<Value> {
+    let k = line["k"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if k.len() == 3 && k[0] == "requests" && k[2] == "response" {
+        return line["v"].as_array().cloned().unwrap_or_default();
+    }
+    if line["kind"].as_u64() != Some(2) {
+        return vec![];
+    }
+    requests(line)
+        .iter()
+        .flat_map(|r| r["response"].as_array().cloned().unwrap_or_default())
         .collect()
 }
 
@@ -215,16 +243,40 @@ mod tests {
         .is_empty());
     }
 
+    /// Real shape (Copilot, Oct 2026): the reply's own edit is a `textEditGroup`
+    /// part; the next request carries the user's Keep of it in `editedFileEvents`.
     #[test]
-    fn edited_files_become_touches() {
-        let line = json!({ "kind": 2, "k": ["requests"], "v": [{
-            "message": { "text": "fix it" },
-            "editedFileEvents": [{ "uri": { "fsPath": "/w/app/page.tsx", "scheme": "file" }, "eventKind": 3 }]
-        }] });
-        let e = edits(&line);
-        assert_eq!(e.len(), 1);
-        assert_eq!(e[0].path, "/w/app/page.tsx");
+    fn reply_edits_are_this_turns_and_keep_events_are_not() {
+        let group = |p: &str| {
+            json!({ "kind": "textEditGroup", "uri": { "$mid": 1, "fsPath": p, "scheme": "file" },
+                    "edits": [[{ "text": "x" }]] })
+        };
+        let streamed = json!({ "kind": 2, "k": ["requests", 0, "response"], "v": [
+            { "kind": "undoStop" },
+            { "kind": "codeblockUri", "uri": { "fsPath": "/w/app/page.tsx" } },
+            group("/w/app/page.tsx"),
+            group("/w/api/server.js"),
+        ] });
+        let e = edits(&streamed);
+        assert_eq!(
+            e.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+            vec!["/w/app/page.tsx", "/w/api/server.js"]
+        );
         assert!(matches!(e[0].change, Change::Touch));
+        // appended already answered: its reply's edits count
+        let done = json!({ "kind": 2, "k": ["requests"], "v": [{
+            "message": { "text": "fix it" }, "response": [group("/w/app/page.tsx")] }] });
+        assert_eq!(edits(&done).len(), 1);
+        // the next request's Keep of the previous reply is not an edit of this one
+        let next = json!({ "kind": 2, "k": ["requests"], "v": [{
+            "message": { "text": "again" }, "response": [],
+            "editedFileEvents": [{ "uri": { "fsPath": "/w/app/page.tsx" }, "eventKind": 1 }]
+        }] });
+        assert!(edits(&next).is_empty());
+        // a compaction snapshot repeats old replies
+        let snap = json!({ "kind": 0, "v": { "requests": [{
+            "message": { "text": "old" }, "response": [group("/w/app/page.tsx")] }] } });
+        assert!(edits(&snap).is_empty());
     }
 
     #[test]

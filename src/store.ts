@@ -345,6 +345,9 @@ export type FileChange = {
   folder?: string | null;
 };
 export const scanProject = (id: string) => invoke<Store>('scan_project', { id });
+/** Replay the project's transcripts and add the prompts, file changes and usage live capture missed. */
+export const rescanCaptures = (id: string) =>
+  invoke<{ prompts: number; changes: number; usage: number }>('rescan_captures', { id });
 /** Delete captured prompts and the file changes they recorded. */
 export const deletePrompts = (ids: string[]) => invoke<Store>('delete_prompts', { ids });
 export const getChanges = (promptId: string) => invoke<FileChange[]>('get_changes', { promptId });

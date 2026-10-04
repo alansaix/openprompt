@@ -14,6 +14,10 @@ pub fn source_for(path: &std::path::Path) -> Option<&'static str> {
     if s.contains("/subagents/") {
         return None;
     }
+    // VS Code's agent-host chats; the CLI's and OpenPrompt's own are not captured.
+    if super::copilot::matches(&s) {
+        return super::copilot::from_vscode(path).then_some("vscode");
+    }
     if super::cursor::matches(&s) {
         return Some("cursor");
     }
@@ -148,6 +152,7 @@ pub fn turn_ended(source: &str, line: &Value) -> bool {
                 || line["stop_reason"].as_str() == Some("end_turn")
                 || line["message"]["stop_reason"].as_str() == Some("end_turn")
         }
+        "vscode" => super::copilot::turn_ended(line),
         _ => false,
     }
 }

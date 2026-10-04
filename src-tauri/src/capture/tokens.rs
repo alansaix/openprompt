@@ -201,7 +201,7 @@ fn vscode(line: &Value) -> Vec<Reading> {
 
 /// One transcript's billing state.
 #[derive(Debug, Default)]
-struct Tally {
+pub(super) struct Tally {
     /// The stored prompt the current turn belongs to; `None` bills nothing.
     prompt: Option<i64>,
     /// Claude: the message being folded, and the usage already billed for it.
@@ -213,7 +213,7 @@ struct Tally {
 
 impl Tally {
     /// A user turn: from here the tokens are `prompt`'s.
-    fn begin(&mut self, prompt: Option<i64>) {
+    pub(super) fn begin(&mut self, prompt: Option<i64>) {
         self.prompt = prompt;
         self.message = None;
     }
@@ -269,7 +269,7 @@ impl Tally {
 /// Tokens waiting to be written, per prompt.
 pub(super) type Billed = HashMap<i64, (Tokens, Option<String>)>;
 
-fn bill(billed: &mut Billed, prompt: i64, add: Tokens, model: Option<String>) {
+pub(super) fn bill(billed: &mut Billed, prompt: i64, add: Tokens, model: Option<String>) {
     let e = billed.entry(prompt).or_default();
     e.0.add(&add);
     if model.is_some() {
@@ -311,6 +311,16 @@ pub(super) fn observe(source: &str, transcript: &Path, line: &Value, billed: &mu
     for r in found {
         if let (Some(add), Some(p)) = (tally.fold(r), tally.prompt) {
             bill(billed, p, add.0, add.1);
+        }
+    }
+}
+
+/// [`observe`] on the caller's own tally: a rescan replays lines the watcher
+/// already passed and must not move the live tallies.
+pub(super) fn replay(tally: &mut Tally, source: &str, line: &Value, billed: &mut Billed) {
+    for r in readings(source, line) {
+        if let (Some((add, model)), Some(p)) = (tally.fold(r), tally.prompt) {
+            bill(billed, p, add, model);
         }
     }
 }

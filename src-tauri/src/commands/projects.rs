@@ -438,6 +438,13 @@ pub fn scan_project(id: String) -> Result<Value, String> {
     Ok(get_store(Some(id)))
 }
 
+/// "Check for prompts": replay the project's transcripts and add what live
+/// capture missed - prompts, their file changes, their usage.
+#[tauri::command(async)]
+pub fn rescan_captures(id: String) -> Result<Value, String> {
+    crate::capture::rescan(&id)
+}
+
 /// File changes attributed to one prompt, for the diff view.
 #[tauri::command(async)]
 pub fn get_changes(prompt_id: String) -> Result<Vec<Value>, String> {

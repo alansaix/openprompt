@@ -16,7 +16,20 @@ pub fn spawn_scan_loop() {
         let Ok(conn) = crate::db::open() else {
             continue;
         };
-        for (folder, project) in crate::store::all_watched_folders(&store) {
+        let watched = crate::store::all_watched_folders(&store);
+        let mut by_project: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+        for (folder, project) in &watched {
+            by_project.entry(project).or_default().push(folder.clone());
+        }
+        // A snapshot every tick, so a turn logged only once it is over (Cursor)
+        // still has the tree from before it was sent. Unchanged = a stat walk.
+        let ide_capture = crate::store::engine_on("disk") && crate::permissions::granted("ide");
+        for (project, folders) in by_project.iter().filter(|_| ide_capture) {
+            if let Err(e) = crate::prompt_git::commit_snapshot(project, folders) {
+                log_line(&format!("mini-git tick {project}: {e}"));
+            }
+        }
+        for (folder, project) in watched {
             // files moved in a watched folder → that project's index is stale
             if crate::track::scan_in_project(&conn, &folder, &project).unwrap_or(0) > 0 {
                 mark_dirty(&project);

@@ -386,10 +386,35 @@ fn begin_prompts(
         )
         .map_err(err)?;
     }
-    match prev.filter(|p| late && *p != sha) {
-        Some(prev) => record_late_writes(conn, project_id, ids, &prev, &sha, sent_ms),
+    if !late {
+        return Ok(());
+    }
+    // The tree as it stood when the first of these was sent. `prev` (HEAD
+    // before this capture) is only a fallback: Cursor logs a turn when it is
+    // over, and by then a background or other-agent snapshot often already
+    // held the turn's writes, or there was no snapshot at all.
+    let base = earliest_sent(conn, ids, sent_ms)
+        .and_then(|at| prompt_git::snapshot_before(project_id, at.saturating_sub(SENT_SLACK_MS)))
+        .or(prev);
+    match base.filter(|b| *b != sha) {
+        Some(base) => record_late_writes(conn, project_id, ids, &base, &sha, sent_ms),
         None => Ok(()),
     }
+}
+
+fn earliest_sent(conn: &Connection, ids: &[i64], sent_ms: Option<u64>) -> Option<u64> {
+    if sent_ms.is_some() {
+        return sent_ms;
+    }
+    ids.iter()
+        .filter_map(|id| {
+            conn.query_row("SELECT at FROM prompts WHERE id = ?1", [id], |r| {
+                r.get::<_, i64>(0)
+            })
+            .ok()
+        })
+        .min()
+        .map(|at| at.max(0) as u64)
 }
 
 /// Files changed between `prev` and `sha` that were written after one of
@@ -1135,6 +1160,73 @@ pub fn record_edit(
     }
     .map_err(err)?;
     Ok(())
+}
+
+/// Files a turn's transcript named, `(folder, relative path)`, each with the
+/// changes it logged for that file, in order.
+pub type Named = std::collections::BTreeMap<(String, String), Vec<Change>>;
+
+/// Rescan: what a past turn did to the files `keep` (folder, relative path)
+/// says are its own, as the mini-git window `base` → `end` holds them. Other
+/// files in that window may be another agent's or the user's.
+///
+/// No `base` means no snapshot predates the turn (the project's first). Then
+/// each `named` file the turn only replaced text in is rebuilt by undoing
+/// those replacements, newest first, on the `end` tree.
+pub fn recover_changes(
+    conn: &Connection,
+    project_id: &str,
+    prompt_id: i64,
+    window: (Option<&str>, &str),
+    named: &Named,
+    keep: impl Fn(&str, &str) -> bool,
+) -> usize {
+    let (base, end) = window;
+    let mut n = 0;
+    if let Some(base) = base {
+        for d in prompt_git::diff_snapshots(project_id, base, end).unwrap_or_default() {
+            if !keep(&d.folder, &d.path) {
+                continue;
+            }
+            let (b, a) = (d.before.as_deref(), d.after.as_deref());
+            if record(conn, prompt_id, &d.folder, &d.path, b, a).is_ok() {
+                n += 1;
+            }
+        }
+        return n;
+    }
+    for ((folder, rel), changes) in named {
+        let Some(after) = prompt_git::file_at(project_id, end, folder, rel) else {
+            continue;
+        };
+        let Some(before) = undo_replacements(&after, changes) else {
+            continue;
+        };
+        if record(conn, prompt_id, folder, rel, Some(&before), Some(&after)).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// `after` with `changes` undone, newest first. `None` unless every change is
+/// a replacement whose new text is still there to take back.
+fn undo_replacements(after: &str, changes: &[Change]) -> Option<String> {
+    let mut text = after.to_string();
+    for c in changes.iter().rev() {
+        let Change::Replace { old, new, all } = c else {
+            return None;
+        };
+        if new.is_empty() || !text.contains(new.as_str()) {
+            return None;
+        }
+        text = if *all {
+            text.replace(new.as_str(), old)
+        } else {
+            text.replacen(new.as_str(), old, 1)
+        };
+    }
+    (text != after).then_some(text)
 }
 
 /// One change row per (prompt, file); later edits of the same file coalesce.
@@ -2095,6 +2187,96 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         prompt_git::drop_repo("p-quiet");
+    }
+
+    /// The reported Cursor bug: Cursor logs a turn once it is over, and a
+    /// snapshot taken mid-turn (the background tick, another agent's turn)
+    /// already held its write, so HEAD before the capture showed nothing. The
+    /// window starts at the snapshot from before the prompt was sent.
+    #[test]
+    fn late_turn_counts_from_the_snapshot_before_it_was_sent() {
+        let (conn, dir) = setup("late-base");
+        let project = "p-late-base";
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(dir.join("index.html"), "<h1>Claude</h1>").unwrap();
+        scan(&conn, &folder).unwrap();
+        prompt_git::commit_snapshot(project, std::slice::from_ref(&folder)).unwrap();
+        // Commit times are whole seconds; the send is clear of the first one.
+        std::thread::sleep(std::time::Duration::from_millis(3_100));
+        let sent = crate::store::now_ms();
+        std::fs::write(dir.join("index.html"), "<h1>cursor</h1>").unwrap();
+        prompt_git::commit_snapshot(project, std::slice::from_ref(&folder)).unwrap();
+
+        crate::db::insert(
+            &conn,
+            project,
+            "rename",
+            "cursor",
+            sent + 90_000,
+            None,
+            Some(&folder),
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        begin_prompt_late(&conn, project, id, Some(sent)).unwrap();
+
+        let c = changes_for_prompt(&conn, id);
+        assert_eq!(c.len(), 1, "the turn's write is the prompt's: {c:?}");
+        assert_eq!(c[0]["before"], "<h1>Claude</h1>");
+        assert_eq!(c[0]["after"], "<h1>cursor</h1>");
+        let _ = std::fs::remove_dir_all(&dir);
+        prompt_git::drop_repo(project);
+    }
+
+    /// Rescan of a turn older than every snapshot: its logged replacements,
+    /// undone newest first on the later tree, give the file it started from.
+    #[test]
+    fn a_turn_before_any_snapshot_is_rebuilt_from_its_replacements() {
+        let (conn, dir) = setup("undo");
+        let project = "p-undo";
+        let folder = dir.to_string_lossy().into_owned();
+        std::fs::write(
+            dir.join("index.html"),
+            "<title>cursor</title><h1>cursor</h1>",
+        )
+        .unwrap();
+        let end = prompt_git::commit_snapshot(project, std::slice::from_ref(&folder)).unwrap();
+        crate::db::insert(&conn, project, "rename", "cursor", 1, None, Some(&folder)).unwrap();
+        let id = conn.last_insert_rowid();
+        let replace = |old: &str, new: &str| Change::Replace {
+            old: old.into(),
+            new: new.into(),
+            all: false,
+        };
+        let mut named = Named::new();
+        named.insert(
+            (folder.clone(), "index.html".into()),
+            vec![
+                replace("<title>Claude</title>", "<title>cursor</title>"),
+                replace("<h1>Claude</h1>", "<h1>cursor</h1>"),
+            ],
+        );
+        let none = |_: &str, _: &str| false;
+        assert_eq!(
+            recover_changes(&conn, project, id, (None, &end), &named, none),
+            1
+        );
+        let c = changes_for_prompt(&conn, id);
+        assert_eq!(c[0]["before"], "<title>Claude</title><h1>Claude</h1>");
+        assert_eq!(c[0]["after"], "<title>cursor</title><h1>cursor</h1>");
+
+        // A replacement whose new text is gone (edited since) is not guessed at.
+        let mut stale = Named::new();
+        stale.insert(
+            (folder.clone(), "index.html".into()),
+            vec![replace("a", "<b>gone</b>")],
+        );
+        assert_eq!(
+            recover_changes(&conn, project, id, (None, &end), &stale, none),
+            0
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        prompt_git::drop_repo(project);
     }
 
     /// VS Code writes the prompt line after the agent has already edited.

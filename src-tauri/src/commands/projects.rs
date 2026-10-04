@@ -55,7 +55,7 @@ pub fn store_revision(for_project: Option<String>) -> String {
     let stats = crate::db::open()
         .ok()
         .and_then(|conn| crate::db::prompt_stamp(&conn, &id).ok())
-        .unwrap_or_else(|| "0:0:0:0:0".into());
+        .unwrap_or_else(|| "0:0:0:0:0:0".into());
     format!("{mtime}|{stats}|{}", crate::account::cached_at())
 }
 

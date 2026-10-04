@@ -498,16 +498,20 @@ pub fn prompt_stamp(conn: &Connection, project_id: &str) -> Result<String, Strin
               WHERE p.project_id = ?1),
             (SELECT COALESCE(SUM(c.reverted), 0) FROM changes c
                JOIN prompts p ON p.id = c.prompt_id
-              WHERE p.project_id = ?1)",
+              WHERE p.project_id = ?1),
+            -- A turn sealing is when its rows are final; a row updated in
+            -- place (the same file again) changes no count above.
+            (SELECT COALESCE(SUM(sealed), 0) FROM prompts WHERE project_id = ?1)",
         [project_id],
         |r| {
             Ok(format!(
-                "{}:{}:{}:{}:{}",
+                "{}:{}:{}:{}:{}:{}",
                 r.get::<_, i64>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, i64>(2)?,
                 r.get::<_, i64>(3)?,
                 r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
             ))
         },
     )
@@ -522,7 +526,7 @@ pub fn recent_prompts(conn: &Connection, project_id: &str, limit: usize) -> Vec<
                     (SELECT COUNT(*) FROM changes c WHERE c.prompt_id = prompts.id),
                     (SELECT COUNT(*) FROM changes c
                       WHERE c.prompt_id = prompts.id AND c.reverted = 1),
-                    folder, branch, commit_sha
+                    folder, branch, commit_sha, COALESCE(sealed, 0)
              FROM prompts
              WHERE project_id = ?1 ORDER BY at DESC, id DESC LIMIT ?2",
         )
@@ -539,6 +543,7 @@ pub fn recent_prompts(conn: &Connection, project_id: &str, limit: usize) -> Vec<
                     "folder": r.get::<_, Option<String>>(7)?,
                     "branch": r.get::<_, Option<String>>(8)?,
                     "commit": r.get::<_, Option<String>>(9)?,
+                    "sealed": r.get::<_, i64>(10)? != 0,
                 }))
             })?;
             rows.collect()
@@ -561,7 +566,7 @@ pub fn prompts_page(
                 (SELECT COUNT(*) FROM changes c WHERE c.prompt_id = prompts.id),
                 (SELECT COUNT(*) FROM changes c
                   WHERE c.prompt_id = prompts.id AND c.reverted = 1),
-                folder, branch, commit_sha
+                folder, branch, commit_sha, COALESCE(sealed, 0)
          FROM prompts
          WHERE (?1 IS NULL OR project_id = ?1)
            AND (at < ?2 OR (at = ?2 AND id < ?3))
@@ -583,6 +588,7 @@ pub fn prompts_page(
                     "folder": r.get::<_, Option<String>>(8)?,
                     "branch": r.get::<_, Option<String>>(9)?,
                     "commit": r.get::<_, Option<String>>(10)?,
+                    "sealed": r.get::<_, i64>(11)? != 0,
                 }))
             },
         )?;
@@ -1515,8 +1521,11 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         init_schema(&conn).unwrap();
         seed(&conn, "p", "/code/p");
-        assert_eq!(prompt_stamp(&conn, "p").unwrap(), "1:1:0:1:0");
-        assert_eq!(prompt_stamp(&conn, "other").unwrap(), "0:0:0:0:0");
+        assert_eq!(prompt_stamp(&conn, "p").unwrap(), "1:1:0:1:0:0");
+        assert_eq!(prompt_stamp(&conn, "other").unwrap(), "0:0:0:0:0:0");
+        // The turn ending moves the stamp, so an open diff reloads its final rows.
+        conn.execute("UPDATE prompts SET sealed = 1", []).unwrap();
+        assert_eq!(prompt_stamp(&conn, "p").unwrap(), "1:1:0:1:0:1");
     }
 
     #[test]

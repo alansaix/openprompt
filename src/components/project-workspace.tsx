@@ -585,15 +585,27 @@ export function ProjectWorkspace({
   }, [folder, openPath, openCommit?.hash, tab, info?.changed, loadDiff]);
 
   const promptId = selectedPrompt?.id;
+  // The open prompt as the store has it now. Opened while its turn was still
+  // running, it had no rows yet; reload when its rows are added, reverted, or
+  // made final, not only when another prompt is picked.
+  const livePrompt = allPrompts.find(p => p.id === promptId);
+  const liveChanges = livePrompt?.changes;
+  const liveReverted = livePrompt?.revertedChanges;
+  const liveSealed = livePrompt?.sealed;
   React.useEffect(() => {
     if (!promptId) {
       setPromptChanges([]);
       return;
     }
+    let live = true;
     getChanges(promptId)
-      .then(setPromptChanges)
-      .catch(() => setPromptChanges([]));
-  }, [promptId]);
+      .then(cs => live && setPromptChanges(cs))
+      .catch(() => live && setPromptChanges([]));
+    // A slower answer for the prompt opened before must not replace this one.
+    return () => {
+      live = false;
+    };
+  }, [promptId, liveChanges, liveReverted, liveSealed]);
 
   /** The one standing IDE capture thread (none before the first capture). */
   const captureSessions = React.useMemo(() => groupCaptures(allPrompts), [allPrompts]);

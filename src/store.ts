@@ -12,6 +12,8 @@ export type Prompt = {
   // file-change tracking (projects with a linked folder)
   changes?: number;
   revertedChanges?: number;
+  /** Its turn is over and its file changes final. */
+  sealed?: boolean;
   /** Workspace folder the prompt was typed in. */
   folder?: string;
   /** Git branch and short commit at the moment it was captured (see git.rs). */

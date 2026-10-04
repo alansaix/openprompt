@@ -10,7 +10,6 @@ import {
   GitBranchIcon,
   GitCommitHorizontalIcon,
   RefreshCwIcon,
-  TableIcon,
   WaypointsIcon,
   XIcon,
 } from 'lucide-react';
@@ -734,17 +733,22 @@ function Legend({ tools }: { tools: Tool[] }) {
   );
 }
 
-function useWidth<T extends HTMLElement>() {
+/** Measure `ref` while `active`. Switching to the table unmounts the node; the effect must run again when the chart returns, or a detached observer leaves the width at 0 and the chart stays blank. */
+function useWidth<T extends HTMLElement>(active: boolean) {
   const ref = React.useRef<T>(null);
   const [width, setWidth] = React.useState(0);
   React.useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
-    setWidth(Math.floor(el.getBoundingClientRect().width));
-    const ro = new ResizeObserver(([e]) => setWidth(Math.floor(e.contentRect.width)));
+    if (!el || !active) return;
+    const measure = () => {
+      if (!el.isConnected) return;
+      setWidth(Math.floor(el.getBoundingClientRect().width));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [active]);
   return [ref, width] as const;
 }
 
@@ -787,9 +791,9 @@ function ActivityChart({
   tools: Tool[];
   now: number;
 }) {
-  const [ref, width] = useWidth<HTMLDivElement>();
-  const [hover, setHover] = React.useState<number | null>(null);
   const [asTable, setAsTable] = React.useState(false);
+  const [ref, width] = useWidth<HTMLDivElement>(!asTable);
+  const [hover, setHover] = React.useState<number | null>(null);
   const values = buckets.map(b => metricOf(b.total, metric));
   const ticks = niceTicks(Math.max(0, ...values));
   const top = ticks[ticks.length - 1] || 1;
@@ -808,16 +812,13 @@ function ActivityChart({
     <div className="relative px-4 pb-3">
       <div className="mb-2 flex items-center justify-between gap-3">
         <Legend tools={tools} />
-        <Button
-          variant="ghost"
-          size="xs"
-          className="text-muted-foreground"
-          aria-pressed={asTable}
-          onClick={() => setAsTable(v => !v)}
-        >
-          <TableIcon />
-          {asTable ? 'Chart' : 'Table'}
-        </Button>
+        <Segmented
+          label="Activity view"
+          value={asTable ? 'table' : 'chart'}
+          options={['chart', 'table']}
+          labels={{ chart: 'Chart', table: 'Table' }}
+          onChange={v => setAsTable(v === 'table')}
+        />
       </div>
       {asTable ? (
         <BucketTable buckets={buckets} unit={unit} metric={metric} tools={tools} now={now} />

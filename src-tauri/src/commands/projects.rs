@@ -351,26 +351,53 @@ pub fn delete_project(id: String) -> Result<Value, String> {
     crate::policy::check(crate::policy::Rule::DeleteProjects)?;
     // Drop the project's grants so a reused id cannot inherit them.
     crate::permissions::forget_project(&id);
-    crate::store::update(|store| {
+    let (folders, found, keep) = crate::store::update(|store| {
         let folders = crate::store::project_folders(store, &id);
         // take any file an earlier version generated back out of the user's repo
         for f in &folders {
             crate::context::remove_context_file(std::path::Path::new(f));
         }
 
-        store["projects"]
-            .as_array_mut()
-            .ok_or("corrupt store")?
-            .retain(|p| p["id"].as_str() != Some(id.as_str()));
-        if let Ok(conn) = crate::db::open() {
-            let rows = crate::db::delete_project_data(&conn, &id, &folders);
+        let projects = store["projects"].as_array_mut().ok_or("corrupt store")?;
+        let before = projects.len();
+        projects.retain(|p| p["id"].as_str() != Some(id.as_str()));
+        let keep: Vec<String> = projects
+            .iter()
+            .filter_map(|p| p["id"].as_str().map(str::to_string))
+            .collect();
+        Ok((folders, projects.len() < before, keep))
+    })?;
+    // Only a delete that found the project may sweep or wipe: an unreadable
+    // store also reads as "no projects", and that must cost the user nothing.
+    let last = found && keep.is_empty();
+    // Nothing may bring it back: no re-index queued, no open turn sealing.
+    crate::commands::scan::forget(&id);
+    crate::track::forget_project(&id);
+    crate::agents::drop_project(&id);
+    if let Ok(conn) = crate::db::open() {
+        let rows = crate::db::delete_project_data(&conn, &id, &folders);
+        log_line(&format!(
+            "deleted project {id}: {rows} rows, {} folders",
+            folders.len()
+        ));
+        if last {
+            match crate::db::wipe_all(&conn) {
+                Ok(rows) => log_line(&format!("last project deleted: wiped {rows} more rows")),
+                Err(e) => log_line(&format!("last project deleted: wipe failed: {e}")),
+            }
+        }
+    }
+    // Mini-git repos and Agent Mode transcripts of projects that are gone,
+    // this one included - and any an earlier build left behind.
+    if found {
+        let swept =
+            crate::prompt_git::drop_orphans(&keep) + crate::agents::drop_orphan_sessions(&keep);
+        if swept > 0 {
             log_line(&format!(
-                "deleted project {id}: {rows} rows, {} folders",
-                folders.len()
+                "deleted project {id}: swept {swept} orphaned folders"
             ));
         }
-        Ok(())
-    })?;
+    }
     report_project_count(); // freeing a slot should show on the dashboard too
     Ok(get_store(None))
 }

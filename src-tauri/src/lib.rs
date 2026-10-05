@@ -183,6 +183,8 @@ pub fn run() {
             commands::suggest_commit,
             commands::set_project_context,
             commands::get_context,
+            commands::index_details,
+            commands::index_preview,
             commands::add_context_files,
             commands::remove_context_files,
             commands::sync_context,

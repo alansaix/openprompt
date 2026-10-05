@@ -396,6 +396,13 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         let _ = conn.execute("ALTER TABLE context_chunks DROP COLUMN embedding", []);
         conn.pragma_update(None, "user_version", 9).map_err(err)?;
     }
+    if version < 10 {
+        // `upsert` used OR REPLACE, which skips the delete trigger: every
+        // re-index left the old copy of each file in `context_fts`, and
+        // deleting the project did not take those out. Rebuild from the rows.
+        let _ = conn.execute("INSERT INTO context_fts(context_fts) VALUES('rebuild')", []);
+        conn.pragma_update(None, "user_version", 10).map_err(err)?;
+    }
     Ok(())
 }
 
@@ -808,24 +815,181 @@ fn recent_change_paths(
     .unwrap_or_default()
 }
 
-/// Indexed files of one project ranked against `draft`.
-pub fn rank_context_files(
+/// Weight of a chunk holding every term of the request, against BM25's
+/// reciprocal rank: about two top ranks. A chunk with all of the request's
+/// words beats one that repeats a single rare one.
+const COVERAGE_WEIGHT: f64 = 2.0 / (RRF_K + 1.0);
+/// A file whose best chunk holds less than this share of the terms the best
+/// file holds shares a word with the request, not its subject. Left out.
+const MIN_COVERAGE_SHARE: f64 = 0.5;
+
+/// One word of a request, as it is matched. A word is cut to its stem and
+/// matched as a prefix, so `deleting`, `deleted` and `delete` find each other;
+/// a short word the stemmer left alone matches whole, so `form` does not find
+/// `format`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Term {
+    pub stem: String,
+    pub prefix: bool,
+}
+
+impl Term {
+    fn of(word: &str) -> Self {
+        let stem = stem(word);
+        let prefix = stem.len() < word.len() || stem.len() >= 5;
+        Self { stem, prefix }
+    }
+
+    /// Whether `word` (lowercase) is this term.
+    fn matches(&self, word: &str) -> bool {
+        if self.prefix {
+            word.starts_with(&self.stem)
+        } else {
+            word == self.stem
+        }
+    }
+}
+
+/// `terms` as one FTS5 query: any of them, each quoted so user text stays
+/// valid FTS5, a stem as a prefix.
+pub fn fts_query(terms: &[Term]) -> String {
+    terms
+        .iter()
+        .map(|t| format!("\"{}\"{}", t.stem, if t.prefix { "*" } else { "" }))
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
+/// A light English stemmer for matching, not for showing: a plural, past or
+/// -ing ending, or a final e, comes off while four letters are left.
+fn stem(word: &str) -> String {
+    for suffix in ["ing", "ed", "es", "s", "e"] {
+        let Some(rest) = word.strip_suffix(suffix) else {
+            continue;
+        };
+        // "class", "process": not plurals
+        if suffix == "s" && rest.ends_with('s') {
+            continue;
+        }
+        // -es only after a hiss: "indexes", "caches" - not "notes", "files"
+        if suffix == "es"
+            && !["s", "x", "z", "ch", "sh"]
+                .iter()
+                .any(|h| rest.ends_with(h))
+        {
+            continue;
+        }
+        if rest.len() >= 4 {
+            return rest.to_string();
+        }
+    }
+    word.to_string()
+}
+
+/// Words worth matching in a request: more than three letters, not filler,
+/// and identifiers split as well as kept whole - `deleteProject` is
+/// `deleteproject`, `delete` and `project`, so it finds `delete_project` too.
+/// In first-seen order, each stem once.
+pub fn query_terms(text: &str) -> Vec<Term> {
+    let mut out: Vec<Term> = vec![];
+    for word in text.split(|c: char| !c.is_alphanumeric()) {
+        let parts = camel_parts(word);
+        let split = parts.len() > 1;
+        for w in std::iter::once(word).chain(parts.into_iter().filter(|_| split)) {
+            let w = w.to_lowercase();
+            if w.len() <= 3 || FILLER_WORDS.contains(&w.as_str()) {
+                continue;
+            }
+            let term = Term::of(&w);
+            match out.iter_mut().find(|t| t.stem == term.stem) {
+                // "form" and "forms": the prefix covers both
+                Some(seen) => seen.prefix |= term.prefix,
+                None => out.push(term),
+            }
+        }
+    }
+    out
+}
+
+/// `deleteProjectData` → delete, Project, Data; `HTTPServer` → HTTP, Server.
+fn camel_parts(word: &str) -> Vec<&str> {
+    let chars: Vec<(usize, char)> = word.char_indices().collect();
+    let mut cuts = vec![0];
+    for i in 1..chars.len() {
+        let (at, c) = chars[i];
+        let prev = chars[i - 1].1;
+        let next_lower = chars.get(i + 1).is_some_and(|(_, n)| n.is_lowercase());
+        if c.is_uppercase()
+            && (prev.is_lowercase() || prev.is_ascii_digit() || (prev.is_uppercase() && next_lower))
+        {
+            cuts.push(at);
+        }
+    }
+    cuts.push(word.len());
+    cuts.windows(2)
+        .map(|w| &word[w[0]..w[1]])
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// The words of `text` the way [`query_terms`] splits a request: lowercase,
+/// identifiers whole and in parts.
+fn text_words(text: &str) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    for word in text.split(|c: char| !c.is_alphanumeric()) {
+        if word.is_empty() {
+            continue;
+        }
+        out.insert(word.to_lowercase());
+        for p in camel_parts(word) {
+            out.insert(p.to_lowercase());
+        }
+    }
+    out
+}
+
+/// How many of `terms` appear in `text` as words.
+pub fn covered_terms(text: &str, terms: &[Term]) -> usize {
+    let words = text_words(text);
+    terms
+        .iter()
+        .filter(|t| words.iter().any(|w| t.matches(w)))
+        .count()
+}
+
+/// One indexed file that matches a request.
+pub struct Hit {
+    pub path: String,
+    /// Its matching chunks in file order, each with the line it starts on (1-based).
+    pub chunks: Vec<(usize, String)>,
+}
+
+/// The line `seq`'s chunk of `path` starts on: one past the lines before it.
+fn chunk_start_line(conn: &Connection, project_id: &str, path: &str, seq: i64) -> usize {
+    conn.query_row(
+        "SELECT COALESCE(SUM(LENGTH(content) - LENGTH(REPLACE(content, char(10), ''))), 0)
+         FROM context_chunks WHERE project_id = ?1 AND path = ?2 AND seq < ?3",
+        params![project_id, path, seq],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap_or(0) as usize
+        + 1
+}
+
+/// Indexed files of one project ranked against `request`, best first, with
+/// their matching chunks. BM25 over chunks (path weighted 10x), then how many
+/// of the request's terms a chunk holds, then recency; near-misses are cut.
+pub fn rank_context_hits(
     conn: &Connection,
     project_id: &str,
-    draft: &str,
+    request: &str,
     limit: usize,
-) -> Vec<(String, String)> {
-    // >3 chars skips "the"/"fix"; quoting keeps user text valid FTS5.
-    let toks: std::collections::HashSet<String> = draft
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() > 3 && !FILLER_WORDS.contains(w))
-        .map(|w| format!("\"{w}\""))
-        .collect();
-    if toks.is_empty() {
+) -> Vec<Hit> {
+    let terms = query_terms(request);
+    if terms.is_empty() {
         return vec![];
     }
-    let query = toks.into_iter().collect::<Vec<_>>().join(" OR ");
+    let query = fts_query(&terms);
     let bm25: Vec<i64> = conn
         .prepare(
             "SELECT c.id FROM chunks_fts
@@ -868,16 +1032,26 @@ pub fn rank_context_files(
     }
 
     let recent = recent_change_paths(conn, project_id, RECENT_CHANGES);
+    let mut covered: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
     for (id, s) in score.iter_mut() {
-        if meta.get(id).is_some_and(|(path, ..)| recent.contains(path)) {
+        let Some((path, _, content)) = meta.get(id) else {
+            continue;
+        };
+        let c = covered_terms(&format!("{path}\n{content}"), &terms);
+        covered.insert(*id, c);
+        *s += COVERAGE_WEIGHT * c as f64 / terms.len() as f64;
+        if recent.contains(path) {
             *s += RECENT_BONUS;
         }
     }
+    let best = covered.values().copied().max().unwrap_or(0);
+    let floor = ((best as f64 * MIN_COVERAGE_SHARE).ceil() as usize).max(1);
 
     let mut ranked: Vec<(i64, f64)> = score.into_iter().collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
 
-    // group chunks under their file: best chunk decides the file's position
+    // group chunks under their file: best chunk decides the file's position,
+    // and only a chunk above the floor counts
     let mut order: Vec<String> = vec![];
     let mut per_file: std::collections::HashMap<String, Vec<i64>> =
         std::collections::HashMap::new();
@@ -885,6 +1059,9 @@ pub fn rank_context_files(
         let Some((path, ..)) = meta.get(&id) else {
             continue;
         };
+        if covered.get(&id).copied().unwrap_or(0) < floor {
+            continue;
+        }
         match per_file.get_mut(path) {
             Some(v) => {
                 if v.len() < CHUNKS_PER_FILE {
@@ -902,24 +1079,69 @@ pub fn rank_context_files(
         .into_iter()
         .map(|path| {
             let mut ids = per_file.remove(&path).unwrap_or_default();
-            ids.sort_by_key(|id| meta[id].1); // stitch in file order
-            let mut body = String::new();
-            let mut prev_seq = -2i64;
-            for id in ids {
-                let (_, seq, content) = &meta[&id];
-                if prev_seq >= 0 && seq - prev_seq > 1 {
-                    body.push_str("\n…\n"); // a gap: chunks aren't adjacent
-                }
-                body.push_str(content);
-                prev_seq = *seq;
-            }
-            (path, body)
+            ids.sort_by_key(|id| meta[id].1); // file order
+            let chunks = ids
+                .into_iter()
+                .map(|id| {
+                    let (_, seq, content) = &meta[&id];
+                    let line = chunk_start_line(conn, project_id, &path, *seq);
+                    (line, content.clone())
+                })
+                .collect();
+            Hit { path, chunks }
         })
         .collect()
 }
 
+/// [`rank_context_hits`] with each file's chunks stitched into one excerpt,
+/// `…` where they are not adjacent.
+pub fn rank_context_files(
+    conn: &Connection,
+    project_id: &str,
+    draft: &str,
+    limit: usize,
+) -> Vec<(String, String)> {
+    rank_context_hits(conn, project_id, draft, limit)
+        .into_iter()
+        .map(|hit| {
+            let mut body = String::new();
+            let mut next_line = 0usize;
+            for (line, content) in hit.chunks {
+                if next_line > 0 && line > next_line {
+                    body.push_str("\n…\n"); // a gap: chunks aren't adjacent
+                }
+                next_line = line + content.lines().count();
+                body.push_str(&content);
+            }
+            (hit.path, body)
+        })
+        .collect()
+}
+
+// Every table that holds user data, children before the rows they hang off.
+const DATA_TABLES: [&str; 10] = [
+    "prompt_usage",
+    "changes",
+    "prompts",
+    "baseline",
+    "context_chunks",
+    "context_files",
+    "notes",
+    "team_agents",
+    "agent_messages",
+    "agent_sessions",
+];
+
+/// The FTS5 indexes. Their shadow tables keep terms of deleted rows until a
+/// merge, so a wipe has to empty them itself.
+const FTS_TABLES: [&str; 3] = ["prompts_fts", "context_fts", "chunks_fts"];
+
 /// Everything a project owns, across every table.
 pub fn delete_project_data(conn: &Connection, project_id: &str, folders: &[String]) -> usize {
+    // Zero the freed pages: a deleted prompt's text must not stay readable in
+    // the file until SQLite happens to reuse the page.
+    let _ = conn.pragma_update(None, "secure_delete", "ON");
+    let _ = conn.execute_batch("BEGIN");
     let mut rows = 0;
     for sql in [
         // before the prompts it hangs off, which is how it finds them
@@ -930,6 +1152,11 @@ pub fn delete_project_data(conn: &Connection, project_id: &str, folders: &[Strin
         "DELETE FROM context_files WHERE project_id = ?1",
         "DELETE FROM context_chunks WHERE project_id = ?1",
         "DELETE FROM notes WHERE project_id = ?1",
+        "DELETE FROM team_agents WHERE project_id = ?1",
+        // Agent Mode chats: messages first, they find theirs through the session
+        "DELETE FROM agent_messages WHERE session_id IN
+             (SELECT id FROM agent_sessions WHERE project_id = ?1)",
+        "DELETE FROM agent_sessions WHERE project_id = ?1",
     ] {
         rows += conn.execute(sql, [project_id]).unwrap_or(0);
     }
@@ -938,9 +1165,64 @@ pub fn delete_project_data(conn: &Connection, project_id: &str, folders: &[Strin
             .execute("DELETE FROM baseline WHERE folder = ?1", [f])
             .unwrap_or(0);
     }
+    let _ = conn.execute_batch("COMMIT");
+    // Prompt text is what the user typed; fold the deleted terms out of its
+    // index now rather than at some later merge. It is small, so this is cheap.
+    let _ = conn.execute(
+        "INSERT INTO prompts_fts(prompts_fts) VALUES('optimize')",
+        [],
+    );
+    let _ = conn.pragma_update(None, "secure_delete", "OFF");
     crate::prompt_git::drop_repo(project_id);
     crate::usage_sync::changed();
     rows
+}
+
+/// Anything [`wipe_all`] would take: a row in any table, or free pages that
+/// can still hold the text of deleted ones.
+pub fn has_leftovers(conn: &Connection) -> bool {
+    let any_row = |t: &str| {
+        conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {t})"), [], |r| {
+            r.get::<_, bool>(0)
+        })
+        .unwrap_or(false)
+    };
+    let free: i64 = conn
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .unwrap_or(0);
+    DATA_TABLES.iter().any(|t| any_row(t)) || free > 0
+}
+
+/// Empty every table and index and shrink the file - the last project is
+/// gone, so nothing in the database belongs to anyone. Unassigned prompts and
+/// rows earlier versions orphaned go too.
+pub fn wipe_all(conn: &Connection) -> Result<usize, String> {
+    conn.execute_batch("BEGIN").map_err(err)?;
+    let mut rows = 0;
+    let done = (|| -> Result<(), String> {
+        for t in DATA_TABLES {
+            rows += conn.execute(&format!("DELETE FROM {t}"), []).map_err(err)?;
+        }
+        // Rows deleted above already left the indexes; what is left is terms
+        // of rows removed without their trigger (`context_fts` collected
+        // those from every re-index before `upsert` stopped using REPLACE).
+        for t in FTS_TABLES {
+            conn.execute(&format!("INSERT INTO {t}({t}) VALUES('delete-all')"), [])
+                .map_err(err)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = done {
+        let _ = conn.execute_batch("ROLLBACK");
+        return Err(e);
+    }
+    conn.execute_batch("COMMIT").map_err(err)?;
+    // Rewrite the file so the old pages - and the text in them - are gone,
+    // then empty the WAL, which can hold copies of them too.
+    conn.execute_batch("VACUUM").map_err(err)?;
+    release_memory(conn);
+    crate::usage_sync::changed();
+    Ok(rows)
 }
 
 const EMPTY_NOTE_DELTA: &str = r#"{"ops":[{"insert":"\n"}]}"#;
@@ -1223,10 +1505,142 @@ mod tests {
         assert_eq!(folder, "/code/kept");
     }
 
+    fn count(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// What Agent Mode and the Team tab keep for a project.
+    fn seed_agent_rows(conn: &Connection, project: &str) {
+        let session = format!("s-{project}");
+        conn.execute(
+            "INSERT INTO agent_sessions(id, project_id, folder, title, created_at, updated_at)
+             VALUES (?1, ?2, '/w', 'chat', 1, 1)",
+            params![session, project],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO agent_messages(id, session_id, role, parts, created_at)
+             VALUES (?1, ?2, 'user', '[]', 1)",
+            params![format!("m-{project}"), session],
+        )
+        .unwrap();
+        save_team_agent(conn, None, project, "Reviewer", "reviews", "", "").unwrap();
+        let note = create_note(conn, project).unwrap();
+        let note_id: i64 = note["id"].as_str().unwrap().parse().unwrap();
+        save_note(conn, note_id, "Plan", "{}", "secret plan").unwrap();
+    }
+
+    /// Chats, their messages and team agents go with the project too - they
+    /// used to stay, and the next re-index put the chats back in the index.
+    #[test]
+    fn delete_project_takes_agent_chats_and_team() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        seed_agent_rows(&conn, "gone");
+        seed_agent_rows(&conn, "kept");
+
+        delete_project_data(&conn, "gone", &[]);
+        for table in ["agent_sessions", "agent_messages", "team_agents", "notes"] {
+            assert_eq!(
+                count(&conn, table),
+                1,
+                "{table}: only the kept project's row"
+            );
+        }
+        let left: String = conn
+            .query_row("SELECT project_id FROM agent_sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, "kept");
+        assert_eq!(count(&conn, "agent_messages"), 1);
+    }
+
+    /// The last project gone: every table, every index and the orphans an
+    /// earlier build left (unassigned prompts, stale FTS entries) are emptied.
+    #[test]
+    fn wipe_all_leaves_an_empty_database() {
+        let dir = std::env::temp_dir().join(format!("op-wipe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // a file, not memory: VACUUM and the WAL are part of what is tested
+        let conn = Connection::open(dir.join("prompts.db")).unwrap();
+        let _ = conn.pragma_update(None, "journal_mode", "WAL");
+        init_schema(&conn).unwrap();
+        seed(&conn, "p1", "/code/p1");
+        seed_agent_rows(&conn, "p1");
+        insert(
+            &conn,
+            "__unassigned__",
+            "loose prompt",
+            "cursor",
+            5,
+            None,
+            None,
+        )
+        .unwrap();
+        put(
+            &conn,
+            "p1",
+            "/code/p1/big.rs",
+            &"fn filler() {}\n".repeat(2_000),
+        );
+        // what REPLACE used to leave: an FTS entry whose row is gone
+        conn.execute(
+            "INSERT INTO context_fts(rowid, path, content) VALUES (999, '/ghost.rs', 'ghost')",
+            [],
+        )
+        .unwrap();
+
+        assert!(has_leftovers(&conn));
+        wipe_all(&conn).unwrap();
+        assert!(!has_leftovers(&conn), "nothing for a startup wipe to redo");
+        for table in DATA_TABLES {
+            assert_eq!(count(&conn, table), 0, "{table} not empty");
+        }
+        for fts in FTS_TABLES {
+            let terms: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {fts}_data"), [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            // FTS5 keeps a structure record or two even when empty
+            assert!(terms <= 2, "{fts} still holds {terms} index rows");
+        }
+        let free: i64 = conn
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(free, 0, "vacuumed: no free pages holding old text");
+        // the schema is still there for the next project
+        insert(&conn, "p2", "fresh start", "cursor", 6, None, None).unwrap();
+        assert_eq!(count(&conn, "prompts"), 1);
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `upsert` updates in place, so the FTS mirror holds one copy per file.
+    #[test]
+    fn reindexing_a_file_leaves_no_stale_fts_entry() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        for body in ["first version", "second version", "third version"] {
+            crate::context::upsert(&conn, "p1", "/src/a.rs", body).unwrap();
+        }
+        let docs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM context_fts_docsize", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(docs, 1, "one indexed copy of one file");
+        delete_project_data(&conn, "p1", &[]);
+        let docs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM context_fts_docsize", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(docs, 0, "and deleting the project takes it out");
+    }
+
     fn put(conn: &Connection, project: &str, path: &str, content: &str) {
         conn.execute(
-            "INSERT OR REPLACE INTO context_files(project_id, path, content, at)
-             VALUES (?1, ?2, ?3, 1)",
+            "INSERT INTO context_files(project_id, path, content, at) VALUES (?1, ?2, ?3, 1)
+             ON CONFLICT(project_id, path) DO UPDATE SET content = excluded.content",
             params![project, path, content],
         )
         .unwrap();

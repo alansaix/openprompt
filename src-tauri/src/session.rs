@@ -1017,9 +1017,10 @@ fn assemble_prompt(
         String::new()
     } else {
         format!(
-            "## Project context (from OpenPrompt)\n\n{}\n\nFor more, the `openprompt` MCP \
-             server's `search_project` tool searches every folder of the project, past \
-             prompts, notes and agent transcripts.\n\n",
+            "## Project context (from OpenPrompt)\n\n{}\n\nThis is the part of the project's \
+             saved context this message is about. For more, the `openprompt` MCP server's \
+             `search_project` tool searches every folder of the project, past prompts, notes \
+             and agent transcripts, and `read_project` opens the lines it points at.\n\n",
             context.trim()
         )
     };

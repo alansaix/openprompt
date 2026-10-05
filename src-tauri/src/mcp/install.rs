@@ -65,15 +65,20 @@ const BLOCK_END: &str = "<!-- openprompt:end -->";
 /// either, and each reads global rules from a file of its own - Codex's
 /// `~/.codex/AGENTS.md`, Antigravity's (IDE and `agy`) `~/.gemini/config/GEMINI.md`.
 /// Without this, Antigravity asked for "my name from notes" searched the whole
-/// disk for note files and read unrelated ones.
+/// disk for note files and read unrelated ones. These clients only read the
+/// tool descriptions once a tool is loaded, so the cross-folder rule - look in
+/// the project's other folders before inventing what is there - lives here.
 const GLOBAL_RULES: &str = "## OpenPrompt
 
-In a folder that belongs to an OpenPrompt project, the `openprompt` MCP server holds the project's context, kept outside the repo:
+In a folder that belongs to an OpenPrompt project, the `openprompt` MCP server holds the project's context, kept outside the repo. A project can span several folders - a frontend and its backend are often separate folders, and each is a workspace of its own:
 
-- `project_context`: the notes the user wrote in OpenPrompt, the project's goal and instructions, every folder of the project, and where the work left off.
-- `search_project`: a search across every folder of the project, plus past prompts, notes and agent transcripts.
+- `project_context`: the project's goal and instructions, every folder of it, the notes the user wrote in OpenPrompt, and where the work left off. Pass `focus` - the task in a few words - to get only the part that task is about.
+- `search_project`: a search across every folder of the project, plus past prompts, notes and agent transcripts; `detail: \"paths\"` says just where things are.
+- `read_project`: the exact lines of one file, prompt or note a search pointed at.
 
-When the user mentions their notes, saved context or earlier work, call `project_context` first. OpenPrompt notes are not files on disk: do not search the disk or read unrelated files for them. If these tools are listed as deferred, load them before use. Outside an OpenPrompt project they say so; carry on without them.";
+Pass your workspace's absolute path as `folder` on every call.
+
+At the start of a task, call `project_context` once: it says whether this workspace is one folder of a larger project. When the task touches code that is not in this workspace - an API or server it calls, routes, models, shared types or config - find it with `search_project` before writing anything; never invent endpoints or types you cannot see. When the user mentions their notes, saved context or earlier work, call `project_context` first. OpenPrompt notes are not files on disk: do not search the disk or read unrelated files for them. If these tools are listed as deferred, load them before use. Outside an OpenPrompt project they say so; carry on without them.";
 
 /// VS Code hands a model an MCP server's tools by name only - they sit in a
 /// "load before use" list behind its tool search - and drops the server's own
@@ -85,12 +90,15 @@ const VSCODE_INSTRUCTIONS: &str = "---
 description: 'OpenPrompt: the notes, instructions and saved context of the project, and a search across all of its folders'
 applyTo: '**'
 ---
-OpenPrompt keeps this project's context outside the repo and serves it through the `openprompt` MCP server's two tools. They may be listed as deferred tools (names ending in `project_context` and `search_project`) - load them before use.
+OpenPrompt keeps this project's context outside the repo and serves it through the `openprompt` MCP server's tools. They may be listed as deferred tools (names ending in `project_context`, `search_project` and `read_project`) - load them before use. A project can span several folders: a frontend and its backend are often separate folders, and this workspace may be only one of them.
 
-- `project_context`: the notes the user wrote in OpenPrompt, the project's goal and instructions, every folder of the project, and where the work left off. Read it when the user mentions their notes, saved context or earlier work - OpenPrompt notes are not in `/memories/` or in any file, so don't search the workspace for them.
-- `search_project`: search every folder of the project, plus past prompts, notes and agent transcripts, for code or earlier work - including folders outside this workspace.
+- `project_context`: the project's goal and instructions, every folder of it, the notes the user wrote in OpenPrompt, and where the work left off. Pass `focus` - the task in a few words - to get only the part that task is about. Read it when the user mentions their notes, saved context or earlier work - OpenPrompt notes are not in `/memories/` or in any file, so don't search the workspace for them.
+- `search_project`: search every folder of the project, plus past prompts, notes and agent transcripts, for code or earlier work - including folders outside this workspace. `detail: \"paths\"` says just where things are.
+- `read_project`: the exact lines of one file, prompt or note a search pointed at.
 
-Outside a project OpenPrompt monitors, both tools say so; carry on without them.
+Pass the workspace's absolute path as `folder` on every call. At the start of a task, call `project_context` once to learn whether this workspace is one folder of a larger project. When the task touches code that is not in this workspace - an API or server it calls, routes, models, shared types or config - find it with `search_project` before writing anything; never invent endpoints or types you cannot see.
+
+Outside a project OpenPrompt monitors, the tools say so; carry on without them.
 ";
 
 fn home() -> PathBuf {
@@ -381,6 +389,37 @@ fn refresh_server_copy() -> Result<String, String> {
     Ok(crate::paths::plain(&dest.to_string_lossy()))
 }
 
+/// What a user is told when this copy cannot be the server IDEs run.
+const MOVE_TO_APPLICATIONS: &str = "OpenPrompt is running from a temporary location (opened \
+     straight from Downloads or from its disk image), so your IDEs could not start it again \
+     after it quits. Move OpenPrompt to Applications and open it from there.";
+
+/// Why the IDEs cannot be pointed at `exe`, on macOS: the app was started
+/// where Gatekeeper moved it (App Translocation: a random read-only path, gone
+/// once the app quits) or from its mounted disk image (gone once ejected).
+/// Registered there, every IDE would lose the server at its next restart.
+/// Elsewhere the path is stable - Windows registers a copy in the app's data
+/// folder - so nothing stands in the way.
+pub fn exe_problem(exe: &str) -> Option<&'static str> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    temporary_location(exe, |volume| {
+        // a disk image's window shows a link to /Applications to drag onto
+        Path::new(volume).join("Applications").is_symlink()
+    })
+}
+
+/// [`exe_problem`] for any OS's spelling, `disk_image` saying whether a
+/// `/Volumes/<name>` is one. Split out so it is tested everywhere.
+fn temporary_location(exe: &str, disk_image: impl Fn(&str) -> bool) -> Option<&'static str> {
+    if exe.contains("/AppTranslocation/") {
+        return Some(MOVE_TO_APPLICATIONS);
+    }
+    let volume = exe.strip_prefix("/Volumes/")?.split('/').next()?;
+    disk_image(&format!("/Volumes/{volume}")).then_some(MOVE_TO_APPLICATIONS)
+}
+
 pub fn enabled() -> bool {
     enabled_in(&crate::store::read_store())
 }
@@ -642,6 +681,7 @@ fn run(cli: &str, args: &[String]) -> Result<(), String> {
 /// What Settings shows: the switch, and each installed IDE's registration.
 pub fn status() -> Value {
     let exe = server_exe();
+    let seen = super::activity();
     let ides: Vec<Value> = IDES
         .iter()
         .map(|ide| {
@@ -653,10 +693,13 @@ pub fn status() -> Value {
                 "registered": cmd.is_some(),
                 // Registered, but for another copy of OpenPrompt.
                 "elsewhere": cmd.is_some_and(|c| !same_exe(&c, &exe)),
+                // Its agents' last connection and call, from the server itself:
+                // registered is not the same as reaching it.
+                "seen": seen.get(ide.id),
             })
         })
         .collect();
-    json!({ "on": enabled(), "ides": ides })
+    json!({ "on": enabled(), "ides": ides, "problem": exe_problem(&exe) })
 }
 
 fn same_exe(a: &str, b: &str) -> bool {
@@ -675,6 +718,11 @@ fn same_exe(a: &str, b: &str) -> bool {
 /// Each IDE's failure is reported beside it; one broken config doesn't stop
 /// the others.
 pub fn set(on: bool) -> Result<Value, String> {
+    if on {
+        if let Some(why) = exe_problem(&this_exe()?) {
+            return Err(why.to_string());
+        }
+    }
     crate::store::update(|store| {
         store["settings"][SETTING] = json!(on);
         Ok(())
@@ -719,6 +767,11 @@ pub fn ensure() {
             exe
         }
     };
+    // Leave the IDEs on the path they have rather than one that will vanish.
+    if let Some(why) = exe_problem(&exe) {
+        crate::paths::log_line(&format!("mcp: not registering {exe}: {why}"));
+        return;
+    }
     for ide in IDES {
         let (found, cmd) = state(ide);
         if !found {
@@ -740,6 +793,40 @@ pub fn ensure() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A macOS app run from where Gatekeeper moved it, or from its disk image,
+    /// is not a path to give an IDE; an installed one is.
+    #[test]
+    fn temporary_app_locations_are_refused() {
+        let dmg = |v: &str| v == "/Volumes/OpenPrompt";
+        let translocated = "/private/var/folders/x/T/AppTranslocation/1A2B/d/OpenPrompt.app/Contents/MacOS/openprompt";
+        assert!(temporary_location(translocated, dmg).is_some());
+        assert!(temporary_location(
+            "/Volumes/OpenPrompt/OpenPrompt.app/Contents/MacOS/openprompt",
+            dmg
+        )
+        .is_some());
+        // an app installed on an external drive is fine
+        assert!(temporary_location(
+            "/Volumes/Work/Apps/OpenPrompt.app/Contents/MacOS/openprompt",
+            dmg
+        )
+        .is_none());
+        assert!(temporary_location(
+            "/Applications/OpenPrompt.app/Contents/MacOS/openprompt",
+            dmg
+        )
+        .is_none());
+        assert!(
+            temporary_location(r"C:\Users\me\.openprompt\bin\openprompt-mcp.exe", dmg).is_none()
+        );
+        if !cfg!(target_os = "macos") {
+            assert!(
+                exe_problem(translocated).is_none(),
+                "only macOS translocates"
+            );
+        }
+    }
 
     /// Our entry goes in and comes out; the user's servers are untouched.
     #[test]

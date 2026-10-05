@@ -96,55 +96,85 @@ pub(super) fn render_files(
     out
 }
 
-/// Path relative to the project's folders; drop absolute prefixes.
-fn rel<'a>(folders: &[String], path: &'a str) -> &'a str {
-    for f in folders {
-        if let Some(r) = path.strip_prefix(f.as_str()) {
-            return r.trim_start_matches('/');
-        }
-    }
-    path
+/// Path relative to the project's folders; drop absolute prefixes. Only at a
+/// separator - `/code/src` is not a prefix of `/code/src-tauri/x` - and in
+/// either slash, so Windows paths come out as `src\db.rs`, not `\db.rs`.
+pub(super) fn rel<'a>(folders: &[String], path: &'a str) -> &'a str {
+    let sep = |c: char| c == '/' || c == '\\';
+    folders
+        .iter()
+        .filter_map(|f| {
+            let f = f.trim_end_matches(sep);
+            let rest = path.strip_prefix(f)?;
+            (rest.is_empty() || rest.starts_with(sep))
+                .then(|| (f.len(), rest.trim_start_matches(sep)))
+        })
+        // nested folders: the deepest one says the most
+        .max_by_key(|(n, _)| *n)
+        .map_or(path, |(_, rest)| rest)
 }
 
-/// Detected stack from indexed paths and manifests (orientation, not truth).
-pub(super) fn tech_stack(conn: &Connection, project_id: &str) -> String {
-    let paths: Vec<String> = conn
-        .prepare("SELECT path FROM context_files WHERE project_id = ?1")
-        .and_then(|mut st| {
-            let r = st.query_map([project_id], |r| r.get(0))?;
-            r.collect()
-        })
-        .unwrap_or_default();
-    let mut langs: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for p in &paths {
-        let ext = Path::new(p)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("");
-        let lang = match ext {
-            "rs" => "Rust",
-            "ts" | "tsx" => "TypeScript",
-            "js" | "jsx" | "mjs" => "JavaScript",
-            "py" => "Python",
-            "go" => "Go",
-            "java" => "Java",
-            "kt" => "Kotlin",
-            "swift" => "Swift",
-            "rb" => "Ruby",
-            "php" => "PHP",
-            "cs" => "C#",
-            "c" | "h" => "C",
-            "cpp" | "cc" | "hpp" => "C++",
-            "vue" => "Vue",
-            "svelte" => "Svelte",
-            _ => continue,
-        };
-        *langs.entry(lang).or_default() += 1;
-    }
-    let mut ranked: Vec<(&str, usize)> = langs.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-    ranked.truncate(5);
+/// The language a source file is written in, by its extension.
+pub(super) fn language_of(path: &str) -> Option<&'static str> {
+    let ext = Path::new(path).extension().and_then(|e| e.to_str())?;
+    Some(match ext {
+        "rs" => "Rust",
+        "ts" | "tsx" => "TypeScript",
+        "js" | "jsx" | "mjs" => "JavaScript",
+        "py" => "Python",
+        "go" => "Go",
+        "java" => "Java",
+        "kt" => "Kotlin",
+        "swift" => "Swift",
+        "rb" => "Ruby",
+        "php" => "PHP",
+        "cs" => "C#",
+        "c" | "h" => "C",
+        "cpp" | "cc" | "hpp" => "C++",
+        "vue" => "Vue",
+        "svelte" => "Svelte",
+        _ => return None,
+    })
+}
 
+/// Files that name a project's dependencies.
+const MANIFESTS: [&str; 5] = [
+    "package.json",
+    "Cargo.toml",
+    "pyproject.toml",
+    "go.mod",
+    "requirements.txt",
+];
+
+/// `path` is a manifest - by file name, in either slash.
+pub(super) fn is_manifest(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    MANIFESTS.contains(&name)
+}
+
+/// The project's manifests: `(path, content)`. Filtered by name here, not in
+/// SQL - `LIKE '%/package.json'` never matched a Windows path.
+pub(super) fn manifests(conn: &Connection, project_id: &str) -> Vec<(String, String)> {
+    conn.prepare(
+        "SELECT path, content FROM context_files WHERE project_id = ?1
+         AND (path LIKE '%package.json' OR path LIKE '%Cargo.toml'
+              OR path LIKE '%pyproject.toml' OR path LIKE '%go.mod'
+              OR path LIKE '%requirements.txt')",
+    )
+    .and_then(|mut st| {
+        let r = st.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        r.collect::<Result<Vec<(String, String)>, _>>()
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|(path, _)| is_manifest(path))
+    .collect()
+}
+
+/// Frameworks and key libraries the manifests name.
+pub(super) fn frameworks_in<'a>(
+    manifests: impl IntoIterator<Item = &'a str>,
+) -> std::collections::BTreeSet<&'static str> {
     // Quote needles so "react" does not also match preact.
     const FRAMEWORKS: [(&str, &str); 16] = [
         ("\"react\"", "React"),
@@ -164,23 +194,33 @@ pub(super) fn tech_stack(conn: &Connection, project_id: &str) -> String {
         ("django", "Django"),
         ("fastapi", "FastAPI"),
     ];
-    let manifests: Vec<String> = conn
-        .prepare(
-            "SELECT content FROM context_files WHERE project_id = ?1
-             AND (path LIKE '%/package.json' OR path LIKE '%/Cargo.toml'
-                  OR path LIKE '%/pyproject.toml' OR path LIKE '%/go.mod'
-                  OR path LIKE '%/requirements.txt')",
-        )
+    let manifests: Vec<&str> = manifests.into_iter().collect();
+    FRAMEWORKS
+        .iter()
+        .filter(|(needle, _)| manifests.iter().any(|m| m.contains(needle)))
+        .map(|(_, name)| *name)
+        .collect()
+}
+
+/// Detected stack from indexed paths and manifests (orientation, not truth).
+pub(super) fn tech_stack(conn: &Connection, project_id: &str) -> String {
+    let paths: Vec<String> = conn
+        .prepare("SELECT path FROM context_files WHERE project_id = ?1")
         .and_then(|mut st| {
             let r = st.query_map([project_id], |r| r.get(0))?;
             r.collect()
         })
         .unwrap_or_default();
-    let found: std::collections::BTreeSet<&str> = FRAMEWORKS
-        .iter()
-        .filter(|(needle, _)| manifests.iter().any(|m| m.contains(needle)))
-        .map(|(_, name)| *name)
-        .collect();
+    let mut langs: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for lang in paths.iter().filter_map(|p| language_of(p)) {
+        *langs.entry(lang).or_default() += 1;
+    }
+    let mut ranked: Vec<(&str, usize)> = langs.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    ranked.truncate(5);
+
+    let manifests = manifests(conn, project_id);
+    let found = frameworks_in(manifests.iter().map(|(_, m)| m.as_str()));
 
     if ranked.is_empty() && found.is_empty() {
         return String::new();
@@ -202,6 +242,20 @@ pub(super) fn tech_stack(conn: &Connection, project_id: &str) -> String {
 
 /// Evolution narrative from captured history.
 pub(super) fn evolution(conn: &Connection, project_id: &str, folders: &[String]) -> String {
+    evolution_for(conn, project_id, folders, &[])
+}
+
+/// Hotspots listed when a request names none of them.
+const FOCUS_HOTSPOTS: usize = 3;
+
+/// [`evolution`], with only the hotspots `focus` names when it has terms (the
+/// top few when it names none).
+pub(super) fn evolution_for(
+    conn: &Connection,
+    project_id: &str,
+    folders: &[String],
+    focus: &[crate::db::Term],
+) -> String {
     let (n, first, last): (i64, i64, i64) = conn
         .query_row(
             "SELECT COUNT(*), COALESCE(MIN(at),0), COALESCE(MAX(at),0)
@@ -233,16 +287,33 @@ pub(super) fn evolution(conn: &Connection, project_id: &str, folders: &[String])
         age(last),
         sources.join(", ")
     );
-    let hot: Vec<(String, i64)> = conn
+    // a request picks among more of them than the overview lists
+    let pool = if focus.is_empty() { 8 } else { 40 };
+    let mut hot: Vec<(String, i64)> = conn
         .prepare(
             "SELECT path, COUNT(*) c FROM changes WHERE project_id = ?1
-             GROUP BY path ORDER BY c DESC, path LIMIT 8",
+             GROUP BY path ORDER BY c DESC, path LIMIT ?2",
         )
         .and_then(|mut st| {
-            let r = st.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let r = st.query_map(rusqlite::params![project_id, pool], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
             r.collect::<Result<Vec<_>, _>>()
         })
         .unwrap_or_default();
+    if !focus.is_empty() {
+        let named: Vec<(String, i64)> = hot
+            .iter()
+            .filter(|(p, _)| crate::db::covered_terms(rel(folders, p), focus) > 0)
+            .take(8)
+            .cloned()
+            .collect();
+        hot = if named.is_empty() {
+            hot.into_iter().take(FOCUS_HOTSPOTS).collect()
+        } else {
+            named
+        };
+    }
     if !hot.is_empty() {
         out.push_str("\nFiles the work keeps coming back to (most-changed first):\n\n");
         for (p, c) in &hot {
@@ -303,88 +374,125 @@ pub(super) fn describe_change(before: Option<&str>, after: Option<&str>) -> Stri
     }
 }
 
+/// Heading of the work log, in the full digest and a focused one alike.
+pub(super) const WORK_LOG_HEAD: &str = "\n## Where we left off\n\nMost recent first. Each entry \
+     is what the user asked, then how each file changed as a result.\n\n";
+
 pub(super) fn render_work_log(conn: &Connection, project_id: &str, folders: &[String]) -> String {
     let mut prompts = crate::db::recent_prompts(conn, project_id, BUNDLE_PROMPTS);
     prompts.reverse(); // recent_prompts is oldest-first; a resume reads newest-first
     if prompts.is_empty() {
         return String::new();
     }
-    let head = "\n## Where we left off\n\nMost recent first. Each entry is what the user asked, \
-                then how each file changed as a result.\n\n";
+    // lazily, so the entries past the budget never read their changes
+    let entries = prompts.iter().map(|p| {
+        let id: i64 = p["id"].as_str().unwrap_or("").parse().unwrap_or(-1);
+        work_log_entry(conn, id, p["text"].as_str().unwrap_or(""), folders)
+    });
+    render_entries(WORK_LOG_HEAD, entries, WORK_LOG_BUDGET)
+}
+
+/// `head`, then entries until `budget` is spent; says so when it stops early.
+pub(super) fn render_entries(
+    head: &str,
+    entries: impl IntoIterator<Item = String>,
+    budget: usize,
+) -> String {
     let mut out = String::from(head);
-    for p in &prompts {
+    for entry in entries {
         // Newest first; drop the oldest when the budget runs out.
-        if out.chars().count() >= WORK_LOG_BUDGET {
+        if out.chars().count() >= budget {
             out.push_str("  … earlier prompts omitted\n");
             break;
         }
-        let text: String = p["text"].as_str().unwrap_or("").chars().take(400).collect();
-        out.push_str(&format!("- {}\n", tidy(&text)));
-        let id: i64 = p["id"].as_str().unwrap_or("").parse().unwrap_or(-1);
-        let rows: Vec<(String, Option<String>, Option<String>, bool)> = conn
-            .prepare(
-                "SELECT path, before, after, reverted FROM changes
-                 WHERE prompt_id = ?1 ORDER BY path",
-            )
-            .and_then(|mut st| {
-                let r = st.query_map([id], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0))
-                })?;
-                r.collect()
-            })
-            .unwrap_or_default();
-        // biggest change first, so the five that survive are the informative ones
-        let mut described: Vec<(usize, String)> = rows
-            .into_iter()
-            .map(|(path, before, after, reverted)| {
-                let size = before.as_deref().map_or(0, |b| b.lines().count())
-                    + after.as_deref().map_or(0, |a| a.lines().count());
-                let note = if reverted { " (reverted)" } else { "" };
-                let line = format!(
-                    "  - {}: {}{note}\n",
-                    rel(folders, &path),
-                    describe_change(before.as_deref(), after.as_deref()),
-                );
-                (size, line)
-            })
-            .collect();
-        described.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
-        let extra = described.len().saturating_sub(WORK_LOG_FILES);
-        for (_, line) in described.iter().take(WORK_LOG_FILES) {
-            out.push_str(line);
-        }
-        if extra > 0 {
-            out.push_str(&format!("  - … and {extra} more files\n"));
-        }
+        out.push_str(&entry);
     }
     out
 }
 
-/// User notes as markdown. Empty bodies are omitted so they don't add noise.
-pub(super) fn render_notes(conn: &Connection, project_id: &str) -> String {
-    let rows: Vec<(String, String)> = conn
+/// One work-log entry: what the user asked, then how each file changed.
+pub(super) fn work_log_entry(
+    conn: &Connection,
+    prompt_id: i64,
+    text: &str,
+    folders: &[String],
+) -> String {
+    let text: String = text.chars().take(400).collect();
+    let mut out = format!("- {}\n", tidy(&text));
+    let rows: Vec<(String, Option<String>, Option<String>, bool)> = conn
         .prepare(
-            "SELECT title, text FROM notes
-             WHERE project_id = ?1 ORDER BY updated_at DESC, id DESC",
+            "SELECT path, before, after, reverted FROM changes
+             WHERE prompt_id = ?1 ORDER BY path",
         )
         .and_then(|mut st| {
-            let r = st.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let r = st.query_map([prompt_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0))
+            })?;
             r.collect()
         })
         .unwrap_or_default();
-    let mut body = String::new();
-    for (title, text) in rows {
-        let text = text.trim();
-        if text.is_empty() {
-            continue;
-        }
-        let heading = if title.trim().is_empty() {
-            "Untitled"
-        } else {
-            title.trim()
-        };
-        body.push_str(&format!("\n### {heading}\n{text}\n"));
+    // biggest change first, so the five that survive are the informative ones
+    let mut described: Vec<(usize, String)> = rows
+        .into_iter()
+        .map(|(path, before, after, reverted)| {
+            let size = before.as_deref().map_or(0, |b| b.lines().count())
+                + after.as_deref().map_or(0, |a| a.lines().count());
+            let note = if reverted { " (reverted)" } else { "" };
+            let line = format!(
+                "  - {}: {}{note}\n",
+                rel(folders, &path),
+                describe_change(before.as_deref(), after.as_deref()),
+            );
+            (size, line)
+        })
+        .collect();
+    described.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
+    let extra = described.len().saturating_sub(WORK_LOG_FILES);
+    for (_, line) in described.iter().take(WORK_LOG_FILES) {
+        out.push_str(line);
     }
+    if extra > 0 {
+        out.push_str(&format!("  - … and {extra} more files\n"));
+    }
+    out
+}
+
+/// A project's notes with a body, newest first: `(id, heading, text)`.
+pub(super) fn note_rows(conn: &Connection, project_id: &str) -> Vec<(i64, String, String)> {
+    conn.prepare(
+        "SELECT id, title, text FROM notes
+         WHERE project_id = ?1 ORDER BY updated_at DESC, id DESC",
+    )
+    .and_then(|mut st| {
+        let r = st.query_map([project_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        r.collect::<Result<Vec<_>, _>>()
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|(_, _, text)| !text.trim().is_empty())
+    .map(|(id, title, text)| {
+        let heading = if title.trim().is_empty() {
+            "Untitled".to_string()
+        } else {
+            title.trim().to_string()
+        };
+        (id, heading, text.trim().to_string())
+    })
+    .collect()
+}
+
+/// User notes as markdown. Empty bodies are omitted so they don't add noise.
+pub(super) fn render_notes(conn: &Connection, project_id: &str) -> String {
+    let body: String = note_rows(conn, project_id)
+        .into_iter()
+        .map(|(_, heading, text)| format!("\n### {heading}\n{text}\n"))
+        .collect();
     if body.is_empty() {
         String::new()
     } else {

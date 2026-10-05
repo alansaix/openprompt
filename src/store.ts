@@ -246,10 +246,26 @@ export type IdeIndexRow = {
   registered: boolean;
   /** Registered, but for another copy of OpenPrompt (repointed at next launch). */
   elsewhere: boolean;
+  /** Its agents' last connection and tool call, as the server recorded them. */
+  seen?: IdeIndexSeen | null;
+};
+export type IdeIndexSeen = {
+  /** The name the client gave (`claude-code`, `cursor-vscode`…). */
+  client: string;
+  connectedAt?: number;
+  callAt?: number;
+  tool?: string;
+  /** The project and folder the last call (or the connection) resolved to. */
+  project?: string | null;
+  folder?: string | null;
+  /** Why the last call found no project. */
+  error?: string | null;
 };
 export type IdeIndexStatus = {
   on: boolean;
   ides: IdeIndexRow[];
+  /** Why this copy of the app can't be the server IDEs run (macOS: not in Applications). */
+  problem?: string | null;
   failed?: { id: string; label: string; error: string }[];
 };
 export const ideIndexStatus = () => invoke<IdeIndexStatus>('ide_index_status');
@@ -1215,6 +1231,78 @@ export type IndexResult = {
 
 export const getContext = (projectId: string) =>
   invoke<ProjectContext>('get_context', { projectId });
+
+export type IndexCount = { name: string; files: number };
+export type IndexSize = { files: number; chars: number };
+/** A walk of a folder on disk, sorted by what the index makes of each file. */
+export type IndexSurvey = {
+  /** Text files the walk would index (at most `cap` of them). */
+  source: number;
+  large: number;
+  binary: number;
+  secret: number;
+  generated: number;
+  /** Dependency / build folders never walked, by name. */
+  skippedDirs: string[];
+  truncated: boolean;
+};
+/** What the index holds of one project folder. */
+export type IndexRepo = {
+  folder: string;
+  name: string;
+  missing: boolean;
+  files: number;
+  chars: number;
+  chunks: number;
+  lastIndexedAt: number;
+  languages: IndexCount[];
+  frameworks: string[];
+  /** Top-level folders by indexed file count. */
+  dirs: IndexCount[];
+  prompts: number;
+  lastPromptAt: number;
+  sources: { source: string; prompts: number }[];
+  changedFiles: number;
+  hotspots: { path: string; changes: number }[];
+  survey: IndexSurvey | null;
+};
+export type IndexDetails = {
+  repos: IndexRepo[];
+  /** Files the walk takes from one folder at most. */
+  cap: number;
+  maxFileKb: number;
+  roots: (IndexSize & { path: string; kind: 'file' | 'folder' })[];
+  /** Indexed files in no project folder and no added path. */
+  outside: IndexSize & { sample: string[] };
+  saved: { prompts: IndexSize; notes: IndexSize; chats: IndexSize; agentTasks: IndexSize };
+  /** Prompts captured with no folder, or one outside every project folder. */
+  unplacedPrompts: number;
+  total: IndexSize & { chunks: number };
+};
+export type IndexPreview = {
+  contextOn: boolean;
+  indexOn: boolean;
+  /** The `project_context` answer for the query, word for word. */
+  context: string;
+  contextChars: number;
+  /** How the query was read; a trailing `*` matches as a prefix. */
+  terms: string[];
+  files: {
+    path: string;
+    repo: string | null;
+    rel: string;
+    windows: { from: number; to: number; text: string }[];
+  }[];
+  /** Size of the `search_project` answer, and of its `paths` form. */
+  searchChars: number;
+  pathsChars: number;
+};
+/** What the index holds, folder by folder. Walks each folder on disk. */
+export const indexDetails = (projectId: string) =>
+  invoke<IndexDetails>('index_details', { projectId });
+/** What an agent asking about `query` would get from the index. */
+export const indexPreview = (projectId: string, query: string) =>
+  invoke<IndexPreview>('index_preview', { projectId, query });
 export const setProjectContext = (
   id: string,
   patch: { instructions?: string; enabled?: boolean; indexOn?: boolean }

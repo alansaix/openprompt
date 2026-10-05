@@ -202,6 +202,31 @@ pub fn drop_repo(project_id: &str) {
     let _ = std::fs::remove_dir_all(&repo);
 }
 
+/// Drop the repo of every project not in `keep` - a delete that raced a
+/// snapshot, or one from a build that never dropped them. Returns how many.
+pub fn drop_orphans(keep: &[String]) -> usize {
+    let keep: Vec<String> = keep.iter().map(|id| sanitize(id)).collect();
+    let mut n = 0;
+    for entry in std::fs::read_dir(base_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // the shared gitconfig is a file; every repo is a directory
+        if !entry.path().is_dir() || keep.contains(&name) {
+            continue;
+        }
+        let repo = entry.path();
+        let m = repo_lock(&repo);
+        let _guard = m.lock().unwrap_or_else(|e| e.into_inner());
+        if std::fs::remove_dir_all(&repo).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
 fn git_command(repo: &Path, args: &[&str]) -> Command {
     // Forward slashes: Git for Windows / MSYS eat `\` in `-C C:\Users\...`.
     let repo_arg = repo.to_string_lossy().replace('\\', "/");

@@ -49,6 +49,20 @@ pub fn get_context(project_id: String) -> Result<Value, String> {
     Ok(out)
 }
 
+/// What the index holds, repository by repository, for the Index page.
+#[tauri::command(async)]
+pub fn index_details(project_id: String) -> Result<Value, String> {
+    let store = read_store();
+    let conn = crate::db::open()?;
+    Ok(crate::context::details(&conn, &store, &project_id, true))
+}
+
+/// What an agent asking the index about `query` would get, and its cost.
+#[tauri::command(async)]
+pub fn index_preview(project_id: String, query: String) -> Result<Value, String> {
+    crate::context::preview(&project_id, &query)
+}
+
 /// Add index roots and rebuild in the background (`context-index` events).
 #[tauri::command]
 pub fn add_context_files(

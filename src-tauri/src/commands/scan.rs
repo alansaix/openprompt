@@ -8,9 +8,39 @@ use super::{log_line, INDEXING};
 
 /// Walk watched folders for file changes, forever, on a background thread.
 pub fn spawn_scan_loop() {
+    std::thread::spawn(|| {
+        wipe_without_projects();
+        scan_forever();
+    });
+}
+
+/// No project left, yet the database still holds rows or the free pages of
+/// deleted ones: what a build that did not wipe on the last delete left
+/// behind. Once at startup; a no-op when there is nothing to take.
+fn wipe_without_projects() {
+    if !crate::store::has_no_projects() {
+        return;
+    }
+    let Ok(conn) = crate::db::open() else {
+        return;
+    };
+    if !crate::db::has_leftovers(&conn) {
+        return;
+    }
+    match crate::db::wipe_all(&conn) {
+        Ok(rows) => log_line(&format!("no projects: wiped {rows} leftover rows")),
+        Err(e) => log_line(&format!("no projects: wipe failed: {e}")),
+    }
+    let swept = crate::prompt_git::drop_orphans(&[]) + crate::agents::drop_orphan_sessions(&[]);
+    if swept > 0 {
+        log_line(&format!("no projects: swept {swept} orphaned folders"));
+    }
+}
+
+fn scan_forever() -> ! {
     // Where each watched folder's repository stood on the last tick.
     let mut tips: std::collections::HashMap<String, Option<String>> = Default::default();
-    std::thread::spawn(move || loop {
+    loop {
         std::thread::sleep(std::time::Duration::from_secs(15));
         let store = read_store();
         let Ok(conn) = crate::db::open() else {
@@ -49,7 +79,11 @@ pub fn spawn_scan_loop() {
 
         // Rebuild stale indexes once per tick; rewrite the context file.
         for project in take_dirty() {
-            if !crate::store::is_active(&store, &project) {
+            // A project deleted after it was marked: re-indexing it would put
+            // its chats and transcripts back under an id nothing owns.
+            if !crate::store::project_exists(&read_store(), &project)
+                || !crate::store::is_active(&store, &project)
+            {
                 continue;
             }
             // never fight a user-triggered index for the write lock
@@ -66,7 +100,7 @@ pub fn spawn_scan_loop() {
         // The index write just finished; hand the pages and the WAL back so
         // a long session does not keep the whole database mapped.
         crate::db::release_memory(&conn);
-    });
+    }
 }
 
 /// Locked-project ids whose index was dropped, so they can be rebuilt on unlock.
@@ -122,6 +156,16 @@ pub fn mark_dirty(project_id: &str) {
     }
     if let Ok(mut d) = DIRTY.lock() {
         d.insert(project_id.to_string());
+    }
+}
+
+/// A deleted project: no pending re-index, nothing to restore on unlock.
+pub fn forget(project_id: &str) {
+    if let Ok(mut d) = DIRTY.lock() {
+        d.remove(project_id);
+    }
+    if let Ok(mut p) = PURGED.lock() {
+        p.remove(project_id);
     }
 }
 

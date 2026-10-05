@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use crate::store::read_store;
 
 use super::bundle::{evolution, project_name, render_notes, render_work_log, tech_stack};
+use super::focus::{focused_digest, focused_files};
 use super::index::{index_on, settings};
 use super::walk::reindex;
 
@@ -32,7 +33,7 @@ pub fn current_workspace(store: &Value, conn: &Connection, source: &str) -> Opti
 }
 
 /// Enhance payload for the workspace the IDE has open: the project's saved
-/// context plus the indexed files that match `draft`.
+/// context as far as `draft` needs it, plus the indexed lines that match it.
 pub fn enhance_context(source: &str, draft: &str, budget: usize) -> Option<(String, String)> {
     let store = read_store();
     let conn = crate::db::open().ok()?;
@@ -41,22 +42,28 @@ pub fn enhance_context(source: &str, draft: &str, budget: usize) -> Option<(Stri
     if !settings(&store, &project).1 {
         return None; // "Send with Enhance" is off for this project
     }
-    let digest = ide_digest(&project).ok()?;
+    // the hosted API and a one-shot CLI call have no tools to fetch the rest
+    let digest = focused_digest(&project, draft, FOCUSED_DIGEST_BUDGET, false).ok()?;
     Some((folder, with_files(&store, &project, &digest, draft, budget)))
 }
 
 /// Context for a request made inside a project (Agent Mode drafts, role briefs,
-/// commit messages): the live digest - goal, instructions, stack, work log
-/// across every folder - plus the indexed files that match `draft`. Empty when
-/// the project has context switched off.
+/// commit messages): the live digest - goal, instructions, stack, and the work
+/// across every folder that `draft` is about - plus the indexed lines that
+/// match it. Empty when the project has context switched off.
 pub fn request_context(project_id: &str, draft: &str, budget: usize) -> String {
     let store = read_store();
     if !settings(&store, project_id).1 {
         return String::new();
     }
-    let digest = ide_digest(project_id).unwrap_or_default();
+    let digest =
+        focused_digest(project_id, draft, FOCUSED_DIGEST_BUDGET, false).unwrap_or_default();
     with_files(&store, project_id, &digest, draft, budget)
 }
+
+/// A focused digest's share of an Enhance or request payload. Half the full
+/// digest's: it holds what the draft is about, not everything saved.
+const FOCUSED_DIGEST_BUDGET: usize = 6_000;
 
 /// The project's own instructions for the IDE the user is typing in, or for
 /// the project `folder` belongs to.
@@ -71,8 +78,8 @@ pub fn instructions_for(source: &str, folder: Option<&str>) -> Option<String> {
     (on && !instructions.is_empty()).then_some(instructions)
 }
 
-/// `digest`, trimmed, followed by the indexed files that match `draft` while
-/// `budget` allows and the project has its index switched on.
+/// `digest`, trimmed, followed by the lines of the indexed files that match
+/// `draft` while `budget` allows and the project has its index switched on.
 pub(super) fn with_files(
     store: &Value,
     project: &str,
@@ -88,28 +95,16 @@ pub(super) fn with_files(
         return out;
     };
 
-    let mut left = budget.saturating_sub(out.chars().count());
+    const HEADING: &str = "\n\n## Files relevant to this request\n";
+    let left = budget.saturating_sub(out.chars().count() + HEADING.len());
     if left < MIN_FILE_EXCERPT {
         return out; // the digest already fills the request
     }
-    let ranked = crate::db::rank_context_files(&conn, project, draft, MAX_RELEVANT_FILES);
-    if ranked.is_empty() {
-        return out;
-    }
-    out.push_str("\n\n## Files relevant to this request\n");
-    for (path, content) in ranked {
-        if left < MIN_FILE_EXCERPT {
-            break;
-        }
-        // leave room for the header, and never emit a stub too small to read
-        let room = left.saturating_sub(path.chars().count() + 16);
-        let body: String = content.chars().take(room).collect();
-        let cut = body.chars().count() < content.chars().count();
-        left = left.saturating_sub(body.chars().count() + path.chars().count() + 16);
-        out.push_str(&format!(
-            "\n--- {path} ---\n{body}{}\n",
-            if cut { "\n… (truncated)" } else { "" }
-        ));
+    // the lines around the draft's words, not whole chunks of each file
+    let files = focused_files(&conn, project, draft, MAX_RELEVANT_FILES, left);
+    if !files.trim().is_empty() {
+        out.push_str(HEADING);
+        out.push_str(&files);
     }
     out
 }
@@ -243,6 +238,10 @@ pub fn remove_leftovers(project_id: &str) -> Vec<String> {
 
 /// Re-index a project, and clear out what earlier versions wrote into its folders.
 pub fn autosync(conn: &Connection, project_id: &str) -> Result<Value, String> {
+    // Read fresh: a job queued before a delete must not index a dead project.
+    if !crate::store::project_exists(&read_store(), project_id) {
+        return Err("Project not found".into());
+    }
     let mut out = reindex(conn, project_id, None)?;
     let gone = remove_leftovers(project_id);
     if !gone.is_empty() {

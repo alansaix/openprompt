@@ -47,9 +47,12 @@ pub(super) fn read_text(p: &Path) -> Result<String, String> {
 }
 
 pub fn upsert(conn: &Connection, project_id: &str, path: &str, text: &str) -> Result<(), String> {
+    // An update, not OR REPLACE: REPLACE deletes the old row without firing
+    // the delete trigger, which left its `context_fts` entry behind forever.
     conn.execute(
-        "INSERT OR REPLACE INTO context_files(project_id, path, content, at)
-         VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO context_files(project_id, path, content, at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(project_id, path) DO UPDATE SET content = excluded.content, at = excluded.at",
         params![project_id, path, text, now_ms() as i64],
     )
     .map_err(err)?;

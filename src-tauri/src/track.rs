@@ -650,6 +650,11 @@ fn forget_prompt_turn(prompt_id: i64) {
     with_turns(|m| m.retain(|_, t| t.prompt_id != prompt_id));
 }
 
+/// A deleted project's open turns go with it, so none seals into a dead id.
+pub fn forget_project(project_id: &str) {
+    forget_project_turns(project_id);
+}
+
 fn forget_project_turns(project_id: &str) {
     with_turns(|m| m.retain(|(pid, _), _| pid != project_id));
 }

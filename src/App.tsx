@@ -21,12 +21,15 @@ import { AgentLanding } from '@/components/agent-landing';
 import { ProjectWorkspace, type WorkspaceTab } from '@/components/project-workspace';
 import { restoreSession, signOut as endSession, type AuthSession } from '@/lib/auth';
 import { closeProjectTerminals } from '@/lib/terminals';
+import { forgetDrafts } from '@/lib/use-draft';
+import { shareIndexWithIdes } from '@/components/ide-index-card';
 import {
   createProject,
   setProjectActive,
   getPrompts,
   absorbStore,
   getStore,
+  ideIndexStatus,
   legalAccepted,
   retainPrompts,
   storeRevision,
@@ -348,6 +351,16 @@ function App() {
         setSelected(created.id);
         goPrompts();
         toast('Project created - monitoring its folders');
+        // Its agents reach the other folders only through the IDE index.
+        void ideIndexStatus()
+          .then(st => {
+            if (st.on || !st.ides.some(i => i.found)) return;
+            toast.warning("IDE agents can't see this project yet", {
+              description: 'Sharing the project index with IDE agents is off.',
+              action: { label: 'Turn on', onClick: () => void shareIndexWithIdes() },
+            });
+          })
+          .catch(() => {});
       }
     } catch (e) {
       toast.error(String(e));
@@ -452,6 +465,7 @@ function App() {
             try {
               const s = await invoke<Store>('delete_project', { id });
               closeProjectTerminals(id);
+              forgetDrafts(id);
               const next = s.projects ?? [];
               setStore(prev => absorbStore(prev, { ...s, projects: next }));
               if (selected === id || !next.some(p => p.id === selected)) {

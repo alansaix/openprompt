@@ -142,6 +142,18 @@ polls `ax_trusted` and shows the red banner until granted.
 Prompts also record the git `branch` and short `commit` at capture time
 (shown as badges in the prompt detail pane).
 
+**Deleting a project** (`delete_project`) removes every row it owns - prompts,
+usage, changes, baselines, index, notes, team agents, Agent Mode chats and
+their messages - with `secure_delete` on, so the freed pages are zeroed rather
+than left holding the text; plus its mini-git repo
+(`~/.openprompt/prompt-git/<id>`) and Agent Mode transcripts
+(`~/.openprompt/viking/.../sessions/<id>`). A re-index queued before the delete
+is dropped, not run against the dead id. Deleting the **last** project empties
+every table and FTS index (unassigned prompts and rows earlier builds orphaned
+included), then `VACUUM`s the file and truncates the WAL. Credentials, the
+device id, transcript offsets and `usage-sync.json` stay: they are not project
+data, and the last is how the website learns the project's days are gone.
+
 ## 3. The project index
 
 `context/walk.rs::reindex` builds one **universal index** from, in order:
@@ -150,18 +162,40 @@ Prompts also record the git `branch` and short `commit` at capture time
    from every connected CLI and IDE,
 2. a walk of each project folder and each user-added `indexPaths` root
    (max 600 files per folder; hidden/build/vendor dirs, lockfiles, secrets,
-   binaries and files > 256 KB are skipped),
+   binaries and files > 256 KB are skipped - by name and size, before they
+   take a place under the cap),
 3. Agent Mode's OpenViking task transcripts (newest 20, stored under their
    `viking://` URIs) - a finished pipeline run marks the project dirty so the
    next autosync folds it in. The same index flows back the other way: the
    agent pipeline reads the project digest, so both modes share one context.
 
-Retrieval ranks BM25 over ~50-line chunks (path weighted 10× the body) with a
-recency bonus for files the project's recent prompts changed - no model
-download, nothing to set up. Background jobs stream progress on the
+Retrieval ranks BM25 over ~50-line chunks (path weighted 10× the body), then
+by how many of the request's words a chunk holds, with a recency bonus for
+files the project's recent prompts changed - no model download, nothing to set
+up. Near-misses (a file sharing one word with the request) are cut, and what
+goes out is the lines around the match with their line numbers, not whole
+chunks (`context/focus.rs`; see
+[Agent Mode](4-agent-mode.md#8-the-project-index-for-every-agent-mcprs-contextsharers)). Background jobs stream progress on the
 **`context-index`** Tauri event (`scanning → indexing → done|error`), which
 `context-view.tsx` renders as the progress bar. Commands:
 `add_context_files`, `remove_context_files`, `sync_context`.
+
+**What the index holds, per repository.** A project can span four or five
+repositories, so the project's **Index** page splits the index by folder
+(`index_details` → `context/details.rs`, rendered by `index-details.tsx`). Each
+folder's card shows its branch, files and approximate tokens indexed, coverage
+against a stat-only walk of the folder on disk (`walk::survey`: how many text
+files it has, and a warning when it has more than the 600 the walk takes), what
+was left out and why (secrets, generated, binary, over 256 KB, never-walked
+folders such as `node_modules`), languages, frameworks from its manifests, its
+top folders by file count, the prompts captured there by tool, and the files
+prompts changed most. Below that: the added paths, changed files outside every
+folder, and the saved prompts, notes and Agent Mode chats, each with its size.
+
+**Preview** (`index_preview`) asks the index the way an agent would: type a
+task and see the `project_context` answer word for word, the words the task was
+matched as (`delet*`), and the files and lines `search_project` would return,
+grouped by repository, with what each answer costs in tokens.
 
 IDE agents reach the index through OpenPrompt's MCP server (see
 [Agent Mode](4-agent-mode.md#8-the-project-index-for-every-agent-mcprs-contextsharers)),
@@ -185,15 +219,16 @@ End to end (`enhance.rs`):
    base64 payload, 56 kB body cap) are ordered by "Prioritize OpenPrompt" and
    quota headroom, and a provider that is out of quota hands over to the next
    while "Continue when quota runs out" is on.
-4. Full mode attaches `enhance_context`: the project's saved context, built
-   live (≤ 12 000 chars; no file in the folder needed), plus up to 4 ranked
-   file excerpts when `indexOn` (total budget 20 000 chars), and asks the model
-   to use only what the draft needs. Target length stays near the draft's (about
+4. Full mode attaches `enhance_context`: the part of the project's saved
+   context the draft is about, built live (≤ 6 000 chars; no file in the folder
+   needed), plus the matching lines of up to 4 ranked files when `indexOn`
+   (total budget 20 000 chars), and asks the model to use only what the draft
+   needs. Target length stays near the draft's (about
    1.5× its words + 20, at most 400). Wording mode is the draft alone: grammar
    and clarity at about its own length. Both write in the developer's own
    voice, never asking them anything. Agent Mode drafts, team role briefs and
-   commit messages use `context::request_context`, the same digest-plus-files
-   across every folder of the project.
+   commit messages use `context::request_context`, the same focused
+   digest-plus-lines across every folder of the project.
 5. The result is written back into the IDE's chat box and the tray flashes
    "Enhanced".
 
@@ -232,6 +267,7 @@ whole prompt. Reverted changes are flagged, and prompt rows show
 | `src/components/workspace/detail-panes.tsx` | `PromptDiffPane` - the selected prompt's text, source/branch badges, per-file diffs, Copy and Revert.                                                                    |
 | `src/components/diff-sheet.tsx`             | `FileDiff` - unified GitHub-style diff (LCS line matching, collapsible context, side-by-side image diffs).                                                               |
 | `src/components/context-view.tsx`           | Per-project settings: instructions, context/index toggles, index paths (native file dialog), progress via `listen('context-index')`.                                     |
+| `src/components/index-details.tsx`          | The Index page's per-repository breakdown and the Preview of what an agent gets for a task.                                                                              |
 | `src/components/workspace/usage-pane.tsx`   | The Usage tab (see [section 7](#7-usage)).                                                                                                                               |
 | `src/store.ts`                              | All types (`Prompt`, `Project`, `FileChange`, `ProjectContext`, `IndexProgress`…) and `invoke` wrappers.                                                                 |
 

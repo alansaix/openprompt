@@ -6,8 +6,8 @@ use std::path::Path;
 
 use crate::store::read_store;
 
-use super::err;
 use super::index::{prompt_change_paths, prompt_count, read_text, upsert, user_paths};
+use super::{err, MAX_FILE_BYTES};
 
 /// Directories that are never source: dependencies, build output, caches.
 const SKIP_DIRS: [&str; 14] = [
@@ -61,13 +61,31 @@ fn is_secret(name: &str) -> bool {
         || SKIP_SECRET_SUFFIXES.iter().any(|s| n.ends_with(s))
 }
 
-/// Cap on files pulled from one user-added folder.
-const MAX_FOLDER_FILES: usize = 600;
+/// Media, archives, fonts and build objects: never text, so never indexed.
+/// Known by name, so they are left out before they count against the cap.
+const BINARY_SUFFIXES: [&str; 40] = [
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".icns", ".bmp", ".tif", ".tiff", ".avif",
+    ".heic", ".psd", ".pdf", ".zip", ".gz", ".tgz", ".tar", ".7z", ".rar", ".woff", ".woff2",
+    ".ttf", ".otf", ".eot", ".mp3", ".mp4", ".mov", ".wav", ".ogg", ".webm", ".exe", ".dll", ".so",
+    ".dylib", ".bin", ".db", ".sqlite", ".wasm", ".class",
+];
+
+fn is_binary(name: &str) -> bool {
+    let n = name.to_lowercase();
+    BINARY_SUFFIXES.iter().any(|s| n.ends_with(s))
+}
+
+/// Cap on files pulled from one folder.
+pub(super) const MAX_FOLDER_FILES: usize = 600;
+
+fn is_generated(name: &str) -> bool {
+    SKIP_NAMES.contains(&name) || SKIP_SUFFIXES.iter().any(|s| name.ends_with(s))
+}
 
 fn is_source(rel: &str, name: &str) -> bool {
     !is_secret(name)
-        && !SKIP_NAMES.contains(&name)
-        && !SKIP_SUFFIXES.iter().any(|s| name.ends_with(s))
+        && !is_generated(name)
+        && !is_binary(name)
         && !rel.split('/').any(|seg| SKIP_DIRS.contains(&seg))
 }
 
@@ -99,7 +117,10 @@ fn for_each_source(root: &Path, mut f: impl FnMut(&Path) -> bool) {
                 .unwrap_or(&p)
                 .to_string_lossy()
                 .replace('\\', "/");
-            if !is_source(&rel, &name) {
+            // too big to index: left out here, not after it took a place
+            // under the cap (the listing already has the size)
+            let large = e.metadata().is_ok_and(|m| m.len() > MAX_FILE_BYTES);
+            if large || !is_source(&rel, &name) {
                 continue;
             }
             if !f(&p) {
@@ -107,6 +128,75 @@ fn for_each_source(root: &Path, mut f: impl FnMut(&Path) -> bool) {
             }
         }
     }
+}
+
+/// What a walk of `root` finds, without reading a file: the source files the
+/// index would take - at most [`MAX_FOLDER_FILES`] of them - and what it
+/// leaves out, and why. For the Index page's per-repository view.
+#[derive(Debug, Default, PartialEq)]
+pub struct Survey {
+    pub source: usize,
+    pub large: usize,
+    pub binary: usize,
+    pub secret: usize,
+    pub generated: usize,
+    /// Folders never walked (dependencies, build output), by name.
+    pub skipped_dirs: Vec<String>,
+    /// Stopped counting at [`SURVEY_LIMIT`] entries.
+    pub truncated: bool,
+}
+
+/// Entries a survey looks at before it stops counting.
+const SURVEY_LIMIT: usize = 50_000;
+
+/// Walk `root` as the index does - hidden entries and [`SKIP_DIRS`] are not
+/// entered - and sort every file by what the index makes of it.
+pub fn survey(root: &Path) -> Survey {
+    let mut out = Survey::default();
+    let mut seen = 0usize;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(crate::paths::readable(&dir)) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            seen += 1;
+            if seen > SURVEY_LIMIT {
+                out.truncated = true;
+                return out;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                if !SKIP_DIRS.contains(&name.as_str()) {
+                    stack.push(e.path());
+                } else if !out.skipped_dirs.contains(&name) {
+                    out.skipped_dirs.push(name);
+                }
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            let bucket = if is_secret(&name) {
+                &mut out.secret
+            } else if is_generated(&name) {
+                &mut out.generated
+            } else if is_binary(&name) {
+                &mut out.binary
+            } else if e.metadata().is_ok_and(|m| m.len() > MAX_FILE_BYTES) {
+                &mut out.large
+            } else {
+                &mut out.source
+            };
+            *bucket += 1;
+        }
+    }
+    out.skipped_dirs.sort();
+    out
 }
 
 /// Walk a user-chosen folder; returns `(absolute path, content)` for source files.

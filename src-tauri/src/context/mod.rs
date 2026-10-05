@@ -1,13 +1,18 @@
-//! Per-project context index, walk, bundle, and `.openprompt` context file.
+//! Per-project context index, walk, bundle, focused retrieval, and cleanup of
+//! the `.openprompt` context file earlier versions wrote.
 
 pub(crate) mod bundle;
+pub(crate) mod details;
 pub(crate) mod file;
+pub(crate) mod focus;
 pub(crate) mod index;
 pub(crate) mod share;
 pub(crate) mod walk;
 
 pub use bundle::*;
+pub use details::details;
 pub use file::*;
+pub use focus::*;
 pub use index::*;
 pub use share::*;
 pub use walk::*;

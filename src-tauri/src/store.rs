@@ -83,6 +83,25 @@ fn write_locked(v: &Value) -> Result<(), String> {
     out
 }
 
+/// The store says in so many words that there are no projects: the file is
+/// there, parses, and its list is empty. Not the same as a store that could
+/// not be read, which [`read_store`] also turns into no projects.
+pub fn has_no_projects() -> bool {
+    std::fs::read_to_string(store_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .is_some_and(|v| v["projects"].as_array().is_some_and(|a| a.is_empty()))
+}
+
+/// The project is in the store. `is_active` and `paused_flag` read a missing
+/// project as active, so anything acting on a project id it held on to (a
+/// dirty mark, a queued job) asks this first.
+pub fn project_exists(store: &Value, project_id: &str) -> bool {
+    store["projects"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|p| p["id"].as_str() == Some(project_id)))
+}
+
 /// Every folder a project watches.
 pub fn project_folders(store: &Value, project_id: &str) -> Vec<String> {
     let Some(p) = store["projects"]

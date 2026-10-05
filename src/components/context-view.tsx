@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
+  EyeIcon,
   FileIcon,
   FileTextIcon,
   FolderIcon,
@@ -52,12 +53,14 @@ import {
   getContext,
   getStore,
   gitProject,
+  indexDetails,
   removeContextFiles,
   projectFolders,
   setProjectFolders,
   setProjectContext,
   syncContext,
-  type GitProject,
+  type GitInfo,
+  type IndexDetails,
   type IndexProgress,
   type IndexResult,
   type ProjectContext,
@@ -67,6 +70,9 @@ import {
 } from '@/store';
 import { useTeamRules } from '@/lib/use-team-rules';
 import { MAX_PROJECT_FOLDERS } from '@/components/create-project-dialog';
+import { IdeIndexNotice } from '@/components/ide-index-card';
+import { IndexPreviewPanel, IndexRepos } from '@/components/index-details';
+import { fmtInt } from '@/lib/usage';
 import {
   SettingsSection,
   settingsBodyTextClass,
@@ -77,12 +83,13 @@ import {
 const textareaClass =
   'min-h-32 w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
 
-type ProjectSettingsNavId = 'folders' | 'instructions' | 'index';
+type ProjectSettingsNavId = 'folders' | 'instructions' | 'index' | 'preview';
 
 const PROJECT_SETTINGS_NAV: { id: ProjectSettingsNavId; label: string; icon: LucideIcon }[] = [
   { id: 'folders', label: 'Folders', icon: FolderIcon },
   { id: 'instructions', label: 'Instructions', icon: FileTextIcon },
   { id: 'index', label: 'Index', icon: LayersIcon },
+  { id: 'preview', label: 'Preview', icon: EyeIcon },
 ];
 
 function reportSkipped(skipped: SkippedFile[] | undefined) {
@@ -162,22 +169,24 @@ export function ContextView({
   // Folders are the routing key: save to the backend, not local state.
   const folders = projectFolders(project);
 
-  // Which folders are gone from disk. A project keeps watching a folder that
-  // disappears - it may be an unmounted drive - so this page is where the user
-  // finds out which one and decides whether to drop it.
-  const [missing, setMissing] = useState<ReadonlySet<string>>(new Set());
+  // Each folder's repository: its branch for the index view, and whether it
+  // is gone from disk. A project keeps watching a folder that disappears - it
+  // may be an unmounted drive - so this page is where the user finds out which
+  // one and decides whether to drop it.
+  const [gitRepos, setGitRepos] = useState<GitInfo[]>([]);
   useEffect(() => {
     let live = true;
     gitProject(project.id)
-      .then(
-        (g: GitProject) =>
-          live && setMissing(new Set(g.repos.filter(r => r.missing).map(r => r.folder)))
-      )
-      .catch(() => live && setMissing(new Set()));
+      .then(g => live && setGitRepos(g.repos))
+      .catch(() => live && setGitRepos([]));
     return () => {
       live = false;
     };
   }, [project.id, JSON.stringify(folders)]);
+  const missing = useMemo(
+    () => new Set(gitRepos.filter(r => r.missing).map(r => r.folder)),
+    [gitRepos]
+  );
 
   // A team that lists its repositories allows only clones of them as folders.
   const listed = useTeamRules().repos;
@@ -208,6 +217,22 @@ export function ContextView({
   useEffect(() => {
     setSection('folders');
   }, [project.id]);
+
+  // What the index holds, folder by folder: read when the Index page opens,
+  // and again after every index job (each reloads `ctx`). It walks the
+  // folders on disk, so nothing reads it while the page is closed.
+  const [details, setDetails] = useState<IndexDetails | null>(null);
+  useEffect(() => {
+    if (section !== 'index') return;
+    let live = true;
+    indexDetails(project.id)
+      .then(d => live && setDetails(d))
+      .catch(e => live && toast.error(String(e)));
+    return () => {
+      live = false;
+    };
+  }, [project.id, section, ctx]);
+  useEffect(() => setDetails(null), [project.id]);
 
   // Background index jobs emit `context-index` — never block the UI thread.
   useEffect(() => {
@@ -375,6 +400,7 @@ export function ContextView({
       </Sidebar>
       <SidebarInset className="min-h-0 overflow-y-auto overscroll-none">
         <div className={settingsPageClass}>
+          <IdeIndexNotice key={project.id} />
           {section === 'folders' && (
             <SettingsSection
               title="Project folders"
@@ -622,7 +648,12 @@ export function ContextView({
                           {p.path}
                         </span>
                         <Badge variant="outline" className="ml-auto h-5 shrink-0 text-sm">
-                          {p.kind}
+                          {(() => {
+                            const n = details?.roots.find(r => r.path === p.path)?.files;
+                            return n === undefined
+                              ? p.kind
+                              : `${fmtInt(n)} file${n === 1 ? '' : 's'}`;
+                          })()}
                         </Badge>
                         <Button
                           size="icon-sm"
@@ -643,6 +674,10 @@ export function ContextView({
               </div>
             </SettingsSection>
           )}
+
+          {section === 'index' && <IndexRepos details={details} git={gitRepos} />}
+
+          {section === 'preview' && <IndexPreviewPanel projectId={project.id} />}
         </div>
       </SidebarInset>
       <AlertDialog

@@ -1406,6 +1406,37 @@ pub fn new_chat() -> Result<(), String> {
     Ok(())
 }
 
+/// A deleted project's Agent Mode transcripts, and its chat if it is the one
+/// in memory. Nothing re-indexes them: the project is gone.
+pub fn drop_project(project_id: &str) {
+    let _ = std::fs::remove_dir_all(viking_session_dir(project_id));
+    let mut task = TASK.lock().unwrap_or_else(|e| e.into_inner());
+    if task
+        .as_ref()
+        .is_some_and(|t| t["projectId"].as_str() == Some(project_id))
+    {
+        *task = None;
+    }
+}
+
+/// Drop the transcripts of every project not in `keep`. Returns how many.
+pub fn drop_orphan_sessions(keep: &[String]) -> usize {
+    let Some(sessions) = viking_session_dir("x").parent().map(PathBuf::from) else {
+        return 0;
+    };
+    let mut n = 0;
+    for entry in std::fs::read_dir(&sessions).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.path().is_dir()
+            && !keep.contains(&name)
+            && std::fs::remove_dir_all(entry.path()).is_ok()
+        {
+            n += 1;
+        }
+    }
+    n
+}
+
 /// Wipe a project's persisted agent context. Returns how many files went.
 pub fn clear_context(project_id: &str) -> Result<usize, String> {
     let dir = viking_session_dir(project_id);
@@ -1600,11 +1631,12 @@ pub fn start(
 /// The thread this message joins and the context every prompt of it carries:
 /// `(thread id, earlier turns, context)`. A follow-up joins the chat already
 /// on screen; New chat (or another project) drops it and this becomes turn one
-/// of a fresh thread. Context is viking L0/L1, the project index digest, and
-/// the last turns of this chat - a Build turn after a Plan turn must see the plan.
-fn open_thread(project_id: &str, folder: &str) -> (Value, Value, String) {
+/// of a fresh thread. Context is viking L0/L1, the part of the project index
+/// digest `goal` is about, and the last turns of this chat - a Build turn after
+/// a Plan turn must see the plan.
+fn open_thread(project_id: &str, folder: &str, goal: &str) -> (Value, Value, String) {
     let mut context = viking_load(project_id);
-    if let Ok(digest) = crate::context::ide_digest(project_id) {
+    if let Ok(digest) = crate::context::focused_digest(project_id, goal, 4000, true) {
         if !digest.trim().is_empty() {
             context.push_str("\n\n### Project index digest\n");
             context.push_str(&truncate_chars(&digest, 4000));
@@ -1652,7 +1684,7 @@ fn chat_prompt(agent_id: &str, folder: &str, goal: &str, context: &str) -> Strin
 /// answers, streaming, and the reply joins the thread like any other turn.
 fn run_chat(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
     let available = healthy_agents();
-    let (thread_id, history, context) = open_thread(project_id, folder);
+    let (thread_id, history, context) = open_thread(project_id, folder, goal);
     let mut task = json!({
         "id": thread_id,
         "history": history,
@@ -1767,7 +1799,7 @@ fn run(app: &tauri::AppHandle, project_id: &str, folder: &str, goal: &str) {
         }
     }
     let available = healthy_agents();
-    let (thread_id, history, context) = open_thread(project_id, folder);
+    let (thread_id, history, context) = open_thread(project_id, folder, goal);
     let mut task = json!({
         "id": thread_id,
         "history": history,

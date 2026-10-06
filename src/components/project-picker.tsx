@@ -2,46 +2,17 @@
 // column; opening it replaces the prompts/changes panel with the project list.
 
 import * as React from 'react';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
-import { CreateProjectDialog, MAX_PROJECT_NAME_LEN } from '@/components/create-project-dialog';
-import { exportProjectPrompts } from '@/lib/export-prompts';
-import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
+import { CreateProjectDialog } from '@/components/create-project-dialog';
 import {
   BookOpenIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   CirclePlusIcon,
-  DownloadIcon,
-  MoreHorizontalIcon,
-  PauseIcon,
-  PencilIcon,
-  PlayIcon,
   SearchIcon,
   Settings2Icon,
-  Trash2Icon,
 } from 'lucide-react';
-import { toast } from 'sonner';
 import { PaneEmpty, paneToolbarClass } from '@/components/workspace/shared';
 import { isActive, isLocked, type Project } from '@/store';
 
@@ -492,9 +463,6 @@ type ProjectPickerProps = {
   onOpenChange: (open: boolean) => void;
   onSelect: (id: string) => void;
   onCreate: (name: string, folders: string[]) => void;
-  onToggleActive: (id: string, active: boolean) => void;
-  onDelete: (id: string) => void;
-  onRename: (id: string, name: string) => void;
   onOpenContext: (id: string) => void;
   sidebarWidthPx?: number;
 };
@@ -506,19 +474,9 @@ function useProjectPickerState({
   onOpenChange,
   onSelect,
   onCreate,
-  onToggleActive,
-  onDelete,
-  onRename,
-  onOpenContext,
 }: ProjectPickerProps) {
   const [filter, setFilter] = React.useState('');
   const [createOpen, setCreateOpen] = React.useState(false);
-  const [pendingDelete, setPendingDelete] = React.useState<Project | null>(null);
-  const [renaming, setRenaming] = React.useState<{
-    id: string;
-    name: string;
-    original: string;
-  } | null>(null);
 
   const current = projects.find(p => p.id === selectedId);
   const q = filter.trim().toLowerCase();
@@ -527,13 +485,6 @@ function useProjectPickerState({
   React.useEffect(() => {
     if (!open) setFilter('');
   }, [open]);
-
-  const commitRename = () => {
-    if (!renaming) return;
-    const next = renaming.name.trim();
-    if (next && next !== renaming.original) onRename(renaming.id, next);
-    setRenaming(null);
-  };
 
   const pick = (id: string) => {
     onSelect(id);
@@ -546,19 +497,10 @@ function useProjectPickerState({
     setFilter,
     createOpen,
     setCreateOpen,
-    pendingDelete,
-    setPendingDelete,
-    renaming,
-    setRenaming,
     shown,
     q,
-    commitRename,
     pick,
     onCreate,
-    onToggleActive,
-    onDelete,
-    onOpenContext,
-    onOpenChange,
     selectedId,
     projects,
   };
@@ -572,9 +514,6 @@ export function ProjectPickerTrigger({
   onOpenChange,
   onSelect,
   onCreate,
-  onToggleActive,
-  onDelete,
-  onRename,
   onOpenContext,
   sidebarWidthPx,
 }: ProjectPickerProps) {
@@ -585,9 +524,6 @@ export function ProjectPickerTrigger({
     onOpenChange,
     onSelect,
     onCreate,
-    onToggleActive,
-    onDelete,
-    onRename,
     onOpenContext,
   });
 
@@ -649,9 +585,6 @@ export function ProjectListPanel({
   onOpenChange,
   onSelect,
   onCreate,
-  onToggleActive,
-  onDelete,
-  onRename,
   onOpenContext,
 }: ProjectPickerProps) {
   const s = useProjectPickerState({
@@ -661,12 +594,8 @@ export function ProjectListPanel({
     onOpenChange,
     onSelect,
     onCreate,
-    onToggleActive,
-    onDelete,
-    onRename,
     onOpenContext,
   });
-  const rules = useTeamRules();
 
   if (!open) return null;
 
@@ -710,131 +639,36 @@ export function ProjectListPanel({
                 {s.q ? 'Matching' : 'Recent'}
               </p>
               {s.shown.map(p => (
-                <div key={p.id} className="group relative flex items-center pr-1">
-                  {s.renaming?.id === p.id ? (
-                    <div className="flex flex-1 items-center gap-2 px-3 py-2">
-                      <Input
-                        autoFocus
-                        className="h-9 text-sm font-normal"
-                        value={s.renaming.name}
-                        maxLength={MAX_PROJECT_NAME_LEN}
-                        onChange={e => s.setRenaming({ ...s.renaming!, name: e.target.value })}
-                        onBlur={s.commitRename}
-                        onKeyDown={e => {
-                          if (e.key === 'Enter') s.commitRename();
-                          if (e.key === 'Escape') s.setRenaming(null);
-                        }}
-                      />
-                    </div>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        className={
-                          'flex min-w-0 flex-1 items-center gap-2 py-2 pr-9 pl-3 text-left text-sm ' +
-                          (p.id === s.selectedId ? 'bg-row-selected' : 'hover:bg-muted/80')
-                        }
-                        onClick={() => s.pick(p.id)}
-                      >
-                        <BookOpenIcon
-                          className={
-                            isLocked(p)
-                              ? 'size-4 shrink-0 text-destructive'
-                              : 'size-4 shrink-0 opacity-60'
-                          }
-                          aria-label={isLocked(p) ? 'Locked' : undefined}
-                        />
-                        <span className="min-w-0 flex-1 truncate font-normal leading-relaxed">
-                          {p.name}
-                        </span>
-                        {!isLocked(p) && !isActive(p) && (
-                          <span
-                            className="size-2 shrink-0 rounded-full border border-muted-foreground/50"
-                            title="Monitoring paused"
-                          />
-                        )}
-                        {p.id === s.selectedId && (
-                          <ChevronUpIcon className="size-4 shrink-0 text-muted-foreground" />
-                        )}
-                      </button>
-                      <DropdownMenu>
-                        <DropdownMenuTrigger
-                          render={
-                            <button
-                              type="button"
-                              className="absolute top-1/2 right-1 flex size-7 -translate-y-1/2 items-center justify-center rounded opacity-0 transition-opacity group-hover:opacity-100 hover:bg-muted"
-                            />
-                          }
-                        >
-                          <MoreHorizontalIcon className="size-4" />
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="w-44" finalFocus={false}>
-                          <DropdownMenuItem
-                            onClick={() =>
-                              s.setRenaming({ id: p.id, name: p.name, original: p.name })
-                            }
-                          >
-                            <PencilIcon />
-                            Rename
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            // resuming is always allowed; a team can keep monitoring on
-                            disabled={isLocked(p) || (isActive(p) && !rules.can('pauseProjects'))}
-                            title={
-                              isActive(p) && !rules.can('pauseProjects')
-                                ? LOCKED_BY_TEAM
-                                : undefined
-                            }
-                            onClick={() => s.onToggleActive(p.id, !isActive(p))}
-                          >
-                            {isActive(p) ? <PauseIcon /> : <PlayIcon />}
-                            {isActive(p) ? 'Pause monitoring' : 'Resume monitoring'}
-                          </DropdownMenuItem>
-                          {rules.can('exportPrompts') && (
-                            <DropdownMenuSub>
-                              <DropdownMenuSubTrigger>
-                                <DownloadIcon />
-                                Export prompts
-                              </DropdownMenuSubTrigger>
-                              <DropdownMenuSubContent>
-                                <DropdownMenuItem
-                                  onClick={() => {
-                                    void exportProjectPrompts(p, 'md')
-                                      .then(() => toast('Exported as Markdown'))
-                                      .catch(e => toast.error(String(e)));
-                                  }}
-                                >
-                                  Markdown (.md)
-                                </DropdownMenuItem>
-                                <DropdownMenuItem
-                                  onClick={() => {
-                                    void exportProjectPrompts(p, 'txt')
-                                      .then(() => toast('Exported as text'))
-                                      .catch(e => toast.error(String(e)));
-                                  }}
-                                >
-                                  Text (.txt)
-                                </DropdownMenuItem>
-                              </DropdownMenuSubContent>
-                            </DropdownMenuSub>
-                          )}
-                          {rules.can('deleteProjects') && (
-                            <>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuItem
-                                variant="destructive"
-                                onClick={() => s.setPendingDelete(p)}
-                              >
-                                <Trash2Icon />
-                                Delete
-                              </DropdownMenuItem>
-                            </>
-                          )}
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </>
+                <button
+                  key={p.id}
+                  type="button"
+                  className={
+                    'flex w-full min-w-0 items-center gap-2 py-2 pr-3 pl-3 text-left text-sm ' +
+                    (p.id === s.selectedId ? 'bg-row-selected' : 'hover:bg-muted/80')
+                  }
+                  onClick={() => s.pick(p.id)}
+                >
+                  <BookOpenIcon
+                    className={
+                      isLocked(p)
+                        ? 'size-4 shrink-0 text-destructive'
+                        : 'size-4 shrink-0 opacity-60'
+                    }
+                    aria-label={isLocked(p) ? 'Locked' : undefined}
+                  />
+                  <span className="min-w-0 flex-1 truncate font-normal leading-relaxed">
+                    {p.name}
+                  </span>
+                  {!isLocked(p) && !isActive(p) && (
+                    <span
+                      className="size-2 shrink-0 rounded-full border border-muted-foreground/50"
+                      title="Monitoring paused"
+                    />
                   )}
-                </div>
+                  {p.id === s.selectedId && (
+                    <ChevronUpIcon className="size-4 shrink-0 text-muted-foreground" />
+                  )}
+                </button>
               ))}
             </>
           )}
@@ -846,37 +680,6 @@ export function ProjectListPanel({
         onOpenChange={s.setCreateOpen}
         onCreate={s.onCreate}
       />
-
-      <AlertDialog
-        open={s.pendingDelete !== null}
-        onOpenChange={v => {
-          if (!v) s.setPendingDelete(null);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete project?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This will permanently delete{' '}
-              <span className="font-medium text-foreground">{s.pendingDelete?.name}</span> and all
-              of its prompts. This action cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              className="h-9"
-              variant="destructive"
-              onClick={() => {
-                if (s.pendingDelete) s.onDelete(s.pendingDelete.id);
-                s.setPendingDelete(null);
-              }}
-            >
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </>
   );
 }

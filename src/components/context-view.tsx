@@ -3,14 +3,18 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
+  DownloadIcon,
   EyeIcon,
   FileIcon,
   FileTextIcon,
   FolderIcon,
   FolderPlusIcon,
   LayersIcon,
+  PauseIcon,
+  PlayIcon,
   PlusIcon,
   RefreshCwIcon,
+  Settings2Icon,
   Trash2Icon,
   XIcon,
   type LucideIcon,
@@ -35,6 +39,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
   Sidebar,
@@ -59,6 +64,8 @@ import {
   setProjectFolders,
   setProjectContext,
   syncContext,
+  isActive,
+  isLocked,
   type GitInfo,
   type IndexDetails,
   type IndexProgress,
@@ -68,8 +75,9 @@ import {
   type SkippedFile,
   type Store,
 } from '@/store';
-import { useTeamRules } from '@/lib/use-team-rules';
-import { MAX_PROJECT_FOLDERS } from '@/components/create-project-dialog';
+import { exportProjectPrompts } from '@/lib/export-prompts';
+import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
+import { MAX_PROJECT_FOLDERS, MAX_PROJECT_NAME_LEN } from '@/components/create-project-dialog';
 import { IdeIndexNotice } from '@/components/ide-index-card';
 import { IndexPreviewPanel, IndexRepos } from '@/components/index-details';
 import { fmtInt } from '@/lib/usage';
@@ -83,9 +91,13 @@ import {
 const textareaClass =
   'min-h-32 w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
 
-type ProjectSettingsNavId = 'folders' | 'instructions' | 'index' | 'preview';
+/** General actions share one width so Pause, Export, and Delete line up. */
+const settingsActionClass = 'w-48 shrink-0';
+
+type ProjectSettingsNavId = 'general' | 'folders' | 'instructions' | 'index' | 'preview';
 
 const PROJECT_SETTINGS_NAV: { id: ProjectSettingsNavId; label: string; icon: LucideIcon }[] = [
+  { id: 'general', label: 'General', icon: Settings2Icon },
   { id: 'folders', label: 'Folders', icon: FolderIcon },
   { id: 'instructions', label: 'Instructions', icon: FileTextIcon },
   { id: 'index', label: 'Index', icon: LayersIcon },
@@ -154,17 +166,25 @@ function toastResult(r: IndexResult, verb: string) {
 export function ContextView({
   project,
   onStore,
+  onRename,
+  onToggleActive,
+  onDelete,
 }: {
   project: Project;
   onStore: (s: Store) => void;
+  onRename: (id: string, name: string) => void | Promise<void>;
+  onToggleActive: (id: string, active: boolean) => void | Promise<void>;
+  onDelete: (id: string) => void | Promise<void>;
 }) {
   const [ctx, setCtx] = useState<ProjectContext | null>(null);
   const [draft, setDraft] = useState('');
+  const [nameDraft, setNameDraft] = useState(project.name);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<ProgressState | null>(null);
   const [dropping, setDropping] = useState(false);
-  const [section, setSection] = useState<ProjectSettingsNavId>('folders');
+  const [section, setSection] = useState<ProjectSettingsNavId>('general');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmDeleteProject, setConfirmDeleteProject] = useState(false);
 
   // Folders are the routing key: save to the backend, not local state.
   const folders = projectFolders(project);
@@ -189,7 +209,8 @@ export function ContextView({
   );
 
   // A team that lists its repositories allows only clones of them as folders.
-  const listed = useTeamRules().repos;
+  const rules = useTeamRules();
+  const listed = rules.repos;
   const saveFolders = async (next: string[]) => {
     try {
       onStore(await setProjectFolders(project.id, next));
@@ -215,8 +236,13 @@ export function ContextView({
   }, [load]);
 
   useEffect(() => {
-    setSection('folders');
+    setSection('general');
+    setConfirmDeleteProject(false);
   }, [project.id]);
+
+  useEffect(() => {
+    setNameDraft(project.name);
+  }, [project.id, project.name]);
 
   // What the index holds, folder by folder: read when the Index page opens,
   // and again after every index job (each reloads `ctx`). It walks the
@@ -344,6 +370,25 @@ export function ContextView({
     };
   }, [addPaths]);
 
+  const commitRename = () => {
+    const next = nameDraft.trim();
+    if (!next) {
+      setNameDraft(project.name);
+      return;
+    }
+    if (next === project.name) return;
+    void onRename(project.id, next);
+  };
+
+  const exportPrompts = (format: 'md' | 'txt') => {
+    void exportProjectPrompts(project, format)
+      .then(() => toast(format === 'md' ? 'Exported as Markdown' : 'Exported as text'))
+      .catch(e => toast.error(String(e)));
+  };
+
+  const monitoringOn = isActive(project);
+  const pauseLocked = monitoringOn && !rules.can('pauseProjects');
+
   const saveInstructions = async () => {
     try {
       onStore(await setProjectContext(project.id, { instructions: draft }));
@@ -401,6 +446,88 @@ export function ContextView({
       <SidebarInset className="min-h-0 overflow-y-auto overscroll-none">
         <div className={settingsPageClass}>
           <IdeIndexNotice key={project.id} />
+          {section === 'general' && (
+            <>
+              <SettingsSection
+                title="Name"
+                description="Shown in the project list and in the top bar."
+              >
+                <Input
+                  value={nameDraft}
+                  maxLength={MAX_PROJECT_NAME_LEN}
+                  aria-label="Project name"
+                  onChange={e => setNameDraft(e.target.value)}
+                  onBlur={commitRename}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') e.currentTarget.blur();
+                  }}
+                />
+              </SettingsSection>
+
+              <SettingsSection
+                title="Monitoring"
+                description={
+                  monitoringOn
+                    ? 'Prompts typed in these folders are saved.'
+                    : 'Monitoring is paused. Prompts typed here are not saved until you resume.'
+                }
+              >
+                <Button
+                  variant="outline"
+                  className={settingsActionClass}
+                  disabled={isLocked(project) || pauseLocked}
+                  title={pauseLocked ? LOCKED_BY_TEAM : undefined}
+                  onClick={() => void onToggleActive(project.id, !monitoringOn)}
+                >
+                  {monitoringOn ? <PauseIcon /> : <PlayIcon />}
+                  {monitoringOn ? 'Pause monitoring' : 'Resume monitoring'}
+                </Button>
+              </SettingsSection>
+
+              {rules.can('exportPrompts') && (
+                <SettingsSection
+                  title="Export prompts"
+                  description="Download the prompts in this project as a file."
+                >
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant="outline"
+                      className={settingsActionClass}
+                      onClick={() => exportPrompts('md')}
+                    >
+                      <DownloadIcon />
+                      Markdown (.md)
+                    </Button>
+                    <Button
+                      variant="outline"
+                      className={settingsActionClass}
+                      onClick={() => exportPrompts('txt')}
+                    >
+                      <DownloadIcon />
+                      Text (.txt)
+                    </Button>
+                  </div>
+                </SettingsSection>
+              )}
+
+              {rules.can('deleteProjects') && (
+                <SettingsSection
+                  title="Delete project"
+                  description="Permanently delete this project and all of its prompts."
+                >
+                  <Button
+                    variant="destructive"
+                    className={settingsActionClass}
+                    onClick={() => setConfirmDeleteProject(true)}
+                  >
+                    <Trash2Icon />
+                    Delete project
+                  </Button>
+                </SettingsSection>
+              )}
+            </>
+          )}
+
           {section === 'folders' && (
             <SettingsSection
               title="Project folders"
@@ -680,6 +807,31 @@ export function ContextView({
           {section === 'preview' && <IndexPreviewPanel projectId={project.id} />}
         </div>
       </SidebarInset>
+      <AlertDialog open={confirmDeleteProject} onOpenChange={setConfirmDeleteProject}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete project?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will permanently delete{' '}
+              <span className="font-medium text-foreground">{project.name}</span> and all of its
+              prompts. This action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="h-9"
+              variant="destructive"
+              onClick={() => {
+                setConfirmDeleteProject(false);
+                void onDelete(project.id);
+              }}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <AlertDialog
         open={confirmDelete}
         onOpenChange={open => !busy && !open && setConfirmDelete(false)}

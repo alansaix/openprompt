@@ -367,6 +367,42 @@ function App() {
     }
   };
 
+  const renameProject = async (id: string, name: string) => {
+    try {
+      const s = await invoke<Store>('rename_project', { id, name });
+      setStore(prev => absorbStore(prev, s));
+      toast('Project renamed');
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  const toggleProjectActive = async (id: string, active: boolean) => {
+    try {
+      const s = await setProjectActive(id, active);
+      setStore(prev => absorbStore(prev, s));
+      toast(active ? 'Monitoring resumed' : 'Monitoring paused');
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  const deleteProject = async (id: string) => {
+    try {
+      const s = await invoke<Store>('delete_project', { id });
+      closeProjectTerminals(id);
+      forgetDrafts(id);
+      const next = s.projects ?? [];
+      setStore(prev => absorbStore(prev, { ...s, projects: next }));
+      if (selected === id || !next.some(p => p.id === selected)) {
+        setSelected(next[0]?.id ?? '');
+        goPrompts();
+      }
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
       {platform === 'macos' && axEngineOn && !trusted ? (
@@ -424,6 +460,9 @@ function App() {
               <ContextView
                 project={selectedProject}
                 onStore={s => setStore(prev => absorbStore(prev, s))}
+                onRename={renameProject}
+                onToggleActive={toggleProjectActive}
+                onDelete={deleteProject}
               />
             ) : (
               <Empty className="border-0 py-16">
@@ -452,39 +491,7 @@ function App() {
             setSelected(id);
           }}
           onCreateProject={handleCreate}
-          onToggleActive={async (id, active) => {
-            try {
-              const s = await setProjectActive(id, active);
-              setStore(prev => absorbStore(prev, s));
-              toast(active ? 'Monitoring resumed' : 'Monitoring paused');
-            } catch (e) {
-              toast.error(String(e));
-            }
-          }}
-          onDeleteProject={async id => {
-            try {
-              const s = await invoke<Store>('delete_project', { id });
-              closeProjectTerminals(id);
-              forgetDrafts(id);
-              const next = s.projects ?? [];
-              setStore(prev => absorbStore(prev, { ...s, projects: next }));
-              if (selected === id || !next.some(p => p.id === selected)) {
-                setSelected(next[0]?.id ?? '');
-                goPrompts();
-              }
-            } catch (e) {
-              toast.error(String(e));
-            }
-          }}
-          onRenameProject={async (id, name) => {
-            try {
-              const s = await invoke<Store>('rename_project', { id, name });
-              setStore(prev => absorbStore(prev, s));
-              toast('Project renamed');
-            } catch (e) {
-              toast.error(String(e));
-            }
-          }}
+          onDeleteProject={deleteProject}
           onOpenContext={id => {
             setSelected(id);
             setView('context');

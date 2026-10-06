@@ -31,6 +31,7 @@ function ScrollableTextarea({
   maxClassName,
   rows = 2,
   footer,
+  scrollBoth = false,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -40,26 +41,33 @@ function ScrollableTextarea({
   rows?: number;
   /** Tools pinned under the text, inside the field's border (not scrolled). */
   footer?: React.ReactNode;
+  /** Description: vertical and horizontal bars on the field itself. */
+  scrollBoth?: boolean;
 }) {
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
 
   React.useLayoutEffect(() => {
+    if (scrollBoth) return;
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = '0';
     el.style.height = `${el.scrollHeight}px`;
-  }, [value]);
+  }, [value, scrollBoth]);
 
   React.useEffect(() => {
     const wrapper = scrollRef.current;
     const textarea = textareaRef.current;
     if (!wrapper || !textarea) return;
+    const scroller = scrollBoth ? textarea : wrapper;
     const onWheel = (e: WheelEvent) => {
-      if (wrapper.scrollHeight <= wrapper.clientHeight) return;
+      const maxY = scroller.scrollHeight - scroller.clientHeight;
+      const maxX = scroller.scrollWidth - scroller.clientWidth;
+      if (maxY <= 0 && maxX <= 0) return;
       e.preventDefault();
       e.stopPropagation();
-      wrapper.scrollTop += e.deltaY;
+      if (maxY > 0) scroller.scrollTop += e.deltaY;
+      if (maxX > 0) scroller.scrollLeft += e.shiftKey && e.deltaX === 0 ? e.deltaY : e.deltaX;
     };
     wrapper.addEventListener('wheel', onWheel, { passive: false });
     textarea.addEventListener('wheel', onWheel, { passive: false });
@@ -67,18 +75,24 @@ function ScrollableTextarea({
       wrapper.removeEventListener('wheel', onWheel);
       textarea.removeEventListener('wheel', onWheel);
     };
-  }, []);
+  }, [scrollBoth]);
 
   return (
     <div className="rounded-md border border-border bg-input focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40">
       <div
         ref={scrollRef}
-        data-commit-scroll=""
-        className={`overflow-y-auto overscroll-y-contain ${maxClassName}`}
+        data-commit-scroll={scrollBoth ? undefined : ''}
+        className={scrollBoth ? undefined : `overflow-y-auto overscroll-y-contain ${maxClassName}`}
       >
         <textarea
           ref={textareaRef}
-          className={`block w-full resize-none border-0 bg-transparent px-2.5 py-2 text-sm font-normal leading-relaxed whitespace-pre-wrap outline-none focus-visible:outline-none ${minClassName}`}
+          wrap={scrollBoth ? 'off' : 'soft'}
+          data-commit-scroll={scrollBoth ? '' : undefined}
+          className={
+            scrollBoth
+              ? `block w-full resize-none border-0 bg-transparent px-2.5 py-2 text-sm font-normal leading-relaxed whitespace-pre outline-none focus-visible:outline-none ${value ? 'overflow-auto' : 'overflow-hidden'} ${minClassName} ${maxClassName}`
+              : `block w-full resize-none border-0 bg-transparent px-2.5 py-2 text-sm font-normal leading-relaxed whitespace-pre-wrap outline-none focus-visible:outline-none ${minClassName}`
+          }
           placeholder={placeholder}
           rows={rows}
           value={value}
@@ -514,6 +528,7 @@ export function ChangesPane({
           minClassName="min-h-16"
           maxClassName="max-h-32"
           rows={3}
+          scrollBoth
           footer={
             <Button
               variant="ghost"

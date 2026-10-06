@@ -68,23 +68,23 @@ const CAPTURE_SOURCES = [
 export type SettingsNavId =
   | 'plan'
   | 'agents'
+  | 'capture'
   | 'notch'
   | 'appearance'
   | 'app'
   | 'github'
   | 'permissions'
-  | 'capture'
   | 'privacy';
 
 const SETTINGS_NAV: { id: SettingsNavId; label: string; icon: LucideIcon }[] = [
   { id: 'plan', label: 'Plan', icon: CreditCardIcon },
   { id: 'agents', label: 'Agents', icon: BotIcon },
+  { id: 'capture', label: 'Capture', icon: ScanTextIcon },
   { id: 'notch', label: 'Notch', icon: PanelRightIcon },
   { id: 'appearance', label: 'Appearance', icon: SunIcon },
   { id: 'app', label: 'App', icon: AppWindowIcon },
   { id: 'github', label: 'GitHub', icon: GitBranchIcon },
   { id: 'permissions', label: 'Permissions', icon: ShieldIcon },
-  { id: 'capture', label: 'Capture', icon: ScanTextIcon },
   { id: 'privacy', label: 'Privacy', icon: ScaleIcon },
 ];
 
@@ -368,7 +368,13 @@ function UpdatesCard() {
       title="Updates"
       description={version ? `Version ${version}.` : 'Check for a newer version.'}
     >
-      <Button variant="outline" size="sm" disabled={busy} onClick={() => void run()}>
+      <Button
+        variant="outline"
+        size="sm"
+        className="w-48 shrink-0"
+        disabled={busy}
+        onClick={() => void run()}
+      >
         {busy ? 'Checking...' : 'Check for updates'}
       </Button>
     </SettingsSection>

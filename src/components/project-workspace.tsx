@@ -178,9 +178,7 @@ type Props = {
   onSignOut: () => void | Promise<void>;
   onSelectProject: (id: string) => void;
   onCreateProject: (name: string, folders: string[]) => void;
-  onToggleActive: (id: string, active: boolean) => void;
   onDeleteProject: (id: string) => void;
-  onRenameProject: (id: string, name: string) => void;
   onOpenContext: (id: string) => void;
   prompts: (Prompt & { project: string })[];
   /** Unfiltered - the chat history must not shrink when the thread is filtered. */
@@ -218,9 +216,7 @@ export function ProjectWorkspace({
   onSignOut,
   onSelectProject,
   onCreateProject,
-  onToggleActive,
   onDeleteProject,
-  onRenameProject,
   onOpenContext,
   prompts,
   allPrompts,
@@ -340,9 +336,6 @@ export function ProjectWorkspace({
     onOpenChange: setProjectPickerOpen,
     onSelect: onSelectProject,
     onCreate: onCreateProject,
-    onToggleActive,
-    onDelete: onDeleteProject,
-    onRename: onRenameProject,
     onOpenContext,
     sidebarWidthPx: sidebarWidth,
   };

@@ -59,6 +59,29 @@ pub(crate) fn post(path: &str, body: &Value) -> Result<Value, String> {
         )
         .send_json(body)
         .map_err(|e| format!("Couldn't reach {url}: {e}"))?;
+    answer(resp)
+}
+
+/// GET one desktop route and return the parsed JSON.
+pub(crate) fn get(path: &str) -> Result<Value, String> {
+    let token = crate::auth::id_token().ok_or(SIGN_IN_REQUIRED)?;
+    let url = format!("{}{path}", base());
+    let resp = ureq::get(&url)
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .header("Authorization", &format!("Bearer {token}"))
+        .header(
+            "User-Agent",
+            concat!("OpenPrompt/", env!("CARGO_PKG_VERSION"), " (desktop)"),
+        )
+        .call()
+        .map_err(|e| format!("Couldn't reach {url}: {e}"))?;
+    answer(resp)
+}
+
+/// A desktop route's JSON answer, or why there is none.
+fn answer(resp: ureq::http::Response<ureq::Body>) -> Result<Value, String> {
     let status = resp.status().as_u16();
     let raw = resp
         .into_body()
@@ -109,8 +132,16 @@ pub fn place(project: Option<&str>, folder: &str) -> Value {
             .find(|s| !s.is_empty())
             .map(str::to_string)
     });
-    let branch = root.as_deref().and_then(|_| crate::git::current_branch(folder));
-    json!({ "day": day, "projectId": id, "project": name, "repo": repo, "branch": branch })
+    let repo_id = root
+        .as_deref()
+        .and_then(|r| crate::identity::repo_id(&store, &id, r));
+    let branch = root
+        .as_deref()
+        .and_then(|_| crate::git::current_branch(folder));
+    // the account-wide id, as the usage sync sends it
+    let uid = crate::identity::project_uid(&store, &id).unwrap_or(id);
+    json!({ "day": day, "projectId": uid, "project": name, "repo": repo,
+            "repoId": repo_id, "branch": branch })
 }
 
 /// Rewrite a prompt, with the project's context as a separate field.
@@ -143,9 +174,11 @@ pub fn enhance(
 
 /// Write a commit message from a diff.
 pub fn commit_message(diff: &str, place: &Value) -> Result<(String, String), String> {
-    let (body, _) = fit(diff, MAX_COMMIT_BODY_BYTES, |d| {
-        json!({ "diff64": b64(d.as_bytes()), "place": place })
-    });
+    let (body, _) = fit(
+        diff,
+        MAX_COMMIT_BODY_BYTES,
+        |d| json!({ "diff64": b64(d.as_bytes()), "place": place }),
+    );
     let v = post("/api/desktop/commit", &body)?;
     let summary = v["summary"].as_str().unwrap_or("").trim().to_string();
     if summary.is_empty() {

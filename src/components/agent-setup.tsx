@@ -1,12 +1,6 @@
 import * as React from 'react';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
-import {
-  AlertTriangleIcon,
-  CheckCircle2Icon,
-  CopyIcon,
-  ExternalLinkIcon,
-  RefreshCwIcon,
-} from 'lucide-react';
+import { AlertTriangleIcon, CheckCircle2Icon, CopyIcon, RefreshCwIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { listen } from '@tauri-apps/api/event';
 
@@ -20,7 +14,6 @@ import {
 } from '@/components/ui/select';
 import { PermissionDialog } from '@/components/permission-dialog';
 import { permissionKey } from '@/lib/legal';
-import { useAgentStatus } from '@/lib/use-agent-status';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import {
@@ -29,7 +22,6 @@ import {
   agentStatus,
   cachedAgentStatus,
   connectAgent,
-  openUrl,
   refreshAgent,
   permissionStatus,
   disconnectAgent,
@@ -211,7 +203,7 @@ export function AgentSetup({
       const next = await agentStatus(true);
       setStatus(next);
       onLoaded?.(next);
-      const ready = next.agents.filter(a => a.id !== 'openprompt' && a.command && !a.connected);
+      const ready = next.agents.filter(a => a.command && !a.connected);
       toast(
         ready.length
           ? `Ready to connect: ${ready.map(a => a.label).join(', ')}`
@@ -301,12 +293,9 @@ export function AgentSetup({
     }
   };
 
-  // Onboarding lists CLIs only. Settings shows OpenPrompt when the plan can connect it.
-  const rows: AgentRow[] = (
-    compact
-      ? KNOWN_CLIS.map(k => status?.agents.find(a => a.id === k.id) ?? placeholderRow(k))
-      : (status?.agents ?? KNOWN_CLIS.map(placeholderRow))
-  ).filter(a => a.id !== 'openprompt' || (!compact && a.command));
+  const rows: AgentRow[] = compact
+    ? KNOWN_CLIS.map(k => status?.agents.find(a => a.id === k.id) ?? placeholderRow(k))
+    : (status?.agents ?? KNOWN_CLIS.map(placeholderRow));
 
   return (
     <div className={framed ? 'min-w-0 space-y-3' : 'contents'}>
@@ -342,9 +331,7 @@ export function AgentSetup({
               busy={busy}
               compact={compact}
               padded={framed}
-              onConnect={() =>
-                a.id === 'openprompt' ? void connect(a.id) : requestConnect(a.id, a.label)
-              }
+              onConnect={() => requestConnect(a.id, a.label)}
               onRefresh={() => void refresh(a.id)}
               onDisconnect={() => void disconnect(a.id)}
               onModel={m => void pickModel(a.id, m)}
@@ -394,111 +381,6 @@ export function AgentSetup({
         />
       )}
 
-      {error && (
-        <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-          {error}
-        </p>
-      )}
-    </div>
-  );
-}
-
-/** Billing lives on the website - Stripe Checkout and the portal are hosted redirects. */
-const DASHBOARD_URL = 'https://openprompt.tech/dashboard';
-
-/** Hosted OpenPrompt agent: Connect / Disconnect on Pro and Team, same as a CLI row. */
-export function OpenPromptAgentPanel({
-  allowed,
-  pro,
-  onToggled,
-}: {
-  allowed: boolean;
-  /** Pro or Team: the connect switch is on these plans. */
-  pro: boolean;
-  onToggled?: () => void;
-}) {
-  const status = useAgentStatus();
-  const connected = status?.agents.find(a => a.id === 'openprompt')?.connected ?? allowed;
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState('');
-
-  const toggle = async (on: boolean) => {
-    if (busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      if (on) {
-        await connectAgent('openprompt');
-        toast('OpenPrompt connected');
-      } else {
-        await disconnectAgent('openprompt');
-        toast('Agent disconnected');
-      }
-      onToggled?.();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const canSwitch = pro && allowed;
-  const rules = useTeamRules();
-  const connectLocked = !rules.can('connectAgents') || !rules.agentAllowed('openprompt');
-
-  return (
-    <div className="min-w-0">
-      <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-3 sm:gap-3">
-        <div className="min-w-0 flex-1 basis-[min(100%,10rem)]">
-          <p className="flex items-center gap-2 truncate text-sm font-normal leading-relaxed">
-            OpenPrompt
-            {!pro && (
-              <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-xs font-medium text-primary">
-                Pro
-              </span>
-            )}
-          </p>
-          <p className="truncate text-sm text-muted-foreground">
-            {canSwitch
-              ? connected
-                ? 'Connected · no CLI to install'
-                : 'Ready to connect · no CLI to install'
-              : 'Included on Pro and Team · no CLI to install'}
-          </p>
-        </div>
-        {canSwitch ? (
-          connected ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-8 shrink-0"
-              disabled={busy}
-              onClick={() => void toggle(false)}
-            >
-              {busy ? 'Disconnecting…' : 'Disconnect'}
-            </Button>
-          ) : (
-            <Button
-              size="sm"
-              className="h-8 shrink-0"
-              disabled={busy || connectLocked}
-              title={connectLocked ? LOCKED_BY_TEAM : undefined}
-              onClick={() => void toggle(true)}
-            >
-              {busy ? 'Connecting…' : 'Connect'}
-            </Button>
-          )
-        ) : (
-          <Button
-            size="sm"
-            className="h-8 shrink-0 gap-1.5 text-sm"
-            onClick={() => void openUrl(DASHBOARD_URL).catch(() => {})}
-          >
-            Upgrade to Pro
-            <ExternalLinkIcon className="size-3.5" />
-          </Button>
-        )}
-      </div>
       {error && (
         <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
           {error}
@@ -610,8 +492,6 @@ function AgentLine({
   // The team rules out this agent, or connecting (and model changes) altogether.
   const blocked = agent.blocked === true || !rules.agentAllowed(agent.id);
   const connectLocked = blocked || !rules.can('connectAgents');
-  // Hosted agent: "not ready" means sign in, not install a CLI.
-  const hosted = agent.id === 'openprompt';
   /**
    * Connected, but the CLI told us it has no account behind it. The handshake
    * only proves the program starts — every prompt fails until this is dealt
@@ -623,16 +503,10 @@ function AgentLine({
     : needsSignIn
       ? 'Connected · not signed in'
       : binding
-        ? hosted
-          ? 'Connected · hosted'
-          : `Connected · ${[binding.agent, binding.agentVersion].filter(Boolean).join(' ')}`
-        : hosted
-          ? agent.command
-            ? 'Ready · nothing to install'
-            : 'Recommended · no CLI to install'
-          : agent.command || agent.cliFound
-            ? (agent.cliVersion ?? 'Installed')
-            : 'Not installed';
+        ? `Connected · ${[binding.agent, binding.agentVersion].filter(Boolean).join(' ')}`
+        : agent.command || agent.cliFound
+          ? (agent.cliVersion ?? 'Installed')
+          : 'Not installed';
 
   // Models from connect-time; onboarding hides the picker (choice is in Settings).
   const models = compact ? [] : (binding?.models ?? []);
@@ -697,7 +571,7 @@ function AgentLine({
         <div className="flex shrink-0 gap-1.5">
           {/* Settings only, except on a row that is signed out: there this is the
               only way back to a working connection, so the clutter earns itself. */}
-          {!hosted && (!compact || needsSignIn) && (
+          {(!compact || needsSignIn) && (
             <Button
               variant={needsSignIn ? 'default' : 'outline'}
               size="sm"
@@ -721,27 +595,23 @@ function AgentLine({
         <Button
           className="relative shrink-0 overflow-hidden transition-colors"
           size="sm"
-          // Hosted: sign in. CLI: the binary has to be on this machine.
+          // The binary has to be on this machine.
           disabled={!!busy || !agent.command || connectLocked}
           title={
             connectLocked
               ? LOCKED_BY_TEAM
               : agent.command
-                ? hosted
-                  ? 'Use the hosted agent in the chat'
-                  : `Use ${agent.label} in the OpenPrompt chat. Nothing is downloaded.`
-                : hosted
-                  ? 'Sign in to OpenPrompt first'
-                  : 'Run the install command below first'
+                ? `Use ${agent.label} in the OpenPrompt chat. Nothing is downloaded.`
+                : 'Run the install command below first'
           }
           onClick={onConnect}
         >
           {/* Names what it connects to: an installed CLI reads a bare "Connect" as a download. */}
           <span className="invisible" aria-hidden>
-            {hosted ? 'Connecting…' : 'Connect to OpenPrompt'}
+            Connect to OpenPrompt
           </span>
           <span className="absolute inset-0 grid place-items-center">
-            {working ? 'Connecting…' : hosted ? 'Connect' : 'Connect to OpenPrompt'}
+            {working ? 'Connecting…' : 'Connect to OpenPrompt'}
           </span>
         </Button>
       )}

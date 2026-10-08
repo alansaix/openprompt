@@ -28,9 +28,6 @@ const FREE_PROJECT_LIMIT: u64 = 5;
 /// Named agents a free project may define. Mirrors FREE_TEAM_AGENTS on the site.
 const FREE_TEAM_AGENT_LIMIT: u64 = 3;
 
-/// Free-plan OpenPrompt-agent allowance. Pro and Team include the agent; the server enforces.
-const FREE_AGENT_TOKENS: u64 = 0;
-
 static CACHE: Mutex<Option<(u64, Value)>> = Mutex::new(None);
 
 /// When the plan snapshot was last stored. The UI poll uses this so a plan
@@ -60,17 +57,6 @@ fn offline_default() -> Value {
         "projects": { "count": 0, "limit": FREE_PROJECT_LIMIT },
         "teamAgents": { "limit": FREE_TEAM_AGENT_LIMIT },
         "features": { "promptContext": true, "codebaseIndexing": true },
-        "agent": {
-            "tokens": 0,
-            "turns": 0,
-            "limit": FREE_AGENT_TOKENS,
-            "remaining": FREE_AGENT_TOKENS,
-            // Own 6h window, not the 24h one above.
-            "resetSeconds": 6 * 60 * 60,
-            "available": false,
-            // No window has started offline; empty means unknown, not a fake deadline.
-            "resetsAt": "",
-        },
         "resetsAt": Value::Null,
         "resetSeconds": 86_400,
         "stale": true,
@@ -82,10 +68,6 @@ fn load_disk() -> Option<Value> {
     let mut v: Value = serde_json::from_str(&raw).ok()?;
     // whatever was on disk describes a window that has probably closed
     v["stale"] = json!(true);
-    // Fill a missing `agent` block from free defaults (pre-Agent-Mode caches).
-    if !v["agent"].is_object() {
-        v["agent"] = offline_default()["agent"].clone();
-    }
     Some(v)
 }
 
@@ -243,8 +225,9 @@ pub fn spawn_sync_loop(app: AppHandle) {
     });
 }
 
-fn is_pro(snap: &Value) -> bool {
-    snap["tier"].as_str() == Some("pro")
+/// Pro or Team, on whatever snapshot is to hand.
+fn is_paid(snap: &Value) -> bool {
+    matches!(snap["tier"].as_str(), Some("pro" | "team"))
 }
 
 /// Human-friendly "resets in …", from the snapshot's ISO reset time.
@@ -367,31 +350,16 @@ pub fn lock_limit() -> Option<u64> {
     snap["projects"]["limit"].as_u64()
 }
 
-/// Whether the hosted OpenPrompt agent is on this plan. Stale snapshots allow it.
-pub fn openprompt_agent_allowed() -> bool {
-    agent_allowed_in(&snapshot(false))
-}
-
-/// [`openprompt_agent_allowed`] from what is already known - the last snapshot
-/// in memory, else on disk - without fetching one. For views that must answer
-/// at once; the sync loop keeps that snapshot current.
-pub fn openprompt_agent_allowed_cached() -> bool {
+/// Whether this account is on Pro or Team, from what is already known - the
+/// last snapshot in memory, else on disk - without fetching one. It orders
+/// Enhance and commit messages ("Prioritize OpenPrompt"), it gates nothing, so
+/// the last known plan is good enough; signed out, it is Free.
+pub fn paid_plan_cached() -> bool {
     let known = CACHE
         .lock()
         .ok()
         .and_then(|guard| guard.as_ref().map(|(_, v)| v.clone()));
-    agent_allowed_in(&known.or_else(load_disk).unwrap_or_else(offline_default))
-}
-
-fn agent_allowed_in(snap: &Value) -> bool {
-    if snap["stale"].as_bool() == Some(true) {
-        return true;
-    }
-    if is_pro(snap) || snap["tier"].as_str() == Some("team") {
-        return true;
-    }
-    snap["agent"]["available"].as_bool() == Some(true)
-        || snap["agent"]["limit"].as_u64().unwrap_or(0) > 0
+    is_paid(&known.or_else(load_disk).unwrap_or_else(offline_default))
 }
 
 /// Named agents a project may define, or `None` for unlimited. Stale allows.
@@ -447,16 +415,10 @@ mod tests {
     #[test]
     fn offline_default_is_free_and_stale() {
         let d = offline_default();
-        assert!(!is_pro(&d));
+        assert!(!is_paid(&d));
         assert_eq!(d["stale"], json!(true));
         assert_eq!(d["features"]["codebaseIndexing"], json!(true));
         assert_eq!(d["projects"]["limit"], json!(FREE_PROJECT_LIMIT));
-        assert_eq!(d["agent"]["limit"], json!(FREE_AGENT_TOKENS));
-        assert_eq!(d["agent"]["remaining"], json!(FREE_AGENT_TOKENS));
-        assert_eq!(d["agent"]["tokens"], json!(0));
-        assert_eq!(d["agent"]["available"], json!(false));
-        assert_eq!(d["agent"]["resetSeconds"], json!(6 * 60 * 60));
-        assert_ne!(d["agent"]["resetSeconds"], d["resetSeconds"]);
     }
 
     fn snap(tier: &str, commit: u64) -> Value {
@@ -514,17 +476,10 @@ mod tests {
     }
 
     #[test]
-    fn pro_and_team_both_include_the_hosted_agent() {
-        assert!(agent_allowed_in(&json!({ "tier": "pro", "stale": false })));
-        assert!(agent_allowed_in(&json!({
-            "tier": "team",
-            "stale": false,
-            "agent": { "available": false, "limit": 0 }
-        })));
-        assert!(!agent_allowed_in(&json!({
-            "tier": "free",
-            "stale": false,
-            "agent": { "available": false, "limit": 0 }
-        })));
+    fn pro_and_team_are_the_paid_plans() {
+        assert!(is_paid(&json!({ "tier": "pro", "stale": false })));
+        assert!(is_paid(&json!({ "tier": "team", "stale": true })));
+        assert!(!is_paid(&json!({ "tier": "free", "stale": false })));
+        assert!(!is_paid(&offline_default()));
     }
 }

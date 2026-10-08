@@ -83,6 +83,7 @@ const repos: UsageRepo[] = [
 
 const report = (prompts: UsagePrompt[]): UsageReport => ({
   generatedAt: NOW,
+  countedFrom: null,
   folders: ['/w/app'],
   paths: ['src/login.ts', 'src/app.ts', 'README.md'],
   prompts,

@@ -9,7 +9,6 @@ export const AGENT_LIMITATIONS: string[] = [
   'AI output can be wrong. Generated code, commit messages, and rewritten prompts may contain mistakes, insecure patterns, or confident-sounding claims that are simply false. Review everything before you rely on it.',
   'Agents edit real files. In Agent Mode a coding agent creates, changes, and deletes files in the folders you grant it, and runs commands on your machine. Work in version control and commit before you start, so anything unwanted can be undone.',
   'Local CLI agents (Claude, Codex, Cursor, Antigravity) run under your own accounts and licences. What they send, retain, and charge for is governed by that vendor, not by OpenPrompt.',
-  'Hosted agents run on Amazon Bedrock. Model availability, rate limits, and occasional outright failures come with the service; a task can stop midway, and a stopped task can leave partial edits behind.',
   'File and prompt monitoring is best effort. OpenPrompt can miss a prompt, attribute one to the wrong project, or record a change late - it is a record of your work, not an audit log.',
   'Nothing here is professional advice. OpenPrompt does not review your code for security, licensing, or compliance.',
 ];

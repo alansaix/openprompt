@@ -2,9 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
 
-import { FeatureToggle, OpenPromptAgentPanel, ModelSelect } from '@/components/agent-setup';
+import { FeatureToggle, ModelSelect } from '@/components/agent-setup';
 import { PermissionsCard } from '@/components/permissions-card';
-import { AgentMeter } from '@/components/plan-card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -14,7 +13,6 @@ import {
   ACCOUNT_EVENT,
   accountState,
   getStore,
-  openpromptAgentConfig,
   saveSettings,
   SETTINGS_CHANGED,
   a2aEndpoints,
@@ -22,7 +20,6 @@ import {
   listTeamAgents,
   type AccountState,
   type AgentRow,
-  type BedrockModelRow,
   type Settings,
   type A2AEndpoint,
   type Store,
@@ -79,11 +76,9 @@ export function AgentSettingsView({
     };
   }, []);
 
-  const pro = account?.tier === 'pro';
-  const subscribed = pro || account?.tier === 'team';
-  const allowed = subscribed || !!account?.agent?.available || (account?.agent?.limit ?? 0) > 0;
-  const status = useAgentStatus();
-  const hostedOn = allowed && (status?.agents.find(a => a.id === 'openprompt')?.connected ?? true);
+  // Pro and Team send Enhance / commit messages to OpenPrompt's hosted models
+  // first unless this is off (acp::oneshot); Agent Mode only runs connected CLIs.
+  const paid = account?.tier === 'pro' || account?.tier === 'team';
 
   const save = async (patch: Settings['agentMode']) => {
     try {
@@ -103,25 +98,17 @@ export function AgentSettingsView({
         description="Connect CLIs in Settings. The chat picks which one runs."
       >
         <div className="space-y-4">
-          {/* Hide the 0/0 bar on Free — the hosted agent is not on that plan. */}
-          {account?.agent && account.agent.limit > 0 ? <AgentMeter agent={account.agent} /> : null}
           <div className="min-w-0 divide-y overflow-hidden rounded-lg border border-border/70">
-            <OpenPromptAgentPanel
-              allowed={allowed}
-              pro={subscribed}
-              onToggled={() => {
-                void getStore().then(s => {
-                  setSettings(s.settings);
-                  onSaved?.(s);
-                });
-              }}
-            />
             <FeatureToggle
               id="prefer-openprompt"
               label="Prioritize OpenPrompt"
-              description="Prefer the hosted agent while it has quota."
-              on={hostedOn && mode.preferOpenPrompt !== false}
-              disabled={!hostedOn}
+              description={
+                paid
+                  ? 'Enhance and commit messages use OpenPrompt first, your agents after.'
+                  : 'Pro and Team: Enhance and commit messages use OpenPrompt first.'
+              }
+              on={paid && mode.preferOpenPrompt !== false}
+              disabled={!paid}
               className="px-3"
               onChange={v => void save({ preferOpenPrompt: v })}
             />
@@ -148,39 +135,10 @@ export function AgentSettingsView({
   );
 }
 
-/** Connected CLIs plus the hosted models - what a team agent can be pinned to. */
+/** Connected CLIs - what a team agent can be pinned to. */
 export function useAgentModelOptions() {
   const status = useAgentStatus();
-  const [account, setAccount] = useState<AccountState | null>(null);
-  const [hostedModels, setHostedModels] = useState<BedrockModelRow[]>([]);
-
-  useEffect(() => {
-    accountState(true)
-      .then(setAccount)
-      .catch(() => {});
-  }, []);
-
-  const subscribed = account?.tier === 'pro' || account?.tier === 'team';
-  const hostedOn = !!status?.agents.find(a => a.id === 'openprompt')?.connected;
-  const includeOpenPrompt =
-    (subscribed || !!account?.agent?.available || (account?.agent?.limit ?? 0) > 0) &&
-    (status ? hostedOn : true);
-
-  useEffect(() => {
-    if (!includeOpenPrompt) {
-      setHostedModels([]);
-      return;
-    }
-    openpromptAgentConfig()
-      .then(c => setHostedModels(c.models))
-      .catch(() => {});
-  }, [includeOpenPrompt]);
-
-  return {
-    agents: (status?.agents ?? []).filter(a => a.connected && a.id !== 'openprompt'),
-    includeOpenPrompt,
-    hostedModels,
-  };
+  return { agents: (status?.agents ?? []).filter(a => a.connected) };
 }
 
 export type TeamDraft = {
@@ -251,8 +209,6 @@ export function TeamAgentForm({
   projectId,
   folder,
   agents,
-  includeOpenPrompt,
-  hostedModels,
   busy,
   onChange,
   onSave,
@@ -262,8 +218,6 @@ export function TeamAgentForm({
   projectId: string;
   folder: string;
   agents: AgentRow[];
-  includeOpenPrompt: boolean;
-  hostedModels: BedrockModelRow[];
   busy: boolean;
   onChange: (d: TeamDraft) => void;
   onSave: () => void;
@@ -308,14 +262,10 @@ export function TeamAgentForm({
           <p className="shrink-0 text-sm font-normal">Model</p>
           <ModelSelect
             label={`Model for ${draft.name || 'this agent'}`}
-            value={selectedValue(
-              draft.model,
-              agents,
-              agentOptions(agents, includeOpenPrompt, hostedModels)
-            )}
+            value={selectedValue(draft.model, agents, agentOptions(agents))}
             onChange={v => onChange({ ...draft, model: v })}
             placeholder="Automatic"
-            options={agentOptions(agents, includeOpenPrompt, hostedModels)}
+            options={agentOptions(agents)}
           />
         </div>
       )}
@@ -352,22 +302,9 @@ export function TeamAgentForm({
   );
 }
 
-export function agentOptions(
-  agents: AgentRow[],
-  includeOpenPrompt: boolean,
-  hostedModels: BedrockModelRow[]
-) {
+export function agentOptions(agents: AgentRow[]) {
   const rows: { value: string; label: string }[] = [];
-  if (includeOpenPrompt) {
-    rows.push({ value: 'openprompt', label: 'OpenPrompt' });
-    for (const m of hostedModels) {
-      rows.push({
-        value: `openprompt:${m.key}`,
-        label: `OpenPrompt · ${m.label}`,
-      });
-    }
-  }
-  const seen = new Set<string>(['openprompt']);
+  const seen = new Set<string>();
   for (const a of agents) {
     if (seen.has(a.id)) continue;
     seen.add(a.id);

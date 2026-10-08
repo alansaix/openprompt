@@ -266,7 +266,7 @@ function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: 
           )}
         </div>
       )}
-      {!snap.monitoring && cell.id !== 'openprompt' && (
+      {!snap.monitoring && (
         <div className="notch-note">Allow IDE monitoring in OpenPrompt to see sessions here.</div>
       )}
     </>

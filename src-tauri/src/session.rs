@@ -927,16 +927,7 @@ fn family_order(cli: &str, bound: Option<&str>, offered: &[(&str, &str)]) -> Vec
 
 fn family_model_order(cli: &str) -> Vec<Option<String>> {
     let bound = crate::acp::bound_model(cli);
-    let offered = if crate::acp::is_hosted(cli) {
-        let listed = crate::acp::offered_models(cli);
-        if listed.is_empty() {
-            crate::openprompt_agent::models()
-        } else {
-            listed
-        }
-    } else {
-        crate::acp::offered_models(cli)
-    };
+    let offered = crate::acp::offered_models(cli);
     let rows: Vec<(&str, &str)> = offered
         .iter()
         .map(|(id, label)| (id.as_str(), label.as_str()))

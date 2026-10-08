@@ -140,7 +140,6 @@ function TabStrip({
   active: string;
   onOpenAgentSettings: () => void;
 }) {
-  // Only agents with a CLI of their own: the hosted OpenPrompt agent is the chat tab.
   const agents = (useAgentStatus()?.agents ?? []).filter(a => a.cli && !a.blocked);
   const installed = agents.filter(a => a.cliFound);
   const listRef = React.useRef<HTMLDivElement>(null);

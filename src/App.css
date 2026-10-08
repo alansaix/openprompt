@@ -210,21 +210,6 @@
   }
 }
 
-/* Tray enhance popup: frameless transparent window - panel is edge-to-edge */
-html.enhance-popup-root,
-html.enhance-popup-root body,
-html.enhance-popup-root #root {
-  background: transparent !important;
-  overflow: hidden !important;
-  margin: 0;
-  padding: 0;
-}
-
-html.enhance-popup-root #root {
-  width: 100%;
-  height: 100%;
-}
-
 /*
  * Streamdown code blocks set content-visibility: auto inline. That wins over a
  * normal stylesheet rule, and WebKit drops those blocks when the window loses

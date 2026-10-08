@@ -563,6 +563,12 @@ export function fmtDate(ms: number, now = Date.now()) {
   });
 }
 
+/** An instant to the minute - when usage started over: `Oct 7, 3:04 PM`. */
+export function fmtMoment(ms: number, now = Date.now()) {
+  const time = new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return `${fmtDate(ms, now)}, ${time}`;
+}
+
 export function fmtBucket(ms: number, unit: Unit, now = Date.now()) {
   if (unit !== 'month') return fmtDate(ms, now);
   return new Date(ms).toLocaleDateString(undefined, { month: 'short', year: '2-digit' });

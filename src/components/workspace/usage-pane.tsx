@@ -52,6 +52,7 @@ import {
   fmtDate,
   fmtInt,
   fmtMetric,
+  fmtMoment,
   metricOf,
   modelLabel,
   niceTicks,
@@ -269,7 +270,17 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
             loading && 'opacity-70'
           )}
         >
-          {all.length === 0 ? (
+          {report.countedFrom && all.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              Counting since {fmtMoment(report.countedFrom)}, when usage was reset.
+            </p>
+          )}
+          {all.length === 0 && report.countedFrom ? (
+            <PaneEmpty
+              title="No AI usage since the reset"
+              description={`Usage counts from ${fmtMoment(report.countedFrom)}. Prompts from before stay in Captures; they just aren't counted here.`}
+            />
+          ) : all.length === 0 ? (
             <PaneEmpty
               title="No AI usage yet"
               description="Prompts you send in Claude, Cursor, Codex, VS Code and Antigravity - and Agent Mode runs - show up here with the tokens they used, the code they changed and the branch it went into."

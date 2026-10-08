@@ -1,100 +1,19 @@
-//! Rank indexed files and render the context bundle for Enhance.
+//! Pieces of a project's saved context: tech stack, how the code evolved, the
+//! work log and notes.
 
 use rusqlite::Connection;
 use serde_json::Value;
 use std::path::Path;
 
-use crate::store::{now_ms, read_store};
+use crate::store::now_ms;
 
-use super::index::settings;
-
-/// …and one cross-IDE bundle. Larger, because it replaces re-explaining.
-const BUNDLE_BUDGET: usize = 24_000;
-
-/// Recent prompts carried in a bundle and in the context file.
+/// Recent prompts carried in the context file.
 const BUNDLE_PROMPTS: usize = 20;
 
 /// Files listed per prompt in the work log, largest change first.
 const WORK_LOG_FILES: usize = 5;
 /// Ceiling for "Where we left off"; older entries drop first.
 pub(super) const WORK_LOG_BUDGET: usize = 4_000;
-
-/// Words worth matching on: short ones ("the", "a", "fix") match everything.
-fn tokens(text: &str) -> std::collections::HashSet<String> {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() > 3)
-        .map(str::to_string)
-        .collect()
-}
-
-/// How much a file looks like the draft.
-// ponytail: substring counting, not BM25. Swap in FTS5 if ranking stops holding.
-fn score(path: &str, content: &str, want: &std::collections::HashSet<String>) -> usize {
-    if want.is_empty() {
-        return 0;
-    }
-    let (p, c) = (path.to_lowercase(), content.to_lowercase());
-    want.iter()
-        .map(|w| {
-            if p.contains(w) {
-                10
-            } else if c.contains(w) {
-                1
-            } else {
-                0
-            }
-        })
-        .sum()
-}
-
-/// Indexed files rendered as prompt text, stopping at `budget` chars.
-pub(super) fn render_files(
-    conn: &Connection,
-    project_id: &str,
-    budget: usize,
-    draft: &str,
-) -> String {
-    let mut rows: Vec<(String, String)> = conn
-        .prepare(
-            "SELECT path, content FROM context_files
-             WHERE project_id = ?1 ORDER BY at DESC, path",
-        )
-        .and_then(|mut st| {
-            let r = st.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            r.collect()
-        })
-        .unwrap_or_default();
-    let want = tokens(draft);
-    if !want.is_empty() {
-        // stable sort keeps the newest-first order among equally scoring files
-        rows.sort_by_key(|(p, c)| std::cmp::Reverse(score(p, c, &want)));
-    }
-    let mut out = String::new();
-    let mut left = budget;
-    let mut names_only = vec![];
-    for (path, content) in rows {
-        // a header plus a token of content, or there is no point including it
-        if left < 200 {
-            names_only.push(path);
-            continue;
-        }
-        let body: String = content.chars().take(left).collect();
-        let truncated = body.len() < content.len();
-        left = left.saturating_sub(body.chars().count());
-        out.push_str(&format!(
-            "\n--- {path} ---\n{body}{}\n",
-            if truncated { "\n… (truncated)" } else { "" }
-        ));
-    }
-    if !names_only.is_empty() {
-        out.push_str(&format!(
-            "\nAlso indexed, contents omitted for length: {}\n",
-            names_only.join(", ")
-        ));
-    }
-    out
-}
 
 /// Path relative to the project's folders; drop absolute prefixes. Only at a
 /// separator - `/code/src` is not a prefix of `/code/src-tauri/x` - and in
@@ -498,32 +417,6 @@ pub(super) fn render_notes(conn: &Connection, project_id: &str) -> String {
     } else {
         format!("\n## Notes{body}")
     }
-}
-
-/// Everything one project knows, as standalone markdown.
-pub fn bundle(project_id: &str) -> Result<String, String> {
-    let store = read_store();
-    let name = project_name(&store, project_id)?;
-    let (instructions, _) = settings(&store, project_id);
-    let conn = crate::db::open()?;
-
-    let folders = crate::store::project_folders(&store, project_id);
-    let mut out = format!("# Project context: {name}\n");
-    if let Some(path) = crate::store::project_path(&store, project_id) {
-        out.push_str(&format!("\nWorkspace folder: `{path}`\n"));
-    }
-    if !instructions.is_empty() {
-        out.push_str(&format!("\n## Goal & instructions\n\n{instructions}\n"));
-    }
-    out.push_str(&render_notes(&conn, project_id));
-    out.push_str(&tech_stack(&conn, project_id));
-    out.push_str(&evolution(&conn, project_id, &folders));
-    out.push_str(&render_work_log(&conn, project_id, &folders));
-    let files = render_files(&conn, project_id, BUNDLE_BUDGET, "");
-    if !files.trim().is_empty() {
-        out.push_str(&format!("\n## Indexed files\n{files}"));
-    }
-    Ok(out)
 }
 
 pub(super) fn project_name(store: &Value, project_id: &str) -> Result<String, String> {

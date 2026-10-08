@@ -40,14 +40,13 @@ sha2 = "0.10"
 getrandom = "0.2"
 tauri-plugin-updater = "2.10.1"
 tauri-plugin-process = "2.3.1"
-# Agent2Agent: team agents are served as real A2A agents (card + JSON-RPC) and
-# called as A2A clients, so an external A2A agent can join a run by URL.
+# Agent2Agent: team agents are served as real A2A agents (card + JSON-RPC), so
+# any A2A client can call them by URL.
 # The crates.io names are the `-lf` ones; upstream is a2aproject/a2a-rs.
 a2a = { package = "a2a-lf", version = "0.3" }
 # native-tls (Security.framework / SChannel) over the default rustls+aws-lc-rs:
 # the desktop already has a system trust store, and aws-lc-sys is a C build that
 # doubles a clean compile.
-a2a-client = { package = "a2a-client-lf", version = "0.2", default-features = false, features = ["native-tls"] }
 a2a-server = { package = "a2a-server-lf", version = "0.4", default-features = false, features = ["native-tls"] }
 axum = "0.8"
 tokio = { version = "1", features = ["rt", "net", "sync"] }

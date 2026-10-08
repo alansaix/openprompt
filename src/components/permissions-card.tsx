@@ -82,14 +82,12 @@ export function PermissionsCard({
         }))
       : []),
     ...(kinds.includes('cli')
-      ? (agents?.agents ?? [])
-          .filter(a => a.id !== 'openprompt')
-          .map((a): Row => ({
-            key: permissionKey('cli', a.id),
-            kind: 'cli',
-            id: a.id,
-            subject: a.label,
-          }))
+      ? (agents?.agents ?? []).map((a): Row => ({
+          key: permissionKey('cli', a.id),
+          kind: 'cli',
+          id: a.id,
+          subject: a.label,
+        }))
       : []),
   ];
   const rows: Row[] = catalogue.map(row => ({ ...row, grantedAt: granted[row.key]?.grantedAt }));
@@ -124,16 +122,31 @@ export function PermissionsCard({
                 </div>
 
                 {!on ? (
-                  <Button size="sm" variant="outline" onClick={() => setGranting(row)}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-20 shrink-0"
+                    onClick={() => setGranting(row)}
+                  >
                     Grant
                   </Button>
                 ) : confirming === row.key ? (
                   <div className="flex items-center gap-2">
                     <span className="text-sm text-muted-foreground">Revoke?</span>
-                    <Button size="sm" variant="destructive" onClick={() => void revoke(row.key)}>
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      className="w-20 shrink-0"
+                      onClick={() => void revoke(row.key)}
+                    >
                       Revoke
                     </Button>
-                    <Button size="sm" variant="outline" onClick={() => setConfirming('')}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="w-20 shrink-0"
+                      onClick={() => setConfirming('')}
+                    >
                       Cancel
                     </Button>
                   </div>
@@ -142,7 +155,12 @@ export function PermissionsCard({
                     Kept on by your team
                   </span>
                 ) : (
-                  <Button size="sm" variant="outline" onClick={() => setConfirming(row.key)}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-20 shrink-0"
+                    onClick={() => setConfirming(row.key)}
+                  >
                     Revoke
                   </Button>
                 )}

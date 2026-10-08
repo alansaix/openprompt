@@ -59,8 +59,9 @@ _is_ a straightforward fix, unlike the three above.
   what is in the repo now covers it. This is what the app is built for.
 - **A reduced App Store build.** Ship the sandboxed app without local CLI
   support, without disk-based prompt capture, and without tray Enhance -
-  i.e. the hosted agent, projects opened through an open panel, and the
-  dashboard. That is a genuinely different product, and it should be decided as
+  i.e. hosted Enhance and commit messages, projects opened through an open
+  panel, and the dashboard - with no Agent Mode, which runs only on local
+  CLIs. That is a genuinely different product, and it should be decided as
   one rather than discovered during review.
 - **Both.** Feature-gate the sandbox-hostile paths behind a build flag and ship
   two binaries. The most work, and it doubles what has to be tested.

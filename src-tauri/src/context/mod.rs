@@ -9,10 +9,8 @@ pub(crate) mod index;
 pub(crate) mod share;
 pub(crate) mod walk;
 
-pub use bundle::*;
 pub use details::details;
 pub use file::*;
-pub use focus::*;
 pub use index::*;
 pub use share::*;
 pub use walk::*;
@@ -33,6 +31,7 @@ const MAX_FILE_BYTES: u64 = 256 * 1024;
 
 #[cfg(test)]
 mod tests {
+    use super::bundle::*;
     use super::*;
 
     /// `db::insert` is "did it store", not "which row"; read the id back.
@@ -168,9 +167,9 @@ mod tests {
     use rusqlite::Connection;
     use serde_json::json;
 
-    /// Materialized files: upsert → list → budget trim → clear.
+    /// Materialized files: upsert → list → clear.
     #[test]
-    fn upsert_list_and_budget() {
+    fn upsert_list_and_clear() {
         let conn = Connection::open_in_memory().unwrap();
         crate::db::init_schema(&conn).unwrap();
         let dir = std::env::temp_dir().join(format!("ctx-test-{}", std::process::id()));
@@ -183,11 +182,6 @@ mod tests {
         upsert(&conn, "p1", &p(&file), "export const base = '/v1';").unwrap();
         assert_eq!(list(&conn, "p1").len(), 1);
         assert_eq!(list(&conn, "p2").len(), 0);
-
-        assert!(render_files(&conn, "p1", 1000, "").contains("/v1"));
-        let big = render_files(&conn, "p1", 10, "");
-        assert!(!big.contains("/v1"));
-        assert!(big.contains("api.ts"));
 
         assert_eq!(
             conn.execute("DELETE FROM context_files WHERE project_id = ?1", ["p1"])
@@ -204,11 +198,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Folder walk drops junk; ranking still surfaces the right file.
+    /// Folder walk drops junk and secrets, and keeps the source.
     #[test]
-    fn collect_tree_skips_junk_and_ranks() {
-        let conn = Connection::open_in_memory().unwrap();
-        crate::db::init_schema(&conn).unwrap();
+    fn collect_tree_skips_junk_and_secrets() {
         let root = std::env::temp_dir().join(format!("gen-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let write = |rel: &str, body: &str| {
@@ -267,14 +259,6 @@ mod tests {
             kept.iter().all(|(_, t)| !t.contains("hunter2")),
             "a secret reached collected content"
         );
-
-        for (path, text) in &kept {
-            upsert(&conn, "p1", path, text).unwrap();
-        }
-        let ranked = render_files(&conn, "p1", 200, "fix the login form validation");
-        let first = ranked.find("login_form.rs").unwrap();
-        assert!(ranked.find("unrelated.rs").is_none_or(|i| i > first));
-        assert!(!render_files(&conn, "p1", 500, "").is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
     }

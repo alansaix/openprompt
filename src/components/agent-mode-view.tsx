@@ -130,7 +130,6 @@ import {
   AGENT_SESSION_EVENT,
   SETTINGS_CHANGED,
   AGENT_WORK_STAGES,
-  DEFAULT_STAGES,
   type AgentBinding,
   type AgentLiveTool,
   type AgentModeStatus,
@@ -142,7 +141,6 @@ import {
   type AgentTask,
   type AgentUsage,
   type AgentWorkMode,
-  type AgentWorkStage,
   type FileChange,
   type RtkStatus,
   type Store,
@@ -187,7 +185,6 @@ function permissionDeniedKey(err: unknown): string | null {
 
 /** Display names for the pipeline agents (mirrors AGENTS in acp.rs). */
 const AGENT_LABELS: Record<string, string> = {
-  openprompt: 'OpenPrompt',
   claude: 'Claude',
   codex: 'Codex',
   cursor: 'Cursor',
@@ -1448,8 +1445,6 @@ export function AgentModeView({
               projectId={projectId}
               folder={folder}
               agents={modelOptions.agents}
-              includeOpenPrompt={modelOptions.includeOpenPrompt}
-              hostedModels={modelOptions.hostedModels}
               busy={savingAgent}
               onChange={setNewAgent}
               onSave={() => void saveNewAgent()}
@@ -1547,7 +1542,7 @@ function ConnectIntro({ onConnect }: { onConnect?: () => void }) {
       <p className="text-sm font-medium">Connect an agent to OpenPrompt</p>
       <p className="max-w-sm text-sm text-muted-foreground">
         The OpenPrompt chat runs on the coding agents you connect to it - Claude, Codex, Cursor and
-        the rest - or on OpenPrompt&apos;s hosted agent, with nothing to install.
+        the rest - working together, each on your own account with that vendor.
       </p>
       <ul className="max-w-sm space-y-1.5 rounded-lg border bg-muted/40 px-3 py-2.5 text-left text-sm text-muted-foreground">
         <li className="flex gap-2">
@@ -1577,11 +1572,6 @@ function ConnectIntro({ onConnect }: { onConnect?: () => void }) {
       )}
     </div>
   );
-}
-
-export function stageLabel(stages: readonly AgentWorkStage[]): string {
-  const list = stages.length ? stages : DEFAULT_STAGES;
-  return list.map(s => AGENT_WORK_STAGES.find(m => m.id === s)?.label ?? s).join(' · ');
 }
 
 /** @ autocomplete over the composer: the project's named agents, plus "new agent". */

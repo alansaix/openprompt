@@ -384,20 +384,6 @@ impl Install {
 
 /// The tools OpenPrompt captures from are the tools it connects to.
 pub const AGENTS: &[Agent] = &[
-    // Hosted agent: in-process loop, Bedrock via crate::openprompt_agent.
-    Agent {
-        id: crate::openprompt_agent::AGENT_ID,
-        label: "OpenPrompt",
-        cli: "",
-        bin: "",
-        bin_args: &[],
-        npx: None,
-        print: None,
-        print_task: None,
-        list_models: None,
-        print_mcp: &[],
-        install: Install::every(""),
-    },
     Agent {
         id: "claude",
         label: "Claude",
@@ -510,10 +496,9 @@ fn install_hint(a: &Agent) -> String {
     }
 }
 
-/// Hosted backend: "installed" means signed in.
-pub fn is_hosted(id: &str) -> bool {
-    id == crate::openprompt_agent::AGENT_ID
-}
+/// Gateway key for the hosted Enhance / commit route. Not an agent - nothing
+/// routes to it in Agent Mode - but its limit cooldown orders [`oneshot`].
+const HOSTED_ROUTE: &str = "openprompt";
 
 /// Split a stored command line into argv, keeping quoted runs together.
 ///
@@ -552,10 +537,6 @@ fn quoted(part: &str) -> String {
 
 /// How this agent would start here (own binary, else `npx`).
 fn command_for(a: &Agent) -> Option<(&'static str, String)> {
-    // Hosted agent has no command; available when signed in.
-    if is_hosted(a.id) {
-        return crate::openprompt_agent::available().then(|| ("account", "OpenPrompt".to_string()));
-    }
     // a print-mode agent is its CLI, full stop - no adapter, no npx
     if a.print.is_some() {
         return locate(a.cli).map(|p| ("cli", p));
@@ -608,10 +589,10 @@ fn npx_cached(bin: &str) -> Option<String> {
     None
 }
 
-/// CLI bindings from Settings; hosted agent is plan-gated, not stored.
+/// CLI bindings from Settings.
 fn stored_bindings() -> Vec<Value> {
     let store = crate::store::read_store();
-    let raw = if let Some(arr) = store["settings"]["agents"].as_array() {
+    if let Some(arr) = store["settings"]["agents"].as_array() {
         arr.iter()
             .filter(|b| b["command"].as_str().is_some_and(|c| !c.trim().is_empty()))
             .cloned()
@@ -626,32 +607,14 @@ fn stored_bindings() -> Vec<Value> {
             }
         }
         found
-    };
-    raw.into_iter()
-        .filter(|b| !b["agentId"].as_str().is_some_and(is_hosted))
-        .collect()
+    }
 }
 
-/// Virtual roster row for the hosted agent. No handshake, no command to persist.
-fn hosted_binding() -> Value {
-    json!({
-        "command": "OpenPrompt",
-        "agentId": crate::openprompt_agent::AGENT_ID,
-        "label": "OpenPrompt",
-        "agent": "OpenPrompt",
-        "agentVersion": env!("CARGO_PKG_VERSION"),
-        "at": crate::store::now_ms(),
-    })
-}
-
-/// Stored CLIs plus the hosted agent when the plan includes it and it is on -
-/// less any agent the team does not allow. Every roster reads this, so an
-/// agent a team rules out runs nowhere: Agent Mode, Enhance, commit messages.
+/// Stored CLIs, less any agent the team does not allow. Every roster reads
+/// this, so an agent a team rules out runs nowhere: Agent Mode, Enhance,
+/// commit messages.
 fn bindings() -> Vec<Value> {
     let mut list = stored_bindings();
-    if crate::openprompt_agent::connected() {
-        list.insert(0, hosted_binding());
-    }
     list.retain(|b| {
         b["agentId"]
             .as_str()
@@ -667,7 +630,7 @@ fn binding_for(agent_id: &str) -> Option<Value> {
         .find(|b| b["agentId"].as_str() == Some(agent_id))
 }
 
-/// True if at least one local CLI is connected (hosted agent does not count).
+/// True if at least one local CLI is connected.
 pub fn connected() -> bool {
     !stored_bindings().is_empty()
         || std::env::var("OPENPROMPT_ACP_CMD")
@@ -847,15 +810,7 @@ pub fn detect() -> Value {
         .iter()
         .map(|a| {
             let cli = locate(a.cli);
-            // The hosted row reads the account already known instead of fetching
-            // it: `command_for` can wait on the network for the plan, and every
-            // agent list on screen waits for this answer.
-            let run = if is_hosted(a.id) {
-                crate::openprompt_agent::available_cached()
-                    .then(|| ("account", "OpenPrompt".to_string()))
-            } else {
-                command_for(a)
-            };
+            let run = command_for(a);
             let binding = roster
                 .iter()
                 .find(|b| b["agentId"].as_str() == Some(a.id))
@@ -881,7 +836,8 @@ pub fn detect() -> Value {
         })
         .collect();
     json!({
-        // Shared roster; with none, Enhance / Commit / Agent Mode use the hosted API.
+        // Shared roster; with none, Enhance / Commit use the hosted API and
+        // Agent Mode has nothing to run on.
         "bound": connected(),
         // first connected binding, for older UI that still reads singular
         "binding": roster.first().cloned().unwrap_or_else(|| json!({})),
@@ -1014,7 +970,7 @@ pub fn refresh_probes() {
         for a in AGENTS.iter() {
             // Only what the user connected: probing the rest starts CLIs they
             // never asked us to run.
-            if binding_for(a.id).is_none() || is_hosted(a.id) {
+            if binding_for(a.id).is_none() {
                 continue;
             }
             let Some(path) = locate(a.cli) else { continue };
@@ -1466,25 +1422,6 @@ fn connect(command: &str, cwd: &Path, index: bool) -> Result<(Conn, i64, Value),
 
 /// Run the handshake for one agent and report what it offered.
 pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, String> {
-    // Hosted agent: signed in is required; Connect persists the on/off switch.
-    if agent_id.is_some_and(is_hosted) {
-        if !crate::openprompt_agent::available() {
-            return Err(
-                "Sign in to OpenPrompt first - the OpenPrompt agent runs on your account.".into(),
-            );
-        }
-        let cfg = crate::openprompt_agent::config()?;
-        return Ok(json!({
-            "command": "OpenPrompt",
-            "agentId": crate::openprompt_agent::AGENT_ID,
-            "label": "OpenPrompt",
-            "agent": "OpenPrompt",
-            "agentVersion": env!("CARGO_PKG_VERSION"),
-            "cliVersion": Value::Null,
-            "agentConfig": cfg["config"].clone(),
-            "at": crate::store::now_ms(),
-        }));
-    }
     // Print-mode CLI: located + `--version` is the handshake.
     if let Some(a) = agent_id.and_then(agent).filter(|a| a.print.is_some()) {
         let path = locate(a.cli).ok_or_else(|| not_on_path(a))?;
@@ -1590,11 +1527,8 @@ pub fn prompt(cwd: &str, text: &str) -> Result<String, String> {
     {
         return acp_prompt(&cmd, cwd, text, TIMEOUT, false, None, false, false).map(|o| o.text);
     }
-    // Enhance / Commit: one-shot answers via a connected CLI, not the hosted loop.
-    let ids: Vec<&str> = available_agent_ids()
-        .into_iter()
-        .filter(|id| !is_hosted(id))
-        .collect();
+    // Enhance / Commit: one-shot answers via a connected CLI.
+    let ids = available_agent_ids();
     if ids.is_empty() {
         return Err("No agent is connected - connect one in Settings.".into());
     }
@@ -1643,9 +1577,10 @@ pub fn prompt(cwd: &str, text: &str) -> Result<String, String> {
 /// take it, continuing to the next when one is out of quota.
 ///
 /// `cli` is the connected-CLI walk ([`prompt`], every activated CLI in turn) and
-/// `api` the hosted OpenPrompt route. Both are activated providers, so "continue
-/// when quota runs out" covers the hop between them in either direction:
-/// "Prioritize OpenPrompt" (with headroom left) puts the hosted route first,
+/// `api` the hosted OpenPrompt route (Bedrock on OpenPrompt's AWS account). Both
+/// are activated providers, so "continue when quota runs out" covers the hop
+/// between them in either direction: on Pro and Team, "Prioritize OpenPrompt"
+/// puts the hosted route first unless it is cooling down after a limit;
 /// otherwise the CLIs go first. With failover off, only the first side runs.
 /// `use_cli` is the per-feature toggle (Enhance / commit with the agent).
 pub fn oneshot(
@@ -1653,22 +1588,20 @@ pub fn oneshot(
     cli: &dyn Fn() -> Result<String, String>,
     api: &dyn Fn() -> Result<String, String>,
 ) -> Result<String, String> {
-    let hosted_id = crate::openprompt_agent::AGENT_ID;
-    let hosted_ok = crate::openprompt_agent::connected();
     let settings = crate::store::read_store()["settings"].clone();
     let mode = &settings["agentMode"];
     let failover = mode["failover"].as_bool().unwrap_or(true);
-    let prefer_hosted = hosted_ok
+    let prefer_hosted = crate::account::paid_plan_cached()
         && mode["preferOpenPrompt"].as_bool().unwrap_or(true)
-        && crate::gateway::headroom(hosted_id).is_none_or(|h| h >= 25.0)
-        && !crate::gateway::cooling().iter().any(|c| c == hosted_id);
+        && !crate::gateway::cooling().iter().any(|c| c == HOSTED_ROUTE);
     let api_recorded = || {
         let out = api();
         match &out {
-            Ok(_) => crate::gateway::record(hosted_id, "ok"),
-            Err(e) => {
-                crate::gateway::record(hosted_id, if is_limit_error(e) { "limit" } else { "error" })
-            }
+            Ok(_) => crate::gateway::record(HOSTED_ROUTE, "ok"),
+            Err(e) => crate::gateway::record(
+                HOSTED_ROUTE,
+                if is_limit_error(e) { "limit" } else { "error" },
+            ),
         }
         out
     };
@@ -1772,12 +1705,6 @@ fn usage_of(v: &Value) -> (u64, u64) {
     )
 }
 
-/// Answer-sized prompt that may read the repo (Agent Mode planner).
-#[allow(dead_code)]
-pub fn prompt_agent_plan(agent_id: &str, cwd: &str, text: &str) -> Result<PromptOut, String> {
-    prompt_agent_within(agent_id, cwd, text, TIMEOUT, false, true, "plan", None)
-}
-
 /// Agent Mode sub-task: long budget, print-mode flags that allow edits, and
 /// optionally a model for this call only rather than the one the agent is
 /// bound to. A team agent carries its own model the way an agent definition
@@ -1805,28 +1732,6 @@ pub fn prompt_agent_task_readonly(
     model: Option<&str>,
 ) -> Result<PromptOut, String> {
     prompt_agent_within(agent_id, cwd, text, TASK_TIMEOUT, true, false, kind, model)
-}
-
-/// Budget for a chat reply: silence, not wall-clock. A still-streaming agent
-/// is not killed; Stop cancels. Same ceiling as a work step so a long chat
-/// (a huge ask forced to Chat reply) can finish.
-#[allow(dead_code)]
-pub fn prompt_agent_chat(
-    agent_id: &str,
-    cwd: &str,
-    text: &str,
-    model: Option<&str>,
-) -> Result<PromptOut, String> {
-    prompt_agent_within(
-        agent_id,
-        cwd,
-        text,
-        TASK_TIMEOUT,
-        false,
-        false,
-        "chat",
-        model,
-    )
 }
 
 /// Model ids this connected agent listed at connect time (`(id, label)`),
@@ -1873,26 +1778,12 @@ fn prompt_agent_within(
     // a hard ceiling so a wedged oneshot cannot pin the tray.
     let idle = task || kind == "chat";
     // Require the CLI grant here so Enhance / Agent Mode cannot bypass Connect.
-    if !is_hosted(a.id) {
-        crate::permissions::require(
-            &format!("cli:{}", a.id),
-            "start this coding agent on your machine and give it your project folders",
-        )?;
-    }
+    crate::permissions::require(
+        &format!("cli:{}", a.id),
+        "start this coding agent on your machine and give it your project folders",
+    )?;
     let b = binding_for(a.id)
         .ok_or_else(|| format!("{} isn't connected - connect it in Settings.", a.label))?;
-    // Hosted agent: in-process loop, no subprocess or ACP. Without edit
-    // permission it gets no write tool either - a plan is read, not written.
-    if is_hosted(a.id) {
-        let _ = &budget;
-        let read_only = !(task && allow);
-        let (text, u) = crate::openprompt_agent::run(cwd, kind, text, read_only, on_model)?;
-        return Ok(PromptOut {
-            text,
-            input_tokens: u.input,
-            output_tokens: u.output,
-        });
-    }
     // A caller-named model wins over the binding for this call only. A model
     // this agent already refused is not tried again.
     let model = on_model
@@ -2102,7 +1993,7 @@ pub fn is_limit_error(err: &str) -> bool {
         "resource_exhausted",
         "resource exhausted",
         "quota",
-        // the hosted service and the free-plan allowance
+        // the hosted Enhance / commit route and the daily allowance
         "402",
         "used all of",
         "allowance",
@@ -2953,7 +2844,7 @@ mod tests {
 
         // Every provider's own way of saying "out of quota" continues the run.
         for limit in [
-            "Usage limit reached on the OpenPrompt agent (HTTP 429)",
+            "HTTP 429: Too many requests. Please wait a moment and try again.",
             "HTTP 402: allowance spent",
             "You've used all of this period's hosted model calls on the free plan.",
             "Claude: You've hit your limit · resets 3pm",
@@ -3062,7 +2953,8 @@ mod tests {
         }
     }
 
-    /// Zero connections: Enhance / Commit use the hosted API.
+    /// Zero connections: Enhance / Commit use the hosted API, and Agent Mode
+    /// has nothing to run on.
     #[test]
     fn agent_does_is_off_when_nobody_is_connected() {
         // With nobody connected, agent_does stays off.

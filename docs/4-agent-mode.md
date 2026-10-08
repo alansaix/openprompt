@@ -5,9 +5,11 @@ toolbar). It runs one task through **the agents connected in Settings**
 (Claude / Codex / Cursor / Antigravity / Copilot - any combination): the task is planned,
 split into sub-tasks, routed to the best model per kind, relayed agent-to-agent,
 failed over automatically on usage limits, and the outcome is persisted so future
-sessions start from what was learned. That same connected roster is what
+sessions start from what was learned. Agent Mode runs **only** on that
+connected roster - never on OpenPrompt's hosted models, so a run spends nothing
+but the user's own plans with those vendors. The same roster is what
 **Enhance** and **Commit** use locally; with nobody connected, those two fall
-back to the hosted OpenPrompt API.
+back to the hosted OpenPrompt API (Bedrock), which is all the hosted side does.
 
 The view is a chat. A message that reads as conversation ("hi", "thanks",
 "how does the enhance flow work?") is answered as chat - one agent replies,
@@ -68,7 +70,7 @@ tokio), and each pipeline run lives on one `std::thread`.
 | File                                        | Role                                                                                                                                                                                                                                                                                                                                                                        |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src-tauri/src/agents.rs`                   | The orchestrator: mode → plan → route → execute → failover → persist, plus `run_team()` (rounds, peer requests, coordinator). Owns the routing table and the OpenViking store.                                                                                                                                                                                              |
-| `src-tauri/src/router.rs`                   | Pure scoring for Automatic: `complexity()` of an ask, `model_tier()` from a model name, `pick_model()` / `pick_model_thrifty()`, and `score()` over fit / quota / cost / preference / spread.                                                                                                                                                                               |
+| `src-tauri/src/router.rs`                   | Pure scoring for Automatic: `complexity()` of an ask, `model_tier()` from a model name, `pick_model()`, and `score()` over fit / quota / spread / balance.                                                                                                                                                                                                                  |
 | `src-tauri/src/a2a.rs`                      | Serves each team agent over Agent2Agent; `assign_with()` binds a member's next turn to a backend, model, kind and read-only flag.                                                                                                                                                                                                                                           |
 | `src-tauri/src/acp.rs`                      | Agent transport. The `AGENTS` table (Claude/Codex/Cursor/Antigravity/Copilot), discovery on PATH, the ACP handshake, print-mode prompting, `prompt_agent_task_on()` / `_readonly()` / `_chat()`, `is_limit_error()`, and `oneshot()` - the Enhance/commit hop between CLIs and the hosted route. Feeds the live view from ACP `session/update`s and Cursor's `stream-json`. |
 | `src-tauri/src/live.rs`                     | The live view of one step: a thread-local sink the transports write text deltas, tool calls (kind, title, file) and to-do lists into, published on `agent-stream` at a steady cadence.                                                                                                                                                                                      |
@@ -125,8 +127,8 @@ run as tasks. Only a plain greeting or a real question is answered.
 A chat turn (`run_chat()`) skips the prompt row, the planner, the stages and
 the file-change scan: one agent - routed like a planning ask, failing over on
 limits - answers `chat_prompt()` through `acp::prompt_agent_chat()`, which may
-read the repo (read-only flags, permission requests declined, no `write_file`
-tool on the hosted agent) but change nothing. The reply is a turn of the thread
+read the repo (read-only flags, permission requests declined) but change
+nothing. The reply is a turn of the thread
 like any other (`mode: "chat"`, one `chat` sub-task), so a task sent next sees
 the conversation in `thread_digest()`. In the viking transcript a chat turn is
 written as `Chat:` rather than `Goal:`, and a thread that was only chat stays in
@@ -155,7 +157,6 @@ planner or a team's coordinator. The sink coalesces text deltas to one
 | ACP (Claude, Codex, Copilot) | `agent_message_chunk` deltas; `agent_message` upserts                                           | `tool_call` / `tool_call_update` - ACP `kind` (read/edit/delete/move/search/execute/…), `title`, `locations[].path`, a `diff` block's `path`; the `plan` update is the to-do list |
 | Cursor (`stream-json`)       | `assistant` events with `timestamp_ms` and no `model_call_id` (the buffered copies are skipped) | `tool_call` started/completed: `readToolCall`, `writeToolCall`, `editToolCall`, `shellToolCall`, `grepToolCall`, `todoToolCall`… - kind from the name, path/command from `args`   |
 | Antigravity (`--print`)      | stdout, line by line                                                                            | -                                                                                                                                                                                 |
-| Hosted OpenPrompt agent      | each turn's text blocks                                                                         | `read_file` / `write_file` / `list_files` / `run_command` as they run                                                                                                             |
 
 Cursor's `result.result` is the canonical answer once the stream ends
 (`PrintStream::finish()`); Enhance and Commit go through the same fold, so they
@@ -198,15 +199,15 @@ turns the combination into the brief the agents work under - Build when anything
 is written, Test when only verifying, Plan when only reading - carried on
 `task.mode` next to `task.stages`:
 
-| Stage | Off                                                                                                       | On                                                                                                                                                                                                  |
-| ----- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Plan  | No planner call: the goal runs as one step (`kind_of(goal)`).                                             | The planner reads the repo, writes a short plan (`task.plan`, shown folded on the turn) and splits the work into 1–5 steps. Alone, it is one read-only `plan` step that writes the plan.            |
-| Build | Nothing is written: `prompt_agent_task_readonly()` drops the edit flags and the hosted `write_file` tool. | Full edit rights on the `code` steps.                                                                                                                                                               |
-| Test  | No verification step.                                                                                     | A `test` step runs after Build - appended if the planner left it out - or, without Build, the run only verifies: `coerce_kinds()` turns any `code` step into `test` and the brief forbids features. |
+| Stage | Off                                                                      | On                                                                                                                                                                                                  |
+| ----- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plan  | No planner call: the goal runs as one step (`kind_of(goal)`).            | The planner reads the repo, writes a short plan (`task.plan`, shown folded on the turn) and splits the work into 1–5 steps. Alone, it is one read-only `plan` step that writes the plan.            |
+| Build | Nothing is written: `prompt_agent_task_readonly()` drops the edit flags. | Full edit rights on the `code` steps.                                                                                                                                                               |
+| Test  | No verification step.                                                    | A `test` step runs after Build - appended if the planner left it out - or, without Build, the run only verifies: `coerce_kinds()` turns any `code` step into `test` and the brief forbids features. |
 
 The mode the combination sets is enforced at every layer, not just mentioned
 in a prompt: Plan alone runs read-only (CLIs _without_ `--force`, `--yolo`,
-`--trust`; the hosted agent refuses a stray `write_file`), Test alone keeps
+`--trust`), Test alone keeps
 edit rights (tests may need to build) but the brief forbids building features.
 
 `mode_brief()` prepends the same contract to every executor prompt, so the
@@ -232,14 +233,12 @@ research), but on **Automatic** it is one input to a score, not the answer.
 `pick_ranked()` builds a `router::Candidate` for every connected agent and
 picks the highest `router::score()`:
 
-| Signal     | Where it comes from                                                                    | Effect                                                                                                                                                                   |
-| ---------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Fit        | position on the kind's route (hosted agent: neutral)                                   | up to +40                                                                                                                                                                |
-| Quota      | `gateway::headroom()` - % left on the tightest non-soft provider window                | −10 … +30; ≥ 95 % used means exhausted, skipped while anyone else can take it                                                                                            |
-| Cost       | `router::model_tier()` of the model the agent would run (economy / standard / premium) | light steps prefer cheap tiers, heavy steps prefer premium - `router::complexity()` reads the ask (length, words like "refactor", "architecture", "migrate", "fix typo") |
-| Preference | "Prioritize OpenPrompt" (only while the hosted agent has ≥ 20 % headroom)              | +40                                                                                                                                                                      |
-| Spread     | steps this agent already carried in this run                                           | −15 per step (to −45), so a five-step run rotates through the connected agents rather than queueing on the first in the table                                            |
-| Balance    | `gateway::recent_share()` - this agent's share of the last day's pipeline calls        | −80 × (share − 1/connected) when above its fair share: one provider that took every recent call yields to the next until the others have carried their part              |
+| Signal  | Where it comes from                                                             | Effect                                                                                                                                                      |
+| ------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fit     | position on the kind's route                                                    | up to +40                                                                                                                                                   |
+| Quota   | `gateway::headroom()` - % left on the tightest non-soft provider window         | −10 … +30; ≥ 95 % used means exhausted, skipped while anyone else can take it                                                                               |
+| Spread  | steps this agent already carried in this run                                    | −15 per step (to −45), so a five-step run rotates through the connected agents rather than queueing on the first in the table                               |
+| Balance | `gateway::recent_share()` - this agent's share of the last day's pipeline calls | −80 × (share − 1/connected) when above its fair share: one provider that took every recent call yields to the next until the others have carried their part |
 
 A pinned agent (Build/Test model set in settings) skips the score, and is only
 left when it has failed and failover is on. Then, per agent, `auto_model()`
@@ -253,18 +252,6 @@ the step is retried on the CLI's default, and the model is kept on the
 binding's `unusableModels` so `offered_models()` never offers it again. On
 print-mode CLIs `--model` goes _before_ the print flags - `agy --print` reads
 the next argument as the prompt.
-
-**The hosted agent (OpenPrompt → Bedrock) is metered per token, so its pick is
-the cheapest fit.** `openprompt_agent::models()` reads the account's Bedrock
-catalog (`GET /api/desktop/agent`, cached ten minutes) and
-`router::pick_model_thrifty()` chooses the economy tier for light steps (Nova
-Micro/Lite, Haiku), standard for normal ones (Sonnet, Nova Pro-class), premium
-only for heavy ones (Opus, Nova Premier) - stepping _down_ a tier before ever
-stepping up. `openprompt_agent::run()` sends the pick as `model` on the turn
-and, because the route bills whatever the account slot says, points the slot
-for that kind (`plan` / `code` / `test`) at it first - one `PUT` per change,
-never per turn. A model pinned as `openprompt:<model>` on the Plan/Build/Test
-row is sent as-is.
 
 The gateway's **cooldown list** still steers: an agent that recently answered
 with a limit error is routed _around_ while alternatives exist, and still used
@@ -328,20 +315,18 @@ kind.
 Every agent error is classified by `acp::is_limit_error()` - a deliberately
 broad phrase list covering how each provider says it (`rate limit`, `quota`,
 `usage limit`, Claude's `hit your limit`, Codex's `usage_limit_reached`,
-Cursor's `usage limit`, Antigravity's `RESOURCE_EXHAUSTED`, throttling, the
-hosted agent's `HTTP 402/429` and the free plan's `used all of … allowance`,
-…). A false positive is cheap: it just hands the sub-task to the next agent.
-The hosted agent reports 402/429 as "Usage limit reached on the OpenPrompt
-agent" for exactly this reason, so it is one more provider the run continues
-past, not a special case.
+Cursor's `usage limit`, Antigravity's `RESOURCE_EXHAUSTED`, throttling,
+`HTTP 429` and the daily allowance's `used all of … allowance`, …). A false
+positive is cheap: it just hands the sub-task to the next agent.
 
 "Continue when quota runs out" applies to **every activated provider** -
-OpenPrompt, Claude, Codex, Cursor, Antigravity, Copilot - and not only in Agent
-Mode: Enhance and commit messages go through `acp::oneshot()`, which orders the
-connected CLIs and the hosted route ("Prioritize OpenPrompt" with headroom left
-puts the hosted route first), records each outcome in the gateway, and on a
-limit continues to the other side. With the toggle off only the first side
-runs.
+Claude, Codex, Cursor, Antigravity, Copilot - and not only in Agent Mode:
+Enhance and commit messages go through `acp::oneshot()`, which orders the
+connected CLIs and the hosted Enhance / commit route, records each outcome in
+the gateway, and on a limit continues to the other side. On Pro and Team,
+"Prioritize OpenPrompt" (on unless switched off) puts the hosted route first
+unless it is cooling down after a limit; on Free, and with it off, the CLIs go
+first. With "Continue when quota runs out" off only the first side runs.
 
 On a limit error, `execute()` picks the next agent on the sub-task's route
 (`pick_agent()` skips everything already tried), records the attempt in

@@ -1,7 +1,7 @@
 // Right-hand detail: prompt diff, commit contents, or the agent pipeline.
 
 import * as React from 'react';
-import { CopyIcon, GitBranchIcon, Undo2Icon } from 'lucide-react';
+import { CopyIcon, FolderGit2Icon, GitBranchIcon, Undo2Icon } from 'lucide-react';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -16,7 +16,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { AgentModeView } from '@/components/agent-mode-view';
 import { FileDiff } from '@/components/diff-sheet';
-import { groupFileChanges, PaneEmpty } from '@/components/workspace/shared';
+import { folderBasename, groupFileChanges, PaneEmpty } from '@/components/workspace/shared';
 import { type FileChange, type GitCommit, type Prompt } from '@/store';
 
 /** Agent Mode fills the right pane; the left sidebar lists saved chats. */
@@ -118,6 +118,17 @@ export function PromptDiffPane({
   // Counting walks both versions of every file; do it once per change list,
   // not on every click that re-renders the pane.
   const deltas = React.useMemo(() => new Map(changes.map(c => [c.id, lineDelta(c)])), [changes]);
+  // Under the repository they are in, even when there is only one. A change
+  // recorded before changes kept their folder is in the prompt's own, as
+  // revert reads it too.
+  const groups = React.useMemo(
+    () =>
+      groupFileChanges(
+        changes.map(c => (c.folder ? c : { ...c, folder: prompt?.folder ?? null })),
+        { always: true }
+      ),
+    [changes, prompt?.folder]
+  );
 
   if (!prompt) {
     return (
@@ -205,7 +216,15 @@ export function PromptDiffPane({
             >
               ← Prompt
             </Button>
-            <span className="min-w-0 truncate text-sm font-normal leading-relaxed text-muted-foreground">
+            <span
+              className="min-w-0 truncate text-sm font-normal leading-relaxed text-muted-foreground"
+              title={open.folder ?? prompt.folder ?? undefined}
+            >
+              {(open.folder ?? prompt.folder) ? (
+                <span className="text-foreground">
+                  {folderBasename((open.folder ?? prompt.folder)!)} /{' '}
+                </span>
+              ) : null}
               {open.path}
             </span>
           </div>
@@ -266,11 +285,18 @@ export function PromptDiffPane({
               </p>
             ) : (
               <div className="space-y-5">
-                {groupFileChanges(changes).map(group => (
+                {groups.map(group => (
                   <div key={group.folder ?? 'files'} className="overflow-hidden border bg-card">
                     {group.label ? (
-                      <p className="border-b px-3 py-1.5 text-xs text-muted-foreground">
-                        {group.label}
+                      <p
+                        className="flex min-w-0 items-center gap-1.5 border-b bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
+                        title={group.folder ?? undefined}
+                      >
+                        <FolderGit2Icon className="size-3.5 shrink-0" aria-hidden />
+                        <span className="truncate font-medium text-foreground">{group.label}</span>
+                        <span className="ml-auto shrink-0 tabular-nums">
+                          {group.items.length} file{group.items.length === 1 ? '' : 's'}
+                        </span>
                       </p>
                     ) : null}
                     {group.items.map(c => {

@@ -65,12 +65,6 @@ pub fn account_sync() -> Value {
     crate::account::sync()
 }
 
-/// Error string [`auth_sign_in`] uses when the user cancelled.
-#[tauri::command]
-pub fn auth_cancelled_message() -> &'static str {
-    crate::auth::CANCELLED
-}
-
 /// The team rules this app enforces (none unless the account holds a team seat).
 #[tauri::command(async)]
 pub fn team_rules() -> Value {

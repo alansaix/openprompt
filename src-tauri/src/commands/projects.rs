@@ -108,8 +108,17 @@ const MAX_PROJECT_NAME_LEN: usize = 40;
 const MAX_PROJECT_FOLDERS: usize = 5;
 
 /// Create a project: a name plus at least one watched folder.
+///
+/// `link` is what the user chose about the same project on their other
+/// devices: the uid of one to join, `""` to keep this one separate, or
+/// nothing when there was nothing to choose - it then joins a plain match
+/// that turns up later by itself (see `identity.rs`).
 #[tauri::command(async)]
-pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, String> {
+pub fn create_project(
+    name: String,
+    folders: Vec<String>,
+    link: Option<String>,
+) -> Result<Value, String> {
     let name = name.trim().to_string();
     if name.is_empty() {
         return Err("Project name is empty".into());
@@ -131,6 +140,12 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
     crate::account::sync();
     // A team that lists its repositories allows only clones of them.
     crate::policy::check_folders(&folders)?;
+    // Its account-wide identity, worked out before the store lock: it runs git.
+    let identity = crate::identity::fresh(&folders, link.is_none());
+    let join = match link.as_deref().map(str::trim) {
+        Some(uid) if !uid.is_empty() => Some(crate::identity::remote(uid)?),
+        _ => None,
+    };
     let id = crate::store::update(|store| {
         if let Some(clash) = folder_owner(store, &folders, "") {
             return Err(clash);
@@ -153,7 +168,7 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
             return Err(format!("Project \"{name}\" already exists"));
         }
         let id = now_ms().to_string();
-        projects.push(json!({
+        let mut project = json!({
             "id": id,
             "name": name,
             "createdAt": now_ms(),
@@ -161,7 +176,20 @@ pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, Strin
             // New projects start monitored.
             "active": true,
             "prompts": []
-        }));
+        });
+        for (k, v) in &identity {
+            project[k] = v.clone();
+        }
+        if let Some(m) = &join {
+            if let Some(why) = crate::identity::taken(store, &m.uid, &id) {
+                return Err(why);
+            }
+            crate::identity::join(&mut project, m);
+        }
+        store["projects"]
+            .as_array_mut()
+            .ok_or("corrupt store")?
+            .push(project);
         Ok(id)
     })?;
     if let Ok(conn) = crate::db::open() {
@@ -224,6 +252,14 @@ pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, St
             "A project can have at most {MAX_PROJECT_FOLDERS} folders"
         ));
     }
+    // each folder's repository id, outside the lock (it runs git); the ones
+    // the project keeps stay as they are
+    let known = read_store()["projects"]
+        .as_array()
+        .and_then(|a| a.iter().find(|p| p["id"].as_str() == Some(id.as_str())))
+        .map(|p| p["repos"].clone())
+        .unwrap_or_default();
+    let repos = crate::identity::repo_ids(&folders, &known);
     crate::store::update(|store| {
         if let Some(clash) = folder_owner(store, &folders, &id) {
             return Err(clash);
@@ -242,6 +278,7 @@ pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, St
             .find(|p| p["id"].as_str() == Some(id.as_str()))
             .ok_or("Project not found")?;
         proj["folders"] = json!(folders);
+        proj["repos"] = json!(repos);
         proj.as_object_mut().map(|o| o.remove("path")); // superseded
         Ok(())
     })?;
@@ -399,6 +436,42 @@ pub fn delete_project(id: String) -> Result<Value, String> {
         }
     }
     report_project_count(); // freeing a slot should show on the dashboard too
+    Ok(get_store(None))
+}
+
+/// The project as the account's devices know it: its uid, its repositories'
+/// ids, the other devices holding the same project, and projects there that
+/// may be this one. `refresh` reads the other devices again rather than the
+/// last minute's copy.
+#[tauri::command(async)]
+pub fn project_identity(id: String, refresh: Option<bool>) -> Value {
+    crate::identity::ensure_all();
+    let reg = crate::identity::registry(refresh.unwrap_or(false));
+    crate::identity::view(&read_store(), &id, reg.as_ref().map_err(String::as_str))
+}
+
+/// Projects on the user's other devices that a project about to be created
+/// may be: the same name, or a repository in common. The Create dialog asks.
+#[tauri::command(async)]
+pub fn project_matches(name: String, folders: Vec<String>) -> Value {
+    // a folder that is gone now is the dialog's to report, not this
+    let folders = clean_folders(&folders).unwrap_or_default();
+    crate::identity::matches_for(name.trim(), &folders)
+}
+
+/// Make this project the one the user's other devices hold as `uid`: on the
+/// website their usage counts as one project from then on, past days too.
+#[tauri::command(async)]
+pub fn link_project(id: String, uid: String) -> Result<Value, String> {
+    crate::identity::link(&id, &uid)?;
+    Ok(get_store(None))
+}
+
+/// Give this project an id of its own again: on the website it separates from
+/// the other devices' project, past days too.
+#[tauri::command(async)]
+pub fn unlink_project(id: String) -> Result<Value, String> {
+    crate::identity::unlink(&id)?;
     Ok(get_store(None))
 }
 

@@ -40,6 +40,56 @@ export type Project = {
   indexOn?: boolean;
   /** User-added file/folder roots for the project index. */
   indexPaths?: string[];
+  /**
+   * Account-wide id (src-tauri/src/identity.rs): the same on every device that
+   * holds this project, and what openprompt.tech counts its usage under. `id`
+   * stays this device's own.
+   */
+  uid?: string;
+  /** False once the user linked it, or kept it separate, by hand. */
+  autoLink?: boolean;
+  /** Folder → repository id: `g…` from git history, or a UUID outside git. */
+  repos?: Record<string, string>;
+};
+
+/** Another device of this account, as its last usage sync described it. */
+export type AccountDevice = {
+  deviceId: string;
+  os: string | null;
+  appVersion: string | null;
+  syncedAt: string | null;
+};
+
+/** A project on the account's other devices, against one on this device. */
+export type ProjectMatch = {
+  uid: string;
+  name: string;
+  devices: string[];
+  repos: { id: string; name: string; git: boolean; devices: string[] }[];
+  /** Folder names of the repositories it has in common with this one. */
+  shared: string[];
+  sameName: boolean;
+  /** The same name and a repository in common: plainly the same project. */
+  plain: boolean;
+};
+
+/** A project as the account's devices know it - its Devices settings. */
+export type ProjectIdentity = {
+  uid: string;
+  since: number;
+  autoLink: boolean;
+  repos: { folder: string; name: string; id: string; git: boolean }[];
+  device: { id: string; os: string };
+  syncOn: boolean;
+  /** Set when the other devices could not be read; the rest below is then missing. */
+  error: string | null;
+  devices?: AccountDevice[];
+  /** The other devices holding this same project. */
+  linked?: ProjectMatch | null;
+  /** Projects there that may be this one. */
+  suggestions?: ProjectMatch[];
+  /** Every project there not already on this device, for linking by hand. */
+  others?: { uid: string; name: string; devices: string[] }[];
 };
 export type Settings = {
   autostart: boolean;
@@ -70,8 +120,6 @@ export const AGENT_WORK_STAGES: { id: AgentWorkStage; label: string; hint: strin
   { id: 'build', label: 'Build', hint: 'Implement the plan: edit the real files.' },
   { id: 'test', label: 'Test', hint: 'Run and write tests, report pass or fail.' },
 ];
-/** What a task runs through when its text says nothing more (see `infer_stages`). */
-export const DEFAULT_STAGES: AgentWorkStage[] = ['plan', 'build'];
 export type AgentModeSettings = {
   /** Default stages for the composer's next run. Missing = Plan and Build. */
   stages?: AgentWorkStage[];
@@ -81,27 +129,22 @@ export type AgentModeSettings = {
   teamRounds?: number;
   /**
    * Preferred Plan agent — the one that reads the repo and decides what the
-   * sub-tasks are. Empty = Automatic. May be `openprompt:modelKey`.
+   * sub-tasks are. Empty = Automatic. May be `agent:model`.
    */
   planAgent?: string | null;
-  /** Preferred Build agent. Empty = Automatic. May be `openprompt:modelKey`. */
+  /** Preferred Build agent. Empty = Automatic. May be `agent:model`. */
   build?: string | null;
   /** Set per run from the Test stage; kept for older settings files. */
   test?: boolean;
-  /** Preferred Test agent. Empty = Automatic. May be `openprompt:modelKey`. */
+  /** Preferred Test agent. Empty = Automatic. May be `agent:model`. */
   testAgent?: string | null;
   /** Continue on the next connected model when quota runs out. Missing = on. */
   failover?: boolean;
   /**
-   * Automatic gives the hosted agent the first step while it has quota, then
-   * spreads to connected CLIs. Missing = on.
+   * Pro and Team: Enhance and commit messages go to OpenPrompt's hosted models
+   * before the connected agents. Missing = on. Agent Mode never uses them.
    */
   preferOpenPrompt?: boolean;
-  /**
-   * Hosted OpenPrompt agent in Agent Mode and on the notch. Missing = on.
-   * Pro can Connect / Disconnect it like a CLI.
-   */
-  openprompt?: boolean;
 };
 export type AgentBinding = {
   /** The validated command, e.g. `npx -y @agentclientprotocol/claude-agent-acp`. */
@@ -216,10 +259,8 @@ export type AccountState = {
   /** Named agents a project may define; `null` is unlimited. */
   teamAgents?: { limit: number | null };
   features: { promptContext: boolean; codebaseIndexing: boolean };
-  /** Agent Mode's own meter: Bedrock tokens, capped on Free *and* Pro. */
-  agent: AgentAllowance;
   /** Set only on the team plan: which team, and whether this account runs it. */
-  team?: { teamId: string; owner: boolean; overage: boolean } | null;
+  team?: { teamId: string; owner: boolean } | null;
   /** When the daily allowances start over; null offline, before any window began. */
   resetsAt: string | null;
   resetSeconds: number;
@@ -281,8 +322,24 @@ export const saveSettings = (patch: Partial<Settings>) =>
 export const projectFolders = (p: Project): string[] =>
   p.folders?.length ? p.folders : p.path ? [p.path] : [];
 
-export const createProject = (name: string, folders: string[]) =>
-  invoke<Store>('create_project', { name, folders });
+/**
+ * `link` is what the user chose about their other devices: the uid of the
+ * project to join, `''` to keep this one separate, or undefined when there was
+ * nothing to choose.
+ */
+export const createProject = (name: string, folders: string[], link?: string) =>
+  invoke<Store>('create_project', { name, folders, link: link ?? null });
+/** This project across the account's devices. `refresh` skips the last minute's copy. */
+export const projectIdentity = (id: string, refresh = false) =>
+  invoke<ProjectIdentity>('project_identity', { id, refresh });
+/** Projects on the other devices a project about to be created may be. */
+export const projectMatches = (name: string, folders: string[]) =>
+  invoke<{ suggestions: ProjectMatch[]; devices: AccountDevice[]; error: string | null }>(
+    'project_matches',
+    { name, folders }
+  );
+export const linkProject = (id: string, uid: string) => invoke<Store>('link_project', { id, uid });
+export const unlinkProject = (id: string) => invoke<Store>('unlink_project', { id });
 /** What the New Repository form fills in, mirroring GitHub Desktop's dialog. */
 export type NewRepository = {
   name: string;
@@ -432,6 +489,8 @@ export type UsageCommit = {
 };
 export type UsageReport = {
   generatedAt: number;
+  /** When usage last started over (epoch ms); only prompts since count. Null if never. */
+  countedFrom: number | null;
   folders: string[];
   paths: string[];
   prompts: UsagePrompt[];
@@ -448,6 +507,10 @@ export type UsageSyncStatus = {
   lastError: string | null;
   /** Project-days the website has from this device. */
   days: number;
+  /** When usage last started over (epoch ms), here or for the whole account. Null if never. */
+  countedFrom: number | null;
+  /** Reset here, but the website's copy is still to be deleted on the next sync. */
+  resetPending: boolean;
 };
 export const usageSyncStatus = () => invoke<UsageSyncStatus>('usage_sync_status');
 
@@ -487,6 +550,8 @@ export const teamCheckFolders = (folders: string[]) =>
   invoke<void>('team_check_folders', { folders });
 export const setUsageSync = (on: boolean) => invoke<UsageSyncStatus>('usage_sync_set', { on });
 export const syncUsageNow = () => invoke<UsageSyncStatus>('usage_sync_now');
+/** Count usage from now on this device, and delete what it synced to openprompt.tech. */
+export const resetUsage = () => invoke<UsageSyncStatus>('usage_reset');
 
 // Git working-tree of watched folders (git.rs). Not FileChange — trees can differ.
 
@@ -696,44 +761,6 @@ export const agentStatus = (refresh = false) => {
   return request;
 };
 
-// -- The hosted OpenPrompt agent: Bedrock models, no local CLI --
-
-/** One Bedrock model on offer. `key` is what gets stored on the account. */
-export type BedrockModelRow = {
-  key: string;
-  label: string;
-  /** Anthropic, OpenAI, Amazon, Qwen, … - Bedrock is multi-vendor. */
-  vendor: string;
-  note: string;
-};
-/** The account's agent-token allowance for the current window. */
-export type AgentAllowance = {
-  tokens: number;
-  turns: number;
-  /** Zero means the plan doesn't include the hosted agent at all (Free). */
-  limit: number;
-  remaining: number;
-  /** The agent pool's *own* window end - six hours, independent of `resetsAt`. */
-  resetsAt: string;
-  resetSeconds: number;
-  /** False on Free. Agent Mode itself still runs on any connected CLI. */
-  available: boolean;
-  /** Team seats with extra usage: tokens past the share, and their USD cost. */
-  overTokens?: number;
-  overCost?: number;
-};
-/** Which model backs each mode, what's available, and what's left of the pool. */
-export type OpenPromptAgentConfig = {
-  modes: string[];
-  /** mode → model key. */
-  config: Record<string, string>;
-  models: BedrockModelRow[];
-  agent: AgentAllowance;
-  tier: string;
-};
-/** Account agent config. Stored server-side so the web app shows the same choice. */
-export const openpromptAgentConfig = () => invoke<OpenPromptAgentConfig>('openprompt_agent_config');
-
 // Agent Mode: CLIs on one task (agents.rs). Plan, route, fail over, persist.
 
 export type AgentTaskKind =
@@ -787,7 +814,7 @@ export type AgentPipelineMessage = {
   text: string;
   at: number;
 };
-/** The whole pipeline run - also the payload of every `agent-pipeline` event. */
+/** The whole pipeline run. */
 export type AgentTask = {
   id: number;
   projectId: string;
@@ -975,7 +1002,7 @@ export type AgentLiveTodo = { text: string; status: 'pending' | 'running' | 'don
 /**
  * Live view of one step while it runs - the payload of every `agent-stream`
  * event. Text is everything said so far; tools and files accumulate; `done`
- * marks the last snapshot before the step's result lands on `agent-pipeline`.
+ * marks the last snapshot before the step's result lands.
  */
 export type AgentStream = {
   projectId: string;
@@ -1167,7 +1194,7 @@ export const openUrl = (url: string) => invoke('open_url', { url });
 export const githubClone = (repo: string, destDir: string) =>
   invoke<{ path: string; name: string }>('github_clone', { repo, destDir });
 
-/** Tray enhance popup state - polled while the panel is open. */
+/** The notch's Enhance state - polled while it is open. */
 export type EnhanceStatus = {
   available: boolean;
   busy: boolean;
@@ -1177,9 +1204,8 @@ export type EnhanceStatus = {
 export const enhanceStatus = () => invoke<EnhanceStatus>('enhance_status');
 export const enhanceTrigger = (mode: 'full' | 'wording') =>
   invoke<void>('enhance_trigger', { mode });
-/** Stop the running tray / notch Enhance; the draft is left as typed. */
+/** Stop the running notch Enhance; the draft is left as typed. */
 export const enhanceCancel = () => invoke<void>('enhance_cancel');
-export const enhancePopupHide = () => invoke<void>('enhance_popup_hide');
 
 // -- per-project context: instructions + index (prompts/changes + user paths) --
 

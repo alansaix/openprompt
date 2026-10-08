@@ -88,10 +88,6 @@ export function SettingsSection({
 /** A row of exclusive choices, one track instead of a grid of cards. */
 export const settingsChoiceRowClass = 'grid gap-1 rounded-lg bg-muted/60 p-1';
 
-export const settingsCardTitleClass = 'text-base font-medium leading-snug';
-
-export const settingsCardDescriptionClass = 'text-sm leading-relaxed text-muted-foreground';
-
 /** In-card section headings - same size as card titles. */
 export const settingsSectionTitleClass = 'text-base font-medium leading-snug';
 
@@ -157,13 +153,18 @@ export function folderBasename(path: string) {
   return path.split(/[/\\]/).filter(Boolean).pop() || path;
 }
 
-/** Group prompt file changes by workspace folder when more than one is present. */
+/**
+ * Group prompt file changes by workspace folder when more than one is present.
+ * `always` names the repository even when there is only one, so the files say
+ * where they are and not only which of several.
+ */
 export function groupFileChanges<T extends { folder?: string | null }>(
-  changes: T[]
+  changes: T[],
+  { always = false }: { always?: boolean } = {}
 ): { folder: string | null; label: string | null; items: T[] }[] {
   const keys = [...new Set(changes.map(c => c.folder || ''))];
-  const multi = keys.filter(Boolean).length > 1;
-  if (!multi) return [{ folder: null, label: null, items: changes }];
+  const named = keys.filter(Boolean).length;
+  if (named < 2 && !(always && named > 0)) return [{ folder: null, label: null, items: changes }];
   return keys
     .slice()
     .sort()

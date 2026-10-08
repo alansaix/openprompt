@@ -342,15 +342,19 @@ function App() {
     </>
   );
 
-  const handleCreate = async (name: string, folders: string[]) => {
+  const handleCreate = async (name: string, folders: string[], link?: string) => {
     try {
-      const s = await createProject(name, folders);
+      const s = await createProject(name, folders, link);
       setStore(prev => absorbStore(prev, s));
       const created = (s.projects ?? []).find(p => p.name === name.trim());
       if (created) {
         setSelected(created.id);
         goPrompts();
-        toast('Project created - monitoring its folders');
+        toast(
+          link
+            ? 'Project created - counted as one with your other device'
+            : 'Project created - monitoring its folders'
+        );
         // Its agents reach the other folders only through the IDE index.
         void ideIndexStatus()
           .then(st => {

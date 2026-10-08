@@ -339,7 +339,6 @@ pub fn check_agent(id: &str) -> Result<(), String> {
 
 fn label_of(id: &str) -> &str {
     match id {
-        "openprompt" => "the OpenPrompt agent",
         "copilot" => "GitHub Copilot",
         _ => crate::acp::AGENTS
             .iter()

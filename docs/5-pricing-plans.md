@@ -12,18 +12,21 @@ below are what the product enforces (`PLANS` in
 
 ## At a glance
 
-|                                                     | Free |          Pro |        Team (per seat) |
-| --------------------------------------------------- | ---: | -----------: | ---------------------: |
-| Smart Enhance a day                                 |  500 |        1,000 |                  5,000 |
-| Quick Enhance a day                                 |  500 |        1,000 |                  5,000 |
-| Commit messages a day                               |  500 |        1,000 |                  5,000 |
-| Projects                                            |    5 |           10 |                    100 |
-| Named agents per project                            |    3 |    Unlimited |              Unlimited |
-| Hosted OpenPrompt agent (Agent Mode)                |   No | 5M / 6 hours | Share of the team pool |
-| Agent Mode on a connected CLI                       |  Yes |          Yes |                    Yes |
-| Prompt capture, project index, MCP server, Git mode |  Yes |          Yes |                    Yes |
+|                                                     | Free |       Pro | Team (per seat) |
+| --------------------------------------------------- | ---: | --------: | --------------: |
+| Smart Enhance a day                                 |  500 |     1,000 |           5,000 |
+| Quick Enhance a day                                 |  500 |     1,000 |           5,000 |
+| Commit messages a day                               |  500 |     1,000 |           5,000 |
+| Projects                                            |    5 |        10 |             100 |
+| Named agents per project                            |    3 | Unlimited |       Unlimited |
+| Agent Mode on the agents you connect                |  Yes |       Yes |             Yes |
+| Prompt capture, project index, MCP server, Git mode |  Yes |       Yes |             Yes |
 
 A team owner can raise, lower or uncap any of a seat's numbers on the website.
+
+Agent Mode has no allowance on any plan: it runs only on the coding agents the
+user connects (Claude, Codex, Cursor, Antigravity, Copilot), on their own
+accounts with those vendors, and never on OpenPrompt's hosted models.
 
 ## What counts against the daily allowances
 
@@ -47,7 +50,7 @@ once. Spent, a commit message falls back to the local prompt index.
 
 - Prompt capture and local SQLite storage
 - Project index / sync / the MCP server's answers
-- Agent Mode runs (the hosted agent has its own token pool instead)
+- Agent Mode runs (they only ever use the agents the user connected)
 
 ## Quota window
 

@@ -322,13 +322,13 @@ pub fn restart_app(app: tauri::AppHandle) {
     app.restart();
 }
 
-/// Tray enhance popup: is a draft armed, is a rewrite running, what's the text.
+/// The notch's Enhance: is a draft armed, is a rewrite running, what's the text.
 #[tauri::command(async)]
 pub fn enhance_status() -> Value {
     crate::enhance::status()
 }
 
-/// Run Smart Enhance or Quick Enhance from the tray popup, then hide it.
+/// Run Smart Enhance or Quick Enhance from the notch.
 #[tauri::command(async)]
 pub fn enhance_trigger(app: tauri::AppHandle, mode: String) -> Result<(), String> {
     crate::account::sync();
@@ -336,19 +336,12 @@ pub fn enhance_trigger(app: tauri::AppHandle, mode: String) -> Result<(), String
         "wording" => crate::enhance::Mode::Wording,
         _ => crate::enhance::Mode::Full,
     };
-    crate::tray::hide_popup(&app);
     crate::enhance::run(app, m);
     Ok(())
 }
 
-/// Stop the running Enhance from the tray popup or the notch.
+/// Stop the running Enhance from the notch.
 #[tauri::command(async)]
 pub fn enhance_cancel(app: tauri::AppHandle) {
     crate::enhance::cancel(&app);
-}
-
-/// Dismiss the tray enhance popup (blur / escape).
-#[tauri::command(async)]
-pub fn enhance_popup_hide(app: tauri::AppHandle) {
-    crate::tray::hide_popup(&app);
 }

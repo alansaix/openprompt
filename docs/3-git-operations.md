@@ -101,8 +101,9 @@ synthetic patches for untracked files, truncated at 48 k chars total / 4 k per
 new file. The project's context comes along: `context::request_context` gives
 the instructions, the digest and the indexed files the diff touches, from every
 folder of the project. Then `acp::oneshot` runs the providers in the order
-"Prioritize OpenPrompt" and quota headroom decide, continuing past one that is
-out of quota when "Continue when quota runs out" is on:
+"Prioritize OpenPrompt" decides (on Pro and Team the hosted route first, unless
+it just hit a limit), continuing past one that is out of quota when "Continue
+when quota runs out" is on:
 
 1. **Agent** - when `commitAgent` is on: `acp::commit_message` sends the diff
    and the context to a connected CLI (the diff is unpublished source; it never

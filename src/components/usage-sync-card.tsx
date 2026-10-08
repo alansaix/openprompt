@@ -1,7 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { ExternalLinkIcon, RefreshCwIcon } from 'lucide-react';
+import { ExternalLinkIcon, RefreshCwIcon, RotateCcwIcon } from 'lucide-react';
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
@@ -10,10 +20,11 @@ import {
   settingsBodyTextClass,
   settingsFieldLabelClass,
 } from '@/components/workspace/shared';
-import { fmtAgo } from '@/lib/usage';
+import { fmtAgo, fmtMoment } from '@/lib/usage';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import {
   openUrl,
+  resetUsage,
   setUsageSync,
   syncUsageNow,
   usageSyncStatus,
@@ -27,6 +38,8 @@ export function UsageSyncCard() {
   const keptOn = !useTeamRules().can('changeCapture');
   const [status, setStatus] = useState<UsageSyncStatus | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   const load = useCallback(() => {
     usageSyncStatus()
@@ -58,6 +71,19 @@ export function UsageSyncCard() {
     }
   };
 
+  const reset = async () => {
+    setResetting(true);
+    try {
+      setStatus(await resetUsage());
+      setConfirmReset(false);
+      toast('Usage reset', { description: 'Counting from now, here and on openprompt.tech.' });
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setResetting(false);
+    }
+  };
+
   const on = status?.enabled !== false;
   const line = !status
     ? ''
@@ -70,6 +96,10 @@ export function UsageSyncCard() {
           : on
             ? 'Not synced yet - it runs in the background.'
             : '';
+  const since = status?.countedFrom
+    ? `Counting since ${fmtMoment(status.countedFrom)}.` +
+      (status.resetPending ? ' The website’s copy is deleted on the next sync.' : '')
+    : '';
 
   return (
     <SettingsSection
@@ -108,6 +138,17 @@ export function UsageSyncCard() {
             <ExternalLinkIcon />
             Open on the web
           </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            // erasing what a team owner sees is the same rule as turning sync off
+            disabled={keptOn || resetting}
+            title={keptOn ? LOCKED_BY_TEAM : 'Count usage from now on this device'}
+            onClick={() => setConfirmReset(true)}
+          >
+            <RotateCcwIcon />
+            Reset usage…
+          </Button>
           {line && (
             <span
               className={
@@ -118,7 +159,31 @@ export function UsageSyncCard() {
             </span>
           )}
         </div>
+        {since && <p className={settingsBodyTextClass}>{since}</p>}
       </div>
+
+      <AlertDialog open={confirmReset} onOpenChange={open => !resetting && setConfirmReset(open)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Start counting usage from now?</AlertDialogTitle>
+            <AlertDialogDescription>
+              On this device, the Usage tab counts only prompts from now on, and the usage it synced
+              to openprompt.tech is deleted. Your prompts stay, and your other devices keep their
+              usage - to reset your whole account, use Reset usage on the website.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={resetting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={resetting}
+              onClick={() => void reset()}
+            >
+              {resetting ? 'Resetting…' : 'Reset usage'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </SettingsSection>
   );
 }

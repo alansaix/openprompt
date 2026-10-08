@@ -462,7 +462,7 @@ type ProjectPickerProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: (id: string) => void;
-  onCreate: (name: string, folders: string[]) => void;
+  onCreate: (name: string, folders: string[], link?: string) => void;
   onOpenContext: (id: string) => void;
   sidebarWidthPx?: number;
 };
@@ -680,16 +680,6 @@ export function ProjectListPanel({
         onOpenChange={s.setCreateOpen}
         onCreate={s.onCreate}
       />
-    </>
-  );
-}
-
-/** @deprecated Use ProjectPickerTrigger + ProjectListPanel */
-export function ProjectPicker(props: ProjectPickerProps) {
-  return (
-    <>
-      <ProjectPickerTrigger {...props} />
-      <ProjectListPanel {...props} />
     </>
   );
 }

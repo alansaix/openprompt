@@ -15,11 +15,11 @@ mod git;
 mod github;
 mod gitignore;
 mod hosted;
+mod identity;
 mod licenses;
 mod live;
 mod mcp;
 mod notch;
-mod openprompt_agent;
 mod paths;
 mod permissions;
 mod platform;
@@ -27,7 +27,6 @@ mod policy;
 mod proc;
 mod prompt_git;
 mod pty;
-mod router;
 mod rtk;
 mod secrets;
 mod session;
@@ -98,7 +97,6 @@ pub fn run() {
             commands::account_sync,
             commands::team_rules,
             commands::team_check_folders,
-            commands::auth_cancelled_message,
             commands::get_store,
             commands::store_revision,
             commands::permission_status,
@@ -118,6 +116,10 @@ pub fn run() {
             commands::delete_project,
             commands::set_project_active,
             commands::set_project_folders,
+            commands::project_identity,
+            commands::project_matches,
+            commands::link_project,
+            commands::unlink_project,
             commands::scan_project,
             commands::rescan_captures,
             commands::get_changes,
@@ -128,6 +130,7 @@ pub fn run() {
             commands::usage_sync_status,
             commands::usage_sync_set,
             commands::usage_sync_now,
+            commands::usage_reset,
             commands::git_project,
             commands::git_info,
             commands::git_log,
@@ -176,7 +179,6 @@ pub fn run() {
             commands::enhance_team_agent,
             commands::a2a_endpoints,
             commands::delete_team_agent,
-            commands::openprompt_agent_config,
             commands::rtk_status,
             commands::rtk_enable,
             commands::rtk_disable,
@@ -188,7 +190,6 @@ pub fn run() {
             commands::add_context_files,
             commands::remove_context_files,
             commands::sync_context,
-            commands::context_bundle,
             commands::set_settings,
             commands::platform,
             commands::detect_ides,
@@ -200,7 +201,6 @@ pub fn run() {
             commands::enhance_status,
             commands::enhance_trigger,
             commands::enhance_cancel,
-            commands::enhance_popup_hide,
             notch::notch_state,
             notch::notch_ready,
             notch::notch_set_config,
@@ -223,12 +223,6 @@ pub fn run() {
             }
         })
         .on_window_event(|window, event| {
-            if window.label() == "enhance-popup" {
-                if let tauri::WindowEvent::Focused(false) = event {
-                    let _ = window.hide();
-                }
-                return;
-            }
             if window.label() == "main" {
                 // Theme picks the mark's colour, display scale its size.
                 if matches!(
@@ -308,8 +302,13 @@ pub fn run() {
             // file-change scanning: its own thread, never the main one
             commands::spawn_scan_loop();
 
-            // Usage-tab numbers to openprompt.tech (Settings → App), counts only.
-            usage_sync::spawn();
+            // Every project's account-wide id, and its folders' repository ids,
+            // before anything syncs them (`identity.rs`).
+            std::thread::spawn(|| {
+                identity::ensure_all();
+                // Usage-tab numbers to openprompt.tech (Settings → App), counts only.
+                usage_sync::spawn();
+            });
 
             // A token revoked while closed should read as disconnected.
             std::thread::spawn(github::revalidate);

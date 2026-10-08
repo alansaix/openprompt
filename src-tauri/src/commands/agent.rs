@@ -18,21 +18,6 @@ pub fn acp_status(refresh: Option<bool>) -> Value {
 #[tauri::command(async)]
 pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value, String> {
     crate::policy::check(Rule::ConnectAgents)?;
-    // Hosted agent: sign-in is the handshake; this flag is the Connect switch.
-    if agent
-        .as_deref()
-        .is_some_and(|id| crate::acp::is_hosted(id.trim()))
-    {
-        crate::policy::check_agent(crate::openprompt_agent::AGENT_ID)?;
-        if !crate::openprompt_agent::available() {
-            return Err(
-                "Sign in to OpenPrompt first - the OpenPrompt agent runs on your account.".into(),
-            );
-        }
-        crate::openprompt_agent::set_enabled(true)?;
-        crate::notch::notch_refresh();
-        return Ok(crate::acp::detect_fresh());
-    }
     // Connecting a CLI is a permission, not a preference.
     if let Some(id) = agent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         crate::permissions::require(
@@ -76,11 +61,6 @@ pub fn acp_bind(agent: Option<String>, command: Option<String>) -> Result<Value,
 /// Disconnect one agent (or every agent when `agent` is omitted).
 #[tauri::command(async)]
 pub fn acp_unbind(agent: Option<String>) -> Result<Value, String> {
-    if agent.as_deref().is_some_and(crate::acp::is_hosted) {
-        crate::openprompt_agent::set_enabled(false)?;
-        crate::notch::notch_refresh();
-        return Ok(crate::acp::detect_fresh());
-    }
     crate::store::update(|store| {
         let mut list = current_agents(store);
         if let Some(id) = agent.as_deref().filter(|s| !s.is_empty()) {
@@ -117,7 +97,7 @@ pub fn acp_set_model(agent: String, model: String) -> Result<Value, String> {
 
 /// Connected agents, or a 1-vec migrated from `settings.agent` / `settings.claude`.
 fn current_agents(store: &Value) -> Vec<Value> {
-    let raw = if let Some(arr) = store["settings"]["agents"].as_array() {
+    if let Some(arr) = store["settings"]["agents"].as_array() {
         arr.clone()
     } else {
         let mut found = Vec::new();
@@ -129,10 +109,7 @@ fn current_agents(store: &Value) -> Vec<Value> {
             }
         }
         found
-    };
-    raw.into_iter()
-        .filter(|b| !b["agentId"].as_str().is_some_and(crate::acp::is_hosted))
-        .collect()
+    }
 }
 
 // ---- Agent Mode: the collaborative pipeline (see crate::agents) ----
@@ -374,16 +351,6 @@ pub fn delete_team_agent(id: String) -> Result<(), String> {
     crate::policy::check(Rule::ManageTeamAgents)?;
     let id: i64 = id.parse().map_err(|_| "Agent not found".to_string())?;
     crate::db::delete_team_agent(&crate::db::open()?, id)
-}
-
-// ---- the hosted OpenPrompt agent (see crate::openprompt_agent) ----
-
-/// Per-mode Bedrock model, catalog, and agent-token allowance.
-#[tauri::command(async)]
-pub fn openprompt_agent_config() -> Result<Value, String> {
-    // Mint first so Cognito attributes (plan/allowance) are current.
-    crate::auth::refresh_id_token();
-    crate::openprompt_agent::config()
 }
 
 // ---- rtk, the token saver (see crate::rtk) ----

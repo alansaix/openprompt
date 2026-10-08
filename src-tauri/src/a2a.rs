@@ -4,8 +4,6 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use a2a::*;
-use a2a_client::agent_card::AgentCardResolver;
-use a2a_client::A2AClientFactory;
 use a2a_server::task_store::TaskVersion;
 use a2a_server::{
     AgentExecutor, DefaultRequestHandler, ExecutorContext, InMemoryTaskStore, StaticAgentCard,
@@ -72,48 +70,6 @@ pub struct Backing {
 }
 
 static ASSIGN: Mutex<Option<std::collections::HashMap<String, Backing>>> = Mutex::new(None);
-
-/// Stream this member's next turn to the chat as `step` of the task.
-#[allow(dead_code)]
-pub fn watch(name: &str, project_id: &str, task_id: &serde_json::Value, step: u64) {
-    let mut g = ASSIGN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(b) = g.as_mut().and_then(|m| m.get_mut(name)) {
-        b.live = Some((project_id.to_string(), task_id.clone(), step));
-    }
-}
-
-/// Point one agent at the CLI that should run its next turn, on `model` when
-/// its definition names one rather than the CLI's own binding.
-#[cfg(test)]
-pub fn assign(name: &str, backend: &str, folder: &str, model: Option<&str>) {
-    assign_with(name, backend, folder, model, "code", false);
-}
-
-/// Point one agent at the CLI that should run its next turn: on `model` when
-/// its definition (or Automatic) names one, as work of `kind`, and read-only
-/// for a Plan-mode run.
-#[allow(dead_code)]
-pub fn assign_with(
-    name: &str,
-    backend: &str,
-    folder: &str,
-    model: Option<&str>,
-    kind: &str,
-    read_only: bool,
-) {
-    let mut g = ASSIGN.lock().unwrap_or_else(|e| e.into_inner());
-    g.get_or_insert_with(Default::default).insert(
-        name.to_string(),
-        Backing {
-            backend: backend.to_string(),
-            folder: folder.to_string(),
-            model: model.unwrap_or("").to_string(),
-            kind: kind.to_string(),
-            read_only,
-            live: None,
-        },
-    );
-}
 
 fn backing(name: &str) -> Option<Backing> {
     ASSIGN
@@ -453,62 +409,6 @@ pub fn card_url(m: &Member, base: &str) -> String {
 
 // ---- the client ----
 
-/// Send one message to `agent_url` inside `context_id`; returns its reply.
-/// Blocking: the pipeline drives it from its own thread.
-#[allow(dead_code)]
-pub fn send(agent_url: &str, context_id: &str, text: &str) -> Result<String, String> {
-    let url = agent_url.to_string();
-    let context_id = context_id.to_string();
-    let text = text.to_string();
-    tauri::async_runtime::block_on(async move {
-        let card = AgentCardResolver::new(None)
-            .resolve(&url)
-            .await
-            .map_err(|e| format!("No A2A agent card at {url}: {e}"))?;
-        let client = A2AClientFactory::builder()
-            .preferred_bindings(vec![TRANSPORT_PROTOCOL_JSONRPC.to_string()])
-            .build()
-            .create_from_card(&card)
-            .await
-            .map_err(|e| format!("Couldn't connect to {}: {e}", card.name))?;
-        let mut message = Message::new(Role::User, vec![Part::text(text)]);
-        // One contextId per run is what makes this a shared conversation.
-        message.context_id = Some(context_id);
-        let req = SendMessageRequest {
-            message,
-            configuration: None,
-            metadata: None,
-            tenant: None,
-        };
-        match client.send_message(&req).await {
-            Ok(SendMessageResponse::Task(t)) => reply_of(&t),
-            Ok(SendMessageResponse::Message(m)) => Ok(text_of(&Some(m))),
-            Err(e) => Err(e.to_string()),
-        }
-    })
-}
-
-/// The agent's answer, or its failure, out of a finished task.
-#[allow(dead_code)]
-fn reply_of(t: &Task) -> Result<String, String> {
-    let said = text_of(&t.status.message);
-    match t.status.state {
-        TaskState::Completed => {
-            if said.trim().is_empty() {
-                Err("The agent returned nothing.".into())
-            } else {
-                Ok(said)
-            }
-        }
-        TaskState::Canceled => Err(crate::acp::CANCELLED.to_string()),
-        _ => Err(if said.trim().is_empty() {
-            "The agent failed.".into()
-        } else {
-            said
-        }),
-    }
-}
-
 /// Every task filed under `context_id`, as (id, state, reply).
 fn context_tasks_inner(context_id: &str) -> Vec<(TaskId, TaskState, String)> {
     let req = ListTasksRequest {
@@ -657,20 +557,5 @@ mod tests {
         assert_ne!(roster_key(&a), roster_key(&vec![m("A", "different brief")]));
         assert_ne!(roster_key(&a), roster_key(&vec![m("B", "p")]));
         assert_ne!(roster_key(&a), roster_key(&vec![m("A", "p"), m("B", "p")]));
-
-        // the backend lives in ASSIGN, entirely outside the fingerprint
-        assign("A", "claude", "/tmp", None);
-        let b = backing("A").unwrap();
-        assert_eq!((b.backend.as_str(), b.model.as_str()), ("claude", ""));
-        assign("A", "cursor", "/tmp", None);
-        assert_eq!(backing("A").unwrap().backend, "cursor");
-        // …and so does the agent's own model, which failover must not drop.
-        assign("A", "cursor", "/tmp", Some("opus"));
-        assert_eq!(backing("A").unwrap().model, "opus");
-        // the work kind and read-only flag ride along for Plan-mode team runs
-        assign_with("A", "cursor", "/tmp", None, "test", true);
-        let b = backing("A").unwrap();
-        assert!(b.read_only && b.kind == "test");
-        assert_eq!(roster_key(&a), roster_key(&vec![m("A", "p")]));
     }
 }

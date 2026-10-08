@@ -97,12 +97,6 @@ pub fn sync_context(app: tauri::AppHandle, project_id: String) -> Result<Value, 
     start_index_job(app, project_id, IndexAction::Sync)
 }
 
-/// The project's context as markdown.
-#[tauri::command(async)]
-pub fn context_bundle(project_id: String) -> Result<String, String> {
-    crate::context::bundle(&project_id)
-}
-
 // -- background index jobs (don't block the UI) --
 
 enum IndexAction {

@@ -14,6 +14,7 @@ import { Label } from '@/components/ui/label';
 import { FolderPlusIcon, GitBranchIcon, Loader2Icon, PlusIcon, XIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
+import { defaultChoice, ProjectMatchChoice, useProjectMatches } from '@/components/project-devices';
 import {
   githubClone,
   githubStatus,
@@ -35,7 +36,11 @@ export function CreateProjectDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onCreate: (name: string, folders: string[]) => void;
+  /**
+   * `link` is the uid of a project on the user's other devices to join, `''`
+   * for a separate one, or undefined when there was nothing to choose.
+   */
+  onCreate: (name: string, folders: string[], link?: string) => void;
   /** Open straight onto one route's panel - the landing rows point at these. */
   initialRoute?: '' | 'new' | 'existing' | 'clone';
 }) {
@@ -76,6 +81,22 @@ export function CreateProjectDialog({
   // repository, and Clone picks from the list rather than taking any URL.
   const { repos: listed } = useTeamRules();
 
+  // The same project may already be on another of the user's devices: same
+  // name, or a repository in common. Asked, never assumed from the name.
+  const found = useProjectMatches(name, folders);
+  /** The uid to join, or '' for a separate project. */
+  const [choice, setChoice] = React.useState('');
+  /** Set once the user picks; until then the choice follows what was found. */
+  const [chose, setChose] = React.useState(false);
+  React.useEffect(() => {
+    const list = found?.suggestions ?? [];
+    if (!chose || (choice && !list.some(m => m.uid === choice))) {
+      setChoice(defaultChoice(list));
+      setChose(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the matches change
+  }, [found]);
+
   React.useEffect(() => {
     if (dialogOpen) setTab(listed && initialRoute === 'new' ? 'clone' : initialRoute);
   }, [dialogOpen, initialRoute, listed]);
@@ -113,6 +134,8 @@ export function CreateProjectDialog({
     setTab('');
     setSource('');
     setTried(false);
+    setChoice('');
+    setChose(false);
   };
 
   const close = () => {
@@ -251,7 +274,7 @@ export function CreateProjectDialog({
       return;
     }
     if (folders.length === 0) return;
-    onCreate(name.trim(), folders);
+    onCreate(name.trim(), folders, found ? choice : undefined);
     reset();
     onOpenChange(false);
   };
@@ -671,6 +694,18 @@ export function CreateProjectDialog({
               )}
             </div>
           </div>
+
+          {found && (
+            <ProjectMatchChoice
+              matches={found.suggestions}
+              devices={found.devices}
+              choice={choice}
+              onChoice={uid => {
+                setChoice(uid);
+                setChose(true);
+              }}
+            />
+          )}
         </div>
 
         <AlertDialogFooter>

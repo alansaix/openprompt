@@ -33,6 +33,15 @@ pub fn usage_sync_set(on: bool) -> Result<Value, String> {
     Ok(crate::usage_sync::status())
 }
 
+/// Start over on this device: usage counts from now, here and in what syncs,
+/// and what this device synced to openprompt.tech is deleted. Prompts stay.
+#[tauri::command(async)]
+pub fn usage_reset() -> Result<Value, String> {
+    // erasing what a team owner sees is turning their monitoring off, in part
+    crate::policy::check(crate::policy::Rule::ChangeCapture)?;
+    crate::usage_sync::reset()
+}
+
 /// Sync now, without waiting for a change.
 #[tauri::command(async)]
 pub fn usage_sync_now() -> Result<Value, String> {

@@ -201,21 +201,6 @@ pub fn cooling() -> Vec<String> {
     out
 }
 
-/// Quota left on the agent's tightest hard window, 0–100. `None` when the
-/// provider reports nothing - routing then treats it as neither full nor empty.
-pub fn headroom(agent_id: &str) -> Option<f64> {
-    headroom_of(&provider_windows(agent_id))
-}
-
-fn headroom_of(windows: &[Value]) -> Option<f64> {
-    windows
-        .iter()
-        .filter(|w| w["soft"] != true)
-        .filter_map(|w| w["usedPercent"].as_f64())
-        .map(|used| (100.0 - used).clamp(0.0, 100.0))
-        .reduce(f64::min)
-}
-
 /// When provider windows say quota over, until the latest reset.
 fn windows_exhausted_until(windows: &[Value]) -> Option<u64> {
     windows
@@ -246,7 +231,6 @@ pub fn provider_windows(agent_id: &str) -> Vec<Value> {
             .map(|v| antigravity_windows(&v))
             .unwrap_or_default(),
         "copilot" => copilot_quota_windows(),
-        "openprompt" => openprompt_usage(&crate::account::snapshot(false)).1,
         _ => vec![],
     }
 }
@@ -1669,64 +1653,8 @@ fn limit_kinds(agent_id: &str) -> &'static str {
         "codex" => "5-hour + weekly windows",
         "cursor" => "monthly included-usage quota",
         "antigravity" => "5-hour + weekly model-pool quotas",
-        "openprompt" => "6-hour token pool",
         _ => "provider quota",
     }
-}
-
-/// This agent's share of the last day's pipeline calls across every connected
-/// agent, 0–1. `None` until there are enough calls to mean anything, so a
-/// fresh install routes on fit alone.
-#[allow(dead_code)]
-pub fn recent_share(agent_id: &str) -> Option<f64> {
-    const MIN_CALLS: usize = 3;
-    let now = now_ms();
-    let connected = crate::acp::available_agent_ids();
-    with_log(|log| {
-        let count = |id: &str| {
-            log[id]["calls"]
-                .as_array()
-                .map(|c| {
-                    c.iter()
-                        .filter(|c| c[0].as_u64().unwrap_or(0) > now.saturating_sub(DAY_MS))
-                        .count()
-                })
-                .unwrap_or(0)
-        };
-        let total: usize = connected.iter().map(|id| count(id)).sum();
-        (total >= MIN_CALLS).then(|| count(agent_id) as f64 / total as f64)
-    })
-}
-
-/// Hosted agent's pool from the account snapshot.
-fn openprompt_usage(snap: &Value) -> (Option<String>, Vec<Value>) {
-    let plan = snap["tier"].as_str().map(|t| match t {
-        "pro" => "Pro".to_string(),
-        "free" => "Free".to_string(),
-        other => title_case(other),
-    });
-    let agent = &snap["agent"];
-    let limit = agent["limit"].as_f64().unwrap_or(0.0);
-    if limit <= 0.0 {
-        return (plan, vec![]);
-    }
-    let tokens = agent["tokens"].as_f64().unwrap_or(0.0);
-    let used = (tokens / limit * 100.0).clamp(0.0, 100.0);
-    let minutes = agent["resetSeconds"].as_u64().unwrap_or(6 * 3600) / 60;
-    let resets = agent["resetsAt"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .and_then(iso_ms);
-    (
-        plan,
-        vec![json!({
-            "label": window_label(minutes),
-            "usedPercent": used,
-            "resetsAt": resets,
-            "used": tokens as u64,
-            "limit": limit as u64,
-        })],
-    )
 }
 
 /// One row per **connected** agent: plan, provider windows, activity, cooldown.
@@ -1738,7 +1666,6 @@ pub fn usage() -> Value {
     let now = now_ms();
     let codex_rl = codex_rate_limits_cached();
 
-    let account = crate::account::snapshot(false);
     let rows: Vec<Value> = crate::acp::AGENTS
         .iter()
         .filter(|a| connected.contains(&a.id))
@@ -1796,10 +1723,6 @@ pub fn usage() -> Value {
                         Value::Null,
                     )
                 }
-                "openprompt" => {
-                    let (plan, windows) = openprompt_usage(&account);
-                    (plan, windows, Value::Null)
-                }
                 "copilot" => {
                     let user = copilot_user();
                     let windows = user.as_ref().map(copilot_windows).unwrap_or_default();
@@ -1816,19 +1739,14 @@ pub fn usage() -> Value {
             // provider-reported "quota over" - the proactive switch signal
             let exhausted = windows_exhausted_until(&windows);
             // What would make a run on this agent fail before it starts: a
-            // sign-in the agent itself reported as gone, or a hosted account
-            // that is signed out. Shown ahead of the run, not after it.
-            let problem = if crate::acp::is_hosted(a.id) {
-                (!crate::openprompt_agent::available())
-                    .then(|| "Sign in to OpenPrompt to use the OpenPrompt agent.".to_string())
-            } else {
-                crate::acp::problem_of(a.id)
-            };
+            // sign-in the agent itself reported as gone. Shown ahead of the
+            // run, not after it.
+            let problem = crate::acp::problem_of(a.id);
             json!({
                 "id": a.id,
                 "label": a.label,
                 "problem": problem,
-                "installed": crate::acp::is_hosted(a.id) || installed.contains(&a.id),
+                "installed": installed.contains(&a.id),
                 // subscription tier as the provider (or its local files) names it
                 "plan": plan,
                 "limitKinds": limit_kinds(a.id),
@@ -1905,34 +1823,6 @@ mod tests {
         assert!(w[0]["resetsAt"].is_null());
     }
 
-    /// The hosted agent's gauge is the account token pool, same numbers as Plan & usage.
-    #[test]
-    fn openprompt_account_snapshot_becomes_a_gauge() {
-        let snap = json!({
-            "tier": "pro",
-            "agent": {
-                "tokens": 1_250_000,
-                "limit": 5_000_000,
-                "resetSeconds": 21_600,
-                "resetsAt": "2026-08-13T06:00:00.000Z",
-                "available": true,
-            }
-        });
-        let (plan, windows) = openprompt_usage(&snap);
-        assert_eq!(plan.as_deref(), Some("Pro"));
-        assert_eq!(windows.len(), 1);
-        assert_eq!(windows[0]["label"], "6-hour");
-        assert!((windows[0]["usedPercent"].as_f64().unwrap() - 25.0).abs() < 0.01);
-        assert_eq!(windows[0]["used"], 1_250_000);
-        assert_eq!(windows[0]["limit"], 5_000_000);
-        assert!(windows[0]["resetsAt"].as_u64().is_some());
-
-        let empty = json!({ "tier": "free", "agent": { "tokens": 0, "limit": 0 } });
-        let (plan, windows) = openprompt_usage(&empty);
-        assert_eq!(plan.as_deref(), Some("Free"));
-        assert!(windows.is_empty());
-    }
-
     /// Quota-over is read from the provider's own windows.
     #[test]
     fn exhausted_window_is_detected_before_a_call_fails() {
@@ -1957,18 +1847,6 @@ mod tests {
         // a soft window (per-model / named-model pool) never exhausts the agent
         let soft = vec![json!({ "label": "weekly · Opus", "usedPercent": 100.0, "soft": true })];
         assert_eq!(windows_exhausted_until(&soft), None);
-    }
-
-    /// Routing reads what is left on the tightest hard window; soft pools don't count.
-    #[test]
-    fn headroom_is_the_tightest_hard_window() {
-        assert_eq!(headroom_of(&[]), None);
-        let w = vec![
-            json!({ "usedPercent": 30.0 }),
-            json!({ "usedPercent": 80.0 }),
-            json!({ "usedPercent": 100.0, "soft": true }),
-        ];
-        assert_eq!(headroom_of(&w), Some(20.0));
     }
 
     /// OAuth blob parsing skips empty tokens.
@@ -2408,7 +2286,7 @@ mod tests {
         );
         assert_eq!(m["source"], "chats");
         // agents with a live provider source keep their own gauges
-        for id in ["claude", "codex", "cursor", "antigravity", "openprompt"] {
+        for id in ["claude", "codex", "cursor", "antigravity"] {
             assert!(relay_measured(id).is_none(), "{id} is not relay-measured");
         }
     }

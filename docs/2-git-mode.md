@@ -216,9 +216,10 @@ End to end (`enhance.rs`):
 3. `enhance_trigger` → `enhance::run` → `acp::oneshot`: every activated
    provider in turn. With `settings.enhanceAgent` on, the connected CLIs and
    the hosted API (`hosted.rs` → `POST https://openprompt.tech/api/desktop/enhance`,
-   base64 payload, 56 kB body cap) are ordered by "Prioritize OpenPrompt" and
-   quota headroom, and a provider that is out of quota hands over to the next
-   while "Continue when quota runs out" is on.
+   base64 payload, 56 kB body cap) are ordered by "Prioritize OpenPrompt" (on
+   Pro and Team the hosted API goes first unless it just hit a limit), and a
+   provider that is out of quota hands over to the next while "Continue when
+   quota runs out" is on.
 4. Full mode attaches `enhance_context`: the part of the project's saved
    context the draft is about, built live (≤ 6 000 chars; no file in the folder
    needed), plus the matching lines of up to 4 ranked files when `indexOn`
@@ -319,3 +320,42 @@ later, then on the next change. It sends the project-days whose hash changed
 random per-install id (`~/.openprompt/device-id`) keeps two machines on one account apart.
 Settings → App → _Usage on openprompt.tech_ turns it off (`settings.usageSync`). The web
 side is `openprompt-web/docs/4-usage.md`.
+
+**One project across devices** (`identity.rs`). A project's local `id` keys everything on
+the device and never changes; what syncs is its `uid`, a UUID made when it is created (one
+made before uids gets one dated from its creation). Devices holding the same `uid` hold the
+same project, and the website counts their usage as one; it never merges two uids because
+their names match. Each folder has a repository id beside it (`repos`, folder → id): `g` and
+20 hex digits hashed from the repository's first root commit and the folder's place in it -
+the same in every clone, under any folder name, on any machine - or a UUID for a folder
+outside git, upgraded to the git id once it has history. Nothing is written into the
+repository. Each sync also sends every project's uid, name and repositories (folder name and
+id), the account's registry (`GET /api/desktop/projects`), and after a sync the app reads
+what the other devices published:
+
+| On another device                               | What happens                                                           |
+| ----------------------------------------------- | ---------------------------------------------------------------------- |
+| Same name, a repository in common (or a subset) | Joined automatically: the older uid wins, so every device lands on one |
+| A repository in common, another name            | Suggested - the user links it or not                                   |
+| Same name, no repository in common              | Suggested as probably different; never joined                          |
+| Two older plain matches                         | Left to the user                                                       |
+
+Only projects still matching automatically (`autoLink`) join by themselves; linking, keeping
+a project separate in the Create dialog, or _Use a separate ID_ makes it the user's call from
+then on. A new uid re-sends the project's days under it and empties the old ones. One uid is
+held by one project per device. Project settings → _Devices_ shows the ID, which device has
+which repository, the suggestions, linking by hand (a rename, or folders outside git), and
+unlinking.
+
+**Resetting usage.** Usage can start over from a moment: `settings.usageResetAt` (epoch ms,
+`usage::counted_from`). `usage::report` counts only prompts captured from then, so the Usage
+tab and what syncs both start over; the prompts themselves stay (Captures, diffs, revert).
+Settings → App → _Reset usage…_ (`usage_reset`) does it for this device: it deletes what the
+device synced (`POST /api/desktop/usage/reset`, its project-days and branch states - not its
+project listing, which is identity, not usage), forgets the sync hashes, and counts from now.
+Signed out or offline, the local reset happens at once and the website's copy is deleted on
+the next sync that reaches it (`resetPending`). _Reset usage_ on the website does the whole
+account: every sync carries the reset it counts from (`device.resetAt`), and a website reset
+since then is answered with its instant instead of being stored - the app counts from it,
+forgets what it sent, and sends again. A device with sync off keeps its own count. Both
+resets answer to the team rule that guards turning usage sync off (`changeCapture`).

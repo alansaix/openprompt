@@ -284,8 +284,33 @@ fn project_folder(path: &str, folders: &[String]) -> Option<usize> {
     best.map(|(_, i)| i)
 }
 
-/// Everything the Usage tab shows for one project.
+/// When usage last started over (epoch ms; 0 = never): Settings → App →
+/// Reset usage on this device, or a reset of the whole account on
+/// openprompt.tech that the usage sync brought back. Only prompts captured
+/// from then on count - in the Usage tab and in what syncs. The prompts
+/// themselves stay: capture history, diffs and revert are not usage.
+pub fn counted_from() -> i64 {
+    crate::store::read_store()["settings"]["usageResetAt"]
+        .as_i64()
+        .unwrap_or(0)
+}
+
+/// Count usage from `at` (epoch ms) on. Never moves back: a later reset wins.
+pub fn count_from(at: i64) -> Result<(), String> {
+    crate::store::update(|s| {
+        let had = s["settings"]["usageResetAt"].as_i64().unwrap_or(0);
+        s["settings"]["usageResetAt"] = json!(had.max(at));
+        Ok(())
+    })
+}
+
+/// Everything the Usage tab shows for one project, since usage last started over.
 pub fn report(conn: &Connection, project_id: &str) -> Value {
+    report_since(conn, project_id, counted_from())
+}
+
+/// [`report`], counting only prompts captured at or after `from_ms` (epoch ms).
+pub fn report_since(conn: &Connection, project_id: &str, from_ms: i64) -> Value {
     fill_line_counts(conn, project_id);
 
     let prompts: Vec<PromptRow> = conn
@@ -295,10 +320,10 @@ pub fn report(conn: &Connection, project_id: &str) -> Value {
                     COALESCE(u.cache_read, 0), COALESCE(u.cache_write, 0),
                     COALESCE(u.requests, 0), u.prompt_id IS NOT NULL
              FROM prompts p LEFT JOIN prompt_usage u ON u.prompt_id = p.id
-             WHERE p.project_id = ?1 ORDER BY p.at, p.id",
+             WHERE p.project_id = ?1 AND p.at >= ?2 ORDER BY p.at, p.id",
         )
         .and_then(|mut st| {
-            let rows = st.query_map([project_id], |r| {
+            let rows = st.query_map(rusqlite::params![project_id, from_ms], |r| {
                 let n = |i: usize| r.get::<_, i64>(i).map(|v| v.max(0) as u64);
                 Ok(PromptRow {
                     id: r.get(0)?,
@@ -328,9 +353,9 @@ pub fn report(conn: &Connection, project_id: &str) -> Value {
         "SELECT c.prompt_id, c.folder, c.path, COALESCE(c.added, 0), COALESCE(c.removed, 0),
                 c.reverted
          FROM changes c JOIN prompts p ON p.id = c.prompt_id
-         WHERE p.project_id = ?1 ORDER BY c.id",
+         WHERE p.project_id = ?1 AND p.at >= ?2 ORDER BY c.id",
     ) {
-        if let Ok(rows) = st.query_map([project_id], |r| {
+        if let Ok(rows) = st.query_map(rusqlite::params![project_id, from_ms], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 FileRow {
@@ -533,6 +558,8 @@ pub fn report(conn: &Connection, project_id: &str) -> Value {
 
     json!({
         "generatedAt": crate::store::now_ms(),
+        // when usage last started over, for the tab to say so
+        "countedFrom": (from_ms > 0).then_some(from_ms),
         "folders": folders,
         "paths": paths,
         "prompts": rows,
@@ -555,6 +582,42 @@ mod tests {
         );
         assert_eq!(project_folder("C:/work/ota-other", &folders), None);
         assert_eq!(project_folder("C:/work/frontend/src", &folders), Some(0));
+    }
+
+    /// After a reset, prompts from before it stay in the database but no
+    /// longer count - in the Usage tab or in what syncs.
+    #[test]
+    fn prompts_before_a_reset_do_not_count() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        for at in [100, 200, 300] {
+            crate::db::insert(
+                &conn,
+                "p",
+                &format!("prompt {at}"),
+                "claude",
+                at,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+        let counted = |since| -> Vec<i64> {
+            report_since(&conn, "p", since)["prompts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["at"].as_i64().unwrap())
+                .collect()
+        };
+        assert_eq!(counted(0), [100, 200, 300]);
+        assert_eq!(counted(200), [200, 300], "from the reset on, inclusive");
+        assert_eq!(report_since(&conn, "p", 200)["countedFrom"], 200);
+        assert_eq!(report_since(&conn, "p", 0)["countedFrom"], Value::Null);
+        let kept: i64 = conn
+            .query_row("SELECT COUNT(*) FROM prompts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 3, "the prompts themselves stay");
     }
 
     #[test]

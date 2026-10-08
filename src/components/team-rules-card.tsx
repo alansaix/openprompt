@@ -27,7 +27,6 @@ const AGENT_LABELS: Record<string, string> = {
   cursor: 'Cursor',
   antigravity: 'Antigravity',
   copilot: 'GitHub Copilot',
-  openprompt: 'OpenPrompt agent',
 };
 
 /** Settings → Plan: the team's rules on this app, when a team manages it. */

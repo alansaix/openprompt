@@ -10,6 +10,7 @@ import {
   FolderIcon,
   FolderPlusIcon,
   LayersIcon,
+  MonitorSmartphoneIcon,
   PauseIcon,
   PlayIcon,
   PlusIcon,
@@ -80,6 +81,7 @@ import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { MAX_PROJECT_FOLDERS, MAX_PROJECT_NAME_LEN } from '@/components/create-project-dialog';
 import { IdeIndexNotice } from '@/components/ide-index-card';
 import { IndexPreviewPanel, IndexRepos } from '@/components/index-details';
+import { ProjectDevices } from '@/components/project-devices';
 import { fmtInt } from '@/lib/usage';
 import {
   SettingsSection,
@@ -94,11 +96,13 @@ const textareaClass =
 /** General actions share one width so Pause, Export, and Delete line up. */
 const settingsActionClass = 'w-48 shrink-0';
 
-type ProjectSettingsNavId = 'general' | 'folders' | 'instructions' | 'index' | 'preview';
+type ProjectSettingsNavId =
+  'general' | 'folders' | 'devices' | 'instructions' | 'index' | 'preview';
 
 const PROJECT_SETTINGS_NAV: { id: ProjectSettingsNavId; label: string; icon: LucideIcon }[] = [
   { id: 'general', label: 'General', icon: Settings2Icon },
   { id: 'folders', label: 'Folders', icon: FolderIcon },
+  { id: 'devices', label: 'Devices', icon: MonitorSmartphoneIcon },
   { id: 'instructions', label: 'Instructions', icon: FileTextIcon },
   { id: 'index', label: 'Index', icon: LayersIcon },
   { id: 'preview', label: 'Preview', icon: EyeIcon },
@@ -606,6 +610,8 @@ export function ContextView({
               </div>
             </SettingsSection>
           )}
+
+          {section === 'devices' && <ProjectDevices project={project} onStore={onStore} />}
 
           {section === 'instructions' && (
             <SettingsSection

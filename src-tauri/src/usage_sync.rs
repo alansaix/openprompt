@@ -7,6 +7,18 @@
 //! name, its repositories' folder names (never their paths) and branch names
 //! are the only words. Off with Settings → App (`usageSync`).
 //!
+//! Projects and repositories go by their account-wide ids (`identity.rs`): a
+//! project's `uid`, the same on every device that holds it, and a repository
+//! id from git history. With them goes what the account's other devices match
+//! against - each project's name, uid and repositories (`projects`), the
+//! registry `identity::registry` reads back.
+//!
+//! Usage can start over ([`reset`], or the whole account on the website):
+//! only prompts captured from then on count (`usage::counted_from`), and what
+//! was synced before is deleted there. Each sync says which reset it counts
+//! from; a website whose account was reset since answers with that instant
+//! instead of storing anything, and the sync starts over under it.
+//!
 //! It syncs when something it reports changes - a prompt captured, its tokens,
 //! its files, a project, a commit ([`changed`]) - once that burst goes quiet.
 //! Nothing runs on a timer. Each project-day is hashed and only changed ones
@@ -35,8 +47,13 @@ const RETRY_MS: u64 = 60_000;
 const BODY_CAP: usize = 7_600;
 /// Days the website keeps (lib/tool-usage.ts `USAGE_RETENTION_DAYS`).
 const RETENTION_DAYS: i64 = 395;
+/// Every project is sent again this often, changed or not, well inside the
+/// website's retention of what a device lists.
+const PROJECTS_REFRESH_MS: u64 = 30 * 86_400_000;
 
 const ROUTE: &str = "/api/desktop/usage";
+/// Deletes everything this device synced (`{ deviceId }`).
+const RESET_ROUTE: &str = "/api/desktop/usage/reset";
 
 fn state_path() -> PathBuf {
     app_data_dir().join("usage-sync.json")
@@ -55,6 +72,14 @@ struct State {
     /// `project\u{0}day` → hash of the entry the server has.
     days: BTreeMap<String, String>,
     branches: String,
+    /// Project uid → hash of the project the server lists for this device.
+    projects: BTreeMap<String, String>,
+    /// When every project was last sent, changed or not: the server's copy
+    /// of one that never changes would otherwise age out.
+    projects_at: u64,
+    /// This device's usage was reset while the website could not be told:
+    /// what it holds from here is deleted on the next sync that reaches it.
+    reset_pending: bool,
     last_sync_at: u64,
     last_error: Option<String>,
 }
@@ -188,6 +213,9 @@ pub fn status() -> Value {
         "lastSyncAt": (st.last_sync_at > 0).then_some(st.last_sync_at),
         "lastError": st.last_error,
         "days": st.days.len(),
+        // usage counts from here on; null if it never started over
+        "countedFrom": Some(crate::usage::counted_from()).filter(|at| *at > 0),
+        "resetPending": st.reset_pending,
     })
 }
 
@@ -203,24 +231,129 @@ pub fn sync() -> Result<Value, String> {
     }
     let mut st = load_state();
     if st.sub != sub {
-        // Another account: nothing it has was sent by this device yet.
+        // Another account: nothing it has was sent by this device yet. A reset
+        // still waiting to reach the website is this device's, whoever signs in.
         st = State {
             sub,
+            reset_pending: st.reset_pending,
             ..State::default()
         };
     }
-    let conn = crate::db::open()?;
-    let built = build(&conn);
-    let plan = plan(&st, &built);
-    let device = json!({
-        "os": std::env::consts::OS,
-        "appVersion": env!("CARGO_PKG_VERSION"),
-    });
-    let result = send(&device_id(), &device, &plan, &mut st);
+    let result = run(&mut st);
     st.last_sync_at = now_ms();
     st.last_error = result.as_ref().err().cloned();
     save_state(&st);
+    if result.is_ok() {
+        // what the other devices published may be this device's projects too
+        crate::identity::reconcile();
+    }
     result.map(|()| status())
+}
+
+/// One sync, with [`RUNNING`] held.
+fn run(st: &mut State) -> Result<(), String> {
+    if st.reset_pending {
+        // A reset the website could not be told of: its copy goes now, and
+        // whatever was sent since goes again. Not reachable yet, the sync
+        // carries on and the next one tries again.
+        match clear_web() {
+            Ok(()) => {
+                st.reset_pending = false;
+                forget_sent(st);
+                save_state(st);
+            }
+            Err(e) => log_line(&format!("usage sync: reset still waiting: {e}")),
+        }
+    }
+    // a folder that became a repository since, or a project from before uids
+    crate::identity::ensure_all();
+    let conn = crate::db::open()?;
+    // Once more at most, under the account's reset, when the website says
+    // there was one this device has not counted from yet.
+    for _ in 0..2 {
+        let built = build(&conn);
+        let plan = plan(st, &built, now_ms());
+        let device = json!({
+            "os": std::env::consts::OS,
+            "appVersion": env!("CARGO_PKG_VERSION"),
+            // the website refuses usage from before its account's last reset
+            "resetAt": crate::usage::counted_from(),
+        });
+        match send(&device_id(), &device, &plan, st) {
+            Ok(()) => return Ok(()),
+            Err(Halt::Failed(e)) => return Err(e),
+            Err(Halt::Reset(at)) => {
+                log_line("usage sync: the account's usage was reset on the website");
+                crate::usage::count_from(at as i64)?;
+                // it deleted everything: none of it came from here any more
+                forget_sent(st);
+                save_state(st);
+            }
+        }
+    }
+    Err("openprompt.tech asked again to start over. Try Sync now in a minute.".into())
+}
+
+/// Forget the days and branch states the website had from here: after a
+/// reset it has none. Its listing of the projects is not usage, and stays.
+fn forget_sent(st: &mut State) {
+    st.days.clear();
+    st.branches.clear();
+}
+
+/// Delete everything this device synced from the website.
+fn clear_web() -> Result<(), String> {
+    crate::hosted::post(RESET_ROUTE, &json!({ "deviceId": device_id() }))
+        .map(|_| ())
+        .map_err(|e| {
+            if e.starts_with("HTTP 404") {
+                "openprompt.tech cannot reset usage yet.".to_string()
+            } else {
+                e
+            }
+        })
+}
+
+/// Start over on this device: count usage from now, in the Usage tab and in
+/// what syncs, and delete what this device synced to openprompt.tech. The
+/// prompts stay. Signed out, or with the website out of reach, the local
+/// reset happens now and the website's copy goes on the next sync that
+/// reaches it; a website that answers no (a team rule) changes nothing.
+pub fn reset() -> Result<Value, String> {
+    let one = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    let pending = match crate::auth::id_token() {
+        None => true,
+        Some(_) => match clear_web() {
+            Ok(()) => false,
+            Err(e) if e.starts_with("Couldn't reach") => true,
+            Err(e) => return Err(e),
+        },
+    };
+    crate::usage::count_from(now_ms() as i64)?;
+    let mut st = load_state();
+    forget_sent(&mut st);
+    st.reset_pending = pending;
+    st.last_error = None;
+    save_state(&st);
+    drop(one);
+    // today's prompts since the reset, if any
+    changed();
+    Ok(status())
+}
+
+/// Why a sync stopped.
+enum Halt {
+    /// The account's usage was reset on openprompt.tech at this instant (epoch
+    /// ms), and this device was still counting from before it: the website
+    /// stored nothing, and wants it again under the reset.
+    Reset(u64),
+    Failed(String),
+}
+
+impl From<String> for Halt {
+    fn from(e: String) -> Self {
+        Halt::Failed(e)
+    }
 }
 
 /// Everything this device would tell the website, keyed like the state.
@@ -228,6 +361,19 @@ struct Built {
     days: BTreeMap<String, Value>,
     /// Git state of each branch a prompt was on, with its last active day.
     branches: Vec<(String, Value)>,
+    /// Project uid → its name and repositories, which the account's other
+    /// devices match their projects against.
+    projects: BTreeMap<String, Value>,
+}
+
+impl Built {
+    fn new() -> Self {
+        Built {
+            days: BTreeMap::new(),
+            branches: vec![],
+            projects: BTreeMap::new(),
+        }
+    }
 }
 
 /// Local calendar day of an epoch-ms instant.
@@ -293,9 +439,10 @@ impl Cell {
         }
     }
 
-    fn to_json(&self, repo: &Option<String>, branch: &Option<String>, tool: &str) -> Value {
+    fn to_json(&self, repo: &Repo, branch: &Option<String>, tool: &str) -> Value {
         json!({
-            "repo": repo,
+            "repo": repo.0,
+            "repoId": repo.1,
             "branch": branch,
             "tool": tool,
             "prompts": self.prompts,
@@ -328,23 +475,43 @@ fn day_key(project: &str, day: &str) -> String {
     format!("{project}\u{0}{day}")
 }
 
-/// The folder name of the report's folder at `folder` - `openprompt-web`, never
-/// the path it sits at. None for a prompt in no folder.
-fn repo_of(report: &Value, folder: &Value) -> Option<String> {
-    let path = report["folders"].get(folder.as_u64()? as usize)?.as_str()?;
-    path.rsplit(['/', '\\'])
+/// A repository as the website knows it: its folder name and its id.
+type Repo = (Option<String>, Option<String>);
+
+/// The repository of the report's folder at `folder`: its folder name -
+/// `openprompt-web`, never the path it sits at - and, for one of the project's
+/// own folders, the id `ids` gives it. Both None for a prompt in no folder.
+fn repo_at(report: &Value, folder: &Value, ids: &HashMap<String, String>) -> Repo {
+    let Some(path) = folder
+        .as_u64()
+        .and_then(|i| report["folders"].get(i as usize))
+        .and_then(Value::as_str)
+    else {
+        return (None, None);
+    };
+    let name = path
+        .rsplit(['/', '\\'])
         .find(|s| !s.is_empty())
-        .map(str::to_string)
+        .map(str::to_string);
+    (name, ids.get(path).cloned())
 }
 
 /// One project's report as project-days of repository × branch × tool cells,
 /// and the git state of the branches its prompts were on, repository by
-/// repository: `main` in two repos of one project is two branches.
-fn fold_report(report: &Value, project_id: &str, name: &str, since: &str, out: &mut Built) {
-    type Key = (String, Option<String>, Option<String>, String);
+/// repository: `main` in two repos of one project is two branches. `uid` is
+/// the project's account-wide id; `ids` its folders' repository ids.
+fn fold_report(
+    report: &Value,
+    uid: &str,
+    name: &str,
+    ids: &HashMap<String, String>,
+    since: &str,
+    out: &mut Built,
+) {
+    type Key = (String, Repo, Option<String>, String);
     let mut cells: BTreeMap<Key, Cell> = BTreeMap::new();
     // (repo, branch) → last day a prompt was on it
-    let mut used: BTreeMap<(Option<String>, String), String> = BTreeMap::new();
+    let mut used: BTreeMap<(Repo, String), String> = BTreeMap::new();
     for p in report["prompts"].as_array().into_iter().flatten() {
         let Some(day) = p["at"].as_i64().and_then(local_day) else {
             continue;
@@ -352,7 +519,7 @@ fn fold_report(report: &Value, project_id: &str, name: &str, since: &str, out: &
         if day.as_str() < since {
             continue;
         }
-        let repo = repo_of(report, &p["folder"]);
+        let repo = repo_at(report, &p["folder"], ids);
         let branch = p["branch"].as_str().map(str::to_string);
         if let Some(b) = &branch {
             let last = used.entry((repo.clone(), b.clone())).or_default();
@@ -371,25 +538,25 @@ fn fold_report(report: &Value, project_id: &str, name: &str, since: &str, out: &
     }
     for (day, list) in days {
         out.days.insert(
-            day_key(project_id, &day),
-            json!({ "day": day, "project": project_id, "projectName": name, "cells": list }),
+            day_key(uid, &day),
+            json!({ "day": day, "project": uid, "projectName": name, "cells": list }),
         );
     }
 
     // Where those branches stand, each in its own repository.
-    let mut states: BTreeMap<(Option<String>, String), Value> = BTreeMap::new();
+    let mut states: BTreeMap<(Repo, String), Value> = BTreeMap::new();
     for repo in report["repos"].as_array().into_iter().flatten() {
-        let repo_name = repo_of(report, &repo["folder"]);
+        let at = repo_at(report, &repo["folder"], ids);
         for b in repo["branches"].as_array().into_iter().flatten() {
             let Some(bn) = b["name"].as_str() else {
                 continue;
             };
-            let key = (repo_name.clone(), bn.to_string());
+            let key = (at.clone(), bn.to_string());
             if !used.contains_key(&key) {
                 continue;
             }
             let s = states.entry(key).or_insert_with(|| {
-                json!({ "project": project_id, "repo": repo_name, "name": bn, "current": false,
+                json!({ "project": uid, "repo": at.0, "repoId": at.1, "name": bn, "current": false,
                         "default": false, "merged": false, "exists": true, "commits": 0 })
             });
             for k in ["current", "default", "merged"] {
@@ -404,26 +571,57 @@ fn fold_report(report: &Value, project_id: &str, name: &str, since: &str, out: &
     for (repo, bn) in used.keys() {
         states.entry((repo.clone(), bn.clone())).or_insert_with(|| {
             // on a prompt, in no repo now: deleted (or merged and deleted)
-            json!({ "project": project_id, "repo": repo, "name": bn, "exists": false })
+            json!({ "project": uid, "repo": repo.0, "repoId": repo.1, "name": bn, "exists": false })
         });
     }
     out.branches
         .extend(states.into_iter().map(|(key, s)| (used[&key].clone(), s)));
 }
 
+/// What the account's other devices match a project against: its uid, name,
+/// when the uid was made, and each folder's repository - folder name and id.
+fn manifest(p: &Value, uid: &str, name: &str, folders: &[String]) -> Value {
+    let repos: Vec<Value> = folders
+        .iter()
+        .filter_map(|f| {
+            let id = p["repos"][f.as_str()].as_str()?;
+            Some(json!({ "id": id, "name": crate::identity::folder_name(f) }))
+        })
+        .collect();
+    let since = p["uidAt"]
+        .as_u64()
+        .or_else(|| p["createdAt"].as_u64())
+        .unwrap_or(0);
+    json!({ "id": uid, "name": name, "since": since, "repos": repos })
+}
+
 fn build(conn: &rusqlite::Connection) -> Built {
     let since = local_day(now_ms() as i64 - RETENTION_DAYS * 86_400_000).unwrap_or_default();
-    let mut out = Built {
-        days: BTreeMap::new(),
-        branches: vec![],
-    };
-    for p in read_store()["projects"].as_array().into_iter().flatten() {
+    let mut out = Built::new();
+    let store = read_store();
+    for p in store["projects"].as_array().into_iter().flatten() {
         let Some(id) = p["id"].as_str().filter(|s| !s.is_empty()) else {
             continue;
         };
+        // its account-wide id; the local one only if it somehow has none yet
+        let uid = p["uid"]
+            .as_str()
+            .filter(|u| crate::identity::is_uid(u))
+            .unwrap_or(id);
         let name = p["name"].as_str().unwrap_or(id);
+        let ids: HashMap<String, String> = p["repos"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(f, v)| Some((f.clone(), v.as_str()?.to_string())))
+            .collect();
         let report = crate::usage::report(conn, id);
-        fold_report(&report, id, name, &since, &mut out);
+        fold_report(&report, uid, name, &ids, &since, &mut out);
+        if crate::identity::is_uid(uid) {
+            let folders = crate::store::project_folders(&store, id);
+            out.projects
+                .insert(uid.to_string(), manifest(p, uid, name, &folders));
+        }
     }
     // most recently worked on first, so a trim to fit keeps what matters
     out.branches.sort_by(|a, b| b.0.cmp(&a.0));
@@ -437,14 +635,18 @@ fn hash(v: &Value) -> String {
 }
 
 /// What the next sync sends: changed project-days, emptied ones, and the
-/// branch states when they moved.
+/// branch states when they moved; changed projects and ones gone.
 struct Plan {
     /// (state key, entry, hash) - an emptied day has an empty hash.
     days: Vec<(String, Value, String)>,
     branches: Option<(Vec<Value>, String)>,
+    /// (uid, project, hash) - a project gone from here has an empty hash.
+    projects: Vec<(String, Value, String)>,
+    /// Every project is in `projects`, for the periodic refresh.
+    refresh: bool,
 }
 
-fn plan(st: &State, built: &Built) -> Plan {
+fn plan(st: &State, built: &Built, now: u64) -> Plan {
     let mut days = vec![];
     for (key, entry) in &built.days {
         let h = hash(entry);
@@ -456,7 +658,8 @@ fn plan(st: &State, built: &Built) -> Plan {
         if built.days.contains_key(key) {
             continue;
         }
-        // Gone here - deleted prompts or project - so it goes there too.
+        // Gone here - deleted prompts or project, or a project that took
+        // another uid - so it goes there too.
         if let Some((project, day)) = key.split_once('\u{0}') {
             days.push((
                 key.clone(),
@@ -465,16 +668,55 @@ fn plan(st: &State, built: &Built) -> Plan {
             ));
         }
     }
+    // A day under a new uid and the emptying of the same day under the old
+    // one go side by side, so they share a request: mid-way through re-sending
+    // a project, the website never counts a day twice. Newest days first.
+    days.sort_by(|a, b| {
+        b.1["day"]
+            .as_str()
+            .cmp(&a.1["day"].as_str())
+            .then_with(|| a.0.cmp(&b.0))
+    });
     let list: Vec<Value> = built.branches.iter().map(|(_, s)| s.clone()).collect();
     let bh = hash(&json!(list));
     let branches = (bh != st.branches).then_some((list, bh));
-    Plan { days, branches }
+
+    let refresh = now.saturating_sub(st.projects_at) >= PROJECTS_REFRESH_MS;
+    let mut projects = vec![];
+    for (uid, m) in &built.projects {
+        let h = hash(m);
+        if refresh || st.projects.get(uid) != Some(&h) {
+            projects.push((uid.clone(), m.clone(), h));
+        }
+    }
+    for uid in st.projects.keys() {
+        if !built.projects.contains_key(uid) {
+            projects.push((
+                uid.clone(),
+                json!({ "id": uid, "gone": true }),
+                String::new(),
+            ));
+        }
+    }
+    Plan {
+        days,
+        branches,
+        projects,
+        refresh,
+    }
 }
 
 /// The request body for these entries, base64-wrapped as the WAF needs.
-fn body(device_id: &str, device: &Value, days: &[Value]) -> Value {
-    let inner = json!({ "deviceId": device_id, "device": device, "days": days });
+fn body_of(device_id: &str, device: &Value, days: &[Value], projects: &[Value]) -> Value {
+    let mut inner = json!({ "deviceId": device_id, "device": device, "days": days });
+    if !projects.is_empty() {
+        inner["projects"] = json!(projects);
+    }
     json!({ "usage64": crate::hosted::b64(inner.to_string().as_bytes()) })
+}
+
+fn body(device_id: &str, device: &Value, days: &[Value]) -> Value {
+    body_of(device_id, device, days, &[])
 }
 
 fn body_len(device_id: &str, device: &Value, days: &[Value]) -> usize {
@@ -496,8 +738,8 @@ fn fit(device_id: &str, device: &Value, mut entry: Value) -> Value {
             .iter()
             .filter(|c| c["branch"].is_string() && c["branch"] != "(other branches)")
             .min_by_key(|c| c["prompts"].as_u64().unwrap_or(0))
-            .map(|c| (c["repo"].clone(), c["branch"].clone()));
-        let Some((quiet_repo, quiet_branch)) = quietest else {
+            .map(|c| (c["repo"].clone(), c["repoId"].clone(), c["branch"].clone()));
+        let Some((quiet_repo, quiet_id, quiet_branch)) = quietest else {
             // one branch and still too big: its per-commit and per-model detail goes
             for c in cells.iter_mut() {
                 c["commits"] = json!([]);
@@ -507,13 +749,13 @@ fn fit(device_id: &str, device: &Value, mut entry: Value) -> Value {
         };
         let mut folded: HashMap<String, Value> = HashMap::new();
         cells.retain(|c| {
-            if (c["repo"] == quiet_repo && c["branch"] == quiet_branch)
+            if (c["repo"] == quiet_repo && c["repoId"] == quiet_id && c["branch"] == quiet_branch)
                 || c["branch"] == "(other branches)"
             {
                 let tool = c["tool"].as_str().unwrap_or("other").to_string();
                 // folded rows span repos, so they belong to none
                 let f = folded.entry(tool.clone()).or_insert_with(|| {
-                    json!({ "repo": null, "branch": "(other branches)", "tool": tool, "commits": [], "models": {} })
+                    json!({ "repo": null, "repoId": null, "branch": "(other branches)", "tool": tool, "commits": [], "models": {} })
                 });
                 for k in [
                     "prompts", "tallied", "input", "output", "cacheRead", "cacheWrite",
@@ -531,21 +773,20 @@ fn fit(device_id: &str, device: &Value, mut entry: Value) -> Value {
     entry
 }
 
-/// Pack entries into bodies under the cap, largest first so each fits.
-fn batches(
-    device_id: &str,
-    device: &Value,
-    days: Vec<(String, Value, String)>,
+/// Pack entries into bodies under the cap, in order. `len` is the size of a
+/// body holding these entries.
+fn pack(
+    entries: Vec<(String, Value, String)>,
+    len: impl Fn(&[Value]) -> usize,
 ) -> Vec<Vec<(String, Value, String)>> {
     let mut out: Vec<Vec<(String, Value, String)>> = vec![];
     let mut cur: Vec<(String, Value, String)> = vec![];
-    let mut cur_days: Vec<Value> = vec![];
-    for (key, entry, h) in days {
-        let entry = fit(device_id, device, entry);
-        cur_days.push(entry.clone());
-        if !cur.is_empty() && body_len(device_id, device, &cur_days) > BODY_CAP {
+    let mut cur_vals: Vec<Value> = vec![];
+    for (key, entry, h) in entries {
+        cur_vals.push(entry.clone());
+        if !cur.is_empty() && len(&cur_vals) > BODY_CAP {
             out.push(std::mem::take(&mut cur));
-            cur_days = vec![entry.clone()];
+            cur_vals = vec![entry.clone()];
         }
         cur.push((key, entry, h));
     }
@@ -555,8 +796,48 @@ fn batches(
     out
 }
 
-fn send(device_id: &str, device: &Value, plan: &Plan, st: &mut State) -> Result<(), String> {
-    // Branch states go first, on their own: they size independently of the days.
+/// Project-days in bodies under the cap, each made to fit first.
+fn batches(
+    device_id: &str,
+    device: &Value,
+    days: Vec<(String, Value, String)>,
+) -> Vec<Vec<(String, Value, String)>> {
+    let fitted = days
+        .into_iter()
+        .map(|(k, e, h)| (k, fit(device_id, device, e), h))
+        .collect();
+    pack(fitted, |d| body_len(device_id, device, d))
+}
+
+fn send(device_id: &str, device: &Value, plan: &Plan, st: &mut State) -> Result<(), Halt> {
+    // Projects first: they are what another device of the account is waiting
+    // to match against, and they are small.
+    let projects = pack(plan.projects.clone(), |p| {
+        body_of(device_id, device, &[], p).to_string().len()
+    });
+    let mut listed = true;
+    for batch in projects {
+        let list: Vec<Value> = batch.iter().map(|(_, p, _)| p.clone()).collect();
+        let v = post(&body_of(device_id, device, &[], &list))?;
+        // A website from before the registry takes the body and ignores them:
+        // keep them pending until one says it stored them.
+        if !v["projects"].is_u64() {
+            listed = false;
+            continue;
+        }
+        for (uid, _, h) in batch {
+            if h.is_empty() {
+                st.projects.remove(&uid);
+            } else {
+                st.projects.insert(uid, h);
+            }
+        }
+        save_state(st);
+    }
+    if plan.refresh && listed {
+        st.projects_at = now_ms();
+    }
+    // Branch states on their own: they size independently of the days.
     if let Some((branches, h)) = &plan.branches {
         let mut dev = device.clone();
         let mut list = branches.clone();
@@ -593,7 +874,7 @@ fn send(device_id: &str, device: &Value, plan: &Plan, st: &mut State) -> Result<
     Ok(())
 }
 
-fn post(body: &Value) -> Result<(), String> {
+fn post(body: &Value) -> Result<Value, Halt> {
     let v = crate::hosted::post(ROUTE, body).map_err(|e| {
         // a site without the route answers with its HTML 404 page
         if e.starts_with("HTTP 404") {
@@ -602,14 +883,19 @@ fn post(body: &Value) -> Result<(), String> {
             e
         }
     })?;
+    if let Some(at) = v["reset"].as_u64() {
+        return Err(Halt::Reset(at));
+    }
     if v["ok"] == false {
         let failed = v["failed"].as_u64().unwrap_or(0);
-        return Err(match v["reason"].as_str().filter(|r| !r.is_empty()) {
-            Some(why) => format!("The website did not save {failed} of the days: {why}"),
-            None => format!("The website did not save {failed} of the days."),
-        });
+        return Err(Halt::Failed(
+            match v["reason"].as_str().filter(|r| !r.is_empty()) {
+                Some(why) => format!("The website did not save {failed} of the days: {why}"),
+                None => format!("The website did not save {failed} of the days."),
+            },
+        ));
     }
-    Ok(())
+    Ok(v)
 }
 
 #[cfg(test)]
@@ -679,12 +965,20 @@ mod tests {
         })
     }
 
+    /// The repository id `/w/app` has, as `identity::git_repo_id` would give it.
+    const APP: &str = "g0123456789abcdef0123";
+
+    fn ids(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(f, id)| (f.to_string(), id.to_string()))
+            .collect()
+    }
+
     fn built() -> Built {
-        let mut out = Built {
-            days: BTreeMap::new(),
-            branches: vec![],
-        };
-        fold_report(&report(), "p1", "Openprompt", "2026-01-01", &mut out);
+        let mut out = Built::new();
+        let ids = ids(&[("/w/app", APP)]);
+        fold_report(&report(), "p1", "Openprompt", &ids, "2026-01-01", &mut out);
         out
     }
 
@@ -699,6 +993,7 @@ mod tests {
         assert_eq!(cells.len(), 2, "feature/x × claude, feature/x × cursor");
         let claude = cells.iter().find(|c| c["tool"] == "claude").unwrap();
         assert_eq!(claude["repo"], "app", "the repo's folder name");
+        assert_eq!(claude["repoId"], APP, "and its account-wide id");
         assert_eq!(claude["prompts"], 2);
         assert_eq!(claude["tallied"], 2);
         assert_eq!(
@@ -742,6 +1037,7 @@ mod tests {
         assert_eq!(b.branches[0].1["current"], true);
         assert_eq!(b.branches[0].1["commits"], 3);
         assert_eq!(b.branches[0].1["repo"], "app");
+        assert_eq!(b.branches[0].1["repoId"], APP);
     }
 
     /// `main` in two repos of one project is two branches, each with its own git state.
@@ -763,11 +1059,15 @@ mod tests {
                 ] },
             ],
         });
-        let mut out = Built {
-            days: BTreeMap::new(),
-            branches: vec![],
-        };
-        fold_report(&rep, "p1", "Clavda", "2026-01-01", &mut out);
+        let mut out = Built::new();
+        fold_report(
+            &rep,
+            "p1",
+            "Clavda",
+            &HashMap::new(),
+            "2026-01-01",
+            &mut out,
+        );
         let day = &out.days[&day_key("p1", "2026-09-24")];
         let repos: Vec<&str> = day["cells"]
             .as_array()
@@ -790,11 +1090,130 @@ mod tests {
         assert_eq!(states, [("frontend", true, 2), ("ota", false, 5)]);
     }
 
+    /// Two folders that share a name are two repositories when their ids differ
+    /// - `api` at work and `api` at home - and their branches stay apart too.
+    #[test]
+    fn folders_with_one_name_stay_two_repositories() {
+        let mut a = prompt(noon(2026, 9, 24), "claude", Some("main"), json!([]), None);
+        let mut b = prompt(noon(2026, 9, 24), "claude", Some("main"), json!([]), None);
+        a["folder"] = json!(0);
+        b["folder"] = json!(1);
+        let rep = json!({
+            "folders": ["/work/api", "/home/api"],
+            "prompts": [a, b],
+            "repos": [
+                { "folder": 0, "branches": [{ "name": "main", "current": true, "commits": 1 }] },
+                { "folder": 1, "branches": [{ "name": "main", "current": false, "commits": 4 }] },
+            ],
+        });
+        let mut out = Built::new();
+        let ids = ids(&[("/work/api", "g1111111111111111111a"), ("/home/api", APP)]);
+        fold_report(&rep, "p1", "Clavda", &ids, "2026-01-01", &mut out);
+        let cells = out.days[&day_key("p1", "2026-09-24")]["cells"].clone();
+        assert_eq!(cells.as_array().unwrap().len(), 2, "one cell each");
+        assert_eq!(out.branches.len(), 2, "main of each");
+        let commits: Vec<u64> = out
+            .branches
+            .iter()
+            .map(|(_, s)| s["commits"].as_u64().unwrap())
+            .collect();
+        assert!(commits.contains(&1) && commits.contains(&4));
+    }
+
+    const NOW: u64 = 1_790_000_000_000;
+
+    /// What other devices match against: uid, name, the uid's age, and each
+    /// folder's name and id - never a path.
+    #[test]
+    fn a_project_lists_its_repositories_by_name_and_id() {
+        let p = json!({
+            "id": "1727000000000", "uid": "11111111-1111-4111-8111-111111111111",
+            "uidAt": 42, "name": "Clavda",
+            "repos": { r"C:\w\clavda-frontend": APP, "/w/notes": "22222222-2222-4222-8222-222222222222" },
+        });
+        let m = manifest(
+            &p,
+            "11111111-1111-4111-8111-111111111111",
+            "Clavda",
+            &[r"C:\w\clavda-frontend".to_string(), "/w/notes".to_string()],
+        );
+        assert_eq!(m["since"], 42);
+        assert_eq!(
+            m["repos"],
+            json!([
+                { "id": APP, "name": "clavda-frontend" },
+                { "id": "22222222-2222-4222-8222-222222222222", "name": "notes" },
+            ])
+        );
+        assert!(!m.to_string().contains("C:"), "never a path");
+    }
+
+    /// Projects go when they change, when they are gone, and all of them once
+    /// in a while; a project that took another uid empties its old days.
+    #[test]
+    fn projects_sync_like_days() {
+        let mut b = built();
+        let uid = "11111111-1111-4111-8111-111111111111";
+        b.projects.insert(
+            uid.into(),
+            json!({ "id": uid, "name": "Openprompt", "repos": [] }),
+        );
+        let first = plan(&State::default(), &b, NOW);
+        assert_eq!(first.projects.len(), 1);
+        assert!(first.refresh, "never sent: all of them");
+
+        let mut st = State {
+            projects_at: NOW,
+            ..State::default()
+        };
+        st.projects.insert(uid.into(), first.projects[0].2.clone());
+        assert!(plan(&st, &b, NOW + 1).projects.is_empty(), "unchanged");
+        assert_eq!(
+            plan(&st, &b, NOW + PROJECTS_REFRESH_MS).projects.len(),
+            1,
+            "refreshed before the website's copy can age out"
+        );
+
+        st.projects.insert("gone-uid".into(), "h".into());
+        let gone = plan(&st, &b, NOW + 1);
+        assert_eq!(gone.projects.len(), 1);
+        assert_eq!(
+            gone.projects[0].1,
+            json!({ "id": "gone-uid", "gone": true })
+        );
+        assert!(gone.projects[0].2.is_empty());
+
+        // the days of an old uid go empty, the new uid's are sent
+        let mut moved = State::default();
+        moved
+            .days
+            .insert(day_key("old-uid", "2026-09-24"), "h".into());
+        let p = plan(&moved, &b, NOW);
+        assert!(p
+            .days
+            .iter()
+            .any(|(k, e, h)| k.starts_with("old-uid") && e["cells"] == json!([]) && h.is_empty()));
+        assert!(p
+            .days
+            .iter()
+            .any(|(k, _, h)| k.starts_with("p1") && !h.is_empty()));
+        let days: Vec<&str> = p
+            .days
+            .iter()
+            .map(|(_, e, _)| e["day"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            days,
+            ["2026-09-25", "2026-09-24", "2026-09-24"],
+            "newest first, a day's write beside the emptying it replaces"
+        );
+    }
+
     /// Only changed days go; a day gone here goes empty; branch states only when they moved.
     #[test]
     fn a_sync_sends_what_changed_and_empties_what_is_gone() {
         let b = built();
-        let first = plan(&State::default(), &b);
+        let first = plan(&State::default(), &b, NOW);
         assert_eq!(first.days.len(), 2);
         assert!(first.branches.is_some());
 
@@ -803,13 +1222,13 @@ mod tests {
             st.days.insert(k.clone(), h.clone());
         }
         st.branches = first.branches.as_ref().unwrap().1.clone();
-        let again = plan(&st, &b);
+        let again = plan(&st, &b, NOW);
         assert!(again.days.is_empty(), "nothing changed, nothing sent");
         assert!(again.branches.is_none());
 
         // a day the device no longer has
         st.days.insert(day_key("p1", "2026-08-01"), "old".into());
-        let gone = plan(&st, &b);
+        let gone = plan(&st, &b, NOW);
         assert_eq!(gone.days.len(), 1);
         let (_, entry, h) = &gone.days[0];
         assert_eq!(entry["cells"], json!([]));
@@ -838,11 +1257,15 @@ mod tests {
             }
         }
         let rep = json!({ "prompts": prompts, "repos": [] });
-        let mut big = Built {
-            days: BTreeMap::new(),
-            branches: vec![],
-        };
-        fold_report(&rep, "p1", "Openprompt", "2026-01-01", &mut big);
+        let mut big = Built::new();
+        fold_report(
+            &rep,
+            "p1",
+            "Openprompt",
+            &HashMap::new(),
+            "2026-01-01",
+            &mut big,
+        );
         let before: u64 = big
             .days
             .values()

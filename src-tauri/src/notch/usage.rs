@@ -14,14 +14,7 @@ use serde_json::Value;
 use crate::store::now_ms;
 
 /// Agents that can have a cell, top to bottom.
-pub const AGENT_IDS: [&str; 6] = [
-    "claude",
-    "codex",
-    "cursor",
-    "antigravity",
-    "copilot",
-    "openprompt",
-];
+pub const AGENT_IDS: [&str; 5] = ["claude", "codex", "cursor", "antigravity", "copilot"];
 
 /// A reading this old is shown dimmed with its age.
 pub const STALE_MS: u64 = 10 * 60_000;
@@ -121,7 +114,6 @@ pub fn weekly(agent: &str, windows: &[Value]) -> Option<usize> {
 fn empty_note(agent: &str) -> &'static str {
     match agent {
         "copilot" => "Run Copilot once to see usage.",
-        "openprompt" => "Sign in to OpenPrompt to see your plan's usage.",
         "claude" => "Sign in to Claude Code to see usage.",
         "codex" => "Run Codex once to see usage.",
         "cursor" => "Sign in to Cursor (the editor) to see usage.",
@@ -131,8 +123,7 @@ fn empty_note(agent: &str) -> &'static str {
 }
 
 /// Agents that get a cell: the connected roster, as the usage panel shows it,
-/// or what is installed when nothing is connected yet. OpenPrompt's own
-/// agent is on Pro and Team, and follows the same on/off switch as a connected CLI.
+/// or what is installed when nothing is connected yet.
 pub fn roster() -> Vec<&'static str> {
     let connected = crate::acp::available_agent_ids();
     let pool = if connected.is_empty() {
@@ -140,24 +131,14 @@ pub fn roster() -> Vec<&'static str> {
     } else {
         connected
     };
-    roster_of(
-        &pool,
-        crate::account::openprompt_agent_allowed_cached(),
-        crate::openprompt_agent::enabled(),
-    )
+    roster_of(&pool)
 }
 
-fn roster_of(pool: &[&str], pro: bool, openprompt_on: bool) -> Vec<&'static str> {
+fn roster_of(pool: &[&str]) -> Vec<&'static str> {
     AGENT_IDS
         .iter()
         .copied()
-        .filter(|id| {
-            if *id == "openprompt" {
-                pro && openprompt_on
-            } else {
-                pool.contains(id)
-            }
-        })
+        .filter(|id| pool.contains(id))
         .collect()
 }
 
@@ -347,19 +328,12 @@ mod tests {
             json!({"id": "premium_interactions", "usedPercent": 40.0, "soft": false}),
         ];
         assert_eq!(headline("copilot", &paid), Some(1));
-        assert_eq!(headline("openprompt", &[w("6-hour", 5.0, false)]), Some(0));
     }
 
     #[test]
-    fn openprompt_ring_is_only_on_the_notch_for_pro_when_on() {
-        assert_eq!(roster_of(&["claude"], false, true), vec!["claude"]);
-        assert_eq!(roster_of(&["claude"], true, false), vec!["claude"]);
-        assert_eq!(
-            roster_of(&["claude"], true, true),
-            vec!["claude", "openprompt"]
-        );
-        assert_eq!(roster_of(&[], true, true), vec!["openprompt"]);
-        assert!(roster_of(&[], false, true).is_empty());
-        assert!(roster_of(&[], true, false).is_empty());
+    fn only_connected_tools_get_a_ring() {
+        assert_eq!(roster_of(&["copilot", "claude"]), vec!["claude", "copilot"]);
+        assert_eq!(roster_of(&["claude", "unknown"]), vec!["claude"]);
+        assert!(roster_of(&[]).is_empty());
     }
 }

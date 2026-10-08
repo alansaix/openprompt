@@ -250,6 +250,23 @@ pub fn remote_urls(folder: &str) -> Vec<String> {
     urls
 }
 
+/// What identifies `folder`'s repository in every clone of it, on any machine:
+/// the first root commit of the history HEAD is on, and where `folder` sits in
+/// the repository (`apps/web`, empty at the top). None outside git, before the
+/// first commit, and without spawning git at all outside a repository.
+pub fn origin(folder: &str) -> Option<(String, String)> {
+    git_dir(Path::new(folder))?;
+    let root = git(folder, &["rev-list", "--max-parents=0", "HEAD"])
+        .ok()?
+        .lines()
+        .map(str::trim)
+        .filter(|s| is_sha(s))
+        .min()?
+        .to_string();
+    let prefix = line(folder, &["rev-parse", "--show-prefix"]).unwrap_or_default();
+    Some((root, prefix.trim_end_matches('/').to_string()))
+}
+
 /// The repository root containing `folder`, if any.
 pub fn root(folder: &str) -> Option<String> {
     line(folder, &["rev-parse", "--show-toplevel"])
@@ -1576,6 +1593,74 @@ mod tests {
         run(&dir, &["gc", "-q"]);
         assert_eq!(tip(&f), Some(two), "read from packed-refs after gc");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What names a repository across machines: a clone has the same, two
+    /// folders of one repository differ by place, another repository differs.
+    #[test]
+    fn origin_is_the_same_in_every_clone() {
+        let base = std::env::temp_dir().join(format!("origin-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (src, clone, other) = (base.join("src"), base.join("clone"), base.join("other"));
+        for d in [src.join("apps/web"), src.join("apps/api"), other.clone()] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        assert_eq!(origin(&s(&src)), None, "not a repository");
+        run(&src, &["init", "-q", "-b", "main"]);
+        assert_eq!(origin(&s(&src)), None, "no commit yet");
+        let commit = |dir: &Path| {
+            std::fs::write(dir.join("a.txt"), "a").unwrap();
+            std::fs::write(dir.join("apps/web/w.txt"), "w").ok();
+            std::fs::write(dir.join("apps/api/x.txt"), "x").ok();
+            run(dir, &["add", "."]);
+            run(
+                dir,
+                &[
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "first",
+                ],
+            );
+        };
+        commit(&src);
+        let (root, top) = origin(&s(&src)).unwrap();
+        assert!(is_sha(&root) && top.is_empty(), "{root} {top}");
+        assert_eq!(origin(&s(&src.join("apps/web"))).unwrap().1, "apps/web");
+
+        run(&base, &["clone", "-q", &s(&src), &s(&clone)]);
+        let id = |p: &Path| crate::identity::git_repo_id(&s(p));
+        assert_eq!(id(&clone), id(&src), "a clone is the same repository");
+        assert_eq!(id(&clone.join("apps/web")), id(&src.join("apps/web")));
+        assert_ne!(
+            id(&src.join("apps/web")),
+            id(&src.join("apps/api")),
+            "two folders of one monorepo are two"
+        );
+
+        run(&other, &["init", "-q", "-b", "main"]);
+        std::fs::write(other.join("a.txt"), "a").unwrap();
+        run(&other, &["add", "."]);
+        run(
+            &other,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "-m",
+                "first",
+            ],
+        );
+        assert_ne!(id(&other), id(&src), "another repository");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// New repo: init, scaffold, commit — same as GitHub Desktop.

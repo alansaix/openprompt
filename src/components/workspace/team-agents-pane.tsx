@@ -41,7 +41,7 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
   const [draft, setDraft] = React.useState<TeamDraft | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [confirmDelete, setConfirmDelete] = React.useState<TeamAgent | null>(null);
-  const { agents, includeOpenPrompt, hostedModels } = useAgentModelOptions();
+  const { agents } = useAgentModelOptions();
   /** Plan ceiling from Cognito; null is unlimited (Pro and Team). */
   const [limit, setLimit] = React.useState<number | null>(null);
 
@@ -229,8 +229,6 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
               projectId={projectId}
               folder={folder}
               agents={agents}
-              includeOpenPrompt={includeOpenPrompt}
-              hostedModels={hostedModels}
               busy={busy}
               onChange={setDraft}
               onSave={() => void save()}

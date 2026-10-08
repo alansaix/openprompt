@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 #[cfg(any(unix, windows))]
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -182,14 +182,10 @@ fn ask_login_shell_path() -> Option<String> {
 /// keep what we were launched with, add the login shell if it answers, and
 /// always append the directories the installers actually use.
 #[cfg(unix)]
-pub(crate) fn login_path() -> Option<&'static str> {
-    static PATH: OnceLock<Option<String>> = OnceLock::new();
-    PATH.get_or_init(|| {
-        let inherited = std::env::var("PATH").unwrap_or_default();
-        let merged = compose_unix_login_path(&inherited, ask_login_shell_path().as_deref());
-        (!merged.is_empty()).then_some(merged)
-    })
-    .as_deref()
+fn compute_login_path() -> Option<String> {
+    let inherited = std::env::var("PATH").unwrap_or_default();
+    let merged = compose_unix_login_path(&inherited, ask_login_shell_path().as_deref());
+    (!merged.is_empty()).then_some(merged)
 }
 
 /// The `PATH` this process was *not* started with.
@@ -204,50 +200,46 @@ pub(crate) fn login_path() -> Option<&'static str> {
 /// Reading the persisted value is the same move `login_path` makes on macOS:
 /// ask where the PATH really lives rather than trust the one we inherited.
 #[cfg(windows)]
-pub(crate) fn login_path() -> Option<&'static str> {
-    static PATH: OnceLock<Option<String>> = OnceLock::new();
-    PATH.get_or_init(|| {
-        let inherited = std::env::var("PATH").unwrap_or_default();
-        // Machine then user, the order Windows composes them in.
-        let persisted = [
-            (
-                windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
-                r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
-            ),
-            (
-                windows::Win32::System::Registry::HKEY_CURRENT_USER,
-                "Environment",
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(root, subkey)| registry_string(root, subkey, "Path"))
-        .collect::<Vec<_>>()
-        .join(";");
-        if persisted.is_empty() {
-            return None;
-        }
+fn compute_login_path() -> Option<String> {
+    let inherited = std::env::var("PATH").unwrap_or_default();
+    // Machine then user, the order Windows composes them in.
+    let persisted = [
+        (
+            windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+        (
+            windows::Win32::System::Registry::HKEY_CURRENT_USER,
+            "Environment",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(root, subkey)| registry_string(root, subkey, "Path"))
+    .collect::<Vec<_>>()
+    .join(";");
+    if persisted.is_empty() {
+        return None;
+    }
 
-        // Keep what we were launched with and add only what is missing: the
-        // inherited PATH can hold entries no registry value mentions, and losing
-        // one of those would trade this bug for a worse one.
-        let mut merged: Vec<String> = std::env::split_paths(&inherited)
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        let seen = |list: &[String], dir: &str| {
-            list.iter().any(|d| {
-                d.trim_end_matches(['\\', '/'])
-                    .eq_ignore_ascii_case(dir.trim_end_matches(['\\', '/']))
-            })
-        };
-        for dir in std::env::split_paths(&persisted) {
-            let dir = dir.to_string_lossy().into_owned();
-            if !dir.is_empty() && !seen(&merged, &dir) {
-                merged.push(dir);
-            }
+    // Keep what we were launched with and add only what is missing: the
+    // inherited PATH can hold entries no registry value mentions, and losing
+    // one of those would trade this bug for a worse one.
+    let mut merged: Vec<String> = std::env::split_paths(&inherited)
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let seen = |list: &[String], dir: &str| {
+        list.iter().any(|d| {
+            d.trim_end_matches(['\\', '/'])
+                .eq_ignore_ascii_case(dir.trim_end_matches(['\\', '/']))
+        })
+    };
+    for dir in std::env::split_paths(&persisted) {
+        let dir = dir.to_string_lossy().into_owned();
+        if !dir.is_empty() && !seen(&merged, &dir) {
+            merged.push(dir);
         }
-        Some(merged.join(";"))
-    })
-    .as_deref()
+    }
+    Some(merged.join(";"))
 }
 
 /// One string value out of the registry (a `PATH`, say), with `%VAR%`
@@ -310,8 +302,24 @@ pub(crate) fn registry_string(
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(crate) fn login_path() -> Option<&'static str> {
+fn compute_login_path() -> Option<String> {
     None
+}
+
+/// Cached [`compute_login_path`]; `None` until first asked or after [`reload_login_path`].
+static LOGIN_PATH: Mutex<Option<Option<&'static str>>> = Mutex::new(None);
+
+pub(crate) fn login_path() -> Option<&'static str> {
+    let mut cached = LOGIN_PATH.lock().unwrap_or_else(|e| e.into_inner());
+    // ponytail: leaks one PATH string per reload (a few KB per install or Refresh),
+    // which keeps every `&'static str` caller as it was.
+    *cached.get_or_insert_with(|| compute_login_path().map(|p| &*Box::leak(p.into_boxed_str())))
+}
+
+/// Forget the cached PATH, so a directory an installer just created or added to
+/// the user's PATH (`~/.local/bin`, the registry on Windows) is seen without a restart.
+pub(crate) fn reload_login_path() {
+    *LOGIN_PATH.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// A coding agent OpenPrompt can drive over ACP or print mode.
@@ -494,6 +502,339 @@ fn install_hint(a: &Agent) -> String {
         }
         _ => a.install.here().to_string(),
     }
+}
+
+/// Event carrying one line of a running install's output: `{agent, line}`.
+pub const INSTALL_EVENT: &str = "agent-install";
+
+/// Agents whose CLI rejected the flags Connect starts it with: an old version,
+/// or another program with the same name (AWS Copilot is also `copilot`). The
+/// row offers Update instead of Connect until an update has run.
+static OUTDATED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+fn set_outdated(id: &'static str, on: bool) {
+    let mut list = OUTDATED.lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|x| *x != id);
+    if on {
+        list.push(id);
+    }
+}
+
+fn is_outdated(id: &str) -> bool {
+    OUTDATED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&id)
+}
+
+/// Run what [`install_hint`] says until this agent can connect. Claude and Codex
+/// take two steps (the CLI, then its ACP adapter), so each step that leaves a new
+/// command to run is followed by that one. A command that comes back a second
+/// time installed something we still can't find, and looping on it won't help.
+/// `update` runs the install once even though the CLI is already here, which is
+/// how npm and the vendor scripts upgrade it.
+pub fn install(id: &str, update: bool) -> Result<(), String> {
+    let a = agent(id).ok_or_else(|| format!("Unknown agent: {id}"))?;
+    let mut ran: Vec<String> = Vec::new();
+    while (update && ran.is_empty()) || command_for(a).is_none() {
+        let cmd = if update && ran.is_empty() {
+            a.install.here().to_string()
+        } else {
+            install_hint(a)
+        };
+        if ran.contains(&cmd) {
+            return Err(format!(
+                "{} installed. Restart OpenPrompt to connect it.\n\nInstalled with: {cmd}",
+                a.label
+            ));
+        }
+        if cmd.starts_with("npm ") && locate("npm").is_none() {
+            return Err(format!(
+                "{} needs Node.js. Install it from nodejs.org first.",
+                a.label
+            ));
+        }
+        run_shell(id, &cmd).map_err(|e| {
+            let why = if refused(&e) {
+                format!("Your system blocked installing {}.", a.label)
+            } else {
+                format!("Couldn't install {}.", a.label)
+            };
+            format!("{why}\n\n{e}\nTo install it by hand, run: {cmd}")
+        })?;
+        reload_login_path();
+        ran.push(cmd);
+    }
+    set_outdated(a.id, false);
+    Ok(())
+}
+
+/// Remove the copy of this agent's CLI that OpenPrompt would run, and the npm
+/// ACP adapter beside it. Only that copy: a second one further down PATH is
+/// left alone and returned, so the row can say it is still there.
+pub fn uninstall(id: &str) -> Result<Option<String>, String> {
+    let a = agent(id).ok_or_else(|| format!("Unknown agent: {id}"))?;
+    let path = locate(a.cli).ok_or_else(|| format!("{} isn't installed.", a.label))?;
+    let npm_pkgs: Vec<&str> = a
+        .install
+        .here()
+        .strip_prefix("npm install -g ")
+        .into_iter()
+        .chain(a.npx.map(|(pkg, _)| pkg))
+        .collect();
+    match removal_for(a, Path::new(&path), &npm_pkgs) {
+        Removal::Run(cmd) => run_shell(id, &cmd)
+            // A file still in use is often let go a moment later.
+            .or_else(|e| {
+                if !refused(&e) {
+                    return Err(e);
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+                run_shell(id, &cmd)
+            })
+            .map_err(|e| {
+                let why = if refused(&e) {
+                    in_use(a.label)
+                } else {
+                    format!("Couldn't uninstall {}.", a.label)
+                };
+                format!("{why}\n\n{e}\nTo remove it by hand, run: {cmd}")
+            })?,
+        Removal::Delete(paths) => {
+            for p in paths {
+                let gone = if p.is_dir() && !p.is_symlink() {
+                    std::fs::remove_dir_all(&p)
+                } else {
+                    std::fs::remove_file(&p)
+                };
+                gone.or_else(|e| match e.kind() {
+                    std::io::ErrorKind::NotFound => Ok(()),
+                    _ => Err(format!(
+                        "{}\n\n{e}\nTo remove it by hand, delete: {}",
+                        in_use(a.label),
+                        p.display()
+                    )),
+                })?;
+            }
+        }
+    }
+    // The adapter does nothing without its CLI. Only an npm one is removed:
+    // nothing else installs it, and a guess at files to delete isn't worth it.
+    if a.bin != a.cli {
+        if let Some(pkg) = locate(a.bin).and_then(|p| npm_package_of(Path::new(&p), &npm_pkgs)) {
+            let _ = run_shell(id, &format!("npm uninstall -g {pkg}"));
+        }
+    }
+    reload_login_path();
+    set_outdated(a.id, false);
+    Ok(locate(a.cli))
+}
+
+enum Removal {
+    /// The package manager that put it there takes it back out.
+    Run(String),
+    /// A standalone installer's files: the command on PATH, and its own folder.
+    Delete(Vec<std::path::PathBuf>),
+}
+
+/// How the CLI at `path` was installed, judged from where it really lives.
+fn removal_for(a: &Agent, path: &Path, npm_pkgs: &[&str]) -> Removal {
+    if let Some(pkg) = npm_package_of(path, npm_pkgs) {
+        return Removal::Run(format!("npm uninstall -g {pkg}"));
+    }
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let parts = components(&real);
+    for (dir, flag) in [("Cellar", ""), ("Caskroom", "--cask ")] {
+        if let Some(name) = parts
+            .iter()
+            .position(|p| p == dir)
+            .and_then(|i| parts.get(i + 1))
+        {
+            return Removal::Run(format!("brew uninstall {flag}{name}"));
+        }
+    }
+    // Standalone installers (Cursor, Antigravity, Claude's native one) drop a
+    // link or binary on PATH and keep the program in a folder named after it.
+    let home = crate::paths::home_dir();
+    let mut roots = vec![home.join(".local/share")];
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        roots.push(local.into());
+    }
+    let named = |name: &str| {
+        let name = name.to_lowercase();
+        name.contains(a.cli) || name.contains(a.id)
+    };
+    let mut delete = vec![path.to_path_buf()];
+    for p in [path, real.as_path()] {
+        for root in &roots {
+            let Ok(rest) = p.strip_prefix(root) else {
+                continue;
+            };
+            if let Some(first) = rest.components().next() {
+                let dir = root.join(first);
+                if named(&first.as_os_str().to_string_lossy()) && !delete.contains(&dir) {
+                    delete.push(dir);
+                }
+            }
+        }
+    }
+    // Claude's native installer on Windows copies the exe into ~/.local/bin
+    // rather than linking it, so its versions folder can't be found from the path.
+    let share = home.join(".local/share").join(a.cli);
+    if path.parent() == Some(home.join(".local/bin").as_path())
+        && share.is_dir()
+        && !delete.contains(&share)
+    {
+        delete.push(share);
+    }
+    Removal::Delete(delete)
+}
+
+fn components(p: &Path) -> Vec<String> {
+    p.components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The global npm package `path` belongs to: in the real path on macOS and
+/// Linux (a link into `lib/node_modules/<pkg>`), or beside a Windows `.cmd`
+/// shim, which sits next to the global `node_modules` instead of linking into it.
+fn npm_package_of(path: &Path, known: &[&str]) -> Option<String> {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let parts = components(&real);
+    if let Some(i) = parts.iter().position(|p| p == "node_modules") {
+        let name = parts.get(i + 1)?;
+        return Some(if name.starts_with('@') {
+            format!("{name}/{}", parts.get(i + 2)?)
+        } else {
+            name.clone()
+        });
+    }
+    let modules = path.parent()?.join("node_modules");
+    known
+        .iter()
+        .find(|pkg| modules.join(pkg).is_dir())
+        .map(|pkg| pkg.to_string())
+}
+
+/// One command through this platform's shell, streaming each output line as
+/// [`INSTALL_EVENT`]. The `curl … | bash` lines need a POSIX shell; Windows'
+/// `irm … | iex` and `npm` both run in the PowerShell every Windows ships with.
+/// The error is the exit status and the last lines of output.
+fn run_shell(id: &str, cmd: &str) -> Result<(), String> {
+    let mut c = if cfg!(windows) {
+        let mut c = crate::proc::command("powershell");
+        c.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            cmd,
+        ]);
+        c
+    } else {
+        let mut c = crate::proc::command("/bin/sh");
+        c.args(["-c", cmd]);
+        c
+    };
+    // The installers need node / curl from the user's PATH, not the GUI's.
+    if let Some(p) = login_path() {
+        c.env("PATH", p);
+    }
+    let mut child = c
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Couldn't start a shell: {e}"))?;
+
+    // Both pipes on their own threads, so neither fills up and stalls the installer.
+    let (tx, rx) = channel::<String>();
+    let pump = |pipe: Box<dyn std::io::Read + Send>, tx: std::sync::mpsc::Sender<String>| {
+        std::thread::spawn(move || {
+            for chunk in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
+                // A progress bar redraws with `\r`; only its latest frame is news.
+                let text = String::from_utf8_lossy(&chunk);
+                let line = text.rsplit('\r').map(clean_line).find(|l| !l.is_empty());
+                // npm's pointer to its own log file says nothing to the user.
+                if let Some(line) = line.filter(|l| !l.starts_with("A complete log of this run")) {
+                    let _ = tx.send(line);
+                }
+            }
+        });
+    };
+    if let Some(out) = child.stdout.take() {
+        pump(Box::new(out), tx.clone());
+    }
+    if let Some(err) = child.stderr.take() {
+        pump(Box::new(err), tx);
+    } else {
+        drop(tx);
+    }
+    let mut tail: Vec<String> = Vec::new();
+    // Ends once both pumps hit EOF and drop their senders.
+    for line in rx {
+        crate::account::emit(INSTALL_EVENT, json!({ "agent": id, "line": line }));
+        tail.push(line);
+        if tail.len() > 8 {
+            tail.remove(0);
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{status}\n{}", tail.join("\n")))
+    }
+}
+
+/// The OS refused: a file in use, or not ours to change - not a broken command.
+fn refused(err: &str) -> bool {
+    let e = err.to_lowercase();
+    [
+        "eacces",
+        "eperm",
+        "ebusy",
+        "permission denied",
+        "rejected by your operating system",
+        "operation not permitted",
+        "access is denied",
+        "used by another process",
+    ]
+    .iter()
+    .any(|m| e.contains(m))
+}
+
+fn in_use(label: &str) -> String {
+    format!("Your system blocked uninstalling {label}.")
+}
+
+/// An output line without its ANSI colour codes or npm's `npm error` prefix, trimmed.
+fn clean_line(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // CSI: ESC [ params… final byte in @..~
+            if chars.next() == Some('[') {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+        } else if !c.is_control() {
+            out.push(c);
+        }
+    }
+    let out = out.trim();
+    ["npm error", "npm ERR!", "npm warn", "npm WARN"]
+        .iter()
+        .find_map(|p| out.strip_prefix(p))
+        .unwrap_or(out)
+        .trim()
+        .to_string()
 }
 
 /// Gateway key for the hosted Enhance / commit route. Not an agent - nothing
@@ -830,6 +1171,8 @@ pub fn detect() -> Value {
                 "connected": connected_ids.contains(&a.id),
                 // the team does not allow it: not connectable, and never run
                 "blocked": !crate::policy::agent_allowed(a.id),
+                // its CLI refused Connect's flags; the row offers Update
+                "outdated": is_outdated(a.id),
                 // handshake metadata when this row is connected
                 "binding": binding,
             })
@@ -1446,8 +1789,8 @@ pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, Str
     }
     let cmd = setup_command(agent_id, command)?;
     let home = crate::paths::home_dir();
-    let (_, _, mut meta) = connect(&cmd, &home, false)?;
     let a = agent_id.and_then(agent);
+    let (_, _, mut meta) = connect(&cmd, &home, false).map_err(|e| explain_connect(a, &cmd, e))?;
     // `agent` is initialize's name; `agentId` is the AGENTS row.
     meta["agentId"] = json!(a.map(|a| a.id).unwrap_or("custom"));
     meta["label"] = json!(a.map(|a| a.label));
@@ -1462,6 +1805,43 @@ pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, Str
     meta["authError"] = Value::Null;
     meta["at"] = json!(crate::store::now_ms());
     Ok(meta)
+}
+
+/// A failed Connect in words a user can act on, the CLI's own output after a
+/// blank line - the UI shows only the first part where it must not confuse.
+fn explain_connect(a: Option<&'static Agent>, cmd: &str, err: String) -> String {
+    if is_cancel(&err) {
+        return err;
+    }
+    let label = a.map_or("The agent", |a| a.label);
+    let lower = err.to_lowercase();
+    let summary = if [
+        "unknown flag",
+        "unknown option",
+        "unexpected argument",
+        "unrecognized",
+    ]
+    .iter()
+    .any(|m| lower.contains(m))
+    {
+        // It started, then refused the flags we connect with: the CLI predates
+        // them, or it's another program with this name (AWS Copilot's `copilot`
+        // answers "✘ unknown flag: --acp").
+        if let Some(a) = a {
+            set_outdated(a.id, true);
+        }
+        let program = argv(cmd).into_iter().next().unwrap_or_default();
+        let cli = a.map_or("it", |a| a.cli);
+        return format!(
+            "{label} needs an update to connect.\n\n{program} (maybe not {label}, or an old \
+             {cli}): {err}"
+        );
+    } else if lower.contains("timed out") {
+        format!("{label} took too long to answer.")
+    } else {
+        format!("{label} didn't start.")
+    };
+    format!("{summary}\n\n{err}")
 }
 
 /// The sign-in problem recorded on this agent's binding, if any.
@@ -2897,6 +3277,73 @@ mod tests {
         let claude = agent("claude").unwrap();
         assert_eq!(claude.install.windows, claude.install.macos);
         assert_eq!(claude.install.linux, claude.install.macos);
+    }
+
+    /// Install progress shows plain text, not colour codes.
+    #[test]
+    fn clean_line_drops_ansi_and_trims() {
+        assert_eq!(
+            clean_line("\u{1b}[32m✓\u{1b}[0m Installed  "),
+            "✓ Installed"
+        );
+        assert_eq!(clean_line("  added 3 packages\t"), "added 3 packages");
+        assert_eq!(clean_line("\u{1b}[2K"), "");
+        assert_eq!(clean_line("npm error code EACCES"), "code EACCES");
+        assert_eq!(clean_line("npm error"), "");
+        assert!(refused(
+            "npm error The operation was rejected by your operating system."
+        ));
+        assert!(!refused("npm error 404 Not Found"));
+    }
+
+    /// A failing installer surfaces its exit and its last output, stdout and stderr both.
+    #[test]
+    fn run_shell_reports_a_failure_with_its_output() {
+        assert!(run_shell("test", "echo fine").is_ok());
+        let err = run_shell("test", "echo out; echo err 1>&2; exit 3").unwrap_err();
+        assert!(err.contains("out") && err.contains("err"), "{err}");
+    }
+
+    /// Uninstall goes through whatever put the CLI there, judged by where it lives.
+    #[test]
+    fn removal_follows_where_the_cli_lives() {
+        let tmp = std::env::temp_dir().join(format!("op-removal-{}", std::process::id()));
+        let pkg = tmp.join("lib/node_modules/@github/copilot");
+        std::fs::create_dir_all(&pkg).unwrap();
+        let copilot = agent("copilot").unwrap();
+        let npm = &["@github/copilot"];
+
+        // A Windows shim beside the global node_modules.
+        let shim = tmp.join("lib/copilot.cmd");
+        std::fs::write(&shim, "").unwrap();
+        assert_eq!(
+            npm_package_of(&shim, npm).as_deref(),
+            Some("@github/copilot")
+        );
+        // Anything inside a global package, scoped or not.
+        assert_eq!(
+            npm_package_of(&pkg.join("index.js"), npm).as_deref(),
+            Some("@github/copilot")
+        );
+        assert_eq!(
+            npm_package_of(Path::new("/x/lib/node_modules/codex/bin/codex"), &[]).as_deref(),
+            Some("codex")
+        );
+        assert!(matches!(
+            removal_for(copilot, Path::new("/opt/homebrew/Cellar/copilot-cli/1.0/bin/copilot"), &[]),
+            Removal::Run(c) if c == "brew uninstall copilot-cli"
+        ));
+        assert!(matches!(
+            removal_for(copilot, Path::new("/opt/homebrew/Caskroom/copilot/1.0/copilot"), &[]),
+            Removal::Run(c) if c == "brew uninstall --cask copilot"
+        ));
+        // A standalone binary is deleted, and only folders named for it go too.
+        let loose = tmp.join("bin/copilot");
+        assert!(matches!(
+            removal_for(copilot, &loose, &[]),
+            Removal::Delete(p) if p == vec![loose.clone()]
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// `here()` reports this build's platform, which is what the UI shows.

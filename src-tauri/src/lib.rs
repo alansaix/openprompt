@@ -160,6 +160,8 @@ pub fn run() {
             commands::ide_index_status,
             commands::ide_index_set,
             commands::acp_bind,
+            commands::acp_install,
+            commands::acp_uninstall,
             commands::acp_unbind,
             commands::acp_set_model,
             commands::agent_mode_status,

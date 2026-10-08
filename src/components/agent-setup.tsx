@@ -1,10 +1,27 @@
 import * as React from 'react';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
-import { AlertTriangleIcon, CheckCircle2Icon, CopyIcon, RefreshCwIcon } from 'lucide-react';
+import {
+  AlertTriangleIcon,
+  CheckCircle2Icon,
+  DownloadIcon,
+  Loader2Icon,
+  RefreshCwIcon,
+  Trash2Icon,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { listen } from '@tauri-apps/api/event';
 
 import { Button } from '@/components/ui/button';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import {
   Select,
   SelectContent,
@@ -18,10 +35,13 @@ import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import {
   AGENT_HEALTH_EVENT,
+  AGENT_INSTALL_EVENT,
   AGENT_STATUS_CHANGED,
   agentStatus,
   cachedAgentStatus,
   connectAgent,
+  installAgent,
+  uninstallAgent,
   refreshAgent,
   permissionStatus,
   disconnectAgent,
@@ -132,6 +152,33 @@ function placeholderRow(k: (typeof KNOWN_CLIS)[number]): AgentRow {
   };
 }
 
+type Job = 'install' | 'update' | 'uninstall';
+/**
+ * The install / update / uninstall in flight. Module state, not component state:
+ * leaving the page unmounts this list while the backend keeps going, and the
+ * list that mounts next (here or in Settings) picks the progress back up.
+ */
+let running: { id: string; job: Job; log: string[] } | null = null;
+const jobSubscribers = new Set<() => void>();
+const setRunning = (next: typeof running) => {
+  running = next;
+  jobSubscribers.forEach(f => f());
+};
+const subscribeJob = (f: () => void) => {
+  jobSubscribers.add(f);
+  return () => void jobSubscribers.delete(f);
+};
+let jobLogListener: Promise<unknown> | null = null;
+/** Mark a job started. Its output is collected whether or not a list is on screen. */
+function startJob(id: string, job: Job) {
+  jobLogListener ??= listen<{ agent: string; line: string }>(AGENT_INSTALL_EVENT, e => {
+    if (running?.id === e.payload.agent) {
+      setRunning({ ...running, log: [...running.log.slice(-2), e.payload.line] });
+    }
+  });
+  setRunning({ id, job, log: [] });
+}
+
 /** Detect coding-agent CLIs here, connect any combination, show what's connected. */
 export function AgentSetup({
   compact = false,
@@ -159,6 +206,18 @@ export function AgentSetup({
   /** The agent waiting on permission, if Connect was pressed without one. */
   const [asking, setAsking] = React.useState<{ id: string; label: string } | null>(null);
   const [granted, setGranted] = React.useState<Record<string, unknown>>({});
+  /** The install / uninstall running, even if it started on another screen. */
+  const job = React.useSyncExternalStore(subscribeJob, () => running);
+  // A job outlives the screen that started it; its error then goes to a toast.
+  const mounted = React.useRef(true);
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  /** The row whose Uninstall is waiting on confirmation. */
+  const [removing, setRemoving] = React.useState<AgentRow | null>(null);
 
   React.useEffect(() => {
     permissionStatus()
@@ -178,7 +237,7 @@ export function AgentSetup({
         onLoaded?.(next);
       })
       .catch(e => {
-        setError(String(e));
+        fail(e);
         onLoaded?.(null);
       });
     return () => {
@@ -187,6 +246,12 @@ export function AgentSetup({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const fail = (e: unknown) => {
+    console.error(e);
+    if (mounted.current) setError(String(e));
+    else toast.error(String(e).split('\n\n')[0]);
+  };
 
   const apply = (next: AgentStatus) => {
     setStatus(next);
@@ -210,7 +275,7 @@ export function AgentSetup({
           : 'No new CLIs found'
       );
     } catch (e) {
-      setError(String(e));
+      fail(e);
     } finally {
       setScanning(false);
     }
@@ -234,7 +299,7 @@ export function AgentSetup({
       const label = next.agents.find(a => a.id === id)?.label ?? id;
       toast(`${label} connected`);
     } catch (e) {
-      setError(String(e));
+      fail(e);
       // Refresh so "not installed" / path details stay accurate after a failed try.
       try {
         apply(await agentStatus());
@@ -243,6 +308,46 @@ export function AgentSetup({
       }
     } finally {
       setBusy('');
+    }
+  };
+
+  /** Run the row's install command here (again, for `update`); the row then offers Connect. */
+  const install = async (id: string, update = false) => {
+    if (running) return;
+    startJob(id, update ? 'update' : 'install');
+    setError('');
+    try {
+      // Not `apply`: onboarding reads onConnected as "something is connected".
+      const next = await installAgent(id, update);
+      setStatus(next);
+      const label = next.agents.find(a => a.id === id)?.label ?? id;
+      toast(`${label} ${update ? 'updated' : 'installed'}`);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setRunning(null);
+    }
+  };
+
+  /** Remove the CLI from this machine (Settings only, after confirming). */
+  const uninstall = async (agent: AgentRow) => {
+    setRemoving(null);
+    if (running) return;
+    startJob(agent.id, 'uninstall');
+    setError('');
+    try {
+      const next = await uninstallAgent(agent.id);
+      setStatus(next);
+      toast(
+        `${agent.label} uninstalled`,
+        next.stillAt ? { description: `Another copy is still at ${next.stillAt}` } : undefined
+      );
+    } catch (e) {
+      fail(e);
+      // It was disconnected before the removal failed; show that.
+      void agentStatus().then(setStatus, () => {});
+    } finally {
+      setRunning(null);
     }
   };
 
@@ -269,7 +374,7 @@ export function AgentSetup({
         toast(`${label} refreshed`);
       }
     } catch (e) {
-      setError(String(e));
+      fail(e);
     } finally {
       setBusy('');
     }
@@ -292,6 +397,9 @@ export function AgentSetup({
       toast.error(String(e));
     }
   };
+
+  // Just the headline; the CLI's own output after it goes to the console.
+  const errorSummary = error.split('\n\n')[0];
 
   const rows: AgentRow[] = compact
     ? KNOWN_CLIS.map(k => status?.agents.find(a => a.id === k.id) ?? placeholderRow(k))
@@ -328,9 +436,13 @@ export function AgentSetup({
             <AgentLine
               key={a.id}
               agent={a}
-              busy={busy}
+              busy={busy || job?.id || ''}
               compact={compact}
               padded={framed}
+              job={job?.id === a.id ? job.job : ''}
+              installLog={job?.id === a.id ? job.log : []}
+              onInstall={() => void install(a.id, !!a.outdated)}
+              onUninstall={() => setRemoving(a)}
               onConnect={() => requestConnect(a.id, a.label)}
               onRefresh={() => void refresh(a.id)}
               onDisconnect={() => void disconnect(a.id)}
@@ -381,9 +493,29 @@ export function AgentSetup({
         />
       )}
 
+      {removing && (
+        <AlertDialog open onOpenChange={open => !open && setRemoving(null)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Uninstall {removing.label}?</AlertDialogTitle>
+              <AlertDialogDescription className="break-words">
+                This disconnects it and removes {removing.cliPath ?? removing.cli} from this
+                computer. Your sign-in and settings for it aren't touched.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction variant="destructive" onClick={() => void uninstall(removing)}>
+                Uninstall
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+
       {error && (
         <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-          {error}
+          {errorSummary}
         </p>
       )}
     </div>
@@ -471,6 +603,10 @@ function AgentLine({
   busy,
   compact,
   padded,
+  job,
+  installLog,
+  onInstall,
+  onUninstall,
   onConnect,
   onRefresh,
   onDisconnect,
@@ -480,13 +616,20 @@ function AgentLine({
   busy: string;
   compact: boolean;
   padded: boolean;
+  /** The shell job running on this row, if any. */
+  job: '' | 'install' | 'update' | 'uninstall';
+  /** Output of that job while it runs. */
+  installLog: string[];
+  onInstall: () => void;
+  onUninstall: () => void;
   onConnect: () => void;
   /** Re-run the handshake for a connected agent — after signing its CLI in. */
   onRefresh: () => void;
   onDisconnect: () => void;
   onModel: (model: string) => void;
 }) {
-  const working = busy === agent.id;
+  // Connecting or refreshing; a shell job says so through `job` instead.
+  const working = busy === agent.id && !job;
   const binding = agent.connected ? agent.binding : undefined;
   const rules = useTeamRules();
   // The team rules out this agent, or connecting (and model changes) altogether.
@@ -498,22 +641,34 @@ function AgentLine({
    * with, so it must not read as a working connection.
    */
   const needsSignIn = !!binding?.authError;
-  const detail = blocked
-    ? 'Not allowed by your team'
-    : needsSignIn
-      ? 'Connected · not signed in'
-      : binding
-        ? `Connected · ${[binding.agent, binding.agentVersion].filter(Boolean).join(' ')}`
-        : agent.command || agent.cliFound
-          ? (agent.cliVersion ?? 'Installed')
-          : 'Not installed';
+  /** It's here, but refused to connect - an old version, or another program by that name. */
+  const outdated = !binding && !!agent.outdated && !!agent.command;
+  const jobText = job === 'uninstall' ? 'Removing…' : 'Downloading and setting up…';
+  // Onboarding: the installer's latest step replaces the status line, no log box.
+  const detail =
+    job && compact
+      ? (installLog[installLog.length - 1] ?? jobText)
+      : blocked
+        ? 'Not allowed by your team'
+        : needsSignIn
+          ? 'Connected · not signed in'
+          : binding
+            ? `Connected · ${[binding.agent, binding.agentVersion].filter(Boolean).join(' ')}`
+            : outdated
+              ? 'Needs an update'
+              : agent.command || agent.cliFound
+                ? (agent.cliVersion ?? 'Installed')
+                : 'Not installed';
+
+  /** Not on this machine yet, and the scan knows what installs it. */
+  const installable = !binding && !agent.command && !!agent.install;
 
   // Models from connect-time; onboarding hides the picker (choice is in Settings).
   const models = compact ? [] : (binding?.models ?? []);
 
   return (
     <div className={cn('flex items-center gap-3 py-3', padded && 'px-3')}>
-      {needsSignIn ? (
+      {needsSignIn || outdated ? (
         <AlertTriangleIcon className="size-5 shrink-0 text-amber-600 dark:text-amber-500" />
       ) : binding ? (
         <CheckCircle2Icon className="size-5 shrink-0 text-emerald-600 dark:text-emerald-500" />
@@ -523,33 +678,24 @@ function AgentLine({
       <div className="min-w-[7rem] flex-1">
         <p className="text-sm font-normal leading-relaxed">{agent.label}</p>
         <p className="truncate text-sm text-muted-foreground">{detail}</p>
-        {/* Can't connect yet: the command that fixes it is right here to copy. */}
-        {!binding && !agent.command && agent.install && (
-          <div className="mt-1.5 rounded-md border bg-muted/40 p-2">
-            <p className="pb-1.5 text-xs leading-relaxed text-muted-foreground">
-              Paste this into a terminal to install it, then press{' '}
-              <span className="font-medium text-foreground">Refresh</span>.
-            </p>
-            <div className="flex items-start gap-2">
-              {/* break-all, not truncate: a half-shown command cannot be typed out */}
-              <code className="min-w-0 flex-1 font-mono text-xs break-all text-foreground">
-                {agent.install}
-              </code>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-6 shrink-0 gap-1 px-1.5 text-xs font-normal"
-                onClick={() => {
-                  void navigator.clipboard.writeText(agent.install);
-                  toast('Install command copied');
-                }}
-              >
-                <CopyIcon className="size-3 shrink-0" />
-                Copy
-              </Button>
-            </div>
+        {/* Live progress while a job runs: a bar in onboarding, the output in Settings. */}
+        {job && compact ? (
+          <div
+            className="mt-2 h-1 overflow-hidden rounded-full bg-muted"
+            role="progressbar"
+            aria-label={`Installing ${agent.label}`}
+          >
+            <div className="h-full w-2/5 rounded-full bg-primary animate-[indeterminate_1.4s_ease-in-out_infinite] motion-reduce:animate-none" />
           </div>
-        )}
+        ) : job ? (
+          <div className="mt-1.5 rounded-md border bg-muted/40 p-2 font-mono text-xs leading-relaxed text-muted-foreground">
+            {(installLog.length ? installLog : [jobText]).map((line, i) => (
+              <p key={i} className="truncate">
+                {line}
+              </p>
+            ))}
+          </div>
+        ) : null}
         {/* The CLI's own words, not a paraphrase: it usually names the exact
             command to run. Sign in outside the app, then press Refresh. */}
         {needsSignIn && (
@@ -591,6 +737,27 @@ function AgentLine({
             Disconnect
           </Button>
         </div>
+      ) : installable || outdated ? (
+        <Button
+          size="sm"
+          className="shrink-0"
+          disabled={!!busy || connectLocked}
+          title={connectLocked ? LOCKED_BY_TEAM : `Runs ${agent.install}`}
+          onClick={onInstall}
+        >
+          {job === 'install' || job === 'update' ? (
+            <Loader2Icon className="size-3.5 animate-spin" />
+          ) : (
+            <DownloadIcon className="size-3.5" />
+          )}
+          {outdated
+            ? job === 'update'
+              ? 'Updating…'
+              : 'Update'
+            : job === 'install'
+              ? 'Installing…'
+              : 'Install'}
+        </Button>
       ) : (
         <Button
           className="relative shrink-0 overflow-hidden transition-colors"
@@ -602,7 +769,7 @@ function AgentLine({
               ? LOCKED_BY_TEAM
               : agent.command
                 ? `Use ${agent.label} in the OpenPrompt chat. Nothing is downloaded.`
-                : 'Run the install command below first'
+                : 'Waiting for the scan'
           }
           onClick={onConnect}
         >
@@ -613,6 +780,24 @@ function AgentLine({
           <span className="absolute inset-0 grid place-items-center">
             {working ? 'Connecting…' : 'Connect to OpenPrompt'}
           </span>
+        </Button>
+      )}
+      {/* Settings only: onboarding is for adding agents, not removing them. */}
+      {!compact && agent.cliFound && (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="shrink-0 text-muted-foreground hover:text-destructive"
+          disabled={!!busy}
+          title={`Uninstall ${agent.label} from this computer`}
+          aria-label={`Uninstall ${agent.label}`}
+          onClick={onUninstall}
+        >
+          {job === 'uninstall' ? (
+            <Loader2Icon className="size-3.5 animate-spin" />
+          ) : (
+            <Trash2Icon className="size-3.5" />
+          )}
         </Button>
       )}
     </div>

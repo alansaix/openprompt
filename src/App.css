@@ -297,3 +297,13 @@
 .agent-terminal .xterm .xterm-viewport {
   background-color: transparent;
 }
+
+/* Install progress in onboarding: a bar that slides across while the installer runs. */
+@keyframes indeterminate {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}

@@ -188,6 +188,8 @@ export type AgentRow = {
   via: 'path' | 'npx' | null;
   /** The team does not allow this agent: it cannot be connected, and never runs. */
   blocked?: boolean;
+  /** Its CLI refused Connect's flags (too old, or another program by that name). */
+  outdated?: boolean;
   connected: boolean;
   /** Handshake metadata when this row is connected. */
   binding?: Partial<AgentBinding> | null;
@@ -1124,6 +1126,17 @@ export const rtkStatus = () => invoke<RtkStatus>('rtk_status');
 export const rtkEnable = (folder: string | null) =>
   invoke<{ agents: Record<string, string>; status: RtkStatus }>('rtk_enable', { folder });
 export const rtkDisable = () => invoke<{ status: RtkStatus }>('rtk_disable');
+/** One output line from a running install: `{ agent, line }`. */
+export const AGENT_INSTALL_EVENT = 'agent-install';
+/** Install this agent's CLI (and adapter) with its row's command; `update` reinstalls it. */
+export const installAgent = (agent: string, update = false) =>
+  invoke<AgentStatus>('acp_install', { agent, update }).then(rememberAgentStatus);
+/** Disconnect and remove this agent's CLI; `stillAt` is another copy left on PATH. */
+export const uninstallAgent = (agent: string) =>
+  invoke<AgentStatus & { stillAt?: string | null }>('acp_uninstall', { agent }).then(s => {
+    rememberAgentStatus(s);
+    return s;
+  });
 /** Run the ACP handshake and store the agent only if it answers. */
 export const connectAgent = (agent: string) =>
   invoke<AgentStatus>('acp_bind', { agent, command: null }).then(rememberAgentStatus);

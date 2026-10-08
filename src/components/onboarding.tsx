@@ -73,7 +73,8 @@ function AgentStep({
           Connect your coding agents to OpenPrompt
         </h1>
         <p className="text-sm text-muted-foreground text-balance">
-          Optional. Use a CLI you already have in the OpenPrompt chat. Nothing is downloaded.
+          Optional. Use a coding CLI in the OpenPrompt chat - install one here if you don't have it
+          yet.
         </p>
       </div>
       <div className="min-w-0 text-left">

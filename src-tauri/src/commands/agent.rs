@@ -8,10 +8,34 @@ use crate::policy::Rule;
 #[tauri::command(async)]
 pub fn acp_status(refresh: Option<bool>) -> Value {
     if refresh == Some(true) {
+        // Refresh after a manual install: re-read PATH so a new dir counts.
+        crate::acp::reload_login_path();
         crate::acp::detect_probed()
     } else {
         crate::acp::detect_fresh()
     }
+}
+
+/// Install one agent's CLI (and its ACP adapter) with the command its row shows,
+/// streaming output as `agent-install`; `update` reinstalls one that is there.
+/// Connecting stays a separate step.
+#[tauri::command(async)]
+pub fn acp_install(agent: String, update: Option<bool>) -> Result<Value, String> {
+    crate::policy::check(Rule::ConnectAgents)?;
+    crate::policy::check_agent(&agent)?;
+    crate::acp::install(&agent, update == Some(true))?;
+    Ok(crate::acp::detect_probed())
+}
+
+/// Remove one agent's CLI from this machine, disconnecting it first.
+/// `stillAt` names another copy left on PATH, which is not ours to remove.
+#[tauri::command(async)]
+pub fn acp_uninstall(agent: String) -> Result<Value, String> {
+    acp_unbind(Some(agent.clone()))?;
+    let still_at = crate::acp::uninstall(&agent)?;
+    let mut out = crate::acp::detect_probed();
+    out["stillAt"] = json!(still_at);
+    Ok(out)
 }
 
 /// Add or refresh one agent: ACP handshake, then persist.

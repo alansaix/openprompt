@@ -320,6 +320,10 @@ pub(crate) fn login_path() -> Option<&'static str> {
 /// the user's PATH (`~/.local/bin`, the registry on Windows) is seen without a restart.
 pub(crate) fn reload_login_path() {
     *LOGIN_PATH.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    CLI_IDENTITY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
 }
 
 /// A coding agent OpenPrompt can drive over ACP or print mode.
@@ -493,7 +497,7 @@ pub fn agent(id: &str) -> Option<&'static Agent> {
 
 /// The command that fixes this row - the CLI it fronts, then the ACP adapter.
 fn install_hint(a: &Agent) -> String {
-    if a.cli.is_empty() || locate(a.cli).is_none() {
+    if a.cli.is_empty() || locate_cli(a).is_none() {
         return a.install.here().to_string();
     }
     match a.npx {
@@ -574,7 +578,7 @@ pub fn install(id: &str, update: bool) -> Result<(), String> {
 /// left alone and returned, so the row can say it is still there.
 pub fn uninstall(id: &str) -> Result<Option<String>, String> {
     let a = agent(id).ok_or_else(|| format!("Unknown agent: {id}"))?;
-    let path = locate(a.cli).ok_or_else(|| format!("{} isn't installed.", a.label))?;
+    let path = locate_cli(a).ok_or_else(|| format!("{} isn't installed.", a.label))?;
     let npm_pkgs: Vec<&str> = a
         .install
         .here()
@@ -627,7 +631,7 @@ pub fn uninstall(id: &str) -> Result<Option<String>, String> {
     }
     reload_login_path();
     set_outdated(a.id, false);
-    Ok(locate(a.cli))
+    Ok(locate_cli(a))
 }
 
 enum Removal {
@@ -880,12 +884,12 @@ fn quoted(part: &str) -> String {
 fn command_for(a: &Agent) -> Option<(&'static str, String)> {
     // a print-mode agent is its CLI, full stop - no adapter, no npx
     if a.print.is_some() {
-        return locate(a.cli).map(|p| ("cli", p));
+        return locate_cli(a).map(|p| ("cli", p));
     }
     // The adapter only drives the CLI. npx can fetch the adapter; it cannot fetch
     // the account the CLI signs in to - so without the CLI there is nothing to
     // connect to, and Connect stays off.
-    locate(a.cli)?;
+    locate_cli(a)?;
     let join = |first: &str, rest: &[&str]| {
         std::iter::once(quoted(first))
             .chain(rest.iter().map(|s| s.to_string()))
@@ -895,7 +899,13 @@ fn command_for(a: &Agent) -> Option<(&'static str, String)> {
     // The path `locate` resolved, not the bare name. Windows `CreateProcess`
     // looks only for `.exe`, so the npm shim that PATH resolves perfectly well
     // as `claude-agent-acp.cmd` fails to spawn by name with "program not found".
-    if let Some(path) = locate(a.bin) {
+    // Copilot is its own adapter: the same name, so the same foreign-copy check.
+    let bin = if a.bin == a.cli {
+        locate_cli(a)
+    } else {
+        locate(a.bin)
+    };
+    if let Some(path) = bin {
         return Some(("path", join(&path, a.bin_args)));
     }
     let (_, args) = a.npx?;
@@ -1028,9 +1038,50 @@ fn not_on_path(a: &Agent) -> String {
 
 /// Find an executable on the same `PATH` the agent will be spawned with.
 pub(crate) fn locate(bin: &str) -> Option<String> {
-    let path = login_path()
+    locate_all(bin).into_iter().next()
+}
+
+/// This agent's CLI on PATH, passing over a program that only shares its name.
+pub(crate) fn locate_cli(a: &Agent) -> Option<String> {
+    locate_all(a.cli).into_iter().find(|p| !is_foreign(a, p))
+}
+
+/// Paths already asked whether they are someone else's program. Cleared with
+/// the PATH, since an install or uninstall can put a different file there.
+static CLI_IDENTITY: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+
+/// AWS Copilot installs a `copilot` too. It answers `--version` with
+/// "copilot version: v1.x" and refuses `--acp`, so taking it for GitHub's sent
+/// people to a Connect that could only fail. It's the one CLI name we know is
+/// shared; each path is asked once.
+fn is_foreign(a: &Agent, path: &str) -> bool {
+    if a.id != "copilot" {
+        return false;
+    }
+    let known = CLI_IDENTITY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(p, _)| p == path)
+        .map(|(_, foreign)| *foreign);
+    known.unwrap_or_else(|| {
+        let foreign = version_of(path).is_some_and(|v| v.starts_with("copilot version:"));
+        CLI_IDENTITY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((path.to_string(), foreign));
+        foreign
+    })
+}
+
+/// Every match for `bin` on that `PATH`, in the order a shell would try them.
+fn locate_all(bin: &str) -> Vec<String> {
+    let Some(path) = login_path()
         .map(str::to_string)
-        .or_else(|| std::env::var("PATH").ok())?;
+        .or_else(|| std::env::var("PATH").ok())
+    else {
+        return Vec::new();
+    };
     // Windows: `.exe`, then `.cmd`. The extensionless file npm/nvm writes
     // beside the shim is a Unix script. CreateProcess rejects it with
     // os error 193 ("%1 is not a valid Win32 application").
@@ -1044,15 +1095,17 @@ pub(crate) fn locate(bin: &str) -> Option<String> {
     } else {
         vec![bin.to_string()]
     };
+    let mut found: Vec<String> = Vec::new();
     for dir in std::env::split_paths(&path) {
-        for name in &names {
-            let p = dir.join(name);
-            if p.is_file() {
-                return Some(p.to_string_lossy().into_owned());
+        // Windows: the first name that exists in a dir is the one that runs there.
+        if let Some(p) = names.iter().map(|n| dir.join(n)).find(|p| p.is_file()) {
+            let p = p.to_string_lossy().into_owned();
+            if !found.contains(&p) {
+                found.push(p);
             }
         }
     }
-    None
+    found
 }
 
 /// Model choices a print-mode CLI reports; empty if it cannot answer.
@@ -1150,7 +1203,7 @@ pub fn detect() -> Value {
     let agents: Vec<Value> = AGENTS
         .iter()
         .map(|a| {
-            let cli = locate(a.cli);
+            let cli = locate_cli(a);
             let run = command_for(a);
             let binding = roster
                 .iter()
@@ -1316,7 +1369,7 @@ pub fn refresh_probes() {
             if binding_for(a.id).is_none() {
                 continue;
             }
-            let Some(path) = locate(a.cli) else { continue };
+            let Some(path) = locate_cli(a) else { continue };
             let verdict = if let Some(args) = a.list_models {
                 match print_prompt(&path, args, "", "", a.label, MODELS_TIMEOUT, false) {
                     Ok(_) => Ok(()),
@@ -1767,7 +1820,7 @@ fn connect(command: &str, cwd: &Path, index: bool) -> Result<(Conn, i64, Value),
 pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, String> {
     // Print-mode CLI: located + `--version` is the handshake.
     if let Some(a) = agent_id.and_then(agent).filter(|a| a.print.is_some()) {
-        let path = locate(a.cli).ok_or_else(|| not_on_path(a))?;
+        let path = locate_cli(a).ok_or_else(|| not_on_path(a))?;
         let version = version_of(&path);
         let (models, auth_error) = a
             .list_models
@@ -1794,10 +1847,7 @@ pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, Str
     // `agent` is initialize's name; `agentId` is the AGENTS row.
     meta["agentId"] = json!(a.map(|a| a.id).unwrap_or("custom"));
     meta["label"] = json!(a.map(|a| a.label));
-    meta["cliVersion"] = json!(a
-        .and_then(|a| locate(a.cli))
-        .as_deref()
-        .and_then(version_of));
+    meta["cliVersion"] = json!(a.and_then(locate_cli).as_deref().and_then(version_of));
     // An ACP agent has no equivalent of `--list-models` to probe with: the
     // handshake opens a session whether or not an account is behind it. So this
     // starts clear and is filled in by [`note_auth_error`] the first time a
@@ -2226,7 +2276,7 @@ fn prompt_agent_on_model(
         let bin = b["command"]
             .as_str()
             .map(str::to_string)
-            .or_else(|| locate(a.cli))
+            .or_else(|| locate_cli(a))
             .ok_or_else(|| format!("{} isn't connected - connect it in Settings.", a.label))?;
         // Print-mode CLIs take `--model`; omit it to keep the CLI default. It goes
         // *first*: `agy --print` reads the next argument as the prompt, so a flag

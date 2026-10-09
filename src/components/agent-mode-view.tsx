@@ -101,6 +101,7 @@ import { AgentLogo, groupFileChanges } from '@/components/workspace/shared';
 import { PERMISSION_COPY, permissionKey } from '@/lib/legal';
 import { PermissionDialog } from '@/components/permission-dialog';
 import { useAgentStatus } from '@/lib/use-agent-status';
+import { friendlyAgentError } from '@/lib/agent-errors';
 import {
   agentModeStatus,
   getStore,
@@ -1693,7 +1694,7 @@ function ChatTurn({ task, stream }: { task: AgentTask; stream?: AgentStream }) {
       )}
       {!running && task.phase === 'error' && task.error && (
         <p className="text-sm text-destructive" title={task.error}>
-          {firstSentence(task.error)}
+          {friendlyAgentError(task.error)}
         </p>
       )}
       {!running && task.phase === 'cancelled' && (
@@ -1856,7 +1857,7 @@ function TaskTurn({
       )}
       {!running && task.phase === 'error' && task.error && !showResult && (
         <p className="text-sm text-destructive" title={task.error}>
-          {firstSentence(task.error)}
+          {friendlyAgentError(task.error)}
         </p>
       )}
 
@@ -2025,7 +2026,7 @@ function statusLine(
     if (failedCount) {
       return `${failedCount} of ${task.subtasks.length} step${task.subtasks.length === 1 ? '' : 's'} failed${time}.`;
     }
-    return task.error ? firstSentence(task.error) : 'The run failed.';
+    return task.error ? friendlyAgentError(task.error) : 'The run failed.';
   }
   const who = team
     ? `${task.team?.join(', ')}${(task.rounds ?? 0) > 1 ? ` · ${task.rounds} rounds` : ''}`
@@ -2175,7 +2176,7 @@ function SubTaskStep({
       label={st.status === 'running' ? <Shimmer>{`${st.title} - ${ranOn(st)}`}</Shimmer> : st.title}
       description={
         failed
-          ? `Failed - ${firstSentence(st.attempts.at(-1)?.error ?? 'unknown error')}`
+          ? `Failed - ${friendlyAgentError(st.attempts.at(-1)?.error ?? 'unknown error')}`
           : st.status === 'pending'
             ? st.kind
             : `${ranOn(st)}${
@@ -2200,7 +2201,7 @@ function SubTaskStep({
             >
               {/* the reason, not just "error" — tooltips fail when every agent fails */}
               {moving ? 'switched from ' : ''}
-              {label(a.agent)}: {a.limit ? 'usage limit' : firstSentence(a.error)}
+              {label(a.agent)}: {a.limit ? 'usage limit' : friendlyAgentError(a.error)}
             </ChainOfThoughtSearchResult>
           ))}
         </ChainOfThoughtSearchResults>
@@ -2799,7 +2800,7 @@ function PreflightNotes({
   const notes = usage
     .filter(u => available.includes(u.id))
     .flatMap(u => {
-      if (u.problem) return [{ id: u.id, text: `${u.label}: ${u.problem}` }];
+      if (u.problem) return [{ id: u.id, text: `${u.label}: ${friendlyAgentError(u.problem)}` }];
       if (u.exhaustedUntil != null && u.exhaustedUntil > now) {
         return [
           {
@@ -2950,28 +2951,6 @@ function taskTokens(task: AgentTask) {
   return planner + task.subtasks.reduce((n, st) => n + stepTokens(st), 0);
 }
 
-/** Enough of an error to act on, without wrapping the whole badge row. */
-/**
- * Transport noise (a proxy's HTML page, a dropped socket, a 5xx) in words a
- * user can read. The raw text stays in the row's tooltip for debugging.
- */
-function plainError(err: string): string | null {
-  const e = err.toLowerCase();
-  if (e.includes('<!doctype') || e.includes('<html') || e.includes('non-json body'))
-    return 'The model service turned the request away.';
-  if (e.includes("couldn't reach") || e.includes('timed out') || e.includes('connection'))
-    return "Couldn't reach the model.";
-  if (/http 5\d\d/.test(e)) return 'The model service had a hiccup.';
-  return null;
-}
-
-function firstSentence(err: string) {
-  const plain = plainError(err);
-  if (plain) return plain;
-  const one = err.trim().split(/(?<=[.!?])\s/)[0] ?? err;
-  return one.length > 120 ? `${one.slice(0, 117)}…` : one;
-}
-
 /** Compact per-agent usage: name, plan, window bars, one status chip. */
 function UsageCard({ usage: u }: { usage: AgentUsage }) {
   const now = Date.now();
@@ -2985,7 +2964,7 @@ function UsageCard({ usage: u }: { usage: AgentUsage }) {
       : !u.installed
         ? 'Not installed'
         : u.problem
-          ? u.problem
+          ? friendlyAgentError(u.problem)
           : u.windows.length === 0 && !measured
             ? 'No live usage'
             : null;
@@ -3029,6 +3008,7 @@ function UsageCard({ usage: u }: { usage: AgentUsage }) {
           </div>
         ) : (
           <p
+            title={u.problem ?? undefined}
             className={cn(
               'text-sm font-normal text-muted-foreground',
               u.problem && 'text-destructive'
@@ -3041,6 +3021,7 @@ function UsageCard({ usage: u }: { usage: AgentUsage }) {
 
       {(u.windows.length > 0 || measured) && status && (
         <p
+          title={u.problem ?? undefined}
           className={cn(
             'shrink-0 text-sm font-normal text-muted-foreground',
             u.problem && 'text-destructive'

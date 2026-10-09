@@ -52,7 +52,7 @@ fn program(agent_id: &str) -> Result<String, String> {
         .filter(|a| !a.cli.is_empty())
         .ok_or_else(|| format!("{agent_id} has no CLI to open"))?;
     crate::policy::check_agent(agent.id)?;
-    crate::acp::locate(agent.cli).ok_or_else(|| {
+    crate::acp::locate_cli(agent).ok_or_else(|| {
         format!(
             "{} isn't installed. Install it, then open it again:\n{}",
             agent.label,

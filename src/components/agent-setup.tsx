@@ -33,6 +33,7 @@ import { PermissionDialog } from '@/components/permission-dialog';
 import { permissionKey } from '@/lib/legal';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
+import { signInCommand } from '@/lib/agent-errors';
 import {
   AGENT_HEALTH_EVENT,
   AGENT_INSTALL_EVENT,
@@ -203,6 +204,8 @@ export function AgentSetup({
   const [status, setStatus] = React.useState<AgentStatus | null>(cachedAgentStatus);
   const [busy, setBusy] = React.useState('');
   const [error, setError] = React.useState('');
+  /** Onboarding's stand-in for an error: a quiet line on the row that failed. */
+  const [note, setNote] = React.useState<{ id: string; text: string } | null>(null);
   /** The agent waiting on permission, if Connect was pressed without one. */
   const [asking, setAsking] = React.useState<{ id: string; label: string } | null>(null);
   const [granted, setGranted] = React.useState<Record<string, unknown>>({});
@@ -247,10 +250,16 @@ export function AgentSetup({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const fail = (e: unknown) => {
+  /**
+   * Settings shows the headline; onboarding only a quiet note on the row, since
+   * a first-run screen full of errors reads as a broken app. `what` names the
+   * step that failed, for that note.
+   */
+  const fail = (e: unknown, id?: string, what = 'connect') => {
     console.error(e);
-    if (mounted.current) setError(String(e));
-    else toast.error(String(e).split('\n\n')[0]);
+    if (!mounted.current) toast.error(String(e).split('\n\n')[0]);
+    else if (compact && id) setNote({ id, text: `Couldn't ${what} · try again later in Settings` });
+    else setError(String(e));
   };
 
   const apply = (next: AgentStatus) => {
@@ -293,13 +302,14 @@ export function AgentSetup({
   const connect = async (id: string) => {
     setBusy(id);
     setError('');
+    setNote(null);
     try {
       const next = await connectAgent(id);
       apply(next);
       const label = next.agents.find(a => a.id === id)?.label ?? id;
       toast(`${label} connected`);
     } catch (e) {
-      fail(e);
+      fail(e, id);
       // Refresh so "not installed" / path details stay accurate after a failed try.
       try {
         apply(await agentStatus());
@@ -316,6 +326,7 @@ export function AgentSetup({
     if (running) return;
     startJob(id, update ? 'update' : 'install');
     setError('');
+    setNote(null);
     try {
       // Not `apply`: onboarding reads onConnected as "something is connected".
       const next = await installAgent(id, update);
@@ -323,7 +334,7 @@ export function AgentSetup({
       const label = next.agents.find(a => a.id === id)?.label ?? id;
       toast(`${label} ${update ? 'updated' : 'installed'}`);
     } catch (e) {
-      fail(e);
+      fail(e, id, update ? 'update' : 'install');
     } finally {
       setRunning(null);
     }
@@ -362,19 +373,21 @@ export function AgentSetup({
   const refresh = async (id: string) => {
     setBusy(id);
     setError('');
+    setNote(null);
     try {
       const next = await refreshAgent(id);
       apply(next);
       const row = next.agents.find(a => a.id === id);
       const label = row?.label ?? id;
-      const stillStuck = row?.binding?.authError;
-      if (stillStuck) {
-        toast.error(`${label} still isn't signed in`, { description: stillStuck });
+      if (row?.binding?.authError) {
+        toast.error(`${label} still isn't signed in`, {
+          description: `Run ${signInCommand(id, row.cli)} in a terminal, then try again.`,
+        });
       } else {
         toast(`${label} refreshed`);
       }
     } catch (e) {
-      fail(e);
+      fail(e, id, 'refresh');
     } finally {
       setBusy('');
     }
@@ -439,6 +452,7 @@ export function AgentSetup({
               busy={busy || job?.id || ''}
               compact={compact}
               padded={framed}
+              note={note?.id === a.id ? note.text : ''}
               job={job?.id === a.id ? job.job : ''}
               installLog={job?.id === a.id ? job.log : []}
               onInstall={() => void install(a.id, !!a.outdated)}
@@ -513,7 +527,7 @@ export function AgentSetup({
         </AlertDialog>
       )}
 
-      {error && (
+      {error && !compact && (
         <p className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
           {errorSummary}
         </p>
@@ -603,6 +617,7 @@ function AgentLine({
   busy,
   compact,
   padded,
+  note,
   job,
   installLog,
   onInstall,
@@ -616,6 +631,8 @@ function AgentLine({
   busy: string;
   compact: boolean;
   padded: boolean;
+  /** Onboarding's quiet line for this row's last failure. */
+  note: string;
   /** The shell job running on this row, if any. */
   job: '' | 'install' | 'update' | 'uninstall';
   /** Output of that job while it runs. */
@@ -644,21 +661,23 @@ function AgentLine({
   /** It's here, but refused to connect - an old version, or another program by that name. */
   const outdated = !binding && !!agent.outdated && !!agent.command;
   const jobText = job === 'uninstall' ? 'Removing…' : 'Downloading and setting up…';
-  // Onboarding: the installer's latest step replaces the status line, no log box.
+  // Onboarding keeps to plain status lines: no installer output, no CLI errors.
   const detail =
     job && compact
-      ? (installLog[installLog.length - 1] ?? jobText)
-      : blocked
-        ? 'Not allowed by your team'
-        : needsSignIn
-          ? 'Connected · not signed in'
-          : binding
-            ? `Connected · ${[binding.agent, binding.agentVersion].filter(Boolean).join(' ')}`
-            : outdated
-              ? 'Needs an update'
-              : agent.command || agent.cliFound
-                ? (agent.cliVersion ?? 'Installed')
-                : 'Not installed';
+      ? jobText
+      : note
+        ? note
+        : blocked
+          ? 'Not allowed by your team'
+          : needsSignIn
+            ? 'Connected · needs sign-in'
+            : binding
+              ? `Connected · ${[binding.agent, binding.agentVersion].filter(Boolean).join(' ')}`
+              : outdated
+                ? 'Needs an update'
+                : agent.command || agent.cliFound
+                  ? (agent.cliVersion ?? 'Installed')
+                  : 'Not installed';
 
   /** Not on this machine yet, and the scan knows what installs it. */
   const installable = !binding && !agent.command && !!agent.install;
@@ -668,7 +687,7 @@ function AgentLine({
 
   return (
     <div className={cn('flex items-center gap-3 py-3', padded && 'px-3')}>
-      {needsSignIn || outdated ? (
+      {(needsSignIn || outdated) && !compact ? (
         <AlertTriangleIcon className="size-5 shrink-0 text-amber-600 dark:text-amber-500" />
       ) : binding ? (
         <CheckCircle2Icon className="size-5 shrink-0 text-emerald-600 dark:text-emerald-500" />
@@ -696,11 +715,14 @@ function AgentLine({
             ))}
           </div>
         ) : null}
-        {/* The CLI's own words, not a paraphrase: it usually names the exact
-            command to run. Sign in outside the app, then press Refresh. */}
-        {needsSignIn && (
-          <p className="mt-1 rounded-md bg-amber-500/10 px-2 py-1 text-xs leading-relaxed text-amber-700 dark:text-amber-400">
-            {binding?.authError} Sign in, then press Refresh.
+        {/* Settings: what to do, in one line. The CLI's own words are the tooltip. */}
+        {needsSignIn && !compact && (
+          <p
+            className="mt-1 rounded-md bg-amber-500/10 px-2 py-1 text-xs leading-relaxed text-amber-700 dark:text-amber-400"
+            title={binding?.authError ?? undefined}
+          >
+            Run <code className="font-mono">{signInCommand(agent.id, agent.cli)}</code> in a
+            terminal to sign in, then press Refresh.
           </p>
         )}
       </div>
@@ -719,7 +741,7 @@ function AgentLine({
               only way back to a working connection, so the clutter earns itself. */}
           {(!compact || needsSignIn) && (
             <Button
-              variant={needsSignIn ? 'default' : 'outline'}
+              variant={needsSignIn && !compact ? 'default' : 'outline'}
               size="sm"
               disabled={!!busy || connectLocked}
               title={

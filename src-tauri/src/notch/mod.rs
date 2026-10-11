@@ -331,6 +331,7 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
         #[allow(non_upper_case_globals)]
         const NSWindowStyleMaskNonactivatingPanel: i32 = 1 << 7;
         panel.set_style_mask(NSWindowStyleMaskNonactivatingPanel);
+        crate::platform::macos::appkit::prevent_activation(&window);
         panel.set_level(25); // NSStatusWindowLevel - above full-screen apps
         panel.set_hides_on_deactivate(false);
         panel.set_has_shadow(false);

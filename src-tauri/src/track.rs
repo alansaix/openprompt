@@ -902,8 +902,7 @@ pub fn record_paths(
 }
 
 fn resolve_tracked_path(store: &Value, folders: &[String], raw: &str) -> Option<(String, String)> {
-    let p = Path::new(raw);
-    if p.is_absolute() || raw.starts_with('/') {
+    if crate::paths::is_absolute(raw) {
         let folder = folder_for_path(store, raw)?;
         let rel = crate::paths::relative_to(&folder, raw)?;
         return Some((folder, rel));
@@ -919,14 +918,14 @@ fn resolve_tracked_path(store: &Value, folders: &[String], raw: &str) -> Option<
     })
 }
 
-/// Watched folder containing `abs_path` (longest prefix).
+/// Watched folder containing `abs_path` (longest prefix), however either is spelt.
 pub fn folder_for_path(store: &Value, abs_path: &str) -> Option<String> {
     // Use the project's watched folders, not whatever prompts happened to list.
     crate::store::all_watched_folders(store)
         .into_iter()
         .map(|(f, _)| f)
-        .filter(|f| Path::new(abs_path).starts_with(f))
-        .max_by_key(String::len)
+        .filter(|f| crate::paths::is_within(f, abs_path))
+        .max_by_key(|f| crate::paths::folder_key(f).len())
 }
 
 /// Prompt for an edit: newest located, else a recent unlocated of that source.
@@ -1279,8 +1278,7 @@ fn record(
 }
 
 fn resolve_change_path(folder: Option<&str>, path: &str) -> Option<String> {
-    let p = Path::new(path);
-    if p.is_absolute() {
+    if crate::paths::is_absolute(path) {
         return Some(path.to_string());
     }
     folder.map(|f| Path::new(f).join(path).to_string_lossy().into_owned())

@@ -501,10 +501,40 @@ fn install_hint(a: &Agent) -> String {
         return a.install.here().to_string();
     }
     match a.npx {
-        Some((pkg, _)) if locate(a.bin).is_none() && npx_cached(a.bin).is_none() => {
-            format!("npm install -g {pkg}")
-        }
+        Some((pkg, _)) if adapter_missing(a) => format!("npm install -g {pkg}"),
         _ => a.install.here().to_string(),
+    }
+}
+
+/// The ACP adapter this agent needs is neither installed nor in npx's cache.
+fn adapter_missing(a: &Agent) -> bool {
+    a.npx.is_some() && locate(a.bin).is_none() && npx_cached(a.bin).is_none()
+}
+
+/// One line for a terminal that installs everything this row still lacks.
+///
+/// [`install`] goes a step at a time with [`install_hint`]; a person typing
+/// it in should not have to come back for the adapter. This is what every
+/// surface that hands the command over shows - the row, a failed install,
+/// "install it, then connect".
+fn manual_install(a: &Agent) -> String {
+    let cli_missing = a.cli.is_empty() || locate_cli(a).is_none();
+    manual_install_line(a, cli_missing, adapter_missing(a))
+}
+
+/// [`manual_install`] from what is known to be missing. Two npm packages go
+/// in one `npm install -g`; a vendor script stays as it is, and its adapter
+/// (none today) would be the next step's line.
+fn manual_install_line(a: &Agent, cli_missing: bool, adapter_missing: bool) -> String {
+    let cli = a.install.here();
+    let adapter = a.npx.filter(|_| adapter_missing).map(|(pkg, _)| pkg);
+    match (cli_missing, adapter) {
+        (false, Some(pkg)) => format!("npm install -g {pkg}"),
+        (true, Some(pkg)) => match cli.strip_prefix("npm install -g ") {
+            Some(cli_pkg) => format!("npm install -g {cli_pkg} {pkg}"),
+            None => cli.to_string(),
+        },
+        _ => cli.to_string(),
     }
 }
 
@@ -564,7 +594,14 @@ pub fn install(id: &str, update: bool) -> Result<(), String> {
             } else {
                 format!("Couldn't install {}.", a.label)
             };
-            format!("{why}\n\n{e}\nTo install it by hand, run: {cmd}")
+            // The user's own terminal is usually allowed what this app's shell
+            // was refused, so the error ends with the line to paste there - the
+            // whole of what is still missing, counting what this step left behind.
+            reload_login_path();
+            format!(
+                "{why}\n\n{e}\nTo install it by hand, run: {}",
+                manual_install(a)
+            )
         })?;
         reload_login_path();
         ran.push(cmd);
@@ -1032,7 +1069,7 @@ fn not_on_path(a: &Agent) -> String {
     format!(
         "{} isn't ready yet. Install it, then connect:\n{}",
         a.label,
-        install_hint(a)
+        manual_install(a)
     )
 }
 
@@ -1215,8 +1252,9 @@ pub fn detect() -> Value {
                 // CLI the user signs in to; npx can fetch an adapter, not an account.
                 "cli": a.cli,
                 "cliFound": cli.is_some(),
-                // shown verbatim whenever this row can't connect yet
-                "install": install_hint(a),
+                // shown verbatim whenever this row can't connect yet, and
+                // handed over for a terminal: all of it, not the next step
+                "install": manual_install(a),
                 "cliPath": cli,
                 // "how would this start", or null when it can't
                 "command": run.as_ref().map(|(_, c)| c.clone()),
@@ -3408,6 +3446,41 @@ mod tests {
             cursor.install.macos
         };
         assert_eq!(cursor.install.here(), expected);
+    }
+
+    /// The line handed to a person installs everything the row lacks at once:
+    /// the loop's per-step hint would send them back for the adapter.
+    #[test]
+    fn manual_install_is_one_line_for_cli_and_adapter() {
+        let claude = agent("claude").unwrap();
+        assert_eq!(
+            manual_install_line(claude, true, true),
+            "npm install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp"
+        );
+        assert_eq!(
+            manual_install_line(claude, false, true),
+            "npm install -g @agentclientprotocol/claude-agent-acp"
+        );
+        assert_eq!(
+            manual_install_line(claude, true, false),
+            claude.install.here()
+        );
+        // nothing missing (an update): the CLI's own line
+        assert_eq!(
+            manual_install_line(claude, false, false),
+            claude.install.here()
+        );
+        // no adapter to add: the vendor's line as it is
+        let cursor = agent("cursor").unwrap();
+        assert_eq!(
+            manual_install_line(cursor, true, true),
+            cursor.install.here()
+        );
+        let copilot = agent("copilot").unwrap();
+        assert_eq!(
+            manual_install_line(copilot, true, false),
+            copilot.install.here()
+        );
     }
 
     /// A program path survives being stored as one line and split back apart.

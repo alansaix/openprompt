@@ -1,0 +1,63 @@
+{
+  "about": "VS Code chat sessions on Linux: the store lives under ~/.config/Code; the workspace URI decodes to a folder with a space; case matters, so a textEditGroup under a differently-cased path is outside the workspace.",
+  "transcript": "/home/dev/.config/Code/User/workspaceStorage/3f9a1b2c4d5e6f70/chatSessions/8c1d2e3f-4a5b-6c7d-8e9f-0a1b2c3d4e5f.jsonl",
+  "source": "vscode",
+  "case_insensitive": false,
+  "watched": { "/home/dev/Desktop/My App": "app" },
+  "session_folder": "/home/dev/Desktop/My App",
+  "lines": [
+    { "kind": 0, "v": { "version": 3, "requests": [] } },
+    {
+      "kind": 2,
+      "k": ["requests"],
+      "v": [
+        {
+          "requestId": "r1",
+          "message": { "text": "add a health endpoint" },
+          "timestamp": 1759563950270,
+          "response": []
+        }
+      ]
+    },
+    {
+      "kind": 2,
+      "k": ["requests", 0, "response"],
+      "v": [
+        {
+          "kind": "textEditGroup",
+          "uri": {
+            "$mid": 1,
+            "fsPath": "/home/dev/Desktop/My App/src/app.py",
+            "scheme": "file",
+            "path": "/home/dev/Desktop/My App/src/app.py"
+          }
+        },
+        {
+          "kind": "textEditGroup",
+          "uri": { "$mid": 1, "fsPath": "/home/dev/Desktop/my app/src/health.py", "scheme": "file" }
+        }
+      ]
+    },
+    { "kind": 1, "k": ["requests", 0, "result"], "v": { "value": "ok" } }
+  ],
+  "expect": {
+    "prompts": [
+      { "text": "add a health endpoint", "folder": "/home/dev/Desktop/My App", "project": "app" }
+    ],
+    "edits": [
+      {
+        "path": "/home/dev/Desktop/My App/src/app.py",
+        "folder": "/home/dev/Desktop/My App",
+        "rel": "src/app.py",
+        "change": "touch"
+      },
+      {
+        "path": "/home/dev/Desktop/my app/src/health.py",
+        "folder": "/home/dev/Desktop/My App",
+        "rel": null,
+        "change": "touch"
+      }
+    ],
+    "turn_ends": 0
+  }
+}

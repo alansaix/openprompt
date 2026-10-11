@@ -356,11 +356,6 @@ pub(super) fn snippet_windows(
     windows
 }
 
-/// [`snippet_windows`] as a search answer shows them.
-pub(super) fn search_windows(hit: &Hit, terms: &[Term]) -> Vec<Window> {
-    snippet_windows(hit, terms, AROUND, FILE_LINES)
-}
-
 fn clip_line(line: &str) -> String {
     if line.chars().count() <= LINE_CHARS {
         return line.to_string();

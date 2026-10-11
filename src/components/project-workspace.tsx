@@ -48,6 +48,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { FileDiff } from '@/components/diff-sheet';
 import { LockedProject } from '@/components/locked-project';
+import { NotchCard } from '@/components/notch-card';
 import { UpdateCard } from '@/components/update-card';
 import { SetupProgressRing } from '@/components/setup-progress';
 import { AppUserMenu, type AppUser } from '@/components/app-user-menu';
@@ -1472,7 +1473,11 @@ export function ProjectWorkspace({
                 }}
               />
             )}
-            <UpdateCard />
+            {/* Footer cards stack instead of covering each other; empty when none show. */}
+            <div className="absolute right-3 bottom-3 left-3 z-30 flex flex-col gap-2">
+              <NotchCard />
+              <UpdateCard />
+            </div>
             <div
               role="separator"
               aria-orientation="vertical"

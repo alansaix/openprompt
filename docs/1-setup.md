@@ -19,6 +19,27 @@ On first launch macOS may ask for **Accessibility** permission (System Settings
 → Privacy & Security → Accessibility) — required for Claude Desktop capture and
 Enhance. The dashboard shows a warning until it's granted.
 
+## Test
+
+```sh
+npx tsc --noEmit -p .                    # frontend types
+node --test src/lib/*.test.ts            # frontend unit tests
+(cd src-tauri && cargo test --lib)       # Rust, including capture
+```
+
+The same three run on Ubuntu, Windows and macOS for every push
+(`.github/workflows/test.yml`); a change is not green until all three are.
+
+Capture - IDE transcripts to prompts, and the files each prompt changed - is
+covered by golden fixtures in `src-tauri/fixtures/capture/`, one per IDE per
+OS. Each is a transcript as that IDE writes it on that OS (its path, the
+folder its sidecar names, the raw JSONL lines) with what OpenPrompt must make
+of it. The harness (`src-tauri/src/capture/golden.rs`) runs every fixture on
+every host under that OS's case rule, so the Windows rules are checked on a
+Mac and vice versa. When an IDE changes its log format, add a fixture with the
+new shape; when a capture result is wrong on one OS, the fixture for it is the
+failing test to write first.
+
 ## Configuration
 
 Every build-time identifier lives in **`src/app-config.ts`**, each overridable

@@ -1,0 +1,78 @@
+{
+  "about": "Claude Code on Linux: the volume honours case, so /home/dev/APP is another folder than the watched /home/dev/app - its prompt is not the project's and an edit there is outside the workspace.",
+  "transcript": "/home/dev/.claude/projects/-home-dev-app/0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b.jsonl",
+  "source": "claude",
+  "case_insensitive": false,
+  "watched": { "/home/dev/app": "app" },
+  "session_folder": null,
+  "lines": [
+    {
+      "type": "user",
+      "cwd": "/home/dev/app",
+      "message": { "role": "user", "content": "add a Makefile target for tests" }
+    },
+    {
+      "type": "user",
+      "cwd": "/home/dev/app",
+      "message": {
+        "role": "user",
+        "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "ok" }]
+      },
+      "toolUseResult": {
+        "type": "create",
+        "filePath": "/home/dev/app/Makefile",
+        "content": "test:\n\tcargo test\n"
+      }
+    },
+    {
+      "type": "user",
+      "cwd": "/home/dev/app",
+      "message": {
+        "role": "user",
+        "content": [{ "type": "tool_result", "tool_use_id": "t2", "content": "ok" }]
+      },
+      "toolUseResult": {
+        "filePath": "/home/dev/App/src/main.rs",
+        "oldString": "a",
+        "newString": "b",
+        "originalFile": "a\n",
+        "replaceAll": false
+      }
+    },
+    {
+      "type": "assistant",
+      "cwd": "/home/dev/app",
+      "message": {
+        "role": "assistant",
+        "stop_reason": "end_turn",
+        "content": [{ "type": "text", "text": "Added." }]
+      }
+    },
+    {
+      "type": "user",
+      "cwd": "/home/dev/APP",
+      "message": { "role": "user", "content": "this is another checkout" }
+    }
+  ],
+  "expect": {
+    "prompts": [
+      { "text": "add a Makefile target for tests", "folder": "/home/dev/app", "project": "app" },
+      { "text": "this is another checkout", "folder": "/home/dev/APP", "project": null }
+    ],
+    "edits": [
+      {
+        "path": "/home/dev/app/Makefile",
+        "folder": "/home/dev/app",
+        "rel": "Makefile",
+        "change": "write"
+      },
+      {
+        "path": "/home/dev/App/src/main.rs",
+        "folder": "/home/dev/app",
+        "rel": null,
+        "change": "replace"
+      }
+    ],
+    "turn_ends": 1
+  }
+}

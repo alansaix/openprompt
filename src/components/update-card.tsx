@@ -11,7 +11,7 @@ let pending: Promise<Update | null> | undefined;
 const checkOnce = () => (pending ??= check().catch(() => null));
 
 /**
- * Floating card in the sidebar footer, shown only when a newer version exists.
+ * Card in the sidebar footer (see `SidebarCards`), shown only when a newer version exists.
  * The check runs after mount so it never blocks startup, and nothing is
  * downloaded until the user clicks Install.
  */
@@ -45,7 +45,7 @@ export function UpdateCard() {
   };
 
   return (
-    <div className="absolute right-3 bottom-3 left-3 z-30 rounded-lg border bg-card p-3 shadow-lg">
+    <div className="rounded-lg border bg-card p-3 shadow-lg">
       <div className="flex items-start gap-2">
         <DownloadIcon className="mt-0.5 size-4 shrink-0 text-primary" />
         <div className="min-w-0 flex-1">

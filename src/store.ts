@@ -1318,30 +1318,9 @@ export type IndexDetails = {
   unplacedPrompts: number;
   total: IndexSize & { chunks: number };
 };
-export type IndexPreview = {
-  contextOn: boolean;
-  indexOn: boolean;
-  /** The `project_context` answer for the query, word for word. */
-  context: string;
-  contextChars: number;
-  /** How the query was read; a trailing `*` matches as a prefix. */
-  terms: string[];
-  files: {
-    path: string;
-    repo: string | null;
-    rel: string;
-    windows: { from: number; to: number; text: string }[];
-  }[];
-  /** Size of the `search_project` answer, and of its `paths` form. */
-  searchChars: number;
-  pathsChars: number;
-};
 /** What the index holds, folder by folder. Walks each folder on disk. */
 export const indexDetails = (projectId: string) =>
   invoke<IndexDetails>('index_details', { projectId });
-/** What an agent asking about `query` would get from the index. */
-export const indexPreview = (projectId: string, query: string) =>
-  invoke<IndexPreview>('index_preview', { projectId, query });
 export const setProjectContext = (
   id: string,
   patch: { instructions?: string; enabled?: boolean; indexOn?: boolean }

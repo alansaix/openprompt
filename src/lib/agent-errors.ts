@@ -36,6 +36,17 @@ export function friendlyAgentError(raw: string): string {
   return one.length > 90 ? `${one.slice(0, 87)}…` : one;
 }
 
+/**
+ * The command an install or uninstall error says to run by hand, if it names
+ * one. The backend ends such errors with a line of their own
+ * (`To install it by hand, run: npm install -g …`); an error that ends in a
+ * path to delete, or in a restart, names none.
+ */
+export function manualCommand(raw: string): string | null {
+  const m = /^To (?:install|remove) it by hand, run: (.+)$/m.exec(raw);
+  return m?.[1]?.trim() || null;
+}
+
 /** What signs this agent's CLI in, typed in a terminal. */
 export function signInCommand(agentId: string, cli: string): string {
   return { codex: 'codex login', cursor: 'cursor-agent login' }[agentId] ?? cli;

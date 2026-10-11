@@ -273,7 +273,9 @@ class AgentTerminal {
     this.term.loadAddon(new WebLinksAddon((_e, uri) => void openUrl(uri).catch(() => {})));
     this.term.onData(data => this.input(data));
     this.term.onTitleChange(raw => {
-      const clean = raw.trim();
+      // Claude Code leads its title with a `✳` (and spinner frames while it
+      // works) - next to the tab's own logo that read as two Claude logos.
+      const clean = raw.replace(/^(?:[^\x00-\x7F\p{L}\p{N}]|\s)+/u, '').trim();
       const title = clean && !pathTitle(clean) ? clean : null;
       if (title === this.title) return;
       this.title = title;

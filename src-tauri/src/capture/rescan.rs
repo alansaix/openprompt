@@ -253,7 +253,9 @@ fn open_turn(
 fn folder_for(ctx: &Ctx, v: &Value, proved: &mut Option<Option<String>>) -> Option<String> {
     let watched = crate::store::all_watched_folders(ctx.store);
     match extract_folder(ctx.source, ctx.path, v) {
-        Some(f) if !watch::holds_watched(&watched, &f) => Some(f),
+        Some(f) if !watch::holds_watched(&watched, &f) => {
+            Some(crate::store::watched_spelling(ctx.store, &f))
+        }
         _ => proved
             .get_or_insert_with(|| first_mention(ctx.path, &watched))
             .clone(),

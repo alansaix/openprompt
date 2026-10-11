@@ -127,7 +127,7 @@ html.notch-root #root {
 
 .notch-pill.min {
   --fillet: 14px;
-  width: 52px;
+  width: 40px;
   padding: 10px 0;
   gap: 0;
   cursor: pointer;

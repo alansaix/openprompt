@@ -155,15 +155,65 @@ pub fn logical_path(path: &Path) -> PathBuf {
 /// reports `C:\…`, and `Path::starts_with` compares prefix *components*, so
 /// `VerbatimDisk('C')` never matches `Disk('C')`. A folder stored verbatim
 /// therefore matches nothing that is ever captured, and every prompt in it is
-/// dropped as "folder not watched". No-op off Windows.
+/// dropped as "folder not watched".
+///
+/// Decided by the text, not the host: only Windows ever writes `\\?\`, so the
+/// rule is safe everywhere and a Mac can run the Windows test.
 pub fn plain(path: &str) -> String {
-    if !cfg!(windows) {
-        return path.to_string();
-    }
     if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
         return format!(r"\\{share}");
     }
     path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
+}
+
+/// Whether `path` is absolute as written on any OS: `/…`, `C:\…`, `C:/…`, or
+/// a UNC `\\server\share`. `Path::is_absolute` answers for the host only, so
+/// on a Mac it calls a Windows path relative - and a test of the Windows rule
+/// would pass on Windows and fail everywhere else.
+pub fn is_absolute(path: &str) -> bool {
+    let s = plain(path);
+    let b = s.as_bytes();
+    if b.first().is_some_and(|c| *c == b'/' || *c == b'\\') {
+        return true;
+    }
+    b.len() >= 2
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && b.get(2).is_none_or(|c| *c == b'/' || *c == b'\\')
+}
+
+/// Whether `a` and `b` name the same file in one folder, under the volume's
+/// case rule.
+fn same_name(a: &str, b: &str) -> bool {
+    a == b
+        || (case_insensitive_fs()
+            && (a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()))
+}
+
+/// The folder components of a [`folder_key`].
+fn parts(key: &str) -> Vec<&str> {
+    key.split('/').filter(|s| !s.is_empty()).collect()
+}
+
+/// What is left of `path` below `folder` - `/`-joined, in the path's own
+/// spelling, empty when they are the same folder - or `None` when `path` is
+/// not inside `folder`. Compared component by component under [`folder_key`]
+/// and the volume's case rule, so `C:\proj`, `c:/proj/` and `\\?\C:\proj` are
+/// one folder, and `/code/site-other` is not in `/code/site`.
+fn below(folder: &str, path: &str) -> Option<String> {
+    let (folder, path) = (folder_key(folder), folder_key(path));
+    let (f, p) = (parts(&folder), parts(&path));
+    if f.is_empty() || p.len() < f.len() || !f.iter().zip(&p).all(|(a, b)| same_name(a, b)) {
+        return None;
+    }
+    Some(p[f.len()..].join("/"))
+}
+
+/// `path` is `folder` itself or a file or folder inside it, however either is
+/// spelt. Every "is this inside a watched folder" decision goes through here
+/// so that one rule holds for the watcher, the store and the change tracker.
+pub fn is_within(folder: &str, path: &str) -> bool {
+    below(folder, path).is_some()
 }
 
 /// Same folder, one spelling: no `\\?\`, `/` separators, no trailing slash,
@@ -185,7 +235,27 @@ pub fn folder_key(path: &str) -> String {
 /// `~/desktop/project` are one folder - and macOS hands a process the second
 /// spelling when it was started from a shell that typed it so.
 pub fn case_insensitive_fs() -> bool {
+    #[cfg(test)]
+    if let Some(rule) = CASE_RULE.with(|c| c.get()) {
+        return rule;
+    }
     cfg!(any(windows, target_os = "macos"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own case rule, so the Windows and macOS behaviour can be run
+    /// on a Linux runner and Linux's on a Mac.
+    static CASE_RULE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` as if the volume ignored case (`true`) or honoured it (`false`).
+#[cfg(test)]
+pub fn with_case_rule<T>(case_insensitive: bool, f: impl FnOnce() -> T) -> T {
+    let before = CASE_RULE.with(|c| c.replace(Some(case_insensitive)));
+    let out = f();
+    CASE_RULE.with(|c| c.set(before));
+    out
 }
 
 /// [`folder_key`], lowercase where the filesystem ignores case: one key per
@@ -231,26 +301,23 @@ pub fn spellings(folder: &str) -> Vec<String> {
 }
 
 /// Relative path of `path` inside `folder` (`/` separators).
-/// Absolute paths must sit under `folder`. Relative paths are returned as-is
-/// (Windows IDEs often report `src/a.ts` instead of `C:\proj\src\a.ts`).
+/// Absolute paths must sit under `folder`, by [`is_within`]'s rule. Relative
+/// paths are returned as-is (Windows IDEs often report `src/a.ts` instead of
+/// `C:\proj\src\a.ts`).
 pub fn relative_to(folder: &str, path: &str) -> Option<String> {
-    let folder = folder_key(folder);
-    let raw = plain(path).replace('\\', "/");
-    let absolute = Path::new(&raw).is_absolute() || raw.starts_with('/');
-    if absolute {
-        let path = folder_key(&raw);
-        let rel = path.strip_prefix(&folder)?;
-        let rel = rel.trim_start_matches('/');
-        if rel.is_empty() || rel.split('/').any(|s| s == "..") {
-            return None;
-        }
-        return Some(rel.to_string());
-    }
-    let rel = raw.trim_start_matches('/');
-    if rel.is_empty() || Path::new(rel).is_absolute() || rel.split('/').any(|s| s == "..") {
+    let rel = if is_absolute(path) {
+        below(folder, path)?
+    } else {
+        plain(path).replace('\\', "/")
+    };
+    let parts: Vec<&str> = rel
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if parts.is_empty() || parts.contains(&"..") {
         return None;
     }
-    Some(rel.to_string())
+    Some(parts.join("/"))
 }
 
 #[cfg(test)]
@@ -301,21 +368,179 @@ mod tests {
             relative_to("/Users/a/p", "src/a.ts").as_deref(),
             Some("src/a.ts")
         );
+        assert_eq!(
+            relative_to("/Users/a/p", "./src/a.ts").as_deref(),
+            Some("src/a.ts")
+        );
         assert_eq!(relative_to("/Users/a/p", "/tmp/other.ts"), None);
-        if cfg!(windows) {
+        assert_eq!(relative_to("/Users/a/p", "../p/src/a.ts"), None);
+        assert_eq!(relative_to("/Users/a/p", "/Users/a/p"), None);
+        // the folder's own name as a prefix of a sibling is not "inside"
+        assert_eq!(relative_to("/code/site", "/code/site-other/x.ts"), None);
+        assert_eq!(relative_to("/code/site", "/code/sitemap.xml"), None);
+        // Windows spellings, decided by the text so this runs on every host
+        assert_eq!(
+            relative_to(r"C:\Users\a\p", r"C:/Users/a/p/src/a.ts").as_deref(),
+            Some("src/a.ts")
+        );
+        assert_eq!(
+            relative_to(r"C:\Users\a\p", r"c:\Users\a\p\src\a.ts").as_deref(),
+            Some("src/a.ts")
+        );
+        assert_eq!(
+            relative_to(r"\\?\C:\Users\a\p", r"C:\Users\a\p\src\a.ts").as_deref(),
+            Some("src/a.ts")
+        );
+        assert_eq!(
+            relative_to(r"C:\Users\a\p", r"src\sub\a.ts").as_deref(),
+            Some("src/sub/a.ts")
+        );
+        assert_eq!(relative_to(r"C:\Users\a\p", r"D:\Users\a\p\src\a.ts"), None);
+        assert_eq!(folder_key(r"\\?\C:\Users\a\p\"), "c:/Users/a/p");
+        assert_eq!(folder_key(r"C:\Users\a\p"), folder_key(r"C:/Users/a/p/"));
+        assert_eq!(folder_key(r"\\?\UNC\srv\share\p"), "//srv/share/p");
+    }
+
+    /// A path is absolute by how it is written, not by which OS reads it.
+    #[test]
+    fn absolute_is_decided_by_the_spelling() {
+        for p in [
+            "/Users/a",
+            r"C:\Users\a",
+            "c:/Users/a",
+            "C:",
+            r"\\srv\share",
+            r"\\?\C:\x",
+        ] {
+            assert!(is_absolute(p), "{p}");
+        }
+        for p in ["src/a.ts", r"src\a.ts", "./a", "../a", "a.ts", "", "Cx/y"] {
+            assert!(!is_absolute(p), "{p}");
+        }
+    }
+
+    /// Where the volume ignores case, differently-cased spellings are one
+    /// folder; where it does not, they are two. Both rules run on every host.
+    #[test]
+    fn containment_follows_the_case_rule_of_the_volume() {
+        with_case_rule(true, || {
+            assert!(is_within(
+                "/Users/me/Desktop/App",
+                "/users/ME/desktop/app/src/a.ts"
+            ));
+            assert!(is_within(r"C:\Users\me\App", r"c:\users\me\app\src\a.ts"));
+            assert!(is_within(r"C:\Users\me\App", "c:/Users/me/App"));
             assert_eq!(
-                relative_to(r"C:\Users\a\p", r"C:/Users/a/p/src/a.ts").as_deref(),
-                Some("src/a.ts")
+                relative_to("/Users/me/App", "/users/me/app/Src/A.ts").as_deref(),
+                Some("Src/A.ts"),
+                "the file keeps its own case"
             );
-            assert_eq!(folder_key(r"\\?\C:\Users\a\p\"), "c:/Users/a/p");
-            assert_eq!(folder_key(r"C:\Users\a\p"), folder_key(r"C:/Users/a/p/"));
+        });
+        with_case_rule(false, || {
+            assert!(!is_within("/home/me/App", "/home/me/app/src/a.ts"));
+            assert!(is_within("/home/me/App", "/home/me/App/src/a.ts"));
+            assert_eq!(relative_to("/home/me/App", "/home/me/app/src/a.ts"), None);
+            // the drive letter is never case: Windows itself ignores it
+            assert!(is_within(r"C:\p", r"c:\p\a.ts"));
+        });
+        // a folder is inside itself, a sibling or a parent is not
+        assert!(is_within("/w/p", "/w/p"));
+        assert!(is_within("/w/p", "/w/p/"));
+        assert!(!is_within("/w/p", "/w"));
+        assert!(!is_within("/w/p", "/w/p2"));
+        assert!(!is_within("", "/w/p"));
+        assert!(!is_within("/", "/w/p"));
+    }
+
+    /// Both homes are searched when a shell set `HOME` to something other
+    /// than the profile the IDEs write to.
+    #[test]
+    fn transcript_roots_cover_every_home() {
+        let roots = transcript_roots();
+        let h = home_dir();
+        for tail in [
+            ".cursor/projects",
+            ".claude/projects",
+            ".codex/sessions",
+            ".copilot/session-state",
+        ] {
+            let want = path_key(&h.join(tail).to_string_lossy());
+            assert!(
+                roots.iter().any(|r| path_key(&r.to_string_lossy()) == want),
+                "{tail} missing from {roots:?}"
+            );
+        }
+        let mut keys: Vec<String> = roots
+            .iter()
+            .map(|r| path_key(&r.to_string_lossy()))
+            .collect();
+        let n = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), n, "a root is listed twice");
+        // one home, every surface it holds
+        let under = roots_under(Path::new("/h"));
+        assert_eq!(under.len(), 7);
+        assert!(under.iter().all(|r| r.starts_with("/h")));
+    }
+
+    /// VS Code's and Claude Desktop's data is where the running OS keeps app
+    /// data. Host-specific by nature, so each CI runner checks its own.
+    #[test]
+    fn app_data_dirs_follow_the_host_os() {
+        let code = path_slash(&code_user_dir("Code"));
+        let claude = path_slash(&cowork_sessions_dir());
+        if cfg!(target_os = "macos") {
+            assert!(
+                code.ends_with("/Library/Application Support/Code"),
+                "{code}"
+            );
+            assert!(
+                claude.ends_with("/Library/Application Support/Claude/local-agent-mode-sessions"),
+                "{claude}"
+            );
+        } else if cfg!(windows) {
+            let roaming = std::env::var("APPDATA")
+                .map(|a| path_slash(Path::new(&a)))
+                .unwrap_or_else(|_| path_slash(&home_dir().join("AppData").join("Roaming")));
+            assert_eq!(code, format!("{roaming}/Code"));
+            assert_eq!(
+                claude,
+                format!("{roaming}/Claude/local-agent-mode-sessions")
+            );
+        } else {
+            assert!(code.ends_with("/.config/Code"), "{code}");
+            assert!(
+                claude.ends_with("/.config/Claude/local-agent-mode-sessions"),
+                "{claude}"
+            );
         }
     }
 }
 
 /// Transcript roots shared by Cursor / Claude / Antigravity / Codex / VS Code on every OS.
+///
+/// Under every home this process could be told about ([`home_candidates`]):
+/// the IDEs are Node programs, which on Windows read `USERPROFILE` and ignore
+/// a `HOME` a Git Bash or MSYS shell exported, so an OpenPrompt started from
+/// such a shell looked for transcripts in a home nobody writes to.
 pub fn transcript_roots() -> Vec<PathBuf> {
-    let h = home_dir();
+    let mut roots = Vec::new();
+    for h in home_candidates() {
+        roots.extend(roots_under(&h));
+    }
+    roots.push(cowork_sessions_dir());
+    // VS Code: chat sessions live in the per-workspace storage of each install.
+    for code in ["Code", "Code - Insiders"] {
+        roots.push(code_user_dir(code).join("User").join("workspaceStorage"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    roots.retain(|r| seen.insert(path_key(&r.to_string_lossy())));
+    roots
+}
+
+/// The transcript roots a home folder holds, on every OS.
+fn roots_under(h: &Path) -> Vec<PathBuf> {
     let mut roots = vec![
         h.join(".cursor").join("projects"),
         h.join(".claude").join("projects"),
@@ -326,17 +551,34 @@ pub fn transcript_roots() -> Vec<PathBuf> {
     for v in ["antigravity", "antigravity-cli", "antigravity-ide"] {
         roots.push(h.join(".gemini").join(v).join("brain"));
     }
-    roots.push(cowork_sessions_dir());
-    // VS Code: chat sessions live in the per-workspace storage of each install.
-    for code in ["Code", "Code - Insiders"] {
-        roots.push(code_user_dir(code).join("User").join("workspaceStorage"));
-    }
-    // ...and, on the Copilot agent host, as Copilot SDK sessions.
+    // Copilot agent host (VS Code's chat) and CLI: Copilot SDK sessions.
     roots.push(h.join(".copilot").join("session-state"));
     roots
 }
 
-/// VS Code's user-data dir for one install (`Code`, `Code - Insiders`).
+/// Every home folder this process could be told about: [`home_dir`], then
+/// `HOME` and `USERPROFILE` where they name something else.
+pub fn home_candidates() -> Vec<PathBuf> {
+    let mut out = vec![home_dir()];
+    for var in ["HOME", "USERPROFILE"] {
+        let Some(h) = std::env::var_os(var).map(PathBuf::from) else {
+            continue;
+        };
+        if h.as_os_str().is_empty()
+            || out
+                .iter()
+                .any(|k| path_key(&k.to_string_lossy()) == path_key(&h.to_string_lossy()))
+        {
+            continue;
+        }
+        out.push(h);
+    }
+    out
+}
+
+/// An Electron app's user-data dir (`Code`, `Code - Insiders`, `Claude`):
+/// `~/Library/Application Support/<name>` on macOS, `%APPDATA%\<name>` on
+/// Windows, `~/.config/<name>` on Linux.
 pub(crate) fn code_user_dir(name: &str) -> PathBuf {
     let h = home_dir();
     if cfg!(target_os = "macos") {
@@ -353,13 +595,5 @@ pub(crate) fn code_user_dir(name: &str) -> PathBuf {
 
 /// Claude Desktop / Cowork local agent session transcripts.
 fn cowork_sessions_dir() -> PathBuf {
-    let h = home_dir();
-    let base = if cfg!(target_os = "macos") {
-        h.join("Library").join("Application Support").join("Claude")
-    } else if cfg!(windows) {
-        h.join("AppData").join("Roaming").join("Claude")
-    } else {
-        h.join(".config").join("Claude")
-    };
-    base.join("local-agent-mode-sessions")
+    code_user_dir("Claude").join("local-agent-mode-sessions")
 }

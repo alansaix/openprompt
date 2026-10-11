@@ -383,7 +383,7 @@ export function AgentChatsPane({
           disabled={!canCreate}
           className={cn(
             sidebarItemClass,
-            'bg-sidebar-accent/80 hover:bg-sidebar-accent disabled:pointer-events-none disabled:opacity-50'
+            'border-border hover:bg-sidebar-accent/60 disabled:pointer-events-none disabled:opacity-50'
           )}
           onClick={startNewChat}
         >

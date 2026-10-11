@@ -3,6 +3,7 @@ import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
+  CopyIcon,
   DownloadIcon,
   Loader2Icon,
   RefreshCwIcon,
@@ -33,7 +34,7 @@ import { PermissionDialog } from '@/components/permission-dialog';
 import { permissionKey } from '@/lib/legal';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
-import { signInCommand } from '@/lib/agent-errors';
+import { manualCommand, signInCommand } from '@/lib/agent-errors';
 import {
   AGENT_HEALTH_EVENT,
   AGENT_INSTALL_EVENT,
@@ -206,6 +207,14 @@ export function AgentSetup({
   const [error, setError] = React.useState('');
   /** Onboarding's stand-in for an error: a quiet line on the row that failed. */
   const [note, setNote] = React.useState<{ id: string; text: string } | null>(null);
+  /**
+   * The command to paste in a terminal after an install or uninstall failed
+   * here, on the row it failed for. Installing from inside the app is refused
+   * now and then (the OS, a file in use) where the same line in the user's own
+   * terminal goes through, so a failure must leave them that line, not only
+   * "try again later".
+   */
+  const [manual, setManual] = React.useState<{ id: string; cmd: string; job: Job } | null>(null);
   /** The agent waiting on permission, if Connect was pressed without one. */
   const [asking, setAsking] = React.useState<{ id: string; label: string } | null>(null);
   const [granted, setGranted] = React.useState<Record<string, unknown>>({});
@@ -262,6 +271,37 @@ export function AgentSetup({
     else setError(String(e));
   };
 
+  /**
+   * An install, update or uninstall that failed. Unlike `fail`, onboarding
+   * gets the reason too - the backend's first line is already plain words -
+   * and both modes keep the command the error names for the row to show,
+   * since running it by hand is the one thing left to do.
+   */
+  const failJob = (e: unknown, agent: AgentRow, job: Job) => {
+    console.error(e);
+    const raw = String(e);
+    const headline = raw.split('\n\n')[0];
+    // Removing by hand is a command only when the error spells one out.
+    const cmd = manualCommand(raw) ?? (job === 'uninstall' ? null : agent.install || null);
+    if (!mounted.current) {
+      toast.error(headline, cmd ? { description: `To do it by hand, run: ${cmd}` } : undefined);
+      return;
+    }
+    if (cmd) setManual({ id: agent.id, cmd, job });
+    if (compact) setNote({ id: agent.id, text: headline });
+    else setError(raw);
+  };
+
+  /** The command did its job: the CLI is there now - or, after an uninstall, gone. */
+  const manualDone = (m: { id: string; job: Job }, rows: AgentRow[]) => {
+    const row = rows.find(a => a.id === m.id);
+    return !!row && (m.job === 'uninstall' ? !row.cliFound : !!row.command);
+  };
+
+  /** The command row `a` should offer for a terminal, until it is seen to have worked. */
+  const manualFor = (a: AgentRow) =>
+    manual?.id === a.id && !manualDone(manual, [a]) ? manual.cmd : '';
+
   const apply = (next: AgentStatus) => {
     setStatus(next);
     onConnected?.(next);
@@ -273,9 +313,15 @@ export function AgentSetup({
     if (scanning) return;
     setScanning(true);
     setError('');
+    // A fresh look: a row's last failure (an install refused here, say) is
+    // not news once what it was about has been done by hand.
+    setNote(null);
     try {
       const next = await agentStatus(true);
       setStatus(next);
+      // Seen to have worked: a later scan finding the CLI gone again should
+      // not bring the old line back as if the install had just failed.
+      setManual(m => (m && manualDone(m, next.agents) ? null : m));
       onLoaded?.(next);
       const ready = next.agents.filter(a => a.command && !a.connected);
       toast(
@@ -322,19 +368,20 @@ export function AgentSetup({
   };
 
   /** Run the row's install command here (again, for `update`); the row then offers Connect. */
-  const install = async (id: string, update = false) => {
+  const install = async (agent: AgentRow, update = false) => {
     if (running) return;
-    startJob(id, update ? 'update' : 'install');
+    const job: Job = update ? 'update' : 'install';
+    startJob(agent.id, job);
     setError('');
     setNote(null);
+    setManual(null);
     try {
       // Not `apply`: onboarding reads onConnected as "something is connected".
-      const next = await installAgent(id, update);
+      const next = await installAgent(agent.id, update);
       setStatus(next);
-      const label = next.agents.find(a => a.id === id)?.label ?? id;
-      toast(`${label} ${update ? 'updated' : 'installed'}`);
+      toast(`${agent.label} ${update ? 'updated' : 'installed'}`);
     } catch (e) {
-      fail(e, id, update ? 'update' : 'install');
+      failJob(e, agent, job);
     } finally {
       setRunning(null);
     }
@@ -346,6 +393,7 @@ export function AgentSetup({
     if (running) return;
     startJob(agent.id, 'uninstall');
     setError('');
+    setManual(null);
     try {
       const next = await uninstallAgent(agent.id);
       setStatus(next);
@@ -354,7 +402,7 @@ export function AgentSetup({
         next.stillAt ? { description: `Another copy is still at ${next.stillAt}` } : undefined
       );
     } catch (e) {
-      fail(e);
+      failJob(e, agent, 'uninstall');
       // It was disconnected before the removal failed; show that.
       void agentStatus().then(setStatus, () => {});
     } finally {
@@ -453,9 +501,10 @@ export function AgentSetup({
               compact={compact}
               padded={framed}
               note={note?.id === a.id ? note.text : ''}
+              manual={manualFor(a)}
               job={job?.id === a.id ? job.job : ''}
               installLog={job?.id === a.id ? job.log : []}
-              onInstall={() => void install(a.id, !!a.outdated)}
+              onInstall={() => void install(a, !!a.outdated)}
               onUninstall={() => setRemoving(a)}
               onConnect={() => requestConnect(a.id, a.label)}
               onRefresh={() => void refresh(a.id)}
@@ -618,6 +667,7 @@ function AgentLine({
   compact,
   padded,
   note,
+  manual,
   job,
   installLog,
   onInstall,
@@ -633,6 +683,8 @@ function AgentLine({
   padded: boolean;
   /** Onboarding's quiet line for this row's last failure. */
   note: string;
+  /** After a failed install or uninstall here: the command for a terminal, to copy. */
+  manual: string;
   /** The shell job running on this row, if any. */
   job: '' | 'install' | 'update' | 'uninstall';
   /** Output of that job while it runs. */
@@ -715,6 +767,34 @@ function AgentLine({
             ))}
           </div>
         ) : null}
+        {/* The job failed here. The same line in the user's own terminal is the
+            way past whatever refused it - in onboarding too, where the row
+            otherwise left nothing to do but come back later. */}
+        {manual && !job && !binding && (
+          <div className="mt-1.5 rounded-md border bg-muted/40 p-2 text-xs leading-relaxed text-muted-foreground">
+            <p>Run this in a terminal, then press Refresh:</p>
+            <div className="mt-1 flex items-center gap-1.5">
+              <code className="min-w-0 flex-1 select-all rounded bg-background px-1.5 py-1 font-mono break-words text-foreground">
+                {manual}
+              </code>
+              <Button
+                variant="outline"
+                size="icon-sm"
+                className="shrink-0"
+                title="Copy command"
+                aria-label="Copy command"
+                onClick={() =>
+                  void navigator.clipboard
+                    .writeText(manual)
+                    .then(() => toast('Command copied'))
+                    .catch(() => toast.error("Couldn't copy - select the command and copy it"))
+                }
+              >
+                <CopyIcon className="size-3.5" />
+              </Button>
+            </div>
+          </div>
+        )}
         {/* Settings: what to do, in one line. The CLI's own words are the tooltip. */}
         {needsSignIn && !compact && (
           <p

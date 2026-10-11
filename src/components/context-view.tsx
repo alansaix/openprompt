@@ -4,7 +4,6 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
   DownloadIcon,
-  EyeIcon,
   FileIcon,
   FileTextIcon,
   FolderIcon,
@@ -80,7 +79,7 @@ import { exportProjectPrompts } from '@/lib/export-prompts';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { MAX_PROJECT_FOLDERS, MAX_PROJECT_NAME_LEN } from '@/components/create-project-dialog';
 import { IdeIndexNotice } from '@/components/ide-index-card';
-import { IndexPreviewPanel, IndexRepos } from '@/components/index-details';
+import { IndexRepos } from '@/components/index-details';
 import { ProjectDevices } from '@/components/project-devices';
 import { fmtInt } from '@/lib/usage';
 import {
@@ -96,8 +95,7 @@ const textareaClass =
 /** General actions share one width so Pause, Export, and Delete line up. */
 const settingsActionClass = 'w-48 shrink-0';
 
-type ProjectSettingsNavId =
-  'general' | 'folders' | 'devices' | 'instructions' | 'index' | 'preview';
+type ProjectSettingsNavId = 'general' | 'folders' | 'devices' | 'instructions' | 'index';
 
 const PROJECT_SETTINGS_NAV: { id: ProjectSettingsNavId; label: string; icon: LucideIcon }[] = [
   { id: 'general', label: 'General', icon: Settings2Icon },
@@ -105,7 +103,6 @@ const PROJECT_SETTINGS_NAV: { id: ProjectSettingsNavId; label: string; icon: Luc
   { id: 'devices', label: 'Devices', icon: MonitorSmartphoneIcon },
   { id: 'instructions', label: 'Instructions', icon: FileTextIcon },
   { id: 'index', label: 'Index', icon: LayersIcon },
-  { id: 'preview', label: 'Preview', icon: EyeIcon },
 ];
 
 function reportSkipped(skipped: SkippedFile[] | undefined) {
@@ -809,8 +806,6 @@ export function ContextView({
           )}
 
           {section === 'index' && <IndexRepos details={details} git={gitRepos} />}
-
-          {section === 'preview' && <IndexPreviewPanel projectId={project.id} />}
         </div>
       </SidebarInset>
       <AlertDialog open={confirmDeleteProject} onOpenChange={setConfirmDeleteProject}>

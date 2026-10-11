@@ -1,0 +1,43 @@
+{
+  "about": "Antigravity on Windows: the proof is a file URI with a forward-slash drive path, the write step names a backslash path with a lowercase drive, and a diff with several hunks falls back to a disk re-read.",
+  "transcript": "C:\\Users\\dev\\.gemini\\antigravity-ide\\brain\\7b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9\\.system_generated\\logs\\transcript.jsonl",
+  "source": "antigravity",
+  "case_insensitive": true,
+  "watched": { "C:\\Users\\dev\\Desktop\\App": "app" },
+  "session_folder": null,
+  "lines": [
+    {
+      "type": "USER_INPUT",
+      "source": "USER_EXPLICIT",
+      "content": "<USER_REQUEST>\nadd a footer with the year\n</USER_REQUEST>"
+    },
+    {
+      "type": "VIEW_FILE",
+      "content": "File Path: `file:///C:/Users/dev/Desktop/App/src/App.tsx`\nViewed lines 1-40."
+    },
+    {
+      "type": "CODE_ACTION",
+      "content": "I used the write_to_file tool to: c:\\Users\\dev\\Desktop\\App\\src\\Footer.tsx. If relevant, here is the diff:\n[diff_block_start]\n@@ -1,1 +1,1 @@\n-a\n+b\n@@ -9,1 +9,1 @@\n-c\n+d\n[diff_block_end]"
+    },
+    {
+      "type": "USER_INPUT",
+      "source": "USER_EXPLICIT",
+      "content": "<USER_REQUEST>\nnow make it sticky\n</USER_REQUEST>"
+    }
+  ],
+  "expect": {
+    "prompts": [
+      { "text": "add a footer with the year", "folder": null, "project": null },
+      { "text": "now make it sticky", "folder": "C:\\Users\\dev\\Desktop\\App", "project": "app" }
+    ],
+    "edits": [
+      {
+        "path": "c:\\Users\\dev\\Desktop\\App\\src\\Footer.tsx",
+        "folder": "C:\\Users\\dev\\Desktop\\App",
+        "rel": "src/Footer.tsx",
+        "change": "touch"
+      }
+    ],
+    "turn_ends": 0
+  }
+}

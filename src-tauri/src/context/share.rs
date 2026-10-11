@@ -7,14 +7,12 @@
 //! pays for the part of the project its task is about, then searches and
 //! opens exact lines for the rest, rather than reading everything up front.
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::store::read_store;
 
-use super::bundle::rel;
-use super::details::{folder_name, owner};
 use super::file::{ide_digest, trim_digest, with_files};
-use super::focus::{focused_digest, read_indexed, render_paths, render_snippets, search_windows};
+use super::focus::{focused_digest, read_indexed, render_paths, render_snippets};
 use super::index::{index_on, settings};
 
 /// Agent Mode: the saved context's share of a message's context...
@@ -402,54 +400,6 @@ fn chunks(conn: &rusqlite::Connection, project_id: &str, query: &str, limit: usi
         ));
     }
     out
-}
-
-/// The Index page's preview: what an agent asking about `query` gets - the
-/// `project_context` answer, and the files and lines `search_project` would
-/// return, each with its repository - and what each answer costs.
-pub fn preview(project_id: &str, query: &str) -> Result<Value, String> {
-    let store = read_store();
-    let (_, context_on) = settings(&store, project_id);
-    let index_on = index_on(&store, project_id);
-    let folders = crate::store::project_folders(&store, project_id);
-    let conn = crate::db::open()?;
-    let brief = project_brief(project_id, None, query, false);
-    let terms = crate::db::query_terms(query);
-    let hits = if index_on {
-        crate::db::rank_context_hits(&conn, project_id, query, MAX_SEARCH_FILES)
-    } else {
-        vec![]
-    };
-    let files: Vec<Value> = hits
-        .iter()
-        .map(|hit| {
-            let repo = owner(&folders, &hit.path);
-            let windows: Vec<Value> = search_windows(hit, &terms)
-                .into_iter()
-                .map(|(from, to, text)| json!({ "from": from, "to": to, "text": text }))
-                .collect();
-            json!({
-                "path": hit.path,
-                "repo": repo.map(|i| folder_name(&folders[i])),
-                "rel": repo.map_or(hit.path.as_str(), |i| rel(&folders[i..=i], &hit.path)),
-                "windows": windows,
-            })
-        })
-        .collect();
-    Ok(json!({
-        "contextOn": context_on,
-        "indexOn": index_on,
-        "context": brief,
-        "contextChars": brief.chars().count(),
-        // how the query was read: stems match as prefixes (`delet*`)
-        "terms": terms
-            .iter()
-            .map(|t| format!("{}{}", t.stem, if t.prefix { "*" } else { "" }))
-            .collect::<Vec<_>>(),
-        "files": files,
-        "searchChars": render_snippets(&hits, &terms, SEARCH_BUDGET).chars().count(),
-        "pathsChars": render_paths(&hits, &terms).chars().count(),
-    }))
 }
 
 /// The `read_project` tool: lines of one file, prompt, note or chat in the

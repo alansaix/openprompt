@@ -135,18 +135,36 @@ pub fn project_path(store: &Value, project_id: &str) -> Option<String> {
 }
 
 /// Project whose watched folder is `folder` or a parent of it (longest match).
+///
+/// Spelling is [`crate::paths::is_within`]'s business: an IDE's `c:/Users/x/app`
+/// and the picker's `C:\Users\x\app` are one folder, and so are a Mac's
+/// `~/desktop/app` and `~/Desktop/App`.
 pub fn project_for_folder(store: &Value, folder: &str) -> Option<String> {
-    let target = std::path::Path::new(folder);
     let mut best: Option<(usize, String)> = None;
     for p in store["projects"].as_array()?.iter() {
         let Some(id) = p["id"].as_str() else { continue };
         for f in project_folders(store, id) {
-            if target.starts_with(&f) && best.as_ref().is_none_or(|(n, _)| f.len() > *n) {
-                best = Some((f.len(), id.to_string()));
+            let depth = crate::paths::folder_key(&f).len();
+            if crate::paths::is_within(&f, folder) && best.as_ref().is_none_or(|(n, _)| depth > *n)
+            {
+                best = Some((depth, id.to_string()));
             }
         }
     }
     best.map(|(_, id)| id)
+}
+
+/// `folder` as the project was added - when it is a watched folder written
+/// another way. Transcripts spell a workspace as the IDE saw it (`c:/…` from
+/// a VS Code URI, `C:\…` from Claude's cwd, a shell's `~/desktop/app`); the
+/// prompt, baseline and change rows are keyed by the one spelling the project
+/// has, or the same folder becomes several and its history splits.
+pub fn watched_spelling(store: &Value, folder: &str) -> String {
+    let key = crate::paths::path_key(folder);
+    all_project_folders(store)
+        .into_iter()
+        .find(|f| crate::paths::path_key(f) == key)
+        .unwrap_or_else(|| folder.to_string())
 }
 
 /// Projects over the plan cap, newest first. Oldest stay monitored; nothing is deleted.
@@ -332,6 +350,67 @@ mod tests {
         assert!(all_watched_folders(&store)
             .iter()
             .all(|(f, _)| !f.starts_with(r"\\?\")));
+    }
+
+    /// Each IDE spells the same workspace its own way. Every spelling finds
+    /// the project, and is written back as the project spells it - on any
+    /// host, so the Windows and Linux rules are checked on a Mac too.
+    #[test]
+    fn an_ide_spelling_of_a_watched_folder_resolves_and_snaps() {
+        let store = json!({ "projects": [
+            { "id": "win", "folders": [r"C:\Users\dev\Desktop\App"] },
+            { "id": "mac", "folders": ["/Users/dev/Desktop/App"] },
+            { "id": "lin", "folders": ["/home/dev/App"] },
+        ] });
+        crate::paths::with_case_rule(true, || {
+            for ide in [
+                "c:/Users/dev/Desktop/App",      // VS Code workspace.json URI
+                r"C:\Users\dev\Desktop\App\",    // Claude cwd
+                r"c:\users\dev\desktop\app",     // a shell that typed it so
+                r"\\?\C:\Users\dev\Desktop\App", // canonicalize
+            ] {
+                assert_eq!(
+                    project_for_folder(&store, ide).as_deref(),
+                    Some("win"),
+                    "{ide}"
+                );
+                assert_eq!(
+                    watched_spelling(&store, ide),
+                    r"C:\Users\dev\Desktop\App",
+                    "{ide}"
+                );
+            }
+            assert_eq!(
+                project_for_folder(&store, r"C:\Users\dev\Desktop\App\src\a.ts").as_deref(),
+                Some("win")
+            );
+            assert_eq!(
+                project_for_folder(&store, "/users/dev/desktop/app").as_deref(),
+                Some("mac")
+            );
+            assert_eq!(
+                watched_spelling(&store, "/users/dev/desktop/app/"),
+                "/Users/dev/Desktop/App"
+            );
+        });
+        crate::paths::with_case_rule(false, || {
+            assert_eq!(
+                project_for_folder(&store, "/home/dev/App/src").as_deref(),
+                Some("lin")
+            );
+            assert_eq!(project_for_folder(&store, "/home/dev/app"), None);
+            // not a watched folder: left as the IDE wrote it
+            assert_eq!(
+                watched_spelling(&store, "/home/dev/App/sub"),
+                "/home/dev/App/sub"
+            );
+            assert_eq!(watched_spelling(&store, "/home/dev/app"), "/home/dev/app");
+        });
+        assert_eq!(
+            project_for_folder(&store, r"D:\Users\dev\Desktop\App"),
+            None
+        );
+        assert_eq!(project_for_folder(&store, "/Users/dev/Desktop/App2"), None);
     }
 
     /// Concurrent `update`s must not drop each other's writes.

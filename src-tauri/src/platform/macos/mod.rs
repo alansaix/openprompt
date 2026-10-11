@@ -13,7 +13,7 @@ pub mod appkit {
     use std::ffi::CStr;
     use std::sync::OnceLock;
 
-    use tauri_nspanel::cocoa::base::{id, BOOL, NO};
+    use tauri_nspanel::cocoa::base::{id, BOOL, NO, YES};
     use tauri_nspanel::objc::declare::ClassDecl;
     use tauri_nspanel::objc::runtime::{Class, Object, Sel};
     use tauri_nspanel::objc::{class, msg_send, sel, sel_impl};
@@ -78,6 +78,28 @@ pub mod appkit {
 
     extern "C" fn never(_: &Object, _: Sel) -> BOOL {
         NO
+    }
+
+    /// Make a click on this panel leave the user's app in front.
+    ///
+    /// The non-activating style only works when a window is created with it;
+    /// set later, as tauri-nspanel does, AppKit keeps the window's
+    /// `_preventsActivation` flag off. So a click on the notch activated
+    /// OpenPrompt, and activation brings every one of its windows forward:
+    /// the main window jumped over whatever the user was working in. This sets
+    /// the flag the init-time style would have (private, so only if present).
+    pub fn prevent_activation(window: &tauri::WebviewWindow) {
+        let Ok(ns_window) = window.ns_window() else {
+            return;
+        };
+        let ns_window = ns_window as id;
+        unsafe {
+            let known: BOOL =
+                msg_send![ns_window, respondsToSelector: sel!(_setPreventsActivation:)];
+            if known == YES {
+                let _: () = msg_send![ns_window, _setPreventsActivation: YES];
+            }
+        }
     }
 
     /// Turn a tauri-nspanel panel into one that can never become key or main.

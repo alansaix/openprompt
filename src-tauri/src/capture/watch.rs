@@ -413,24 +413,23 @@ fn folder_hint(source: &str, path: &Path, line: &Value) -> Option<String> {
 /// be dropped as "folder not watched"; unproved it is saved unassigned and the
 /// first edit or path inside a watched folder adopts it.
 fn workspace(source: &str, path: &Path, line: &Value) -> Option<String> {
+    let store = read_store();
     match extract_folder(source, path, line) {
-        Some(f) if !holds_watched(&crate::store::all_watched_folders(&read_store()), &f) => Some(f),
+        Some(f) if !holds_watched(&crate::store::all_watched_folders(&store), &f) => {
+            Some(crate::store::watched_spelling(&store, &f))
+        }
         _ => remembered_folder(path),
     }
 }
 
 /// `folder` is not watched itself but has a watched folder inside it.
 pub(super) fn holds_watched(watched: &[(String, String)], folder: &str) -> bool {
-    let key = crate::paths::folder_key(folder);
-    let inside = format!("{key}/");
-    let keys: Vec<String> = watched
-        .iter()
-        .map(|(w, _)| crate::paths::folder_key(w))
-        .collect();
-    !keys
-        .iter()
-        .any(|w| key == *w || key.starts_with(&format!("{w}/")))
-        && keys.iter().any(|w| w.starts_with(&inside))
+    use crate::paths::{is_within, path_key};
+    let key = path_key(folder);
+    !watched.iter().any(|(w, _)| is_within(w, folder))
+        && watched
+            .iter()
+            .any(|(w, _)| path_key(w) != key && is_within(folder, w))
 }
 
 fn settle_folder(source: &str, folder: Option<&str>) {
@@ -490,11 +489,24 @@ pub(super) fn folder_mentioned(
     raw: &str,
     watched: &[(String, String)],
 ) -> Option<(String, String)> {
-    // Flatten Windows escaped separators in JSON lines before comparing.
-    let raw = raw.replace("\\\\", "/").replace('\\', "/");
+    // Flatten Windows escaped separators in JSON lines before comparing, and
+    // compare under the volume's case rule: on a Mac or Windows the IDE may
+    // spell the folder `~/desktop/app` for the project's `~/Desktop/App`.
+    let mut raw = raw.replace("\\\\", "/").replace('\\', "/");
+    let fold = crate::paths::case_insensitive_fs();
+    if fold {
+        raw = raw.to_lowercase();
+    }
     watched
         .iter()
-        .find(|(f, _)| raw.contains(&format!("{}/", f.replace('\\', "/"))))
+        .find(|(f, _)| {
+            let key = if fold {
+                crate::paths::path_key(f)
+            } else {
+                crate::paths::folder_key(f)
+            };
+            !key.is_empty() && raw.contains(&format!("{key}/"))
+        })
         .cloned()
 }
 
@@ -549,17 +561,20 @@ fn folder_from_history(transcript: &Path) -> Option<String> {
 /// there: Claude's `cwd` and Cursor's workspace name only one of the folders,
 /// and using that one made `relative_to` drop every edit in the others.
 pub(super) fn edit_folder(store: &Value, from_line: Option<&str>, path: &str) -> Option<String> {
-    let line = from_line.filter(|f| crate::store::project_for_folder(store, f).is_some());
+    // As the project spells it: the baseline and change rows are keyed by folder.
+    let line = from_line
+        .filter(|f| crate::store::project_for_folder(store, f).is_some())
+        .map(|f| crate::store::watched_spelling(store, f));
     let by_path = crate::track::folder_for_path(store, path);
     match (line, by_path) {
         (Some(line_folder), Some(path_folder))
-            if crate::paths::folder_key(line_folder) != crate::paths::folder_key(&path_folder)
-                && crate::store::project_for_folder(store, line_folder)
+            if crate::paths::path_key(&line_folder) != crate::paths::path_key(&path_folder)
+                && crate::store::project_for_folder(store, &line_folder)
                     == crate::store::project_for_folder(store, &path_folder) =>
         {
             Some(path_folder)
         }
-        (Some(line_folder), _) => Some(line_folder.to_string()),
+        (Some(line_folder), _) => Some(line_folder),
         (None, path_folder) => path_folder,
     }
 }

@@ -107,6 +107,7 @@ import {
 import { Message, MessageContent } from '@/components/ai-elements/message';
 import {
   PaneEmpty,
+  folderBasename,
   sidebarItemClass,
   sourceMeta,
   type DateSort,
@@ -122,6 +123,7 @@ import {
   gitInitExisting,
   gitInfo,
   gitLog,
+  gitProject,
   githubStatus,
   createNote,
   deletePrompts,
@@ -168,6 +170,14 @@ const DIFF_CACHE_SIZE = 40;
 const DIFF_HOVER_DELAY_MS = 80;
 
 const BRANCH_PREFIXES = ['', 'feature', 'fix', 'chore', 'dev', 'release'] as const;
+
+/** Working-tree summary for the repository menu — not the file list. */
+type RepoMenuStatus = {
+  folder: string;
+  changed: number;
+  conflicted: number;
+  missing: boolean;
+};
 
 type Props = {
   project: Project;
@@ -246,6 +256,9 @@ export function ProjectWorkspace({
   const rules = useTeamRules();
   const [folder, setFolder] = React.useState(folders[0] ?? '');
   const [info, setInfo] = React.useState<GitInfo | null>(null);
+  const [repoStatuses, setRepoStatuses] = React.useState<RepoMenuStatus[]>([]);
+  const repoStatusGen = React.useRef(0);
+  const repoProject = React.useRef(project.id);
   const [branches, setBranches] = React.useState<GitBranches | null>(null);
   const [commits, setCommits] = React.useState<GitCommit[]>([]);
   const [unticked, setUnticked] = React.useState<ReadonlySet<string>>(new Set());
@@ -476,6 +489,25 @@ export function ProjectWorkspace({
     setDiff(null);
   }, [openCommit?.hash]);
 
+  const folderKey = folders.join('\0');
+  const loadRepoStatuses = React.useCallback(() => {
+    if (folderKey.split('\0').filter(Boolean).length < 2) return;
+    const ticket = ++repoStatusGen.current;
+    gitProject(project.id)
+      .then(g => {
+        if (ticket !== repoStatusGen.current) return;
+        setRepoStatuses(
+          (g.repos ?? []).map(r => ({
+            folder: r.folder,
+            changed: r.isRepo ? r.changed : 0,
+            conflicted: r.conflicted ?? 0,
+            missing: r.missing === true,
+          }))
+        );
+      })
+      .catch(() => {});
+  }, [folderKey, project.id]);
+
   const refresh = React.useCallback(() => {
     if (!folder) {
       setInfo(null);
@@ -503,6 +535,19 @@ export function ProjectWorkspace({
     const t = setInterval(() => void windowOnScreen().then(on => on && refresh()), 5000);
     return () => clearInterval(t);
   }, [refresh, gitOpen]);
+
+  React.useEffect(() => {
+    if (repoProject.current === project.id) return;
+    repoProject.current = project.id;
+    setRepoStatuses([]);
+  }, [project.id]);
+
+  // Other repositories' change counts. The open one follows `info` on the
+  // faster git refresh; this fills the menu, and opening it asks again.
+  React.useEffect(() => {
+    if (!gitOpen) return;
+    loadRepoStatuses();
+  }, [gitOpen, loadRepoStatuses]);
 
   // Diffs already fetched, so a click paints at once. A commit's never changes;
   // a working-tree one is shown from here and then refreshed.
@@ -986,6 +1031,9 @@ export function ProjectWorkspace({
                   <FolderPicker
                     folders={folders}
                     folder={folder}
+                    statuses={repoStatuses}
+                    current={info}
+                    onOpen={loadRepoStatuses}
                     onFolder={setFolder}
                     onMenu={openFolderMenu}
                   />
@@ -2519,80 +2567,299 @@ function BranchRowMenuButton({ onOpen }: { onOpen: (at: MenuAt) => void }) {
   );
 }
 
-function folderBasename(path: string) {
-  return path.split(/[/\\]/).pop() || path;
+function pathParts(path: string) {
+  return path.split(/[/\\]/).filter(Boolean);
+}
+
+/** Match a folder to git status across slash style and Windows case. */
+function pathKey(path: string) {
+  return pathParts(path).join('/').toLowerCase();
+}
+
+/**
+ * Repository name for each folder. A parent hint is added only when another
+ * folder has the same name, and only enough of it to tell them apart.
+ */
+function repoLabels(folders: string[]) {
+  const parts = folders.map(pathParts);
+  return folders.map((path, i) => {
+    const mine = parts[i];
+    const name = mine[mine.length - 1] || path;
+    const twins = parts.filter(p => (p[p.length - 1] || '') === name);
+    if (twins.length < 2) return { path, name, hint: null as string | null };
+    for (let n = 2; n <= mine.length; n++) {
+      const tail = mine.slice(-n);
+      const key = tail.join('\0');
+      const clashes = twins.filter(p => p.slice(-n).join('\0') === key);
+      if (clashes.length === 1) {
+        const hint = tail.slice(0, -1).join(' / ');
+        return { path, name, hint: hint || null };
+      }
+    }
+    return { path, name, hint: null as string | null };
+  });
+}
+
+function changeLabel(count: number, conflicted: boolean) {
+  const changes = count === 1 ? '1 uncommitted change' : `${count} uncommitted changes`;
+  return conflicted ? `${changes}, including conflicts` : changes;
+}
+
+/** Count of uncommitted files. Stays put when the repository name is long. */
+function ChangeBadge({ count, conflicted }: { count: number; conflicted?: boolean }) {
+  if (count <= 0) return null;
+  return (
+    <span
+      className={cn(
+        'inline-flex shrink-0 items-center gap-1 self-center rounded-full px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap tabular-nums leading-none',
+        conflicted ? 'bg-destructive/15 text-destructive!' : 'bg-gh-modified/15 text-gh-modified!'
+      )}
+    >
+      <span
+        className={cn('size-2 rounded-full', conflicted ? 'bg-destructive' : 'bg-gh-modified')}
+        aria-hidden
+      />
+      {count > 99 ? '99+' : count}
+    </span>
+  );
 }
 
 function FolderPicker({
   folders,
   folder,
+  statuses,
+  current,
+  onOpen,
   onFolder,
   onMenu,
 }: {
   folders: string[];
   folder: string;
+  statuses: RepoMenuStatus[];
+  /** Live status of the open repository, ahead of the menu snapshot. */
+  current: GitInfo | null;
+  onOpen?: () => void;
   onFolder: (f: string) => void;
   /** Right-click or "…" on a folder: reveal, open in an editor, copy path. */
   onMenu?: (folder: string, at: MenuAt) => void;
 }) {
+  const [query, setQuery] = React.useState('');
+  const nameRef = React.useRef<HTMLSpanElement>(null);
+  const [nameCut, setNameCut] = React.useState(false);
+  const repoName = folderBasename(folder);
+
+  const statusOf = React.useCallback(
+    (path: string): RepoMenuStatus | undefined => {
+      const key = pathKey(path);
+      if (current && pathKey(current.folder) === key) {
+        return {
+          folder: current.folder,
+          changed: current.isRepo ? current.changed : 0,
+          conflicted: current.conflicted ?? 0,
+          missing: current.missing === true,
+        };
+      }
+      return statuses.find(s => pathKey(s.folder) === key);
+    },
+    [current, statuses]
+  );
+
+  React.useLayoutEffect(() => {
+    const el = nameRef.current;
+    if (!el) return;
+    let live = true;
+    const measure = () => {
+      if (!live) return;
+      const cut = el.scrollWidth > el.clientWidth + 1;
+      setNameCut(prev => (prev === cut ? prev : cut));
+    };
+    measure();
+    const obs = new ResizeObserver(measure);
+    obs.observe(el);
+    document.fonts?.ready.then(measure).catch(() => {});
+    return () => {
+      live = false;
+      obs.disconnect();
+    };
+  }, [repoName]);
+
   if (folders.length === 0) {
     return (
       <div className="flex h-full w-full items-center px-2 sm:px-3">
-        <ToolbarSegment compact label="Folder" className="pointer-events-none w-full min-w-0">
-          <span className="min-w-0 flex-1 truncate text-muted-foreground">No folders linked</span>
+        <ToolbarSegment compact label="Repository" className="pointer-events-none w-full min-w-0">
+          <span className="min-w-0 flex-1 truncate text-muted-foreground">No repositories</span>
         </ToolbarSegment>
       </div>
     );
   }
 
+  const currentStatus = statusOf(folder);
+  const currentChanges =
+    currentStatus && currentStatus.changed > 0
+      ? changeLabel(currentStatus.changed, currentStatus.conflicted > 0)
+      : null;
+  const triggerTitle =
+    [nameCut ? repoName : null, currentStatus?.missing ? 'Folder is missing' : null, currentChanges]
+      .filter(Boolean)
+      .join(' · ') || undefined;
+  const triggerLabel = [
+    'Repository',
+    repoName,
+    currentStatus?.missing ? 'folder is missing' : null,
+    currentChanges,
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  const labels = repoLabels(folders);
+  const q = query.trim().toLowerCase();
+  const shown = q
+    ? labels.filter(r => `${r.name} ${r.hint ?? ''}`.toLowerCase().includes(q))
+    : labels;
+  const dirty = labels.reduce((n, r) => n + ((statusOf(r.path)?.changed ?? 0) > 0 ? 1 : 0), 0);
+
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={open => {
+        if (open) onOpen?.();
+        else setQuery('');
+      }}
+    >
       <DropdownMenuTrigger
         render={
           <button
             type="button"
+            title={triggerTitle}
+            aria-label={triggerLabel}
             className="h-full w-full border-r-0 text-left outline-none transition-colors hover:bg-muted/80"
           />
         }
       >
-        <ToolbarSegment compact label="Folder" className="pointer-events-none w-full min-w-0">
+        <ToolbarSegment compact label="Repository" className="pointer-events-none w-full min-w-0">
           <FolderIcon className="size-4 shrink-0 opacity-70" />
-          <span className="min-w-0 flex-1 truncate" title={folder}>
-            {folderBasename(folder)}
+          <span ref={nameRef} className="min-w-0 flex-1 truncate">
+            {repoName}
           </span>
+          {currentStatus?.missing ? (
+            <span className="shrink-0 text-[11px] font-medium text-destructive">Missing</span>
+          ) : (
+            <ChangeBadge
+              count={currentStatus?.changed ?? 0}
+              conflicted={(currentStatus?.conflicted ?? 0) > 0}
+            />
+          )}
           <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
         </ToolbarSegment>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-96 w-72 overflow-y-auto">
+      <DropdownMenuContent
+        align="start"
+        className="max-h-96 overflow-y-auto"
+        style={{
+          width: 'max-content',
+          minWidth: 'max(18rem, min(var(--anchor-width, 18rem), 28rem))',
+          maxWidth: 'min(28rem, calc(100vw - 1rem))',
+        }}
+      >
+        {folders.length > 6 && (
+          <>
+            <div className="p-1">
+              <Input
+                className="h-8 text-sm"
+                placeholder="Filter repositories"
+                value={query}
+                autoFocus
+                onKeyDown={e => {
+                  if (e.key !== 'Escape') e.stopPropagation();
+                }}
+                onChange={e => setQuery(e.target.value)}
+              />
+            </div>
+            <DropdownMenuSeparator />
+          </>
+        )}
         <DropdownMenuGroup>
-          <DropdownMenuLabel>Project folders</DropdownMenuLabel>
-          {folders.map(f => (
-            <DropdownMenuItem
-              key={f}
-              onClick={() => f !== folder && onFolder(f)}
-              onPointerDown={e => {
-                if (e.button === 2) e.stopPropagation();
-              }}
-              onContextMenu={e => {
-                if (!onMenu) return;
-                e.preventDefault();
-                e.stopPropagation();
-                onMenu(f, { x: e.clientX, y: e.clientY });
-              }}
-            >
-              <FolderIcon className={f === folder ? 'opacity-100' : 'opacity-30'} />
-              <span className="truncate">{folderBasename(f)}</span>
-              {folderBasename(f) !== f ? (
-                <span
-                  className="ml-auto max-w-40 shrink-0 truncate text-xs text-muted-foreground"
-                  title={f}
+          <DropdownMenuLabel className="flex items-center gap-2">
+            <span className="min-w-0 flex-1 truncate">Repositories</span>
+            {dirty > 0 ? (
+              <span className="shrink-0 font-normal text-gh-modified">
+                {dirty === 1 ? '1 with changes' : `${dirty} with changes`}
+              </span>
+            ) : null}
+          </DropdownMenuLabel>
+          {shown.length === 0 ? (
+            <p className="px-2 py-3 text-center text-sm text-muted-foreground">
+              No matching repositories
+            </p>
+          ) : (
+            shown.map(r => {
+              const selected = pathKey(r.path) === pathKey(folder);
+              const status = statusOf(r.path);
+              const changes =
+                status && status.changed > 0
+                  ? changeLabel(status.changed, status.conflicted > 0)
+                  : null;
+              const rowTitle = [
+                r.name,
+                r.hint ? `in ${r.hint}` : null,
+                status?.missing ? 'Folder is missing' : null,
+                changes,
+              ]
+                .filter(Boolean)
+                .join(' · ');
+              const rowLabel = selected ? `${rowTitle}, current repository` : rowTitle;
+              return (
+                <DropdownMenuItem
+                  key={r.path}
+                  title={rowTitle}
+                  aria-label={rowLabel}
+                  className={cn('min-w-0 gap-2 py-2', selected && 'bg-row-selected')}
+                  onClick={() => !selected && onFolder(r.path)}
+                  onPointerDown={e => {
+                    if (e.button === 2) e.stopPropagation();
+                  }}
+                  onContextMenu={e => {
+                    if (!onMenu) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onMenu(r.path, { x: e.clientX, y: e.clientY });
+                  }}
                 >
-                  {f}
-                </span>
-              ) : null}
-              {onMenu ? <BranchRowMenuButton onOpen={at => onMenu(f, at)} /> : null}
-            </DropdownMenuItem>
-          ))}
+                  <span
+                    aria-hidden
+                    className="flex size-4 shrink-0 items-center justify-center self-center"
+                  >
+                    {selected ? <CheckIcon className="size-3.5" /> : null}
+                  </span>
+                  <FolderIcon className="size-4 shrink-0 self-center opacity-70" />
+                  <span className="min-w-0 flex-1 text-left">
+                    <span className="line-clamp-2 font-medium break-words leading-snug">
+                      {r.name}
+                    </span>
+                    {r.hint ? (
+                      <span className="mt-0.5 block truncate text-xs font-normal leading-tight text-muted-foreground">
+                        in {r.hint}
+                      </span>
+                    ) : null}
+                  </span>
+                  {status?.missing ? (
+                    <span className="shrink-0 self-center text-[11px] font-medium text-destructive">
+                      Missing
+                    </span>
+                  ) : (
+                    <ChangeBadge
+                      count={status?.changed ?? 0}
+                      conflicted={(status?.conflicted ?? 0) > 0}
+                    />
+                  )}
+                  {onMenu ? (
+                    <span className="self-center">
+                      <BranchRowMenuButton onOpen={at => onMenu(r.path, at)} />
+                    </span>
+                  ) : null}
+                </DropdownMenuItem>
+              );
+            })
+          )}
         </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>

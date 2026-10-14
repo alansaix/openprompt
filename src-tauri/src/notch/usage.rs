@@ -16,8 +16,9 @@ use crate::store::now_ms;
 /// Agents that can have a cell, top to bottom.
 pub const AGENT_IDS: [&str; 5] = ["claude", "codex", "cursor", "antigravity", "copilot"];
 
-/// A reading this old is shown dimmed with its age.
-pub const STALE_MS: u64 = 10 * 60_000;
+/// A reading this old is shown dimmed with its age. Fifteen minutes, not five:
+/// a healthy poll is a minute apart, and five made a live ring look stale.
+pub const STALE_MS: u64 = 15 * 60_000;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -49,6 +50,13 @@ struct Reading {
 
 static READINGS: Mutex<Option<HashMap<&'static str, Reading>>> = Mutex::new(None);
 
+fn id_is(w: &Value, id: &str) -> bool {
+    match w["id"].as_str() {
+        Some(found) => found == id || found.strip_prefix(&format!("{id}@")).is_some(),
+        None => false,
+    }
+}
+
 fn used(w: &Value) -> f64 {
     w["usedPercent"].as_f64().unwrap_or(0.0)
 }
@@ -70,7 +78,12 @@ fn tightest<'a>(ws: impl Iterator<Item = (usize, &'a Value)>) -> Option<usize> {
 pub fn headline(agent: &str, windows: &[Value]) -> Option<usize> {
     let find = |f: &dyn Fn(&Value) -> bool| windows.iter().position(f);
     match agent {
-        "claude" => find(&|w| label(w) == "current session"),
+        // The session, by id. A missing session is a dash, not the weekly
+        // window wearing its place — unless this seat has no session at all
+        // and reports a spend limit instead.
+        "claude" => find(&|w| id_is(w, "session"))
+            .or_else(|| find(&|w| id_is(w, "spend")))
+            .or_else(|| find(&|w| label(w) == "current session")),
         "cursor" => find(&|w| w["id"] == "auto")
             .or_else(|| find(&|w| w["id"] == "included"))
             .or_else(|| find(&|w| w["soft"] != true)),
@@ -99,7 +112,10 @@ pub fn headline(agent: &str, windows: &[Value]) -> Option<usize> {
 pub fn weekly(agent: &str, windows: &[Value]) -> Option<usize> {
     let find = |f: &dyn Fn(&Value) -> bool| windows.iter().position(f);
     match agent {
-        "claude" => find(&|w| label(w).starts_with("weekly · all")),
+        "claude" => {
+            find(&|w| id_is(w, "seven_day") || id_is(w, "weekly_all") || id_is(w, "weekly"))
+                .or_else(|| find(&|w| label(w).starts_with("weekly · all")))
+        }
         "codex" => find(&|w| label(w) == "weekly"),
         "antigravity" => tightest(
             windows
@@ -254,6 +270,26 @@ mod tests {
         ];
         assert_eq!(headline("claude", &ws), Some(0));
         assert_eq!(weekly("claude", &ws), Some(1));
+    }
+
+    #[test]
+    fn claude_spend_is_the_ring_only_when_there_is_no_session() {
+        let spend = [json!({"id":"spend","label":"spend limit","usedPercent":1.5})];
+        assert_eq!(headline("claude", &spend), Some(0));
+        let both = [
+            json!({"id":"session","label":"current session","usedPercent":10.0}),
+            json!({"id":"spend","label":"spend limit","usedPercent":80.0}),
+        ];
+        assert_eq!(headline("claude", &both), Some(0));
+        let work =
+            [json!({"id":"session@work","label":"work · current session","usedPercent":4.0})];
+        assert_eq!(headline("claude", &work), Some(0));
+    }
+
+    #[test]
+    fn claude_weekly_is_found_by_id_even_when_the_label_names_a_model() {
+        let ws = [json!({"id":"weekly_all","label":"weekly · Fable","usedPercent":4.0})];
+        assert_eq!(weekly("claude", &ws), Some(0));
     }
 
     #[test]

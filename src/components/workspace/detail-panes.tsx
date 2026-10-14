@@ -16,6 +16,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { AgentModeView } from '@/components/agent-mode-view';
 import { FileDiff } from '@/components/diff-sheet';
+import { CapturePromptText } from '@/components/workspace/capture-prompt-text';
 import { folderBasename, groupFileChanges, PaneEmpty } from '@/components/workspace/shared';
 import { type FileChange, type GitCommit, type Prompt } from '@/store';
 
@@ -240,9 +241,9 @@ export function PromptDiffPane({
       ) : (
         <>
           <div className="shrink-0 space-y-2 border-b bg-diff-panel px-4 py-3">
-            <p className="max-h-32 overflow-y-auto whitespace-pre-wrap text-sm font-normal leading-relaxed text-foreground">
-              {prompt.text}
-            </p>
+            <div className="max-h-72 overflow-y-auto text-sm font-normal leading-relaxed text-foreground">
+              <CapturePromptText text={prompt.text} />
+            </div>
             <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
               <Badge variant="outline" className="font-normal">
                 {prompt.source}

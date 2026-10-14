@@ -26,6 +26,7 @@ import {
 } from '@/store';
 
 import { fmtTokens, hasMeasured, measuredLines, measuredSource } from '@/lib/measured-usage';
+import { QUOTA_STALE_MS, claudeQuotaCurrent } from '@/lib/notch-quota';
 import { EnhanceMark } from './enhance-mark';
 import './notch.css';
 
@@ -139,12 +140,19 @@ function Glyph({ id, small = false }: { id: string; small?: boolean }) {
   return small ? null : <span>{id.slice(0, 2)}</span>;
 }
 
-function Ring({ cell, weeklyRing }: { cell: NotchCell; weeklyRing: string }) {
-  const head = cell.headline != null ? cell.windows[cell.headline] : undefined;
-  const week =
+function windowCurrent(cell: NotchCell, w: NotchWindow | undefined, now: number) {
+  if (!w || cell.id !== 'claude') return !!w;
+  return claudeQuotaCurrent(cell.status, cell.fetchedAt, w.resetsAt, now);
+}
+
+function Ring({ cell, weeklyRing, now }: { cell: NotchCell; weeklyRing: string; now: number }) {
+  const headRaw = cell.headline != null ? cell.windows[cell.headline] : undefined;
+  const head = windowCurrent(cell, headRaw, now) ? headRaw : undefined;
+  const weekRaw =
     weeklyRing !== 'off' && cell.weekly != null && cell.weekly !== cell.headline
       ? cell.windows[cell.weekly]
       : undefined;
+  const week = windowCurrent(cell, weekRaw, now) ? weekRaw : undefined;
   // Inside, the week shares the gap with the work arc, so it stands down while that shows.
   const weekShown =
     week && !(weeklyRing === 'inside' && cell.state !== 'idle' && cell.state !== 'done');
@@ -178,13 +186,17 @@ function Ring({ cell, weeklyRing }: { cell: NotchCell; weeklyRing: string }) {
   );
 }
 
-function WindowBlock({ w, now }: { w: NotchWindow; now: number }) {
+function WindowBlock({ w, now, current }: { w: NotchWindow; now: number; current: boolean }) {
   const f = w.usedPercent / 100;
+  const reset =
+    current || !w.resetsAt
+      ? resetCopy(w.resetsAt, now)
+      : `Last reported reset: ${new Date(w.resetsAt).toLocaleString()}`;
   return (
     <div className="notch-win">
       <div className="notch-row">
         <span className="notch-label">{w.label}</span>
-        <span className="notch-reset">{resetCopy(w.resetsAt, now)}</span>
+        <span className="notch-reset">{reset}</span>
       </div>
       <div className="notch-track">
         <div
@@ -232,7 +244,11 @@ function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: 
     s => s.provider === cell.id || (s.state === 'running' && s.agents.includes(cell.id))
   );
   const stale =
-    cell.status === 'stale' || (cell.fetchedAt > 0 && now - cell.fetchedAt > 10 * 60_000);
+    cell.status === 'stale' || (cell.fetchedAt > 0 && now - cell.fetchedAt > QUOTA_STALE_MS);
+  const claudeKnown =
+    cell.id === 'claude' &&
+    cell.windows.length > 0 &&
+    cell.windows.some(w => !claudeQuotaCurrent(cell.status, cell.fetchedAt, w.resetsAt, now));
   return (
     <>
       <div className="notch-head">
@@ -254,7 +270,20 @@ function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: 
       ) : cell.windows.length === 0 ? (
         <div className="notch-note">{cell.note || 'Waiting for the first reading…'}</div>
       ) : (
-        cell.windows.map((w, i) => <WindowBlock key={`${w.label}-${i}`} w={w} now={now} />)
+        <>
+          {claudeKnown && <div className="notch-note">Last known usage — not current.</div>}
+          {cell.windows.map((w, i) => (
+            <WindowBlock
+              key={`${w.label}-${i}`}
+              w={w}
+              now={now}
+              current={
+                cell.id !== 'claude' ||
+                claudeQuotaCurrent(cell.status, cell.fetchedAt, w.resetsAt, now)
+              }
+            />
+          ))}
+        </>
       )}
       {sessions.length > 0 && (
         <div className="notch-sessions">
@@ -650,23 +679,26 @@ export function NotchApp() {
             <EnhanceCell phase={phase} />
             {cells.map(cell => {
               const head = cell.headline != null ? cell.windows[cell.headline] : undefined;
+              const live = !!head && (cell.id !== 'claude' || windowCurrent(cell, head, now));
               const stale =
                 cell.status === 'stale' ||
-                (cell.fetchedAt > 0 && now - cell.fetchedAt > 10 * 60_000);
+                (cell.fetchedAt > 0 && now - cell.fetchedAt > QUOTA_STALE_MS);
               return (
                 <div key={cell.id} className="notch-cell" data-cell={cell.id}>
-                  <div className={`notch-ringwrap${stale ? ' notch-dim' : ''}`}>
-                    <Ring cell={cell} weeklyRing={snap.config.weeklyRing} />
+                  <div
+                    className={`notch-ringwrap${stale || (cell.id === 'claude' && head && !live) ? ' notch-dim' : ''}`}
+                  >
+                    <Ring cell={cell} weeklyRing={snap.config.weeklyRing} now={now} />
                     <div
-                      className={`notch-glyph${head && head.usedPercent >= 100 ? ' notch-dim' : ''}`}
+                      className={`notch-glyph${live && head && head.usedPercent >= 100 ? ' notch-dim' : ''}`}
                     >
                       <Glyph id={cell.id} />
                     </div>
                   </div>
                   <div className="notch-pct">
-                    {head
+                    {live && head
                       ? `${pctText(head.usedPercent)}%`
-                      : hasMeasured(cell.measured)
+                      : cell.windows.length === 0 && hasMeasured(cell.measured)
                         ? fmtTokens(cell.measured.tokens5h)
                         : '—'}
                   </div>

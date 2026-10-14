@@ -6,6 +6,7 @@ mod acp;
 mod agents;
 mod auth;
 mod capture;
+mod claude_desktop;
 mod commands;
 mod context;
 mod db;

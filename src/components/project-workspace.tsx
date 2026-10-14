@@ -67,6 +67,7 @@ import {
 } from '@/components/project-picker';
 import { CHAT_TAB, setActiveTab } from '@/lib/terminals';
 import { useDraft } from '@/lib/use-draft';
+import { capturePromptIsWide } from '@/lib/prompt-format';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { cn } from '@/lib/utils';
 import type { View } from '@/components/app-sidebar';
@@ -75,6 +76,7 @@ import { AgentChatsPane } from '@/components/workspace/agent-chats-pane';
 import { AgentTabs } from '@/components/workspace/agent-terminals';
 import { ConnectionsNav } from '@/components/workspace/connections-nav';
 import { TeamAgentsPane } from '@/components/workspace/team-agents-pane';
+import { CapturePromptText } from '@/components/workspace/capture-prompt-text';
 import { CAPTURES_PANE_NAME, groupCaptures } from '@/components/workspace/capture-sessions';
 import { ChangesPane } from '@/components/workspace/changes-pane';
 import {
@@ -937,49 +939,52 @@ export function ProjectWorkspace({
             </Button>
           </div>
         )}
-        {ideTurnOrder.map(p => (
-          <React.Fragment key={p.id}>
-            <Message from="user" className="mr-auto ml-0 justify-start">
-              <MessageContent className="group-[.is-user]:ml-0">
-                <span className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <SourceMark source={(p.source || '').trim().toLowerCase() as SourceFilter} />
-                    <span className="font-medium text-foreground">
-                      {sourceMeta(p.source).label}
+        {ideTurnOrder.map(p => {
+          const wide = capturePromptIsWide(p.text);
+          return (
+            <React.Fragment key={p.id}>
+              <Message from="user" className="mr-auto ml-0 justify-start">
+                <MessageContent className={cn('group-[.is-user]:ml-0', wide && 'w-full')}>
+                  <span className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <SourceMark source={(p.source || '').trim().toLowerCase() as SourceFilter} />
+                      <span className="font-medium text-foreground">
+                        {sourceMeta(p.source).label}
+                      </span>
+                      <span className="truncate">{new Date(p.at).toLocaleString()}</span>
                     </span>
-                    <span className="truncate">{new Date(p.at).toLocaleString()}</span>
+                    <button
+                      type="button"
+                      aria-pressed={!!p.favorite}
+                      aria-label={p.favorite ? 'Unfavourite' : 'Favourite'}
+                      className={p.favorite ? 'text-foreground' : 'hover:text-foreground'}
+                      onClick={() => onToggleFavorite(p.id, !p.favorite)}
+                    >
+                      {p.favorite ? '★' : '☆'}
+                    </button>
                   </span>
+                  <CapturePromptText text={p.text} />
+                  {/* Always stated, so "no changes" is a fact rather than a missing control. */}
                   <button
                     type="button"
-                    aria-pressed={!!p.favorite}
-                    aria-label={p.favorite ? 'Unfavourite' : 'Favourite'}
-                    className={p.favorite ? 'text-foreground' : 'hover:text-foreground'}
-                    onClick={() => onToggleFavorite(p.id, !p.favorite)}
+                    title="Open the file changes"
+                    className="mt-1 flex w-fit items-center gap-1.5 rounded-md border bg-background px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    onClick={() => {
+                      setSelectedPrompt(p);
+                      setPromptFrom('chat');
+                      setPane('prompt');
+                    }}
                   >
-                    {p.favorite ? '★' : '☆'}
+                    <FileText className="size-3.5 shrink-0" />
+                    {p.changes ?? 0} file{p.changes === 1 ? '' : 's'} changed
+                    {p.revertedChanges ? ` · ${p.revertedChanges} reverted` : ''}
+                    <ChevronRightIcon className="size-3.5 shrink-0 opacity-60" />
                   </button>
-                </span>
-                {p.text}
-                {/* Always stated, so "no changes" is a fact rather than a missing control. */}
-                <button
-                  type="button"
-                  title="Open the file changes"
-                  className="mt-1 flex w-fit items-center gap-1.5 rounded-md border bg-background px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                  onClick={() => {
-                    setSelectedPrompt(p);
-                    setPromptFrom('chat');
-                    setPane('prompt');
-                  }}
-                >
-                  <FileText className="size-3.5 shrink-0" />
-                  {p.changes ?? 0} file{p.changes === 1 ? '' : 's'} changed
-                  {p.revertedChanges ? ` · ${p.revertedChanges} reverted` : ''}
-                  <ChevronRightIcon className="size-3.5 shrink-0 opacity-60" />
-                </button>
-              </MessageContent>
-            </Message>
-          </React.Fragment>
-        ))}
+                </MessageContent>
+              </Message>
+            </React.Fragment>
+          );
+        })}
       </>
     );
 

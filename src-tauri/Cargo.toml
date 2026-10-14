@@ -54,6 +54,10 @@ futures = "0.3"
 chrono = "0.4"
 async-trait = "0.1"
 portable-pty = "0.9"
+# Claude Desktop seals its sign-in with AES. Windows is GCM (ring, already
+# present). Mac and Linux still use the older CBC form.
+aes = "0.8"
+cbc = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"

@@ -221,9 +221,7 @@ pub fn provider_windows(agent_id: &str) -> Vec<Value> {
         "codex" => codex_rate_limits_cached()
             .map(|rl| codex_windows(&rl))
             .unwrap_or_default(),
-        "claude" => live_cached("claude", claude_live_fetch)
-            .map(|v| claude_windows(&v))
-            .unwrap_or_default(),
+        "claude" => claude_cached_windows(),
         "cursor" => live_cached("cursor", cursor_live_fetch)
             .map(|v| cursor_windows(&v))
             .unwrap_or_default(),
@@ -585,6 +583,8 @@ enum ClaudeStore {
 struct LoadedClaude {
     store: ClaudeStore,
     blob: Value,
+    /// The credentials file this blob was read from, when it lives in a file.
+    file: PathBuf,
 }
 
 enum ClaudeRefresh {
@@ -605,20 +605,40 @@ fn oauth_token_from_credentials(raw: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn credentials_file() -> std::path::PathBuf {
     crate::paths::home_dir()
         .join(".claude")
         .join(".credentials.json")
 }
 
-fn read_credentials_file() -> Result<Option<Value>, ()> {
-    match std::fs::read_to_string(credentials_file()) {
+fn read_credentials_at(path: &std::path::Path) -> Result<Option<Value>, ()> {
+    match std::fs::read_to_string(path) {
         Ok(raw) => match serde_json::from_str::<Value>(&raw) {
             Ok(v) if v.get("claudeAiOauth").is_some() => Ok(Some(v)),
             _ => Ok(None),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(()),
+    }
+}
+
+/// `.credentials.json` is what the CLI writes. `credentials.json` is the same
+/// blob under the other name some installs use.
+fn read_credentials_dir(dir: &std::path::Path) -> Result<Option<(PathBuf, Value)>, ()> {
+    let mut failed = false;
+    for name in [".credentials.json", "credentials.json"] {
+        let path = dir.join(name);
+        match read_credentials_at(&path) {
+            Ok(Some(blob)) => return Ok(Some((path, blob))),
+            Ok(None) => {}
+            Err(()) => failed = true,
+        }
+    }
+    if failed {
+        Err(())
+    } else {
+        Ok(None)
     }
 }
 
@@ -636,16 +656,18 @@ fn load_claude_blob() -> Result<Option<LoadedClaude>, ()> {
                         return Ok(Some(LoadedClaude {
                             store: ClaudeStore::Keychain,
                             blob,
+                            file: credentials_file(),
                         }));
                     }
                 }
             }
             Ok(None) => {}
             Err(()) => {
-                return match read_credentials_file() {
-                    Ok(Some(blob)) => Ok(Some(LoadedClaude {
+                return match read_credentials_dir(&crate::paths::home_dir().join(".claude")) {
+                    Ok(Some((file, blob))) => Ok(Some(LoadedClaude {
                         store: ClaudeStore::File,
                         blob,
+                        file,
                     })),
                     Ok(None) => Err(()),
                     Err(()) => Err(()),
@@ -653,10 +675,11 @@ fn load_claude_blob() -> Result<Option<LoadedClaude>, ()> {
             }
         }
     }
-    match read_credentials_file() {
-        Ok(Some(blob)) => Ok(Some(LoadedClaude {
+    match read_credentials_dir(&crate::paths::home_dir().join(".claude")) {
+        Ok(Some((file, blob))) => Ok(Some(LoadedClaude {
             store: ClaudeStore::File,
             blob,
+            file,
         })),
         Ok(None) => Ok(None),
         Err(()) => Err(()),
@@ -665,9 +688,16 @@ fn load_claude_blob() -> Result<Option<LoadedClaude>, ()> {
 
 /// An access token that is still inside its expiry, skew included.
 /// A blob with no `expiresAt` is used as-is until a usage call rejects it.
+fn json_epoch_ms(v: &Value) -> u64 {
+    v.as_u64()
+        .or_else(|| v.as_i64().filter(|n| *n > 0).map(|n| n as u64))
+        .or_else(|| v.as_f64().filter(|n| *n > 0.0).map(|n| n as u64))
+        .unwrap_or(0)
+}
+
 fn claude_access_fresh(oauth: &Value, now: u64) -> Option<String> {
     let token = oauth["accessToken"].as_str().filter(|t| !t.is_empty())?;
-    let exp = oauth["expiresAt"].as_u64().unwrap_or(0);
+    let exp = json_epoch_ms(&oauth["expiresAt"]);
     if exp == 0 || exp > now.saturating_add(CLAUDE_REFRESH_SKEW_MS) {
         Some(token.to_string())
     } else {
@@ -770,27 +800,26 @@ fn refresh_claude_blob(blob: &mut Value) -> ClaudeRefresh {
     ClaudeRefresh::Ready(access)
 }
 
-fn save_claude_blob(store: ClaudeStore, blob: &Value) -> bool {
+fn save_claude_blob(store: ClaudeStore, file: &std::path::Path, blob: &Value) -> bool {
     let Ok(text) = serde_json::to_string(blob) else {
         return false;
     };
     let saved = match store {
         ClaudeStore::Keychain => save_keychain(&text),
-        ClaudeStore::File => save_credentials_file(&text),
+        ClaudeStore::File => save_credentials_file(file, &text),
     };
     if !saved {
         // One retry: a rotated refresh token that never lands leaves the
         // next `claude` start with the old, now-dead grant.
         return match store {
             ClaudeStore::Keychain => save_keychain(&text),
-            ClaudeStore::File => save_credentials_file(&text),
+            ClaudeStore::File => save_credentials_file(file, &text),
         };
     }
     true
 }
 
-fn save_credentials_file(text: &str) -> bool {
-    let path = credentials_file();
+fn save_credentials_file(path: &std::path::Path, text: &str) -> bool {
     let Some(dir) = path.parent() else {
         return false;
     };
@@ -874,8 +903,15 @@ fn clear_dead_grant() {
 
 /// A bearer token Claude Code would send, refreshing first when the stored
 /// access token is expired. The new tokens are written back so the next
-/// `claude` start sees them too.
-fn claude_bearer(store: ClaudeStore, blob: &mut Value) -> Result<String, ClaudeRefresh> {
+/// `claude` start sees them too. An expired token is never sent: the usage
+/// endpoint answers it with 429, which reads as a rate limit rather than a
+/// sign-in that needs renewing.
+fn claude_bearer(
+    store: ClaudeStore,
+    file: &std::path::Path,
+    blob: &mut Value,
+    dir: &std::path::Path,
+) -> Result<String, ClaudeRefresh> {
     let now = now_ms();
     if let Some(token) = claude_access_fresh(&blob["claudeAiOauth"], now) {
         clear_dead_grant();
@@ -883,11 +919,23 @@ fn claude_bearer(store: ClaudeStore, blob: &mut Value) -> Result<String, ClaudeR
     }
     match refresh_claude_blob(blob) {
         ClaudeRefresh::Ready(token) => {
-            if !save_claude_blob(store, blob) {
+            if !save_claude_blob(store, file, blob) {
                 crate::paths::log_line("claude: refreshed sign-in could not be saved");
             }
             clear_dead_grant();
             Ok(token)
+        }
+        ClaudeRefresh::Later => {
+            if renew_claude_cli(dir) {
+                if let Ok(Some(reloaded)) = load_claude_dir(dir) {
+                    *blob = reloaded.blob;
+                    if let Some(token) = claude_access_fresh(&blob["claudeAiOauth"], now_ms()) {
+                        clear_dead_grant();
+                        return Ok(token);
+                    }
+                }
+            }
+            Err(ClaudeRefresh::Later)
         }
         other => Err(other),
     }
@@ -937,7 +985,8 @@ fn claude_usage(token: &str) -> (Option<u16>, Option<Value>) {
 
 fn note_claude_usage(status: Option<u16>, body: Option<Value>) -> Option<Value> {
     match status {
-        Some(401 | 403) => {
+        // 403 is access denied, not proof the sign-in is gone.
+        Some(401) => {
             crate::acp::note_auth_error("claude", Some(CLAUDE_SIGN_IN));
         }
         Some(s) if s < 400 => {
@@ -954,32 +1003,99 @@ fn note_claude_usage(status: Option<u16>, body: Option<Value>) -> Option<Value> 
 /// left holding a dead grant. A rejected refresh token is the same "run
 /// `/login`" state the CLI shows. A good answer clears that note.
 fn claude_live_fetch() -> Option<Value> {
-    let LoadedClaude { store, mut blob } = match load_claude_blob() {
+    // The Claude app's Usage screen is this sign-in. Claude Code's own
+    // credential file can be a different account and sit at 0% while the
+    // app shows a real session.
+    if let Some(token) = crate::claude_desktop::access_token() {
+        let (status, body) = claude_usage(&token);
+        if matches!(status, Some(s) if s < 400) {
+            if let Some(body) = body {
+                if !claude_windows(&body).is_empty() {
+                    crate::acp::note_auth_error("claude", None);
+                    return Some(body);
+                }
+            }
+        }
+    }
+    let dirs = claude_profile_dirs();
+    if dirs.len() <= 1 {
+        let dir = dirs
+            .first()
+            .cloned()
+            .unwrap_or_else(|| crate::paths::home_dir().join(".claude"));
+        return fetch_claude_or_cli(&dir);
+    }
+    let mut windows = Vec::new();
+    for dir in &dirs {
+        let Some(body) = fetch_claude_or_cli(dir) else {
+            continue;
+        };
+        let mut part = claude_windows(&body);
+        if let Some(slug) = claude_profile_slug(dir) {
+            for w in &mut part {
+                if let Some(id) = w["id"].as_str().map(str::to_string) {
+                    w["id"] = json!(format!("{id}@{slug}"));
+                }
+                if let Some(label) = w["label"].as_str() {
+                    w["label"] = json!(format!("{slug} · {label}"));
+                }
+            }
+        }
+        windows.extend(part);
+    }
+    (!windows.is_empty()).then(|| json!({ "openpromptProfiles": true, "windows": windows }))
+}
+
+fn fetch_claude_or_cli(dir: &std::path::Path) -> Option<Value> {
+    let body = fetch_claude_dir(dir);
+    if body.as_ref().is_some_and(|v| !claude_windows(v).is_empty()) {
+        return body;
+    }
+    // A known signed-out account, or a secondary profile, does not get a
+    // `claude /usage` process. That command is the fallback when the endpoint
+    // for the default account answered nothing.
+    if claude_profile_slug(dir).is_some() || crate::acp::auth_error_of("claude").is_some() {
+        return body;
+    }
+    claude_cli_body(dir).or(body)
+}
+
+fn fetch_claude_dir(dir: &std::path::Path) -> Option<Value> {
+    let LoadedClaude {
+        store,
+        file,
+        mut blob,
+    } = match load_claude_dir(dir) {
         Ok(Some(loaded)) => loaded,
         Ok(None) => {
-            crate::acp::note_auth_error(
-                "claude",
-                Some("Claude Code isn't signed in. Run `claude` in a terminal and `/login`, then Refresh."),
-            );
+            if claude_profile_slug(dir).is_none() {
+                crate::acp::note_auth_error(
+                    "claude",
+                    Some("Claude Code isn't signed in. Run `claude` in a terminal and `/login`, then Refresh."),
+                );
+            }
             return None;
         }
         // unreadable is unknown, not signed out: say nothing
         Err(()) => return None,
     };
-    let token = match claude_bearer(store, &mut blob) {
+    let token = match claude_bearer(store, &file, &mut blob, dir) {
         Ok(token) => token,
         Err(ClaudeRefresh::Dead) => {
-            crate::acp::note_auth_error("claude", Some(CLAUDE_SIGN_IN));
+            if claude_profile_slug(dir).is_none() {
+                crate::acp::note_auth_error("claude", Some(CLAUDE_SIGN_IN));
+            }
             return None;
         }
         Err(_) => return None,
     };
     let (mut status, mut body) = claude_usage(&token);
     // A token that still looked fresh was refused. One refresh, then stop.
-    if matches!(status, Some(401 | 403)) {
+    // 403 is not a dead sign-in, so it is not refreshed away.
+    if matches!(status, Some(401)) {
         match refresh_claude_blob(&mut blob) {
             ClaudeRefresh::Ready(next) => {
-                if !save_claude_blob(store, &blob) {
+                if !save_claude_blob(store, &file, &blob) {
                     crate::paths::log_line("claude: refreshed sign-in could not be saved");
                 }
                 let again = claude_usage(&next);
@@ -987,7 +1103,9 @@ fn claude_live_fetch() -> Option<Value> {
                 body = again.1;
             }
             ClaudeRefresh::Dead => {
-                crate::acp::note_auth_error("claude", Some(CLAUDE_SIGN_IN));
+                if claude_profile_slug(dir).is_none() {
+                    crate::acp::note_auth_error("claude", Some(CLAUDE_SIGN_IN));
+                }
                 return None;
             }
             ClaudeRefresh::Later => return None,
@@ -996,11 +1114,317 @@ fn claude_live_fetch() -> Option<Value> {
     note_claude_usage(status, body)
 }
 
+/// Last time a `claude -p` renewal was started, so a token that will not
+/// renew is not launched on every poll.
+static CLAUDE_RENEW_AT: Mutex<u64> = Mutex::new(0);
+
+fn claude_cli_names() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["claude.exe", "claude.cmd"]
+    } else {
+        &["claude"]
+    }
+}
+
+fn claude_desktop_owned(path: &std::path::Path) -> bool {
+    let s = path
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('/', "\\");
+    s.contains("\\anthropicclaude\\")
+        || s.contains("\\windowsapps\\")
+        || s.contains("\\claude\\claude-code\\")
+}
+
+fn claude_in_dir(dir: &std::path::Path) -> Option<PathBuf> {
+    for name in claude_cli_names() {
+        let path = dir.join(name);
+        if path.is_file() && !claude_desktop_owned(&path) {
+            return Some(path);
+        }
+    }
+    let nested = dir
+        .join("node_modules")
+        .join("@anthropic-ai")
+        .join("claude-code")
+        .join("bin")
+        .join(if cfg!(windows) {
+            "claude.exe"
+        } else {
+            "claude"
+        });
+    (nested.is_file() && !claude_desktop_owned(&nested)).then_some(nested)
+}
+
+/// The standalone Claude Code binary. The desktop app's copy keeps its token
+/// somewhere else, so renewing with it would not update `~/.claude`.
+fn claude_cli() -> Option<PathBuf> {
+    let home = crate::paths::home_dir();
+    let mut dirs = vec![
+        home.join(".local").join("bin"),
+        home.join(".claude").join("local"),
+        home.join(".bun").join("bin"),
+        home.join(".volta").join("bin"),
+        home.join(".npm-global").join("bin"),
+    ];
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            dirs.push(PathBuf::from(appdata).join("npm"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(local).join("pnpm"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/bin"));
+    }
+    let nvm = home.join(".nvm").join("versions").join("node");
+    if let Ok(rd) = std::fs::read_dir(&nvm) {
+        let mut versions: Vec<_> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        versions.sort();
+        for version in versions.into_iter().rev().take(8) {
+            dirs.push(version.join("bin"));
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    dirs.into_iter().find_map(|dir| claude_in_dir(&dir))
+}
+
+fn scrub_claude_env(cmd: &mut std::process::Command) {
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        if name == "CLAUDECODE" || name.starts_with("CLAUDE_CODE_") {
+            cmd.env_remove(key);
+        }
+    }
+}
+
+fn usage_scratch() -> PathBuf {
+    let path = crate::paths::app_data_dir().join("usage-scratch");
+    let _ = std::fs::create_dir_all(&path);
+    path
+}
+
+fn wait_child(child: &mut std::process::Child, timeout: std::time::Duration) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if start.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(_) => return false,
+        }
+    }
+}
+
+/// `claude -p` starts up, which is where an aged token is renewed, then exits
+/// for want of a prompt. Only near expiry, and at most once every ten minutes.
+fn renew_claude_cli(dir: &std::path::Path) -> bool {
+    let now = now_ms();
+    {
+        let mut at = CLAUDE_RENEW_AT.lock().unwrap_or_else(|e| e.into_inner());
+        if now.saturating_sub(*at) < 10 * 60_000 {
+            return false;
+        }
+        *at = now;
+    }
+    let Some(cli) = claude_cli() else {
+        return false;
+    };
+    let before = read_credentials_dir(dir)
+        .ok()
+        .flatten()
+        .and_then(|(_, blob)| {
+            let exp = json_epoch_ms(&blob["claudeAiOauth"]["expiresAt"]);
+            (exp > 0).then_some(exp)
+        });
+    let mut cmd = crate::proc::command(&cli);
+    cmd.arg("-p");
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::null());
+    cmd.stderr(std::process::Stdio::null());
+    cmd.current_dir(usage_scratch());
+    scrub_claude_env(&mut cmd);
+    if claude_profile_slug(dir).is_some() {
+        cmd.env("CLAUDE_CONFIG_DIR", dir);
+    }
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
+    let _ = wait_child(&mut child, std::time::Duration::from_secs(30));
+    let after = read_credentials_dir(dir)
+        .ok()
+        .flatten()
+        .and_then(|(_, blob)| {
+            let exp = json_epoch_ms(&blob["claudeAiOauth"]["expiresAt"]);
+            (exp > 0).then_some(exp)
+        });
+    matches!((after, before), (Some(a), Some(b)) if a > b)
+}
+
+fn claude_cli_body(dir: &std::path::Path) -> Option<Value> {
+    let cli = claude_cli()?;
+    let mut cmd = crate::proc::command(&cli);
+    cmd.args([
+        "--print",
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        "/usage",
+    ]);
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::null());
+    cmd.current_dir(usage_scratch());
+    scrub_claude_env(&mut cmd);
+    if claude_profile_slug(dir).is_some() {
+        cmd.env("CLAUDE_CONFIG_DIR", dir);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let _ = wait_child(&mut child, std::time::Duration::from_secs(20));
+    let mut text = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        use std::io::Read;
+        let _ = stdout.read_to_string(&mut text);
+    }
+    let body = claude_usage_text_as_api(&text);
+    (!claude_windows(&body).is_empty()).then_some(body)
+}
+
+/// `claude /usage` text, in the same shape as the OAuth usage response.
+fn claude_usage_text_as_api(text: &str) -> Value {
+    let mut limits = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("Current ") else {
+            continue;
+        };
+        let (kind, after) = if let Some(after) = rest.strip_prefix("session:") {
+            ("session".to_string(), after.trim())
+        } else if let Some(after) = rest.strip_prefix("week (") {
+            let Some((name, after)) = after.split_once("):") else {
+                continue;
+            };
+            (claude_week_kind(name.trim()), after.trim())
+        } else {
+            continue;
+        };
+        let Some(percent) = leading_percent(after) else {
+            continue;
+        };
+        limits.push(json!({ "kind": kind, "percent": percent }));
+    }
+    json!({ "limits": limits })
+}
+
+fn claude_week_kind(name: &str) -> String {
+    let name = name.to_ascii_lowercase();
+    if name == "all models" {
+        return "weekly_all".into();
+    }
+    let slug: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    format!("weekly_{slug}")
+}
+
+fn leading_percent(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let end = text.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+    if end == 0 || !text[end..].starts_with('%') {
+        return None;
+    }
+    text[..end].parse().ok()
+}
+
+/// `~/.claude` plus every `~/.claude-<slug>` that already holds a sign-in.
+fn claude_profile_dirs() -> Vec<PathBuf> {
+    let home = crate::paths::home_dir();
+    let mut extra = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&home) {
+        for ent in rd.flatten() {
+            let path = ent.path();
+            if claude_profile_slug(&path).is_none() || !path.is_dir() {
+                continue;
+            }
+            if read_credentials_dir(&path).ok().flatten().is_none() {
+                continue;
+            }
+            extra.push(path);
+        }
+    }
+    extra.sort();
+    let mut out = vec![home.join(".claude")];
+    out.extend(extra);
+    out
+}
+
+fn claude_profile_slug(dir: &std::path::Path) -> Option<String> {
+    let name = dir.file_name()?.to_str()?;
+    let slug = name.strip_prefix(".claude-")?;
+    (!slug.is_empty()).then(|| slug.to_string())
+}
+
+fn load_claude_dir(dir: &std::path::Path) -> Result<Option<LoadedClaude>, ()> {
+    if claude_profile_slug(dir).is_none() {
+        return load_claude_blob();
+    }
+    match read_credentials_dir(dir) {
+        Ok(Some((file, blob))) => Ok(Some(LoadedClaude {
+            store: ClaudeStore::File,
+            blob,
+            file,
+        })),
+        Ok(None) => Ok(None),
+        Err(()) => Err(()),
+    }
+}
+
+fn claude_cached_windows() -> Vec<Value> {
+    live_cached("claude", claude_live_fetch)
+        .map(|v| {
+            if v.get("openpromptProfiles").and_then(|b| b.as_bool()) == Some(true) {
+                v["windows"].as_array().cloned().unwrap_or_default()
+            } else {
+                claude_windows(&v)
+            }
+        })
+        .unwrap_or_default()
+}
+
 fn claude_reset(v: &Value) -> Option<u64> {
-    v.get("resets_at").and_then(|r| {
-        r.as_str()
-            .and_then(iso_ms)
-            .or_else(|| r.as_u64().map(|s| s * 1000))
+    let r = v.get("resets_at")?;
+    if let Some(s) = r.as_str() {
+        return iso_ms(s);
+    }
+    let n = json_epoch_ms(r);
+    if n == 0 {
+        return None;
+    }
+    // Seconds and milliseconds both show up. A 2026 timestamp in seconds is
+    // ~1.7e9; in milliseconds it is ~1.7e12.
+    Some(if n > 10_000_000_000 {
+        n
+    } else {
+        n.saturating_mul(1000)
     })
 }
 
@@ -1072,9 +1496,6 @@ fn claude_windows(v: &Value) -> Vec<Value> {
             let Some(percent) = lim["percent"].as_f64() else {
                 continue;
             };
-            let Some(resets) = claude_reset(lim) else {
-                continue;
-            };
             let label = claude_limit_label(kind, lim);
             push(
                 &mut out,
@@ -1082,18 +1503,46 @@ fn claude_windows(v: &Value) -> Vec<Value> {
                 kind,
                 &label,
                 percent,
-                Some(resets),
+                claude_reset(lim),
                 claude_soft(kind),
             );
         }
     }
 
-    for (key, id, label, soft) in [
-        ("five_hour", "session", "current session", false),
-        ("seven_day", "weekly_all", "weekly · all models", false),
-        ("seven_day_opus", "weekly_opus", "weekly · Opus", true),
-        ("seven_day_sonnet", "weekly_sonnet", "weekly · Sonnet", true),
-    ] {
+    // Named windows fill a kind `limits` dropped. Deduping by id alone showed
+    // "weekly · all models" twice: `limits` says `weekly_all` and `seven_day`
+    // is the same window under another name.
+    let named: [(&str, &str, &str, bool, &[&str]); 4] = [
+        (
+            "five_hour",
+            "session",
+            "current session",
+            false,
+            &["session", "five_hour"],
+        ),
+        (
+            "seven_day",
+            "weekly_all",
+            "weekly · all models",
+            false,
+            &["seven_day", "weekly_all", "weekly"],
+        ),
+        (
+            "seven_day_opus",
+            "weekly_opus",
+            "weekly · Opus",
+            true,
+            &["seven_day_opus", "weekly_opus"],
+        ),
+        (
+            "seven_day_sonnet",
+            "weekly_sonnet",
+            "weekly · Sonnet",
+            true,
+            &["seven_day_sonnet", "weekly_sonnet"],
+        ),
+    ];
+    for (key, id, label, soft, alias) in named {
         let w = &v[key];
         if !w.is_object() {
             continue;
@@ -1101,9 +1550,115 @@ fn claude_windows(v: &Value) -> Vec<Value> {
         let Some(used) = w.get("utilization").and_then(Value::as_f64) else {
             continue;
         };
-        push(&mut out, &mut seen, id, label, used, claude_reset(w), soft);
+        let resets = claude_reset(w);
+        let dup = out.iter().any(|existing| {
+            alias.contains(&existing["id"].as_str().unwrap_or(""))
+                || existing["label"].as_str() == Some(label)
+                || (resets.is_some()
+                    && existing["resetsAt"].as_u64().map(|r| r / 1000) == resets.map(|r| r / 1000)
+                    && (existing["usedPercent"].as_f64().unwrap_or(-1.0) - used).abs() < 0.5)
+        });
+        if dup {
+            continue;
+        }
+        push(&mut out, &mut seen, id, label, used, resets, soft);
     }
+    if let Some(spend) = claude_spend_window(v) {
+        push(
+            &mut out,
+            &mut seen,
+            "spend",
+            spend["label"].as_str().unwrap_or("spend limit"),
+            spend["usedPercent"].as_f64().unwrap_or(0.0),
+            spend["resetsAt"].as_u64(),
+            false,
+        );
+    }
+    out.sort_by_key(|w| match w["id"].as_str() {
+        Some("session") => 0,
+        Some(id) if id.starts_with("session@") => 0,
+        Some("spend") => 2,
+        Some(id) if id.starts_with("spend@") => 2,
+        _ => 1,
+    });
     out
+}
+
+/// A credit seat reports no session window. Its usage is `spend`: used and
+/// limit in minor units. `spend.percent` is rounded to a whole percent, so
+/// $2.97 of $200 would read as 1% instead of 1.485%.
+fn claude_spend_window(v: &Value) -> Option<Value> {
+    let spend = v.get("spend")?;
+    if spend.get("enabled").and_then(Value::as_bool) == Some(false) {
+        return None;
+    }
+    let minor = |key: &str| {
+        spend
+            .get(key)
+            .and_then(|m| m.get("amount_minor"))
+            .and_then(Value::as_f64)
+    };
+    let used = minor("used")?;
+    let limit = minor("limit")?;
+    if !(limit > 0.0) {
+        return None;
+    }
+    let money = |key: &str, amount: f64| {
+        let block = spend.get(key);
+        let exp = block
+            .and_then(|m| m.get("exponent"))
+            .and_then(Value::as_i64)
+            .unwrap_or(2)
+            .clamp(0, 6);
+        let currency = block
+            .and_then(|m| m.get("currency"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        format!(
+            "{:.*} {currency}",
+            exp as usize,
+            amount / 10f64.powi(exp as i32)
+        )
+        .trim_end()
+        .to_string()
+    };
+    let resets = if v["extra_usage"]["monthly_limit"].as_f64().is_some() {
+        Some(utc_month_end_ms(now_ms()))
+    } else {
+        None
+    };
+    Some(json!({
+        "label": format!("spend limit ({} / {})", money("used", used), money("limit", limit)),
+        "usedPercent": (used / limit * 100.0).clamp(0.0, 100.0),
+        "resetsAt": resets,
+    }))
+}
+
+fn utc_month_end_ms(now: u64) -> u64 {
+    let secs = (now / 1000) as i64;
+    let days = secs.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+    let start = days_from_civil(ny, nm, 1);
+    (start as u64).saturating_mul(86_400_000)
+}
+
+/// Days since Unix epoch for a UTC civil date. Howard Hinnant's algorithm.
+fn days_from_civil(y: i64, m: u64, d: u64) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
 }
 
 // -- Cursor: the dashboard's usage-summary endpoint --
@@ -1504,7 +2059,7 @@ fn antigravity_windows(v: &Value) -> Vec<Value> {
 
 // ---- measured Claude usage (actual tokens, from its own session logs) ----
 
-/// Epoch ms from an ISO-8601 UTC timestamp.
+/// Epoch ms from an ISO-8601 timestamp, honoring a numeric zone offset.
 fn iso_ms(ts: &str) -> Option<u64> {
     if ts.len() < 19 {
         return None;
@@ -1515,16 +2070,57 @@ fn iso_ms(ts: &str) -> Option<u64> {
     if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
         return None;
     }
+    let offset = iso_offset_ms(ts);
     let y = y - i64::from(mo <= 2);
     let era = y.div_euclid(400);
     let yoe = (y - era * 400) as u64;
     let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe as i64 - 719_468;
-    u64::try_from(days)
+    let utc = u64::try_from(days)
         .ok()?
         .checked_mul(86_400_000)?
-        .checked_add(h * 3_600_000 + mi * 60_000 + s * 1000)
+        .checked_add(h * 3_600_000 + mi * 60_000 + s * 1000)?;
+    // The clock digits are in the offset's zone. `+05:30` means UTC is earlier.
+    if offset >= 0 {
+        utc.checked_sub(offset as u64)
+    } else {
+        utc.checked_add((-offset) as u64)
+    }
+}
+
+fn iso_offset_ms(ts: &str) -> i64 {
+    let bytes = ts.as_bytes();
+    let mut i = 19.min(bytes.len());
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    if i >= bytes.len() || bytes[i] == b'Z' || bytes[i] == b'z' {
+        return 0;
+    }
+    let sign = match bytes[i] {
+        b'+' => 1i64,
+        b'-' => -1,
+        _ => return 0,
+    };
+    let rest = &ts[i + 1..];
+    let (hour, minute) = if let Some((hour, minute)) = rest.split_once(':') {
+        (hour, minute)
+    } else if rest.len() >= 4 {
+        (&rest[..2], &rest[2..4])
+    } else {
+        return 0;
+    };
+    let Ok(hour) = hour.parse::<i64>() else {
+        return 0;
+    };
+    let Ok(minute) = minute.parse::<i64>() else {
+        return 0;
+    };
+    sign * (hour * 3_600_000 + minute * 60_000)
 }
 
 /// (hour bucket → tokens, requests) for one Claude transcript.
@@ -1695,9 +2291,7 @@ pub fn usage() -> Value {
                     Value::Null,
                 ),
                 "claude" => {
-                    let windows = live_cached("claude", claude_live_fetch)
-                        .map(|v| claude_windows(&v))
-                        .unwrap_or_default();
+                    let windows = claude_cached_windows();
                     // Unreachable endpoint → fall back to tokens from session logs.
                     let measured = if windows.is_empty() {
                         claude_measured().unwrap_or(Value::Null)
@@ -1974,6 +2568,36 @@ mod tests {
         assert_eq!(w[1]["label"], "weekly · all models");
         assert_eq!(w[1]["usedPercent"], 11.0);
 
+        // The session drops out of `limits` the moment it resets. `five_hour`
+        // still carries it, and it must not be replaced by the weekly window.
+        let reset = json!({
+            "limits": [{ "kind": "weekly_all", "percent": 11.0, "resets_at": "2026-08-11T08:59:59Z" }],
+            "five_hour": { "utilization": 0.0, "resets_at": "2026-08-05T22:59:59Z" },
+        });
+        let w = claude_windows(&reset);
+        assert_eq!(w.len(), 2);
+        assert_eq!(w[0]["id"], "session");
+        assert_eq!(w[0]["usedPercent"], 0.0);
+        assert_eq!(w[1]["id"], "weekly_all");
+        assert_eq!(w[1]["usedPercent"], 11.0);
+
+        // A whole-number 0 is still the session, not an empty reading, and the
+        // named window is not a second copy of the same limit.
+        let zero = json!({
+            "limits": [
+                { "kind": "session", "percent": 0, "resets_at": "2026-10-14T09:29:59.888579+00:00" },
+                { "kind": "weekly_all", "percent": 0, "resets_at": "2026-10-20T08:59:59.888599+00:00" }
+            ],
+            "five_hour": { "utilization": 0.0, "resets_at": "2026-10-14T09:29:59.888579+00:00" },
+            "seven_day": { "utilization": 0.0, "resets_at": "2026-10-20T08:59:59.888599+00:00" },
+            "spend": { "enabled": false, "limit": null }
+        });
+        let w = claude_windows(&zero);
+        assert_eq!(w.len(), 2);
+        assert_eq!(w[0]["id"], "session");
+        assert_eq!(w[0]["usedPercent"], 0.0);
+        assert_eq!(w[1]["id"], "weekly_all");
+
         // limits-only still fills the gauges — otherwise the UI falls back to
         // summing transcript tokens, which is not what the IDE shows.
         let only = json!({
@@ -1982,6 +2606,46 @@ mod tests {
         let w = claude_windows(&only);
         assert_eq!(w.len(), 1);
         assert_eq!(w[0]["usedPercent"], 42.0);
+    }
+
+    /// A credit seat has no session. The ring is the spend limit, from the
+    /// two amounts rather than the rounded `percent`.
+    #[test]
+    fn an_enterprise_seat_is_its_spend_limit() {
+        let v = json!({
+            "limits": [],
+            "five_hour": null,
+            "seven_day": null,
+            "extra_usage": { "monthly_limit": 200 },
+            "spend": {
+                "enabled": true,
+                "used": { "amount_minor": 297, "currency": "USD", "exponent": 2 },
+                "limit": { "amount_minor": 20000, "currency": "USD", "exponent": 2 }
+            }
+        });
+        let w = claude_windows(&v);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0]["id"], "spend");
+        assert!((w[0]["usedPercent"].as_f64().unwrap() - 1.485).abs() < 0.01);
+        assert!(w[0]["label"].as_str().unwrap().contains("2.97"));
+        assert!(w[0]["resetsAt"].as_u64().is_some());
+    }
+
+    #[test]
+    fn claude_usage_text_keeps_the_printed_percents() {
+        let text = "\
+Current session: 38% used · resets Oct 14, 2:59pm (Asia/Colombo)
+Current week (all models): 4% used · resets Oct 20, 2:29pm (Asia/Colombo)
+Current week (Opus): 12% used
+";
+        let w = claude_windows(&claude_usage_text_as_api(text));
+        assert_eq!(w.len(), 3);
+        assert_eq!(w[0]["id"], "session");
+        assert_eq!(w[0]["usedPercent"], 38.0);
+        assert_eq!(w[1]["id"], "weekly_all");
+        assert_eq!(w[1]["usedPercent"], 4.0);
+        assert_eq!(w[2]["id"], "weekly_opus");
+        assert_eq!(w[2]["usedPercent"], 12.0);
     }
 
     /// Cursor usage-summary becomes plan + Auto / API pools.
@@ -2157,6 +2821,10 @@ mod tests {
         // the parser round-trips its own timestamps
         assert_eq!(iso_ms(&iso(now)).unwrap() / 1000, now / 1000);
         assert_eq!(iso_ms("2026-01-01T00:00:00.000Z"), Some(1_767_225_600_000));
+        assert_eq!(
+            iso_ms("2026-01-01T05:30:00+05:30"),
+            iso_ms("2026-01-01T00:00:00Z")
+        );
         assert_eq!(iso_ms("not a time"), None);
 
         let hours = claude_file_hours(&p);

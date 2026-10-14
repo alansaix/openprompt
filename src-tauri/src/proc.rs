@@ -320,7 +320,9 @@ fn wide_path_eq(title: &[u16], path: &[u16]) -> bool {
         .iter()
         .zip(path)
         .all(|(&t, &p)| fold_ascii(t) == fold_ascii(p))
-        && (title.len() == path.len() || title[path.len()] == ' ' as u16 || title[path.len()] == '-' as u16)
+        && (title.len() == path.len()
+            || title[path.len()] == ' ' as u16
+            || title[path.len()] == '-' as u16)
 }
 
 #[cfg(windows)]
@@ -542,7 +544,8 @@ unsafe fn patch_create_process() -> bool {
                 if cstr_eq(name, b"CreateProcessW") {
                     let slot = base.add((*desc).first_thunk as usize) as *mut u64;
                     let slot = slot.add(i);
-                    ORIG_CREATE_PROCESS.store(*slot as *mut (), std::sync::atomic::Ordering::Relaxed);
+                    ORIG_CREATE_PROCESS
+                        .store(*slot as *mut (), std::sync::atomic::Ordering::Relaxed);
                     if rewrite_iat(slot, create_process_hook as *const () as usize as u64) {
                         return true;
                     }
@@ -614,13 +617,7 @@ unsafe fn allow_cfg_target(func: *const ()) {
         offset: func as usize - page,
         flags: 1,
     };
-    let _ = set(
-        GetCurrentProcess(),
-        page as *const _,
-        0x1000,
-        1,
-        &mut info,
-    );
+    let _ = set(GetCurrentProcess(), page as *const _, 0x1000, 1, &mut info);
 }
 
 #[cfg(windows)]
@@ -928,8 +925,15 @@ fn drain_output(output_read: isize) {
     let mut buf = [0u8; 1024];
     loop {
         let mut n = 0u32;
-        if unsafe { ReadFile(handle, buf.as_mut_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut()) }
-            == 0
+        if unsafe {
+            ReadFile(
+                handle,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                &mut n,
+                std::ptr::null_mut(),
+            )
+        } == 0
             || n == 0
         {
             break;

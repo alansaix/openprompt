@@ -1,7 +1,7 @@
 // Right-hand detail: prompt diff, commit contents, or the agent pipeline.
 
 import * as React from 'react';
-import { CopyIcon, FolderGit2Icon, GitBranchIcon, Undo2Icon } from 'lucide-react';
+import { ChevronLeftIcon, CopyIcon, FolderGit2Icon, GitBranchIcon, Undo2Icon } from 'lucide-react';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -17,7 +17,14 @@ import { Button } from '@/components/ui/button';
 import { AgentModeView } from '@/components/agent-mode-view';
 import { FileDiff } from '@/components/diff-sheet';
 import { CapturePromptText } from '@/components/workspace/capture-prompt-text';
-import { folderBasename, groupFileChanges, PaneEmpty } from '@/components/workspace/shared';
+import {
+  folderBasename,
+  groupFileChanges,
+  PaneEmpty,
+  sourceMeta,
+  STATUS_MARK,
+} from '@/components/workspace/shared';
+import { cn } from '@/lib/utils';
 import { type FileChange, type GitCommit, type Prompt } from '@/store';
 
 /** Agent Mode fills the right pane; the left sidebar lists saved chats. */
@@ -94,10 +101,48 @@ function lineDelta(change: FileChange) {
   return { added, removed };
 }
 
+/** How tall the prompt starts. Short, so the files stay the main part of the pane. */
+const PROMPT_HEIGHT_DEFAULT = 120;
+const PROMPT_HEIGHT_MIN = 64;
+const PROMPT_HEIGHT_MAX = 480;
+const PROMPT_HEIGHT_KEY = 'openprompt.capturePromptHeight';
+/** Room left for the file list, however far the prompt is dragged. */
+const FILES_MIN = 144;
+
+function readPromptHeight() {
+  try {
+    const n = parseInt(localStorage.getItem(PROMPT_HEIGHT_KEY) ?? '', 10);
+    if (!Number.isNaN(n)) return Math.min(PROMPT_HEIGHT_MAX, Math.max(PROMPT_HEIGHT_MIN, n));
+  } catch {
+    /* ignore */
+  }
+  return PROMPT_HEIGHT_DEFAULT;
+}
+
+function changeKind(change: FileChange) {
+  if (change.before == null) return STATUS_MARK.added;
+  if (change.after == null) return STATUS_MARK.deleted;
+  return STATUS_MARK.modified;
+}
+
+/** Directory fades first so the file name stays readable in a narrow column. */
+function ChangePath({ path }: { path: string }) {
+  const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+  if (slash <= 0) return <span className="min-w-0 flex-1 truncate">{path}</span>;
+  return (
+    <span className="flex min-w-0 flex-1 items-baseline">
+      <span className="min-w-0 truncate text-muted-foreground">{path.slice(0, slash + 1)}</span>
+      <span className="max-w-[70%] shrink-0 truncate text-foreground">{path.slice(slash + 1)}</span>
+    </span>
+  );
+}
+
 export function PromptDiffPane({
   prompt,
   changes,
   busy,
+  backLabel,
+  onBack,
   onCopy,
   onRevert,
   onDiscardFile,
@@ -105,6 +150,9 @@ export function PromptDiffPane({
   prompt: Prompt | null;
   changes: FileChange[];
   busy: boolean;
+  /** Where one step up lands: Captures, or Usage. */
+  backLabel: string;
+  onBack: () => void;
   onCopy: () => void;
   onRevert: () => void;
   onDiscardFile: (change: FileChange) => void;
@@ -112,6 +160,36 @@ export function PromptDiffPane({
   const [revertOpen, setRevertOpen] = React.useState(false);
   const [discardTarget, setDiscardTarget] = React.useState<FileChange | null>(null);
   const [openId, setOpenId] = React.useState<string | null>(null);
+  const [promptHeight, setPromptHeight] = React.useState(readPromptHeight);
+  const paneRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(PROMPT_HEIGHT_KEY, String(promptHeight));
+    } catch {
+      /* ignore */
+    }
+  }, [promptHeight]);
+  const onPromptResizePointerDown = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = promptHeight;
+    const room = paneRef.current ? paneRef.current.clientHeight - FILES_MIN : PROMPT_HEIGHT_MAX;
+    const cap = Math.max(PROMPT_HEIGHT_MIN, Math.min(PROMPT_HEIGHT_MAX, room));
+    const onMove = (ev: PointerEvent) => {
+      const next = startH + ev.clientY - startY;
+      setPromptHeight(Math.round(Math.min(cap, Math.max(PROMPT_HEIGHT_MIN, next))));
+    };
+    const onUp = () => {
+      document.removeEventListener('pointermove', onMove);
+      document.removeEventListener('pointerup', onUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+    document.addEventListener('pointermove', onMove);
+    document.addEventListener('pointerup', onUp);
+  };
   React.useEffect(() => {
     setOpenId(null);
   }, [prompt?.id]);
@@ -144,8 +222,44 @@ export function PromptDiffPane({
   }
   const revertable = changes.some(c => !c.reverted);
   const pendingCount = changes.filter(c => !c.reverted).length;
+  const source = sourceMeta(prompt.source);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex h-11 shrink-0 items-center gap-2 border-b bg-card px-2">
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-7 shrink-0 gap-0.5 px-1.5 text-sm font-normal text-muted-foreground"
+          onClick={open ? () => setOpenId(null) : onBack}
+        >
+          <ChevronLeftIcon className="size-4" />
+          {open ? 'Files' : backLabel}
+        </Button>
+        {open ? (
+          <span
+            className="min-w-0 truncate text-sm text-muted-foreground"
+            title={open.folder ?? prompt.folder ?? undefined}
+          >
+            {(open.folder ?? prompt.folder) ? (
+              <span className="text-foreground">
+                {folderBasename((open.folder ?? prompt.folder)!)} /{' '}
+              </span>
+            ) : null}
+            {open.path}
+          </span>
+        ) : (
+          <>
+            {source.logo ? (
+              <img
+                src={source.logo}
+                alt=""
+                className={source.invertDark ? 'size-4 shrink-0 dark:invert' : 'size-4 shrink-0'}
+              />
+            ) : null}
+            <span className="min-w-0 truncate text-sm">{source.label}</span>
+          </>
+        )}
+      </div>
       <AlertDialog open={revertOpen} onOpenChange={open => !busy && setRevertOpen(open)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -208,27 +322,6 @@ export function PromptDiffPane({
       </AlertDialog>
       {open ? (
         <div className="flex min-h-0 flex-1 flex-col bg-diff-canvas">
-          <div className="flex shrink-0 items-center gap-2 border-b bg-diff-panel px-3 py-2.5">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-8 shrink-0 px-2 text-sm font-normal"
-              onClick={() => setOpenId(null)}
-            >
-              ← Prompt
-            </Button>
-            <span
-              className="min-w-0 truncate text-sm font-normal leading-relaxed text-muted-foreground"
-              title={open.folder ?? prompt.folder ?? undefined}
-            >
-              {(open.folder ?? prompt.folder) ? (
-                <span className="text-foreground">
-                  {folderBasename((open.folder ?? prompt.folder)!)} /{' '}
-                </span>
-              ) : null}
-              {open.path}
-            </span>
-          </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
             <FileDiff
               key={open.id}
@@ -239,12 +332,15 @@ export function PromptDiffPane({
           </div>
         </div>
       ) : (
-        <>
-          <div className="shrink-0 space-y-2 border-b bg-diff-panel px-4 py-3">
-            <div className="max-h-72 overflow-y-auto text-sm font-normal leading-relaxed text-foreground">
+        <div ref={paneRef} className="flex min-h-0 flex-1 flex-col">
+          <div
+            className="shrink-0 overflow-y-auto bg-diff-panel px-4 py-2.5"
+            style={{ height: promptHeight, maxHeight: `calc(100% - ${FILES_MIN}px)` }}
+          >
+            <div className="text-sm font-normal leading-relaxed text-foreground">
               <CapturePromptText text={prompt.text} />
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
               <Badge variant="outline" className="font-normal">
                 {prompt.source}
               </Badge>
@@ -256,20 +352,37 @@ export function PromptDiffPane({
                   {prompt.commit ? ` · ${prompt.commit}` : ''}
                 </Badge>
               ) : null}
-            </div>
-            <div className="flex items-center gap-2 pt-0.5">
-              <span className="text-sm text-muted-foreground">
-                <span className="text-foreground">{changes.length}</span> file
-                {changes.length === 1 ? '' : 's'} changed by this prompt
-              </span>
               <Button variant="outline" size="sm" className="ml-auto shrink-0" onClick={onCopy}>
                 <CopyIcon />
                 Copy
               </Button>
+            </div>
+          </div>
+          <div className="relative h-px shrink-0 bg-border">
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize prompt"
+              aria-valuemin={PROMPT_HEIGHT_MIN}
+              aria-valuemax={PROMPT_HEIGHT_MAX}
+              aria-valuenow={promptHeight}
+              title="Drag to resize the prompt. Double-click to reset."
+              className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize touch-none hover:bg-primary/25 active:bg-primary/40"
+              onPointerDown={onPromptResizePointerDown}
+              onDoubleClick={() => setPromptHeight(PROMPT_HEIGHT_DEFAULT)}
+            />
+          </div>
+          <div className="flex min-h-0 flex-1 flex-col bg-diff-panel">
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2.5">
+              <span className="min-w-0 text-sm text-muted-foreground">
+                <span className="font-medium text-foreground">{changes.length}</span> file
+                {changes.length === 1 ? '' : 's'} changed by this prompt
+              </span>
               {changes.length > 0 && (
                 <Button
                   variant="destructive"
                   size="sm"
+                  className="ml-auto shrink-0"
                   disabled={!revertable || busy}
                   onClick={() => setRevertOpen(true)}
                 >
@@ -278,61 +391,70 @@ export function PromptDiffPane({
                 </Button>
               )}
             </div>
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-6">
-            {changes.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                No file changes recorded for this prompt.
-              </p>
-            ) : (
-              <div className="space-y-5">
-                {groups.map(group => (
-                  <div key={group.folder ?? 'files'} className="overflow-hidden border bg-card">
-                    {group.label ? (
-                      <p
-                        className="flex min-w-0 items-center gap-1.5 border-b bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
-                        title={group.folder ?? undefined}
-                      >
-                        <FolderGit2Icon className="size-3.5 shrink-0" aria-hidden />
-                        <span className="truncate font-medium text-foreground">{group.label}</span>
-                        <span className="ml-auto shrink-0 tabular-nums">
-                          {group.items.length} file{group.items.length === 1 ? '' : 's'}
-                        </span>
-                      </p>
-                    ) : null}
-                    {group.items.map(c => {
-                      const { added, removed } = deltas.get(c.id) ?? lineDelta(c);
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          className={
-                            'flex w-full items-center gap-2 border-b py-2 pr-3 pl-3 text-left text-sm last:border-b-0 hover:bg-muted/80'
-                          }
-                          onClick={() => setOpenId(c.id)}
-                        >
-                          <span className="min-w-0 flex-1 truncate font-normal leading-relaxed">
-                            {c.path}
-                            {c.reverted ? (
-                              <span className="ml-2 text-xs text-muted-foreground">reverted</span>
-                            ) : null}
-                          </span>
-                          <span className="ml-auto shrink-0 text-xs text-diff-add-fg">
-                            +{added}
-                          </span>
-                          <span className="shrink-0 text-xs text-diff-del-fg">-{removed}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ))}
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+              {changes.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
-                  Select a file to see line changes from this prompt.
+                  No file changes recorded for this prompt.
                 </p>
-              </div>
-            )}
+              ) : (
+                <div className="space-y-3">
+                  {groups.map(group => (
+                    <div key={group.folder ?? 'files'} className="overflow-hidden border bg-card">
+                      {group.label ? (
+                        <p
+                          className="flex min-w-0 items-center gap-1.5 border-b bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
+                          title={group.folder ?? undefined}
+                        >
+                          <FolderGit2Icon className="size-3.5 shrink-0" aria-hidden />
+                          <span className="truncate font-medium text-foreground">
+                            {group.label}
+                          </span>
+                          <span className="ml-auto shrink-0 tabular-nums">
+                            {group.items.length} file{group.items.length === 1 ? '' : 's'}
+                          </span>
+                        </p>
+                      ) : null}
+                      {group.items.map(c => {
+                        const { added, removed } = deltas.get(c.id) ?? lineDelta(c);
+                        const kind = changeKind(c);
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            title={c.path}
+                            className="flex w-full items-center gap-2 border-b px-3 py-2.5 text-left text-sm last:border-b-0 hover:bg-muted/80"
+                            onClick={() => setOpenId(c.id)}
+                          >
+                            <span
+                              className={cn(
+                                'w-3 shrink-0 text-center font-mono text-xs',
+                                kind.className
+                              )}
+                              title={kind.label}
+                            >
+                              {kind.mark}
+                            </span>
+                            <ChangePath path={c.path} />
+                            {c.reverted ? (
+                              <span className="shrink-0 text-xs text-muted-foreground">
+                                reverted
+                              </span>
+                            ) : null}
+                            <span className="shrink-0 text-xs text-diff-add-fg">+{added}</span>
+                            <span className="shrink-0 text-xs text-diff-del-fg">-{removed}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                  <p className="text-sm text-muted-foreground">
+                    Select a file to see line changes from this prompt.
+                  </p>
+                </div>
+              )}
+            </div>
           </div>
-        </>
+        </div>
       )}
     </div>
   );

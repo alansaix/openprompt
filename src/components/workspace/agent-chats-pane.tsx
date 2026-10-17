@@ -2,7 +2,15 @@
 
 import * as React from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { ChevronDownIcon, PencilIcon, PlusIcon, Trash2Icon } from 'lucide-react';
+import {
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  PencilIcon,
+  PlusIcon,
+  Trash2Icon,
+  WaypointsIcon,
+} from 'lucide-react';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { toast } from 'sonner';
 
@@ -21,6 +29,7 @@ import {
   sidebarNestedItemClass,
   sidebarSectionLabelClass,
 } from '@/components/workspace/shared';
+import { TeamAgentsPane } from '@/components/workspace/team-agents-pane';
 
 import { draftMentions } from '@/lib/agent-mentions';
 import { cn } from '@/lib/utils';
@@ -46,12 +55,28 @@ type Props = {
   onLiveCleared?: () => void;
   /** After a saved chat is removed, so the open pane can drop that transcript. */
   onDeleted?: (id: string) => void;
-  /** Pane switches (Captures, Git, Notes) listed above New chat. */
+  /** Pane switches (Captures, Git, Notes) listed above Agent CLIs. */
   actions?: React.ReactNode;
-  /** Rendered between the pane switches and the chat history. */
+  /** Rendered above the chat history. Used in the Agent CLIs window. */
   beforeList?: React.ReactNode;
   /** Captures is selected in the sidebar — don't highlight the live chat. */
   captureSelected?: boolean;
+  /**
+   * Sidebar keeps the section switch only. Agents and recent chats render in
+   * the Agent CLIs window, where the conversation is.
+   */
+  showHistory?: boolean;
+  /** History column inside the Agent CLIs window: no section switch of its own. */
+  embedded?: boolean;
+  /** Opens the Agent CLIs window without starting a chat. */
+  onOpen?: () => void;
+  /** The Agent CLIs window is the one on screen. */
+  entrySelected?: boolean;
+  /** The rail draws "Recent chats". This pane is only the list. */
+  headerless?: boolean;
+  /** The rail's + and clear call these. */
+  bindActions?: React.MutableRefObject<{ start: () => void; clear: () => void } | null>;
+  onMeta?: (meta: { count: number; canCreate: boolean; canDelete: boolean }) => void;
 };
 
 function chatWhen(at: number) {
@@ -258,6 +283,13 @@ export function AgentChatsPane({
   actions,
   beforeList,
   captureSelected = false,
+  showHistory = true,
+  embedded = false,
+  onOpen,
+  entrySelected = false,
+  headerless = false,
+  bindActions,
+  onMeta,
   onLiveCleared,
   onDeleted,
 }: Props) {
@@ -272,6 +304,10 @@ export function AgentChatsPane({
   const rules = useTeamRules();
   const canCreate = rules.can('createChats');
   const canDelete = rules.can('deleteChats');
+
+  React.useEffect(() => {
+    onMeta?.({ count: items.length, canCreate, canDelete });
+  }, [items.length, canCreate, canDelete, onMeta]);
 
   const load = React.useCallback(() => {
     setLoading(true);
@@ -370,124 +406,159 @@ export function AgentChatsPane({
     })();
   };
 
+  React.useEffect(() => {
+    if (!bindActions) return;
+    bindActions.current = {
+      start: startNewChat,
+      clear: () => {
+        if (canDelete && items.length > 0) setClearAllOpen(true);
+      },
+    };
+    return () => {
+      bindActions.current = null;
+    };
+  });
+
   const liveLabel = (session: AgentSession) =>
     session.status === 'cancelled' ? 'Stopped' : session.mode === 'plan' ? 'Planning…' : 'Running…';
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-sidebar px-2 pt-2 text-sidebar-foreground">
-      <div className="flex shrink-0 flex-col gap-1">
-        {actions}
-        <button
-          type="button"
-          title={canCreate ? 'Start a fresh conversation' : LOCKED_BY_TEAM}
-          disabled={!canCreate}
-          className={cn(
-            sidebarItemClass,
-            'border-border hover:bg-sidebar-accent/60 disabled:pointer-events-none disabled:opacity-50'
-          )}
-          onClick={startNewChat}
-        >
-          <PlusIcon className="size-4 shrink-0 opacity-80" />
-          New chat
-        </button>
-      </div>
-
-      {beforeList}
-
-      <div className="mt-1 flex h-7 shrink-0 items-center gap-1 px-2">
-        <SectionToggle open={chatsOpen} onToggle={() => setChatsOpen(v => !v)}>
-          Recent chats
-        </SectionToggle>
-        {items.length > 0 && canDelete && (
+    <div
+      className={cn(
+        'flex min-h-0 flex-1 flex-col text-sidebar-foreground',
+        embedded ? 'px-2' : 'bg-sidebar px-2 pt-2'
+      )}
+    >
+      {!embedded && (
+        <div className="flex shrink-0 flex-col gap-1">
+          {actions}
           <button
             type="button"
-            disabled={busy}
-            className="ml-auto shrink-0 px-1 text-sm text-muted-foreground hover:text-destructive disabled:opacity-50"
-            onClick={() => setClearAllOpen(true)}
+            aria-pressed={entrySelected}
+            title="Connected CLI agents, your agents, and recent chats"
+            className={cn(
+              sidebarItemClass,
+              entrySelected && 'bg-sidebar-accent hover:bg-sidebar-accent'
+            )}
+            onClick={onOpen ?? startNewChat}
           >
-            clear
+            <WaypointsIcon className="size-4 shrink-0 opacity-80" />
+            <span className="min-w-0 flex-1 truncate">Agent CLIs</span>
           </button>
-        )}
-        <button
-          type="button"
-          title={canCreate ? 'Start a fresh conversation' : LOCKED_BY_TEAM}
-          disabled={!canCreate}
-          className={
-            'flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50' +
-            (items.length > 0 && canDelete ? '' : ' ml-auto')
-          }
-          onClick={startNewChat}
-        >
-          <PlusIcon className="size-3.5" />
-        </button>
-      </div>
-
-      {chatsOpen && (
-        <div className="min-h-20 flex-1 overflow-y-auto pb-2">
-          <div className="flex flex-col gap-1">
-            {live && !liveIsSaved && (
-              <ChatRow
-                title={live.title || 'New chat'}
-                at={live.updatedAt || Date.now()}
-                goal={live.title}
-                active={selectedId === null && !captureSelected}
-                subtitle={liveLabel(live)}
-                onClick={() => onSelect(null)}
-                onDelete={
-                  canDelete
-                    ? () =>
-                        setDeleteTarget({
-                          id: live.id,
-                          at: live.updatedAt,
-                          goal: live.title,
-                          title: live.title,
-                        })
-                    : undefined
-                }
-                deleteDisabled={busy || live.status === 'running'}
-                deleteTitle={
-                  live.status === 'running' ? 'This chat is running' : 'Delete this saved chat'
-                }
-              />
-            )}
-            {loading && items.length === 0 && !live ? (
-              <p className="py-1.5 pr-2 pl-5 text-xs text-muted-foreground">Loading saved chats…</p>
-            ) : items.length === 0 && !live ? (
-              <p className="py-1.5 pr-2 pl-5 text-xs text-muted-foreground">No saved chats yet</p>
-            ) : (
-              items.map(item => {
-                // The live run is this chat's next turn: its row is the way back
-                // to it, not to the transcript it had before this turn started.
-                const isLive = item.id === liveId;
-                const active =
-                  !captureSelected && (isLive ? selectedId === null : selectedId === item.id);
-                const running = Boolean(isLive && live && live.status === 'running');
-                return (
-                  <ChatRow
-                    key={item.id}
-                    title={item.title || chatTitle(item.goal)}
-                    at={item.at}
-                    goal={item.goal}
-                    active={active}
-                    subtitle={
-                      running && live
-                        ? liveLabel(live)
-                        : isLive && live?.status === 'cancelled'
-                          ? 'Stopped'
-                          : undefined
-                    }
-                    onClick={() => onSelect(isLive ? null : item.id)}
-                    onDelete={canDelete ? () => setDeleteTarget(item) : undefined}
-                    deleteDisabled={busy || running}
-                    deleteTitle={running ? 'This chat is running' : 'Delete this saved chat'}
-                    onRename={title => void renameOne(item, title)}
-                    renameDisabled={busy}
-                  />
-                );
-              })
-            )}
-          </div>
         </div>
+      )}
+
+      {showHistory && beforeList}
+
+      {showHistory && (
+        <>
+          {!headerless && (
+            <div className="mt-1 flex h-7 shrink-0 items-center gap-1 px-2">
+              <SectionToggle open={chatsOpen} onToggle={() => setChatsOpen(v => !v)}>
+                Recent chats
+              </SectionToggle>
+              {items.length > 0 && canDelete && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  className={
+                    'shrink-0 px-1 text-sm text-muted-foreground hover:text-destructive disabled:opacity-50' +
+                    (embedded ? ' ml-auto' : '')
+                  }
+                  onClick={() => setClearAllOpen(true)}
+                >
+                  clear
+                </button>
+              )}
+              {!embedded && (
+                <button
+                  type="button"
+                  title={canCreate ? 'Start a fresh conversation' : LOCKED_BY_TEAM}
+                  disabled={!canCreate}
+                  className={
+                    'flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50' +
+                    (items.length > 0 && canDelete ? '' : ' ml-auto')
+                  }
+                  onClick={startNewChat}
+                >
+                  <PlusIcon className="size-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {(headerless || chatsOpen) && (
+            <div className="min-h-20 flex-1 overflow-y-auto pb-2">
+              <div className="flex flex-col gap-1">
+                {live && !liveIsSaved && (
+                  <ChatRow
+                    title={live.title || 'Untitled'}
+                    at={live.updatedAt || Date.now()}
+                    goal={live.title}
+                    active={selectedId === null && !captureSelected}
+                    subtitle={liveLabel(live)}
+                    onClick={() => onSelect(null)}
+                    onDelete={
+                      canDelete
+                        ? () =>
+                            setDeleteTarget({
+                              id: live.id,
+                              at: live.updatedAt,
+                              goal: live.title,
+                              title: live.title,
+                            })
+                        : undefined
+                    }
+                    deleteDisabled={busy || live.status === 'running'}
+                    deleteTitle={
+                      live.status === 'running' ? 'This chat is running' : 'Delete this saved chat'
+                    }
+                  />
+                )}
+                {loading && items.length === 0 && !live ? (
+                  <p className="py-1.5 pr-2 pl-5 text-xs text-muted-foreground">
+                    Loading saved chats…
+                  </p>
+                ) : items.length === 0 && !live ? (
+                  <p className="py-1.5 pr-2 pl-5 text-xs text-muted-foreground">
+                    No saved chats yet
+                  </p>
+                ) : (
+                  items.map(item => {
+                    // The live run is this chat's next turn: its row is the way back
+                    // to it, not to the transcript it had before this turn started.
+                    const isLive = item.id === liveId;
+                    const active =
+                      !captureSelected && (isLive ? selectedId === null : selectedId === item.id);
+                    const running = Boolean(isLive && live && live.status === 'running');
+                    return (
+                      <ChatRow
+                        key={item.id}
+                        title={item.title || chatTitle(item.goal)}
+                        at={item.at}
+                        goal={item.goal}
+                        active={active}
+                        subtitle={
+                          running && live
+                            ? liveLabel(live)
+                            : isLive && live?.status === 'cancelled'
+                              ? 'Stopped'
+                              : undefined
+                        }
+                        onClick={() => onSelect(isLive ? null : item.id)}
+                        onDelete={canDelete ? () => setDeleteTarget(item) : undefined}
+                        deleteDisabled={busy || running}
+                        deleteTitle={running ? 'This chat is running' : 'Delete this saved chat'}
+                        onRename={title => void renameOne(item, title)}
+                        renameDisabled={busy}
+                      />
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       <AlertDialog open={clearAllOpen} onOpenChange={open => !busy && setClearAllOpen(open)}>
@@ -546,5 +617,171 @@ export function AgentChatsPane({
         </AlertDialogContent>
       </AlertDialog>
     </div>
+  );
+}
+
+const RAIL_OPEN_KEY = 'openprompt.agentRailOpen';
+
+function readRailOpen() {
+  try {
+    return localStorage.getItem(RAIL_OPEN_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+/** Agents and recent chats, both listed in the Agent CLIs sidebar. The sidebar can hide. */
+export function AgentCliRail({
+  projectId,
+  folder,
+  selectedId,
+  onSelect,
+  refreshKey,
+  onLiveCleared,
+  onDeleted,
+}: {
+  projectId: string;
+  folder: string;
+  selectedId: string | null;
+  onSelect: (id: string | null) => void;
+  refreshKey?: number;
+  onLiveCleared?: () => void;
+  onDeleted?: (id: string) => void;
+}) {
+  const [open, setOpen] = React.useState(readRailOpen);
+  const [agentsOpen, setAgentsOpen] = React.useState(true);
+  const [chatsOpen, setChatsOpen] = React.useState(true);
+  const createAgent = React.useRef<(() => void) | null>(null);
+  const [agentMeta, setAgentMeta] = React.useState({
+    count: 0,
+    limit: null as number | null,
+    atLimit: false,
+    locked: false,
+  });
+  const onAgentMeta = React.useCallback(
+    (meta: { count: number; limit: number | null; atLimit: boolean; locked: boolean }) => {
+      setAgentMeta(prev =>
+        prev.count === meta.count &&
+        prev.limit === meta.limit &&
+        prev.atLimit === meta.atLimit &&
+        prev.locked === meta.locked
+          ? prev
+          : meta
+      );
+    },
+    []
+  );
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(RAIL_OPEN_KEY, open ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+  }, [open]);
+
+  if (!open) {
+    return (
+      <div className="flex w-9 shrink-0 flex-col border-r bg-sidebar">
+        <button
+          type="button"
+          title="Show agents and chats"
+          aria-label="Show agents and chats"
+          className="mx-auto mt-1.5 flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+          onClick={() => setOpen(true)}
+        >
+          <ChevronRightIcon className="size-4" />
+        </button>
+      </div>
+    );
+  }
+
+  const sectionBtn =
+    'flex h-8 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-sm text-foreground hover:bg-sidebar-accent/60';
+
+  return (
+    <aside className="flex w-64 min-h-0 shrink-0 flex-col overflow-hidden border-r bg-sidebar">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-1.5 pt-1.5">
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            aria-expanded={agentsOpen}
+            title="Agents"
+            className={sectionBtn}
+            onClick={() => setAgentsOpen(v => !v)}
+          >
+            <ChevronDownIcon
+              className={
+                'size-3.5 shrink-0 self-center transition-transform' +
+                (agentsOpen ? '' : ' -rotate-90')
+              }
+            />
+            <span className="whitespace-nowrap">
+              Agents
+              {agentMeta.limit !== null && (
+                <span className="ml-2 text-muted-foreground tabular-nums">
+                  {agentMeta.count}/{agentMeta.limit}
+                </span>
+              )}
+            </span>
+          </button>
+          <button
+            type="button"
+            disabled={agentMeta.atLimit || agentMeta.locked}
+            title="Create an agent for this project"
+            aria-label="Create an agent"
+            className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:opacity-40"
+            onClick={() => createAgent.current?.()}
+          >
+            <PlusIcon className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Hide agents and chats"
+            aria-label="Hide agents and chats"
+            className="ml-auto flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
+            onClick={() => setOpen(false)}
+          >
+            <ChevronLeftIcon className="size-4" />
+          </button>
+        </div>
+        <div className={cn('min-h-0 shrink-0 overflow-hidden', agentsOpen ? 'max-h-40' : 'hidden')}>
+          <TeamAgentsPane
+            projectId={projectId}
+            folder={folder}
+            headerless
+            bindCreate={createAgent}
+            onMeta={onAgentMeta}
+          />
+        </div>
+        <button
+          type="button"
+          aria-expanded={chatsOpen}
+          title="Recent chats"
+          className={cn(sectionBtn, 'mt-1 shrink-0')}
+          onClick={() => setChatsOpen(v => !v)}
+        >
+          <ChevronDownIcon
+            className={
+              'size-3.5 shrink-0 self-center transition-transform' +
+              (chatsOpen ? '' : ' -rotate-90')
+            }
+          />
+          Recent chats
+        </button>
+        <div className={cn('min-h-0 flex-1 flex-col', chatsOpen ? 'flex' : 'hidden')}>
+          <AgentChatsPane
+            embedded
+            headerless
+            projectId={projectId}
+            selectedId={selectedId}
+            onSelect={onSelect}
+            refreshKey={refreshKey}
+            onLiveCleared={onLiveCleared}
+            onDeleted={onDeleted}
+          />
+        </div>
+      </div>
+    </aside>
   );
 }

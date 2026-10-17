@@ -33,7 +33,17 @@ const STARTF_FORCEOFFFEEDBACK: u32 = 0x0000_0080;
 /// its own there, so a hook does not sit on a thread it never needs.
 pub(crate) fn prepare_hidden_console() {
     #[cfg(windows)]
-    watch_child_consoles();
+    {
+        watch_child_consoles();
+        // A tab switch starts git or a CLI. [`quiet_starting_cursor`] turns off
+        // the busy pointer for those children, but each one also gets a
+        // pseudoconsole, and the `conhost.exe` that backs it is a separate
+        // process we do not spawn - its own app-starting feedback still spins
+        // the pointer, and the startup flag cannot reach it. While programs are
+        // starting, point the system "app starting" cursor at the plain arrow
+        // instead, and restore it once the burst is over.
+        install_appstarting_cursor_suppressor();
+    }
 }
 
 /// Hide every console window that belongs to a process this one started.
@@ -688,6 +698,9 @@ unsafe extern "system" fn create_process_hook(
             info,
         );
     }
+    // Before the pseudoconsole: opening it starts a `conhost.exe`, and that is
+    // what spins the pointer. Put the arrow in place of the busy cursor first.
+    note_spawn();
     let mut pty = if flags & CREATE_NO_WINDOW != 0 && flags & EXTENDED_STARTUPINFO_PRESENT == 0 {
         ConPty::open()
     } else {
@@ -734,10 +747,122 @@ unsafe fn quiet_starting_cursor(startup: *mut core::ffi::c_void) {
         return;
     }
     let info = &mut *(startup as *mut windows::Win32::System::Threading::STARTUPINFOW);
+    // `cb == 0` means Windows ignores `dwFlags` and shows the busy pointer.
     if info.cb == 0 {
-        return;
+        info.cb = std::mem::size_of::<windows::Win32::System::Threading::STARTUPINFOW>() as u32;
     }
     info.dwFlags |= windows::Win32::System::Threading::STARTUPINFOW_FLAGS(STARTF_FORCEOFFFEEDBACK);
+}
+
+/// Put the system app-starting cursor back if it is currently standing in as
+/// the arrow. The watcher restores it whenever spawns go quiet, so on a normal
+/// exit there is nothing to undo; this covers quitting mid-burst.
+pub(crate) fn restore_appstarting_cursor() {
+    #[cfg(windows)]
+    set_appstarting_arrow(false);
+}
+
+/// How long after a spawn the pseudoconsole's `conhost.exe` can still show its
+/// app-starting feedback. The arrow stays swapped in for this long past the
+/// last spawn, then the real cursor is put back.
+#[cfg(windows)]
+const APPSTARTING_TAIL_MS: u64 = 2500;
+
+#[cfg(windows)]
+static APPSTARTING_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
+static APPSTARTING_LAST_SPAWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// `true` while the arrow is standing in for the system app-starting cursor.
+#[cfg(windows)]
+static APPSTARTING_SWAPPED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+
+#[cfg(windows)]
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Note that a program is starting, and put the arrow in for the busy cursor.
+///
+/// A no-op until [`install_appstarting_cursor_suppressor`] has run, so the hook
+/// and the MCP server - which spawn too, but have no window and never restore
+/// the cursor - leave the system setting alone.
+#[cfg(windows)]
+fn note_spawn() {
+    use std::sync::atomic::Ordering;
+    if !APPSTARTING_ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    APPSTARTING_LAST_SPAWN.store(now_ms(), Ordering::Relaxed);
+    set_appstarting_arrow(true);
+}
+
+/// Swap the system app-starting cursor for the arrow, or restore it. Only the
+/// first swap and the matching restore touch the system; repeats are cheap.
+#[cfg(windows)]
+fn set_appstarting_arrow(on: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CopyIcon, LoadCursorW, SetSystemCursor, SystemParametersInfoW, HCURSOR, HICON,
+        IDC_ARROW, OCR_APPSTARTING, SPI_SETCURSORS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let Ok(mut swapped) = APPSTARTING_SWAPPED.lock() else {
+        return;
+    };
+    if on == *swapped {
+        return;
+    }
+    unsafe {
+        if on {
+            // SetSystemCursor consumes the handle it is given, so hand it a copy
+            // of the shared arrow rather than the arrow itself.
+            if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
+                if let Ok(copy) = CopyIcon(HICON(arrow.0)) {
+                    if SetSystemCursor(HCURSOR(copy.0), OCR_APPSTARTING).is_ok() {
+                        *swapped = true;
+                    }
+                }
+            }
+        } else {
+            // Reload every system cursor from the user's settings, which puts
+            // the real app-starting cursor back.
+            let _ = SystemParametersInfoW(
+                SPI_SETCURSORS,
+                0,
+                None,
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            );
+            *swapped = false;
+        }
+    }
+}
+
+/// Keep the arrow in place of the busy cursor while programs are starting.
+///
+/// [`note_spawn`] swaps the arrow in the moment a spawn begins; this thread is
+/// what swaps the real cursor back once nothing has started for a short while.
+/// Restoring only when idle means an unexpected exit mid-burst self-heals: the
+/// next time any app reloads the cursors (a theme or DPI change, the next sign
+/// in) the setting returns, and in the common case the app is idle at exit and
+/// the cursor is already back.
+#[cfg(windows)]
+fn install_appstarting_cursor_suppressor() {
+    use std::sync::atomic::Ordering;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        APPSTARTING_ENABLED.store(true, Ordering::Relaxed);
+        std::thread::Builder::new()
+            .name("appstarting-cursor".into())
+            .spawn(|| loop {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                let idle = now_ms().saturating_sub(APPSTARTING_LAST_SPAWN.load(Ordering::Relaxed));
+                if idle >= APPSTARTING_TAIL_MS {
+                    set_appstarting_arrow(false);
+                }
+            })
+            .ok();
+    });
 }
 
 /// Pipes and the pseudoconsole a child is attached to.

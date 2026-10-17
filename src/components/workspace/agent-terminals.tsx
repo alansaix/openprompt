@@ -9,6 +9,7 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   PlusIcon,
+  Settings2Icon,
   WaypointsIcon,
   XIcon,
 } from 'lucide-react';
@@ -53,6 +54,8 @@ export function AgentTabs({
   chat,
   onOpenAgentSettings,
   terminals = true,
+  showSettings = false,
+  onToggleSettings,
 }: {
   projectId: string;
   /** Where a new terminal starts: the project's folder. */
@@ -64,6 +67,9 @@ export function AgentTabs({
    * agent view; sessions stay mounted so they are still there on the way back.
    */
   terminals?: boolean;
+  /** Agent settings panel, shown on the Agent CLIs tab. */
+  showSettings?: boolean;
+  onToggleSettings?: () => void;
 }) {
   const snap = React.useSyncExternalStore(subscribeTerminals, terminalSnapshot);
   const tabs = React.useMemo(
@@ -83,6 +89,8 @@ export function AgentTabs({
           tabs={tabs}
           active={active}
           onOpenAgentSettings={onOpenAgentSettings}
+          showSettings={showSettings}
+          onToggleSettings={onToggleSettings}
         />
       )}
       <div
@@ -133,12 +141,16 @@ function TabStrip({
   tabs,
   active,
   onOpenAgentSettings,
+  showSettings = false,
+  onToggleSettings,
 }: {
   projectId: string;
   cwd: string;
   tabs: TerminalTab[];
   active: string;
   onOpenAgentSettings: () => void;
+  showSettings?: boolean;
+  onToggleSettings?: () => void;
 }) {
   const agents = (useAgentStatus()?.agents ?? []).filter(a => a.cli && !a.blocked);
   const installed = agents.filter(a => a.cliFound);
@@ -234,10 +246,10 @@ function TabStrip({
         <Tab
           selected={active === CHAT_TAB}
           icon={<AgentLogo id="openprompt" />}
-          label="OpenPrompt"
+          label="Agent CLIs"
           // A narrow pane with terminals open keeps the room for them; the mark stays.
           labelClassName={tabs.length ? 'hidden @xl:block' : undefined}
-          title="OpenPrompt chat"
+          title="Connected CLI agents"
           onSelect={() => select(CHAT_TAB)}
           onContextMenu={e => openMenu(e, null)}
         />
@@ -298,7 +310,7 @@ function TabStrip({
                 </DropdownMenuLabel>
                 <DropdownMenuItem onClick={() => select(CHAT_TAB)}>
                   <AgentLogo id="openprompt" />
-                  <span className="min-w-0 flex-1 truncate">OpenPrompt</span>
+                  <span className="min-w-0 flex-1 truncate">Agent CLIs</span>
                   {active === CHAT_TAB && <CheckIcon className="size-3.5" />}
                 </DropdownMenuItem>
                 {tabs.map(t => (
@@ -339,6 +351,29 @@ function TabStrip({
             </button>
           ))}
         </div>
+        {onToggleSettings && (
+          <button
+            type="button"
+            data-agent-panel-toggle
+            title={showSettings ? 'Hide agent settings' : 'Agent settings'}
+            aria-pressed={showSettings}
+            aria-expanded={showSettings}
+            className={cn(
+              'flex size-7 items-center justify-center rounded-md outline-none hover:bg-background focus-visible:ring-2 focus-visible:ring-ring/50',
+              showSettings
+                ? 'bg-background text-foreground'
+                : 'text-muted-foreground hover:text-foreground'
+            )}
+            onClick={() => {
+              // Settings live on the Agent CLIs tab, not on a CLI terminal.
+              if (active !== CHAT_TAB) select(CHAT_TAB);
+              if (active !== CHAT_TAB && showSettings) return;
+              onToggleSettings();
+            }}
+          >
+            <Settings2Icon className="size-4" />
+          </button>
+        )}
         <DropdownMenu>
           <DropdownMenuTrigger render={<RowButton label="New agent terminal" />}>
             <PlusIcon className="size-4" />

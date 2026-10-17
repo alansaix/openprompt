@@ -1,4 +1,6 @@
+import * as React from 'react';
 import { segmentPrompt, type PromptBlock } from '@/lib/prompt-format';
+import { cn } from '@/lib/utils';
 
 /** Captured prompt body: prose keeps its lines, code and paths sit in blocks. */
 export function CapturePromptText({ text }: { text: string }) {
@@ -42,6 +44,51 @@ function PromptBlockView({ block }: { block: PromptBlock }) {
     );
   }
   return <Prose text={block.text} />;
+}
+
+/**
+ * A long capture stays a short preview. The files-changed row sits above this,
+ * so opening the full prompt does not push that row off the card.
+ */
+export function CapturePromptPreview({ text }: { text: string }) {
+  const ref = React.useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = React.useState(false);
+  const [overflows, setOverflows] = React.useState(false);
+
+  React.useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || expanded) return;
+    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [text, expanded]);
+
+  const clipped = !expanded && overflows;
+  return (
+    <div className="min-w-0">
+      <div
+        ref={ref}
+        className={cn(
+          !expanded && 'max-h-32 overflow-hidden',
+          clipped && '[mask-image:linear-gradient(to_bottom,black_70%,transparent)]'
+        )}
+      >
+        <CapturePromptText text={text} />
+      </div>
+      {(overflows || expanded) && (
+        <button
+          type="button"
+          className="mt-1 text-xs text-muted-foreground hover:text-foreground"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(open => !open)}
+        >
+          {expanded ? 'Show less' : 'Show full prompt'}
+        </button>
+      )}
+    </div>
+  );
 }
 
 function Prose({ text }: { text: string }) {

@@ -34,7 +34,26 @@ import {
  * The project's named agents, above the chat history. Same form and same model
  * options as Settings - one agent, one place it is defined.
  */
-export function TeamAgentsPane({ projectId, folder }: { projectId: string; folder: string }) {
+export function TeamAgentsPane({
+  projectId,
+  folder,
+  headerless = false,
+  bindCreate,
+  onMeta,
+}: {
+  projectId: string;
+  folder: string;
+  /** The Agent CLIs rail draws the section title. This pane is only the list. */
+  headerless?: boolean;
+  /** The rail's + calls this to open the new-agent form. */
+  bindCreate?: React.MutableRefObject<(() => void) | null>;
+  onMeta?: (meta: {
+    count: number;
+    limit: number | null;
+    atLimit: boolean;
+    locked: boolean;
+  }) => void;
+}) {
   const [team, setTeam] = React.useState<TeamAgent[]>([]);
   const [pending, setPending] = React.useState<string[]>([]);
   const [open, setOpen] = React.useState(true);
@@ -54,6 +73,22 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
   const atLimit = limit !== null && team.length >= limit;
   // Locked by the team: the roster shows, nothing in it changes.
   const locked = !useTeamRules().can('manageTeamAgents');
+  const shown = headerless || open;
+
+  React.useEffect(() => {
+    onMeta?.({ count: team.length, limit, atLimit, locked });
+  }, [team.length, limit, atLimit, locked, onMeta]);
+
+  React.useEffect(() => {
+    if (!bindCreate) return;
+    bindCreate.current = () => {
+      if (atLimit || locked) return;
+      setDraft({ name: '', description: '', url: '', model: '' });
+    };
+    return () => {
+      bindCreate.current = null;
+    };
+  }, [bindCreate, atLimit, locked]);
 
   const reload = React.useCallback(() => {
     listTeamAgents(projectId)
@@ -110,46 +145,52 @@ export function TeamAgentsPane({ projectId, folder }: { projectId: string; folde
   };
 
   return (
-    <div className="shrink-0 pt-2">
-      <div className="flex h-7 items-center gap-1 px-2">
-        <button
-          type="button"
-          aria-expanded={open}
-          className={sidebarSectionLabelClass}
-          onClick={() => setOpen(v => !v)}
-        >
-          <ChevronDownIcon
-            className={'size-3.5 shrink-0 transition-transform' + (open ? '' : ' -rotate-90')}
-          />
-          Agents
-        </button>
-        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
-          {limit !== null ? `${team.length}/${limit}` : team.length ? `${team.length} active` : ''}
-        </span>
-        <button
-          type="button"
-          disabled={atLimit || locked}
-          title={
-            locked
-              ? LOCKED_BY_TEAM
-              : atLimit
-                ? `Your plan keeps up to ${limit} agents per project`
-                : 'Create an agent for this project'
-          }
-          className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:opacity-40"
-          onClick={() => setDraft({ name: '', description: '', url: '', model: '' })}
-        >
-          <PlusIcon className="size-3.5" />
-        </button>
-      </div>
+    <div className={headerless ? 'flex min-h-0 flex-1 flex-col' : 'shrink-0 pt-2'}>
+      {!headerless && (
+        <div className="flex h-7 items-center gap-1 px-2">
+          <button
+            type="button"
+            aria-expanded={open}
+            className={sidebarSectionLabelClass}
+            onClick={() => setOpen(v => !v)}
+          >
+            <ChevronDownIcon
+              className={'size-3.5 shrink-0 transition-transform' + (open ? '' : ' -rotate-90')}
+            />
+            Agents
+          </button>
+          <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
+            {limit !== null
+              ? `${team.length}/${limit}`
+              : team.length
+                ? `${team.length} active`
+                : ''}
+          </span>
+          <button
+            type="button"
+            disabled={atLimit || locked}
+            title={
+              locked
+                ? LOCKED_BY_TEAM
+                : atLimit
+                  ? `Your plan keeps up to ${limit} agents per project`
+                  : 'Create an agent for this project'
+            }
+            className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:opacity-40"
+            onClick={() => setDraft({ name: '', description: '', url: '', model: '' })}
+          >
+            <PlusIcon className="size-3.5" />
+          </button>
+        </div>
+      )}
 
-      {open && atLimit && (
+      {shown && atLimit && (
         <p className="pb-1 pr-2 pl-5 text-[11px] text-muted-foreground">
           {limit} of {limit} used. Upgrade to Pro for unlimited agents.
         </p>
       )}
-      {open && (
-        <div className="max-h-40 overflow-y-auto">
+      {shown && (
+        <div className={headerless ? 'min-h-0 flex-1 overflow-y-auto' : 'max-h-40 overflow-y-auto'}>
           {team.length === 0 && pending.length === 0 ? (
             <p className="py-1.5 pr-2 pl-5 text-xs text-muted-foreground">No agents yet</p>
           ) : (

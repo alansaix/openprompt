@@ -1294,7 +1294,7 @@ export function AgentModeView({
 
       {/* Hidden on Captures (read-only). Stays on saved chats so sending continues them. */}
       {!captureOnly && (
-        <div className="shrink-0 bg-background p-3">
+        <div className="shrink-0 bg-background p-2 sm:p-3">
           <div className="relative mx-auto w-full max-w-3xl">
             <PreflightNotes usage={status?.usage ?? []} available={available} onRefresh={refresh} />
             <MentionMenu
@@ -1329,7 +1329,7 @@ export function AgentModeView({
                   readOnly={enhancing}
                 />
               </PromptInputBody>
-              <PromptInputFooter>
+              <PromptInputFooter className="flex-wrap">
                 <ModeCliChips
                   mode={mode}
                   cli={cli}
@@ -1346,7 +1346,7 @@ export function AgentModeView({
                     if (id) void setAgentSessionCli(id, next).catch(e => toast.error(String(e)));
                   }}
                 />
-                <div className="ml-auto flex shrink-0 items-center gap-1">
+                <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1">
                   {enhancing ? (
                     <Button
                       type="button"
@@ -1491,7 +1491,7 @@ function ChatIntro({
 }) {
   const several = available.length > 1;
   return (
-    <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
+    <div className="flex w-full min-w-0 flex-col items-center gap-3 px-4 py-10 text-center sm:px-6 sm:py-16">
       <p className="text-sm font-medium">Start a chat</p>
       <p className="max-w-sm text-sm text-muted-foreground">
         Ask a question or describe work. Plan answers without editing; Build can change files.
@@ -1507,11 +1507,11 @@ function ChatIntro({
           </span>
         ))}
       </div>
-      <div className="mt-2 flex max-w-sm items-start gap-2.5 rounded-lg border bg-muted/40 px-3 py-2.5 text-left">
+      <div className="mt-2 flex w-full min-w-0 max-w-sm items-start gap-2.5 rounded-lg border bg-muted/40 px-3 py-2.5 text-left">
         <ArrowRightLeftIcon className="mt-0.5 size-4 shrink-0 text-primary" />
         <div className="min-w-0 space-y-1 text-sm">
-          <p className="font-medium">Never stuck on a usage limit</p>
-          <p className="text-muted-foreground">
+          <p className="font-medium break-words">Never stuck on a usage limit</p>
+          <p className="text-muted-foreground break-words">
             {several && failover
               ? 'When one model runs out of usage, the chat switches to the next connected agent on its own and carries your conversation over.'
               : several
@@ -2687,7 +2687,7 @@ function ModeCliChips({
       : (catalog.find(m => m.id === pinned)?.label ?? pinned);
 
   return (
-    <div className="flex min-w-0 items-center gap-1">
+    <div className="flex min-w-0 flex-wrap items-center gap-1">
       <button
         type="button"
         disabled={disabled}

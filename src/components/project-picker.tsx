@@ -22,6 +22,12 @@ export const SIDEBAR_WIDTH_DEFAULT = 320;
 export const SIDEBAR_WIDTH_MAX = 380;
 const SIDEBAR_WIDTH_STORAGE_KEY = 'openprompt.workspaceSidebarWidth';
 
+/** Icon-only navigation rail, dragged from its right edge. */
+export const COLLAPSED_NAV_MIN = 48;
+export const COLLAPSED_NAV_DEFAULT = 56;
+export const COLLAPSED_NAV_MAX = 88;
+const COLLAPSED_NAV_STORAGE_KEY = 'openprompt.navSidebarCollapsedWidth';
+
 /** Git tab's Changes / History column (px). Wider max: long paths live there. */
 export const GIT_FILES_WIDTH_MIN = 220;
 export const GIT_FILES_WIDTH_DEFAULT = SIDEBAR_WIDTH_DEFAULT;
@@ -39,6 +45,12 @@ const PANE_DETAIL_MIN = 256;
 
 type WidthBounds = { min: number; initial: number; max: number; storageKey: string };
 
+const COLLAPSED_NAV_BOUNDS: WidthBounds = {
+  min: COLLAPSED_NAV_MIN,
+  initial: COLLAPSED_NAV_DEFAULT,
+  max: COLLAPSED_NAV_MAX,
+  storageKey: COLLAPSED_NAV_STORAGE_KEY,
+};
 const SIDEBAR_BOUNDS: WidthBounds = {
   min: SIDEBAR_WIDTH_MIN,
   initial: SIDEBAR_WIDTH_DEFAULT,
@@ -77,6 +89,11 @@ function readWidth(b: WidthBounds): number {
 
 export function useWorkspaceSidebarWidth() {
   return useResizableWidth(SIDEBAR_BOUNDS);
+}
+
+/** Width of the icon-only navigation rail. */
+export function useCollapsedNavWidth() {
+  return useResizableWidth(COLLAPSED_NAV_BOUNDS);
 }
 
 /**

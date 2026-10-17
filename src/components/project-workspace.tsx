@@ -2,9 +2,11 @@ import * as React from 'react';
 import { toast } from 'sonner';
 import {
   ArrowDownToLineIcon,
+  BookOpenIcon,
   ChartColumnIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
   ChevronRightIcon,
   GitBranchIcon,
   GitMergeIcon,
@@ -61,9 +63,9 @@ import {
   ToolbarSegmentCell,
   topBarCellClass,
   useToolbarGitSegmentWidths,
+  useCollapsedNavWidth,
   useWorkspaceSidebarWidth,
   useGitFilesWidth,
-  useNotesListWidth,
 } from '@/components/project-picker';
 import { CHAT_TAB, setActiveTab } from '@/lib/terminals';
 import { useDraft } from '@/lib/use-draft';
@@ -71,12 +73,10 @@ import { capturePromptIsWide } from '@/lib/prompt-format';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { cn } from '@/lib/utils';
 import type { View } from '@/components/app-sidebar';
-import { AgentModeToolbar } from '@/components/agent-mode-view';
-import { AgentChatsPane } from '@/components/workspace/agent-chats-pane';
+import { AgentChatsPane, AgentCliRail } from '@/components/workspace/agent-chats-pane';
 import { AgentTabs } from '@/components/workspace/agent-terminals';
 import { ConnectionsNav } from '@/components/workspace/connections-nav';
-import { TeamAgentsPane } from '@/components/workspace/team-agents-pane';
-import { CapturePromptText } from '@/components/workspace/capture-prompt-text';
+import { CapturePromptPreview } from '@/components/workspace/capture-prompt-text';
 import { CAPTURES_PANE_NAME, groupCaptures } from '@/components/workspace/capture-sessions';
 import { ChangesPane } from '@/components/workspace/changes-pane';
 import {
@@ -97,8 +97,6 @@ import {
   type MenuAt,
   type MenuEntry,
 } from '@/components/workspace/git-actions';
-import { NoteEditor } from '@/components/workspace/note-editor';
-import { NotesPane } from '@/components/workspace/notes-pane';
 import { UsagePane } from '@/components/workspace/usage-pane';
 import {
   SORT_LABELS,
@@ -127,7 +125,6 @@ import {
   gitLog,
   gitProject,
   githubStatus,
-  createNote,
   deletePrompts,
   openUrl,
   projectFolders,
@@ -269,9 +266,6 @@ export function ProjectWorkspace({
   const [diffLoading, setDiffLoading] = React.useState(false);
   const [openCommit, setOpenCommit] = React.useState<GitCommit | null>(null);
   const [selectedPrompt, setSelectedPrompt] = React.useState<Prompt | null>(null);
-  const [selectedNoteId, setSelectedNoteId] = React.useState<string | null>(null);
-  const [noteTitle, setNoteTitle] = React.useState('');
-  const [notesRefresh, setNotesRefresh] = React.useState(0);
   const [selectedAgentChatId, setSelectedAgentChatId] = React.useState<string | null>(null);
   const [viewingCaptures, setViewingCaptures] = React.useState(true);
   const [agentChatsRefresh, setAgentChatsRefresh] = React.useState(0);
@@ -337,11 +331,27 @@ export function ProjectWorkspace({
   const [gh, setGh] = React.useState<GitHubStatus | null>(null);
   const [projectPickerOpen, setProjectPickerOpen] = React.useState(false);
 
+  const [navOpen, setNavOpen] = React.useState(() => {
+    try {
+      return localStorage.getItem('openprompt.navSidebarOpen') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  React.useEffect(() => {
+    try {
+      localStorage.setItem('openprompt.navSidebarOpen', navOpen ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+  }, [navOpen]);
   const { width: sidebarWidth, onResizePointerDown } = useWorkspaceSidebarWidth();
+  const { width: collapsedNavWidth, onResizePointerDown: onCollapsedNavResize } =
+    useCollapsedNavWidth();
+  const navWidth = navOpen ? sidebarWidth : collapsedNavWidth;
+  const onNavResize = navOpen ? onResizePointerDown : onCollapsedNavResize;
   const { width: gitFilesWidth, onResizePointerDown: onGitFilesResize } =
-    useGitFilesWidth(sidebarWidth);
-  const { width: notesListWidth, onResizePointerDown: onNotesListResize } =
-    useNotesListWidth(sidebarWidth);
+    useGitFilesWidth(navWidth);
   const { branchWidth, fetchWidth, actionWidth, onBranchResize, onFetchResize, onActionResize } =
     useToolbarGitSegmentWidths();
 
@@ -359,22 +369,6 @@ export function ProjectWorkspace({
   React.useEffect(() => {
     if (!folders.includes(folder)) setFolder(folders[0] ?? '');
   }, [folders, folder]);
-
-  React.useEffect(() => {
-    setSelectedNoteId(null);
-    setNoteTitle('');
-  }, [project.id]);
-
-  const createAndSelectNote = React.useCallback(async () => {
-    try {
-      const n = await createNote(project.id);
-      setNoteTitle('');
-      setSelectedNoteId(n.id);
-      setNotesRefresh(k => k + 1);
-    } catch (e) {
-      toast.error(String(e));
-    }
-  }, [project.id]);
 
   React.useEffect(() => {
     githubStatus()
@@ -445,11 +439,9 @@ export function ProjectWorkspace({
     };
   }, [agentShowUsage, agentShowSettings]);
 
-  const [pane, setPane] = React.useState<'chat' | 'git' | 'notes' | 'usage' | 'prompt'>('chat');
+  const [pane, setPane] = React.useState<'chat' | 'git' | 'usage' | 'prompt'>('chat');
   const gitOpen = pane === 'git';
-  const togglePane = (next: 'git' | 'notes' | 'usage') =>
-    setPane(p => (p === next ? 'chat' : next));
-  const notesOpen = pane === 'notes';
+  const togglePane = (next: 'git' | 'usage') => setPane(p => (p === next ? 'chat' : next));
   const usageOpen = pane === 'usage';
   /** Where the prompt pane's Back goes: the chat, or the Usage tab it was opened from. */
   const [promptFrom, setPromptFrom] = React.useState<'chat' | 'usage'>('chat');
@@ -457,7 +449,7 @@ export function ProjectWorkspace({
   React.useEffect(() => {
     if (pane === 'prompt' && !selectedPrompt) setPane(promptFrom);
   }, [pane, selectedPrompt, promptFrom]);
-  const capturesOpen = viewingCaptures && !gitOpen && !notesOpen && !usageOpen;
+  const capturesOpen = viewingCaptures && !gitOpen && !usageOpen;
   const openPromptFromUsage = React.useCallback(
     (u: UsagePrompt, promptFolder: string | null) => {
       // The loaded prompt carries the whole text; the report only its opening.
@@ -963,12 +955,16 @@ export function ProjectWorkspace({
                       {p.favorite ? '★' : '☆'}
                     </button>
                   </span>
-                  <CapturePromptText text={p.text} />
-                  {/* Always stated, so "no changes" is a fact rather than a missing control. */}
+                  {/* Always stated, and above the prompt, so a long capture cannot hide it. */}
                   <button
                     type="button"
                     title="Open the file changes"
-                    className="mt-1 flex w-fit items-center gap-1.5 rounded-md border bg-background px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    className={cn(
+                      'flex w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors',
+                      (p.changes ?? 0) > 0
+                        ? 'border-border bg-background text-foreground hover:bg-muted'
+                        : 'border-transparent text-muted-foreground hover:bg-background/80 hover:text-foreground'
+                    )}
                     onClick={() => {
                       setSelectedPrompt(p);
                       setPromptFrom('chat');
@@ -976,10 +972,19 @@ export function ProjectWorkspace({
                     }}
                   >
                     <FileText className="size-3.5 shrink-0" />
-                    {p.changes ?? 0} file{p.changes === 1 ? '' : 's'} changed
-                    {p.revertedChanges ? ` · ${p.revertedChanges} reverted` : ''}
-                    <ChevronRightIcon className="size-3.5 shrink-0 opacity-60" />
+                    <span className="min-w-0">
+                      <span className={(p.changes ?? 0) > 0 ? 'font-medium' : undefined}>
+                        {p.changes ?? 0} file{p.changes === 1 ? '' : 's'} changed
+                      </span>
+                      {p.revertedChanges ? (
+                        <span className="font-normal text-muted-foreground">
+                          {' '}
+                          · {p.revertedChanges} reverted
+                        </span>
+                      ) : null}
+                    </span>
                   </button>
+                  <CapturePromptPreview text={p.text} />
                 </MessageContent>
               </Message>
             </React.Fragment>
@@ -1010,11 +1015,27 @@ export function ProjectWorkspace({
         {/* Top bar: project fixed (sidebar width) · git segments scroll */}
         <div
           className="flex min-w-0 shrink-0 flex-col border-b bg-card sm:min-h-10 sm:flex-row sm:items-stretch"
-          style={{ '--workspace-sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
+          style={{ '--workspace-sidebar-width': `${navWidth}px` } as React.CSSProperties}
         >
           <div className="flex min-w-0 shrink-0 items-stretch sm:shrink-0">
-            <div className="z-10 w-full min-w-0 shrink-0 border-r bg-sidebar sm:w-[var(--workspace-sidebar-width)] sm:min-w-[var(--workspace-sidebar-width)]">
-              <ProjectPickerTrigger {...projectPickerProps} />
+            <div className="z-10 flex w-full min-w-0 shrink-0 items-stretch border-r bg-sidebar sm:w-[var(--workspace-sidebar-width)] sm:min-w-[var(--workspace-sidebar-width)]">
+              <div className={cn('min-w-0 flex-1', !navOpen && 'sm:hidden')}>
+                <ProjectPickerTrigger {...projectPickerProps} />
+              </div>
+              {!navOpen && (
+                <button
+                  type="button"
+                  title={project.name}
+                  aria-label={project.name}
+                  className="mx-auto hidden size-8 items-center justify-center rounded-md text-sidebar-foreground hover:bg-sidebar-accent sm:flex"
+                  onClick={() => {
+                    setNavOpen(true);
+                    setProjectPickerOpen(true);
+                  }}
+                >
+                  <BookOpenIcon className="size-4 opacity-70" />
+                </button>
+              )}
             </div>
           </div>
 
@@ -1314,28 +1335,6 @@ export function ProjectWorkspace({
                 </ToolbarSegmentCell>
               ) : null}
             </div>
-            {notesOpen && !locked && (
-              <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                {/* Sits over the note list and shares its width. */}
-                <ResizableToolbarSegment
-                  segmentWidth={notesListWidth}
-                  onResizePointerDown={onNotesListResize}
-                >
-                  <button
-                    type="button"
-                    className="h-full w-full border-r-0 text-left outline-none transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-50"
-                    title={rules.can('createNotes') ? 'New note' : LOCKED_BY_TEAM}
-                    disabled={!rules.can('createNotes')}
-                    onClick={() => void createAndSelectNote()}
-                  >
-                    <ToolbarSegment compact label="New note" className="pointer-events-none w-full">
-                      <PlusIcon className="size-4 shrink-0 opacity-70" />
-                      New note
-                    </ToolbarSegment>
-                  </button>
-                </ResizableToolbarSegment>
-              </div>
-            )}
             {pane === 'chat' && !locked && (
               <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 {viewingCaptures ? (
@@ -1361,25 +1360,7 @@ export function ProjectWorkspace({
                     />
                   </>
                 ) : (
-                  <>
-                    <ConnectionsNav showIdes={false} onOpenSettings={onOpenAgentSettings} />
-                    <AgentModeToolbar
-                      projectId={project.id}
-                      showUsage={agentShowUsage}
-                      showSettings={agentShowSettings}
-                      showUsageToggle={false}
-                      onToggleUsage={() => {
-                        setAgentShowUsage(v => !v);
-                        setAgentShowSettings(false);
-                      }}
-                      onToggleSettings={() => {
-                        setAgentShowSettings(v => !v);
-                        setAgentShowUsage(false);
-                        showChatTab();
-                      }}
-                      onRefresh={() => setAgentToolbarRefreshKey(n => n + 1)}
-                    />
-                  </>
+                  <ConnectionsNav showIdes={false} onOpenSettings={onOpenAgentSettings} />
                 )}
               </div>
             )}
@@ -1400,134 +1381,159 @@ export function ProjectWorkspace({
               'relative z-10 flex w-full min-w-0 shrink-0 flex-col overflow-hidden border-r bg-sidebar text-sidebar-foreground ' +
               'max-sm:w-full sm:w-[var(--workspace-sidebar-width)] sm:max-w-[var(--workspace-sidebar-width)] sm:min-w-[var(--workspace-sidebar-width)]'
             }
-            style={{ '--workspace-sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
+            style={{ '--workspace-sidebar-width': `${navWidth}px` } as React.CSSProperties}
           >
-            {projectPickerOpen ? (
-              <ProjectListPanel {...projectPickerProps} />
-            ) : locked ? (
-              <div className="flex min-h-0 flex-1 flex-col">
-                {/* Mobile: full locked message lives in the only visible column */}
-                <div className="min-h-0 flex-1 sm:hidden">
-                  <LockedProject project={project} onDelete={onDeleteProject} />
+            <div
+              className={cn(
+                'flex min-h-0 flex-1 flex-col overflow-y-auto pb-12',
+                !navOpen &&
+                  !projectPickerOpen &&
+                  'sm:px-1 sm:[&_button]:justify-center sm:[&_button]:px-0 sm:[&_span]:hidden'
+              )}
+            >
+              {projectPickerOpen && navOpen ? (
+                <ProjectListPanel {...projectPickerProps} />
+              ) : locked ? (
+                <div className="flex min-h-0 flex-1 flex-col">
+                  {/* Mobile: full locked message lives in the only visible column */}
+                  <div className="min-h-0 flex-1 sm:hidden">
+                    <LockedProject project={project} onDelete={onDeleteProject} />
+                  </div>
+                  <div className="hidden min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center sm:flex">
+                    <LockIcon className="size-5 text-destructive" />
+                    <p className="text-sm text-muted-foreground text-balance">
+                      This project is locked. Pick another from the list above.
+                    </p>
+                    <Button size="sm" variant="outline" onClick={() => setProjectPickerOpen(true)}>
+                      Switch project
+                    </Button>
+                  </div>
                 </div>
-                <div className="hidden min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center sm:flex">
-                  <LockIcon className="size-5 text-destructive" />
-                  <p className="text-sm text-muted-foreground text-balance">
-                    This project is locked. Pick another from the list above.
-                  </p>
-                  <Button size="sm" variant="outline" onClick={() => setProjectPickerOpen(true)}>
-                    Switch project
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <AgentChatsPane
-                beforeList={
-                  <TeamAgentsPane projectId={project.id} folder={folder || folders[0] || ''} />
-                }
-                captureSelected={capturesOpen}
-                actions={
-                  <>
-                    <button
-                      type="button"
-                      aria-pressed={capturesOpen}
-                      className={cn(
-                        sidebarItemClass,
-                        capturesOpen && 'bg-sidebar-accent hover:bg-sidebar-accent'
-                      )}
-                      title={
-                        capturesOpen
-                          ? 'Hide captures'
-                          : 'Prompts from Agent Mode, Cursor, Claude, and other IDEs'
-                      }
-                      onClick={() => {
-                        if (capturesOpen) {
-                          setViewingCaptures(false);
-                          setPane('chat');
-                        } else {
-                          setViewingCaptures(true);
-                          setSelectedAgentChatId(null);
-                          setPane('chat');
+              ) : (
+                <AgentChatsPane
+                  showHistory={false}
+                  entrySelected={!viewingCaptures && pane === 'chat'}
+                  onOpen={() => {
+                    setViewingCaptures(false);
+                    setPane('chat');
+                    showChatTab();
+                  }}
+                  captureSelected={capturesOpen}
+                  actions={
+                    <>
+                      <button
+                        type="button"
+                        aria-pressed={capturesOpen}
+                        className={cn(
+                          sidebarItemClass,
+                          capturesOpen && 'bg-sidebar-accent hover:bg-sidebar-accent'
+                        )}
+                        title={
+                          capturesOpen
+                            ? 'Hide captures'
+                            : 'Prompts from Agent Mode, Cursor, Claude, and other IDEs'
                         }
-                        showChatTab();
-                      }}
-                    >
-                      <InboxIcon className="size-4 shrink-0 opacity-70" />
-                      <span className="min-w-0 flex-1 truncate">{CAPTURES_PANE_NAME}</span>
-                      {captureCount > 0 ? (
-                        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                          {captureCount}
-                        </span>
-                      ) : null}
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={gitOpen}
-                      className={cn(
-                        sidebarItemClass,
-                        gitOpen && 'bg-sidebar-accent hover:bg-sidebar-accent'
-                      )}
-                      title={gitOpen ? 'Hide changes' : 'Changes and history'}
-                      onClick={() => togglePane('git')}
-                    >
-                      <GitBranchIcon className="size-4 shrink-0 opacity-70" />
-                      <span className="min-w-0 flex-1 truncate">Git</span>
-                      {isRepo && files.length > 0 ? (
-                        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                          {files.length}
-                        </span>
-                      ) : null}
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={notesOpen}
-                      className={cn(
-                        sidebarItemClass,
-                        notesOpen && 'bg-sidebar-accent hover:bg-sidebar-accent'
-                      )}
-                      title={notesOpen ? 'Hide notes' : 'Project notes'}
-                      onClick={() => togglePane('notes')}
-                    >
-                      <FileText className="size-4 shrink-0 opacity-70" />
-                      <span className="min-w-0 flex-1 truncate">Notes</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={usageOpen || (pane === 'prompt' && promptFrom === 'usage')}
-                      className={cn(
-                        sidebarItemClass,
-                        (usageOpen || (pane === 'prompt' && promptFrom === 'usage')) &&
-                          'bg-sidebar-accent hover:bg-sidebar-accent'
-                      )}
-                      title={
-                        usageOpen
-                          ? 'Hide usage'
-                          : 'AI tool usage across this project - by tool, branch and commit'
-                      }
-                      onClick={() => togglePane('usage')}
-                    >
-                      <ChartColumnIcon className="size-4 shrink-0 opacity-70" />
-                      <span className="min-w-0 flex-1 truncate">Usage</span>
-                    </button>
-                  </>
-                }
-                projectId={project.id}
-                selectedId={selectedAgentChatId}
-                onSelect={selectAgentChat}
-                refreshKey={agentChatsRefresh}
-                onLiveCleared={() => {
-                  setAgentForgetChatId(null);
-                  setAgentLiveClearKey(n => n + 1);
-                }}
-                onDeleted={id => {
-                  setSelectedAgentChatId(cur => (cur === id ? null : cur));
-                  setAgentForgetChatId(id);
-                  setAgentLiveClearKey(n => n + 1);
-                }}
-              />
-            )}
+                        onClick={() => {
+                          if (capturesOpen) {
+                            setViewingCaptures(false);
+                            setPane('chat');
+                          } else {
+                            setViewingCaptures(true);
+                            setSelectedAgentChatId(null);
+                            setPane('chat');
+                          }
+                          showChatTab();
+                        }}
+                      >
+                        <InboxIcon className="size-4 shrink-0 opacity-70" />
+                        <span className="min-w-0 flex-1 truncate">{CAPTURES_PANE_NAME}</span>
+                        {captureCount > 0 ? (
+                          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                            {captureCount}
+                          </span>
+                        ) : null}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={gitOpen}
+                        className={cn(
+                          sidebarItemClass,
+                          gitOpen && 'bg-sidebar-accent hover:bg-sidebar-accent'
+                        )}
+                        title={gitOpen ? 'Hide changes' : 'Changes and history'}
+                        onClick={() => togglePane('git')}
+                      >
+                        <GitBranchIcon className="size-4 shrink-0 opacity-70" />
+                        <span className="min-w-0 flex-1 truncate">Git</span>
+                        {isRepo && files.length > 0 ? (
+                          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                            {files.length}
+                          </span>
+                        ) : null}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={usageOpen || (pane === 'prompt' && promptFrom === 'usage')}
+                        className={cn(
+                          sidebarItemClass,
+                          (usageOpen || (pane === 'prompt' && promptFrom === 'usage')) &&
+                            'bg-sidebar-accent hover:bg-sidebar-accent'
+                        )}
+                        title={
+                          usageOpen
+                            ? 'Hide usage'
+                            : 'AI tool usage across this project - by tool, branch and commit'
+                        }
+                        onClick={() => togglePane('usage')}
+                      >
+                        <ChartColumnIcon className="size-4 shrink-0 opacity-70" />
+                        <span className="min-w-0 flex-1 truncate">Usage</span>
+                      </button>
+                    </>
+                  }
+                  projectId={project.id}
+                  selectedId={selectedAgentChatId}
+                  onSelect={selectAgentChat}
+                  refreshKey={agentChatsRefresh}
+                  onLiveCleared={() => {
+                    setAgentForgetChatId(null);
+                    setAgentLiveClearKey(n => n + 1);
+                  }}
+                  onDeleted={id => {
+                    setSelectedAgentChatId(cur => (cur === id ? null : cur));
+                    setAgentForgetChatId(id);
+                    setAgentLiveClearKey(n => n + 1);
+                  }}
+                />
+              )}
+            </div>
             {/* Footer cards stack instead of covering each other; empty when none show. */}
-            <div className="absolute right-3 bottom-3 left-3 z-30 flex flex-col gap-2">
+            <button
+              type="button"
+              title={navOpen ? 'Hide navigation' : 'Show navigation'}
+              aria-label={navOpen ? 'Hide navigation' : 'Show navigation'}
+              className="absolute right-1.5 bottom-2 z-40 hidden size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground sm:flex"
+              onClick={() =>
+                setNavOpen(v => {
+                  // The project list fills this column. Leaving it open while the
+                  // column shrinks to icons crushes that list.
+                  if (v) setProjectPickerOpen(false);
+                  return !v;
+                })
+              }
+            >
+              {navOpen ? (
+                <ChevronLeftIcon className="size-4" />
+              ) : (
+                <ChevronRightIcon className="size-4" />
+              )}
+            </button>
+            <div
+              className={cn(
+                'absolute right-3 bottom-12 left-3 z-30 flex flex-col gap-2',
+                !navOpen && 'sm:hidden'
+              )}
+            >
               <NotchCard />
               <UpdateCard />
             </div>
@@ -1536,8 +1542,8 @@ export function ProjectWorkspace({
               aria-orientation="vertical"
               aria-label="Resize sidebar"
               title="Drag to resize sidebar"
-              className="absolute top-0 -right-1 z-20 hidden h-full w-2 cursor-col-resize touch-none sm:block hover:bg-primary/25 active:bg-primary/40"
-              onPointerDown={onResizePointerDown}
+              className="absolute top-0 -right-1 z-20 hidden h-full w-2 cursor-col-resize touch-none hover:bg-primary/25 active:bg-primary/40 sm:block"
+              onPointerDown={onNavResize}
             />
           </div>
 
@@ -1549,26 +1555,12 @@ export function ProjectWorkspace({
               <>
                 {pane === 'prompt' && selectedPrompt ? (
                   <div className="flex min-h-0 flex-1 flex-col">
-                    <div className="flex h-11 shrink-0 items-center gap-2 border-b bg-card px-2">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 gap-1.5 px-2 text-sm font-normal text-muted-foreground"
-                        onClick={() => setPane(promptFrom)}
-                      >
-                        {promptFrom === 'usage' ? '← Back to usage' : '← Back to chat'}
-                      </Button>
-                      <SourceMark
-                        source={(selectedPrompt.source || '').trim().toLowerCase() as SourceFilter}
-                      />
-                      <span className="min-w-0 truncate text-sm">
-                        {sourceMeta(selectedPrompt.source).label}
-                      </span>
-                    </div>
                     <PromptDiffPane
                       prompt={selectedPrompt}
                       changes={promptChanges}
                       busy={promptBusy}
+                      backLabel={promptFrom === 'usage' ? 'Usage' : 'Captures'}
+                      onBack={() => setPane(promptFrom)}
                       onCopy={() =>
                         navigator.clipboard
                           .writeText(selectedPrompt.text)
@@ -1578,46 +1570,6 @@ export function ProjectWorkspace({
                       onRevert={revertSelectedPrompt}
                       onDiscardFile={revertPromptFile}
                     />
-                  </div>
-                ) : notesOpen ? (
-                  <div
-                    className="flex min-h-0 flex-1 items-stretch"
-                    style={{ '--notes-list-width': `${notesListWidth}px` } as React.CSSProperties}
-                  >
-                    {/* Note list - drag its right edge to resize. */}
-                    <div className="relative flex w-full min-w-0 shrink-0 flex-col overflow-hidden border-r sm:w-[var(--notes-list-width)]">
-                      <div
-                        role="separator"
-                        aria-orientation="vertical"
-                        aria-label="Resize note list"
-                        title="Drag to resize"
-                        className="absolute top-0 right-0 z-20 hidden h-full w-1.5 cursor-col-resize touch-none hover:bg-primary/25 active:bg-primary/40 sm:block"
-                        onPointerDown={onNotesListResize}
-                      />
-                      <NotesPane
-                        projectId={project.id}
-                        selectedId={selectedNoteId}
-                        onSelect={setSelectedNoteId}
-                        onCreate={() => void createAndSelectNote()}
-                        onRenamed={(id, title) => {
-                          if (id === selectedNoteId) setNoteTitle(title);
-                        }}
-                        refreshKey={notesRefresh}
-                      />
-                    </div>
-                    <div className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex">
-                      <NoteEditor
-                        noteId={selectedNoteId}
-                        title={noteTitle}
-                        onTitle={setNoteTitle}
-                        onMissing={() => {
-                          setSelectedNoteId(null);
-                          setNoteTitle('');
-                          setNotesRefresh(k => k + 1);
-                        }}
-                        onSaved={() => setNotesRefresh(k => k + 1)}
-                      />
-                    </div>
                   </div>
                 ) : gitOpen ? (
                   <div
@@ -1781,6 +1733,16 @@ export function ProjectWorkspace({
                     cwd={folder || folders[0] || ''}
                     terminals={!viewingCaptures}
                     onOpenAgentSettings={onOpenAgentSettings}
+                    showSettings={!viewingCaptures && agentShowSettings}
+                    onToggleSettings={
+                      viewingCaptures
+                        ? undefined
+                        : () => {
+                            setAgentShowSettings(v => !v);
+                            setAgentShowUsage(false);
+                            showChatTab();
+                          }
+                    }
                     chat={
                       viewingCaptures && !activeSession && !agentShowUsage ? (
                         <PaneEmpty
@@ -1799,10 +1761,10 @@ export function ProjectWorkspace({
                             {scanning ? 'Checking…' : 'Check for prompts'}
                           </Button>
                         </PaneEmpty>
-                      ) : (
+                      ) : viewingCaptures ? (
                         <AgentModePane
                           idePrompts={idePromptTurns}
-                          captureOnly={viewingCaptures}
+                          captureOnly
                           onOpenAgentSettings={onOpenAgentSettings}
                           projectId={project.id}
                           projectName={project.name}
@@ -1816,6 +1778,44 @@ export function ProjectWorkspace({
                           showSettings={agentShowSettings}
                           toolbarRefreshKey={agentToolbarRefreshKey}
                         />
+                      ) : (
+                        <div className="@container/chat relative flex min-h-0 min-w-0 flex-1">
+                          {/* Narrow pane: the list overlays the chat so the composer keeps a full line. */}
+                          <div className="absolute inset-y-0 left-0 z-20 flex min-h-0 @min-[40rem]/chat:static @min-[40rem]/chat:z-auto">
+                            <AgentCliRail
+                              projectId={project.id}
+                              folder={folder || folders[0] || ''}
+                              selectedId={selectedAgentChatId}
+                              onSelect={selectAgentChat}
+                              refreshKey={agentChatsRefresh}
+                              onLiveCleared={() => {
+                                setAgentForgetChatId(null);
+                                setAgentLiveClearKey(n => n + 1);
+                              }}
+                              onDeleted={id => {
+                                setSelectedAgentChatId(cur => (cur === id ? null : cur));
+                                setAgentForgetChatId(id);
+                                setAgentLiveClearKey(n => n + 1);
+                              }}
+                            />
+                          </div>
+                          <div className="flex min-h-0 min-w-0 flex-1 flex-col pl-12 @min-[40rem]/chat:pl-0">
+                            <AgentModePane
+                              onOpenAgentSettings={onOpenAgentSettings}
+                              projectId={project.id}
+                              projectName={project.name}
+                              folder={folder || folders[0] || ''}
+                              selectedChatId={selectedAgentChatId}
+                              onSelectChat={selectAgentChat}
+                              onContextChanged={agentContextChanged}
+                              liveClearKey={agentLiveClearKey}
+                              forgetChatId={agentForgetChatId}
+                              showUsage={agentShowUsage}
+                              showSettings={agentShowSettings}
+                              toolbarRefreshKey={agentToolbarRefreshKey}
+                            />
+                          </div>
+                        </div>
                       )
                     }
                   />

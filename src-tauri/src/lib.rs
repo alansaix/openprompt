@@ -347,6 +347,8 @@ pub fn run() {
             if let tauri::RunEvent::Exit = _event {
                 notch::hooks::stop();
                 pty::close_all();
+                // Undo the busy-cursor swap if a spawn burst was still in flight.
+                proc::restore_appstarting_cursor();
             }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen {

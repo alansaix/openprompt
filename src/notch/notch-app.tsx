@@ -7,7 +7,7 @@
 import * as React from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Loader2Icon, MinusIcon, PenLineIcon, SquareIcon } from 'lucide-react';
+import { Loader2Icon, MinusIcon, PenLineIcon, PencilIcon, SquareIcon } from 'lucide-react';
 
 import {
   NOTCH_EVENT,
@@ -27,7 +27,6 @@ import {
 
 import { fmtTokens, hasMeasured, measuredLines, measuredSource } from '@/lib/measured-usage';
 import { QUOTA_STALE_MS, claudeQuotaCurrent } from '@/lib/notch-quota';
-import { EnhanceMark } from './enhance-mark';
 import './notch.css';
 
 const AMPLE = '#00FF88';
@@ -351,7 +350,7 @@ function EnhanceCell({ phase }: { phase: EnhancePhase }) {
           {phase === 'busy' && <g className="notch-arc-spin">{arc(19, 0.28, INK, 2.5)}</g>}
         </svg>
         <div className="notch-glyph">
-          <EnhanceMark className="notch-icon" />
+          <PencilIcon className="notch-icon" strokeWidth={2.25} />
         </div>
       </div>
       <div className="notch-pct notch-word">{PHASE_WORD[phase]}</div>
@@ -383,7 +382,7 @@ function EnhanceCard({ initial }: { initial: EnhanceStatus }) {
   return (
     <>
       <div className="notch-head">
-        <EnhanceMark className="notch-icon small" />
+        <PencilIcon className="notch-icon small" strokeWidth={2.25} />
         <span className="notch-title">Enhance</span>
         {(status.available || status.busy) && status.source ? (
           <span className="notch-badge">{status.source}</span>
@@ -419,7 +418,7 @@ function EnhanceCard({ initial }: { initial: EnhanceStatus }) {
                 title="Rewrite with project context"
                 onClick={() => run('full')}
               >
-                <EnhanceMark className="notch-btn-icon" />
+                <PencilIcon className="notch-btn-icon" strokeWidth={2.25} />
                 Smart Enhance
               </button>
               <button

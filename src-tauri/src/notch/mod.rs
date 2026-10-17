@@ -14,8 +14,8 @@
 //!   WKWebView without it sees no mouse moves), and closes the card once the
 //!   cursor has left (a transparent window's own mouseleave is unreliable).
 //! - Dragging moves it along the edge only; the height is kept as a ratio.
-//! - macOS makes it a non-activating NSPanel, like the Enhance popup, so it
-//!   shows over full-screen apps and never takes focus. Windows and Linux use a
+//! - macOS makes it a non-activating NSPanel, so it shows over full-screen
+//!   apps and never takes focus. Windows and Linux use a
 //!   non-focusable window. Wayland does not let apps place their windows, so
 //!   there the compositor decides where it sits.
 
@@ -41,7 +41,7 @@ pub const EVENT: &str = "notch-state";
 pub const OPEN_EVENT: &str = "notch-open";
 
 /// The designed page size in CSS px: the 70 px pill on the right plus room for
-/// the card and its tail, tall enough for six rings, the menu-bar status and
+/// the card and its tail, tall enough for six rings, the Enhance cell and
 /// the pill's fillets. Only the pill and card take clicks, so the height is free.
 /// The page scales itself by the chosen size.
 const NOTCH_W: f64 = 360.0;
@@ -176,9 +176,7 @@ pub struct Snapshot {
     config: Config,
     /// Every agent that can have a cell, for the Settings picker.
     roster: Vec<RosterEntry>,
-    /// The menu-bar title ("Enhance", "Enhancing…", "Enhanced"…), shown on the notch too.
-    menu_bar_status: String,
-    /// Enhance, as the tray popup reads it: `{available, busy, draft, source}`.
+    /// Enhance, as the notch reads it: `{available, busy, draft, source, outcome}`.
     enhance: serde_json::Value,
     /// False when IDE monitoring is not granted, so sessions cannot be seen.
     monitoring: bool,
@@ -198,7 +196,6 @@ fn snapshot() -> Snapshot {
         cells: usage::cells(&cfg.agents, &sessions),
         sessions,
         config: cfg,
-        menu_bar_status: crate::tray::status(),
         enhance: crate::enhance::status(),
         roster: usage::roster()
             .into_iter()

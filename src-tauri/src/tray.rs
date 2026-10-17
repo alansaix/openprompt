@@ -82,7 +82,6 @@ pub fn apply_icon(app: &AppHandle) {
 
 pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{CheckMenuItem, MenuBuilder, SubmenuBuilder};
-    // Open, notch placement, Settings, Quit - enhance lives in the popup panel.
     let cfg = crate::notch::config();
     let left = cfg.edge == "left";
     let show = CheckMenuItem::with_id(
@@ -140,69 +139,4 @@ pub fn refresh_menu(app: &AppHandle) {
     if let (Some(tray), Ok(menu)) = (app.tray_by_id("tray"), build_menu(app)) {
         let _ = tray.set_menu(Some(menu));
     }
-}
-
-/// What the menu-bar title says right now - the notch shows the same.
-static STATUS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-
-pub fn status() -> String {
-    STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-fn set_title(tray: &tauri::tray::TrayIcon, title: &str) {
-    let _ = tray.set_title(Some(title));
-    let changed = {
-        let mut current = STATUS.lock().unwrap_or_else(|e| e.into_inner());
-        let changed = *current != title;
-        *current = title.to_string();
-        changed
-    };
-    if changed {
-        crate::notch::broadcast();
-    }
-}
-
-/// Menu-bar title: "Enhancing…", "Enhance", or just the icon.
-fn tray_title() -> String {
-    if crate::enhance::busy() {
-        return "Enhancing…".into();
-    }
-    if crate::enhance::available() {
-        return "Enhance".into();
-    }
-    String::new()
-}
-
-/// Rebuild the tray menu + title (must run on main thread).
-pub fn refresh(handle: &tauri::AppHandle) {
-    let h = handle.clone();
-    let _ = handle.run_on_main_thread(move || {
-        if let Some(tray) = h.tray_by_id("tray") {
-            if let Ok(menu) = build_menu(&h) {
-                let _ = tray.set_menu(Some(menu));
-            }
-            set_title(&tray, &tray_title());
-        }
-    });
-}
-
-/// Set the tray title with no auto-restore (e.g. "Enhancing…").
-pub fn set_status(handle: &tauri::AppHandle, msg: &str) {
-    let h = handle.clone();
-    let msg = msg.to_string();
-    let _ = handle.run_on_main_thread(move || {
-        if let Some(tray) = h.tray_by_id("tray") {
-            set_title(&tray, &msg);
-        }
-    });
-}
-
-/// Briefly show a status word as the tray title, then restore it.
-pub fn flash(handle: &tauri::AppHandle, msg: &str) {
-    set_status(handle, msg);
-    let h2 = handle.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        refresh(&h2);
-    });
 }

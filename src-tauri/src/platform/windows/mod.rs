@@ -1,4 +1,4 @@
-//! Windows Enhance: UI Automation draft tracking + tray rewrite (`engines.ax`).
+//! Windows Enhance: UI Automation draft tracking and write-back (`engines.ax`).
 //!
 //! The Windows half of `platform::macos`, section for section: `uia` stands in
 //! for its `ax`, `foreground_app` for its `appkit::frontmost_app`, and
@@ -258,8 +258,8 @@ fn enable_electron_ax() {
 
 // -- the watcher --------------------------------------------------------------
 
-/// Track the frontmost watched app and Enhance eligibility for the tray.
-pub fn spawn_watcher(handle: tauri::AppHandle) {
+/// Track the frontmost watched app and whether its draft can be enhanced.
+pub fn spawn_watcher() {
     std::thread::spawn(move || {
         // Built once and kept: these are COM objects bound to this thread's
         // apartment, and rebuilding them every 200ms was most of the cost.
@@ -283,9 +283,8 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
             std::thread::sleep(TICK);
             tick = tick.wrapping_add(1);
 
-            // Our own tray is frontmost: keep Enhance armed so the item stays
-            // clickable. Disarming here is what made the menu item vanish
-            // between opening the menu and reaching it.
+            // OpenPrompt itself is frontmost: keep the armed draft. Disarming
+            // here cleared it between opening the notch and using it.
             let Some(app) = watched_front(foreground_app()) else {
                 continue;
             };
@@ -295,7 +294,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                 miss_streak = 0;
             }
             if !crate::store::engine_on("ax") {
-                disarm(&handle);
+                disarm();
                 continue;
             }
 
@@ -339,14 +338,14 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                             "enhance windows: VS Code hid its chat box; {said}"
                         ));
                     }
-                    report_draft(&handle, app, "", &label);
+                    report_draft(app, "", &label);
                 }
                 Some((text, label)) => {
                     miss_streak = 0;
                     if app.source() == "vscode" {
                         vscode::note_readable();
                     }
-                    report_draft(&handle, app, &text, &label);
+                    report_draft(app, &text, &label);
                 }
                 None => {
                     // Keep the last draft through brief focus blips, as macOS does.
@@ -417,8 +416,8 @@ pub fn activate_pid(pid: i32) {
             return;
         }
         // Refused: only the foreground thread may hand the foreground over,
-        // and after the tray popup hid - or with the notch, which never takes
-        // focus - that is not us. Attaching our input queue to that thread
+        // and the notch never takes focus, so that is not us. Attaching our
+        // input queue to that thread
         // makes us count as it for one more try; `wait_front` judges the result.
         let fg_thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
         let me = GetCurrentThreadId();

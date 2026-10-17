@@ -276,7 +276,6 @@ pub fn run() {
                     _ => {}
                 });
             tray_b.build(app)?;
-            tray::refresh(app.handle());
 
             // The title bar already names the app, and the 16px logo beside it
             // was too small to read. The taskbar keeps the icon.
@@ -325,7 +324,7 @@ pub fn run() {
             });
 
             // macOS Enhance helper (no-op on Windows/Linux)
-            platform::spawn_helpers(app.handle().clone());
+            platform::spawn_helpers();
 
             {
                 use tauri_plugin_autostart::ManagerExt;

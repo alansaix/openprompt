@@ -12,13 +12,13 @@ pub mod macos;
 pub mod windows;
 
 /// Start the Enhance draft watcher for this OS.
-pub fn spawn_helpers(handle: tauri::AppHandle) {
+pub fn spawn_helpers() {
     #[cfg(target_os = "macos")]
-    macos::spawn_watcher(handle);
+    macos::spawn_watcher();
     #[cfg(target_os = "windows")]
-    self::windows::spawn_watcher(handle);
+    self::windows::spawn_watcher();
     #[cfg(target_os = "linux")]
-    linux::spawn_watcher(handle);
+    linux::spawn_watcher();
 }
 
 /// How long to give the IDE to come forward before writing into it.
@@ -30,8 +30,7 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
 ///
 /// `false` when the IDE would not come forward. The text is then left on the
 /// clipboard rather than typed: ⌘A/⌘V go to whatever is in front, and with the
-/// IDE not there that was a browser or a chat window, while the tray still
-/// said "Enhanced".
+/// IDE not there that was a browser or a chat window.
 pub fn apply_enhanced(pid: i32, text: &str, source: &str) -> bool {
     if !bring_forward(pid) {
         paste::copy_text(text);

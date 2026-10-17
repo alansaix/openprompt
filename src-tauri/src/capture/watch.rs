@@ -340,9 +340,7 @@ fn handle_path(path: &Path, states: &States) {
         if let Some(text) = extract_prompt(source, &v) {
             // Sent: stop offering Enhance for it, even if the box still reads stale.
             if crate::enhance::sent(&text) {
-                if let Some(app) = crate::notch::app() {
-                    crate::tray::refresh(app);
-                }
+                crate::notch::broadcast();
             }
             let id = line_dedupe_id(path, &line);
             // No usable folder on the line → workspace this transcript proved.

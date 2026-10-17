@@ -273,7 +273,6 @@ export function ProjectWorkspace({
   const [agentForgetChatId, setAgentForgetChatId] = React.useState<string | null>(null);
   const [agentShowUsage, setAgentShowUsage] = React.useState(false);
   const [agentShowSettings, setAgentShowSettings] = React.useState(false);
-  const [agentToolbarRefreshKey, setAgentToolbarRefreshKey] = React.useState(0);
   const [promptChanges, setPromptChanges] = React.useState<FileChange[]>([]);
   const [promptBusy, setPromptBusy] = React.useState(false);
   // Kept across tab switches, per project folder - same reason as the composer.
@@ -1776,7 +1775,6 @@ export function ProjectWorkspace({
                           forgetChatId={agentForgetChatId}
                           showUsage={agentShowUsage}
                           showSettings={agentShowSettings}
-                          toolbarRefreshKey={agentToolbarRefreshKey}
                         />
                       ) : (
                         <div className="@container/chat relative flex min-h-0 min-w-0 flex-1">
@@ -1812,7 +1810,6 @@ export function ProjectWorkspace({
                               forgetChatId={agentForgetChatId}
                               showUsage={agentShowUsage}
                               showSettings={agentShowSettings}
-                              toolbarRefreshKey={agentToolbarRefreshKey}
                             />
                           </div>
                         </div>

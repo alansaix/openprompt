@@ -1213,6 +1213,8 @@ export type EnhanceStatus = {
   busy: boolean;
   draft: string;
   source: string;
+  /** `done`, `copied`, `failed`, or `off` for a moment after a run. */
+  outcome: string;
 };
 export const enhanceStatus = () => invoke<EnhanceStatus>('enhance_status');
 export const enhanceTrigger = (mode: 'full' | 'wording') =>
@@ -1415,9 +1417,6 @@ export type NotchSnapshot = {
   config: NotchConfig;
   /** Every agent that can have a cell, for the Settings picker. */
   roster: { id: string; label: string }[];
-  /** The menu-bar title ("Enhance", "Enhancing…") - empty when it shows only the icon. */
-  menuBarStatus: string;
-  /** Enhance, as the tray popup reads it. */
   enhance: EnhanceStatus;
   /** False while IDE monitoring is not granted - sessions cannot be read. */
   monitoring: boolean;

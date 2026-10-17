@@ -1,9 +1,9 @@
-//! Tray "Enhance prompt": hosted API or local agent CLI, then write back.
+//! Enhance a prompt typed in another app: hosted API or local agent CLI, then write it back.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
-/// Show the tray item once a draft reaches this many chars.
+/// Arm Enhance once a draft reaches this many characters.
 pub const MIN_CHARS: usize = 15;
 
 static ENHANCE_PID: AtomicI32 = AtomicI32::new(0);
@@ -66,12 +66,12 @@ pub fn available() -> bool {
     ENHANCE_PID.load(Ordering::Relaxed) != 0
 }
 
-/// True while an enhance API call is in flight (drives the tray status).
+/// True while a rewrite is in flight.
 pub fn busy() -> bool {
     BUSY.load(Ordering::Acquire)
 }
 
-/// Full draft for the enhance popup - enough to read, not the whole novel.
+/// Draft text for the notch card - enough to read, not the whole novel.
 pub fn draft_text() -> String {
     let d = DRAFT.lock().ok().map(|d| d.clone()).unwrap_or_default();
     if d.chars().count() <= 220 {
@@ -80,7 +80,7 @@ pub fn draft_text() -> String {
     d.chars().take(217).collect::<String>() + "…"
 }
 
-/// Which IDE the armed draft is in, title-cased for the popup badge.
+/// Which IDE the armed draft is in, title-cased for the notch badge.
 pub fn source_name() -> String {
     let s = SOURCE.lock().ok().map(|s| s.clone()).unwrap_or_default();
     match s.as_str() {
@@ -99,19 +99,46 @@ pub fn source_name() -> String {
     }
 }
 
-/// What the enhance popup polls - never includes secrets.
+/// What the notch polls. Never includes secrets.
+/// `outcome` is a short result (`done`, `copied`, `failed`, `off`) cleared after a moment.
 pub fn status() -> serde_json::Value {
     serde_json::json!({
         "available": available(),
         "busy": busy(),
         "draft": draft_text(),
         "source": source_name(),
+        "outcome": outcome(),
     })
 }
 
-/// The tray flash when the rewrite is done but could not be typed into the
-/// IDE and waits on the clipboard. The notch matches this string.
-pub const PASTE_TO_APPLY: &str = "Paste to apply";
+/// Notch result, cleared a moment later so the cell returns to ready or idle.
+static OUTCOME: Mutex<String> = Mutex::new(String::new());
+static OUTCOME_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn outcome() -> String {
+    OUTCOME.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn tell_notch() {
+    crate::notch::broadcast();
+}
+
+fn show_outcome(kind: &str) {
+    {
+        let mut current = OUTCOME.lock().unwrap_or_else(|e| e.into_inner());
+        *current = kind.to_string();
+    }
+    let gen = OUTCOME_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    tell_notch();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        if OUTCOME_GEN.load(Ordering::Relaxed) != gen {
+            return;
+        }
+        OUTCOME.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        tell_notch();
+    });
+}
 
 /// Budget for [`crate::context::enhance_context`]; the client may trim further.
 /// Enough for the saved context plus the few files a request touches - more
@@ -222,7 +249,7 @@ fn quick_ask(prompt: &str) -> String {
     )
 }
 
-/// Smart Enhance ask, shared by the tray and Agent Mode.
+/// Smart Enhance ask, shared by the notch and Agent Mode.
 fn full_ask(prompt: &str, context: &str) -> String {
     let target = target_words(prompt);
     let rules = format!(
@@ -391,7 +418,7 @@ fn enhance_draft_with(
 ) -> Result<String, String> {
     crate::account::check(crate::account::Op::Enhance)?;
     // Digest across every folder of the project plus the indexed files that
-    // match the draft - the same context the tray Enhance gets.
+    // match the draft - the same context the notch Enhance gets.
     let context = crate::context::request_context(project_id, draft, CONTEXT_BUDGET);
     let api = || {
         let place = crate::hosted::place(Some(project_id), folder);
@@ -584,7 +611,7 @@ mod tests {
 }
 
 /// Stop the running Enhance: the draft is left as typed.
-pub fn cancel(handle: &tauri::AppHandle) {
+pub fn cancel() {
     if !BUSY.swap(false, Ordering::AcqRel) {
         return;
     }
@@ -596,13 +623,17 @@ pub fn cancel(handle: &tauri::AppHandle) {
         crate::acp::abort_now();
     }
     crate::paths::log_line("enhance: stopped");
-    crate::tray::flash(handle, "Enhance stopped");
+    OUTCOME_GEN.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut current) = OUTCOME.lock() {
+        current.clear();
+    }
+    tell_notch();
 }
 
 /// Enhance the sticky draft and write it back (background thread).
-pub fn run(handle: tauri::AppHandle, mode: Mode) {
+pub fn run(mode: Mode) {
     if !crate::store::engine_on("ax") {
-        crate::tray::flash(&handle, "Enhance off");
+        show_outcome("off");
         return;
     }
     if BUSY.swap(true, Ordering::AcqRel) {
@@ -613,7 +644,11 @@ pub fn run(handle: tauri::AppHandle, mode: Mode) {
     if !crate::agents::running() {
         crate::acp::clear_abort();
     }
-    crate::tray::set_status(&handle, "Enhancing…");
+    OUTCOME_GEN.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut current) = OUTCOME.lock() {
+        current.clear();
+    }
+    tell_notch();
     std::thread::spawn(move || {
         let pid = ENHANCE_PID.load(Ordering::Relaxed);
         let draft = DRAFT.lock().ok().map(|d| d.clone()).unwrap_or_default();
@@ -633,29 +668,27 @@ pub fn run(handle: tauri::AppHandle, mode: Mode) {
             })
         };
         if RUN.load(Ordering::SeqCst) != run {
-            return; // stopped - `cancel` already cleared BUSY and the tray
+            return; // stopped - `cancel` already cleared BUSY
         }
 
+        BUSY.store(false, Ordering::Release);
         match result {
             Ok(enhanced) => {
                 let written = crate::platform::apply_enhanced(pid, &enhanced, &source);
-                if disarm() {
-                    crate::tray::refresh(&handle);
-                }
+                disarm();
                 if written {
-                    crate::tray::flash(&handle, "Enhanced");
+                    show_outcome("done");
                 } else {
                     crate::paths::log_line(&format!(
                         "enhance: {source} (pid {pid}) did not come forward; text left on the clipboard"
                     ));
-                    crate::tray::flash(&handle, PASTE_TO_APPLY);
+                    show_outcome("copied");
                 }
             }
             Err(e) => {
                 crate::paths::log_line(&format!("enhance error: {e}"));
-                crate::tray::flash(&handle, "Enhance failed");
+                show_outcome("failed");
             }
         }
-        BUSY.store(false, Ordering::Release);
     });
 }

@@ -1,6 +1,6 @@
 // The usage notch window: a black pill on the right screen edge with one ring
 // per agent, and a hover card with its limit windows and live sessions. The
-// Enhance cell on top does what the menu-bar Enhance popup does.
+// Enhance cell on top rewrites the prompt typed in another app.
 // A port of Codenotch's notch page; the state comes whole from the Rust side
 // (src-tauri/src/notch), so this file only draws it and reports geometry.
 
@@ -301,20 +301,20 @@ function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: 
   );
 }
 
-// ---- Enhance: the menu-bar popup, as a notch cell ----
+// ---- Enhance ----
 
 const ENHANCE_ID = 'enhance';
 
 type EnhancePhase = 'busy' | 'done' | 'copied' | 'failed' | 'off' | 'ready' | 'idle';
 
-/** Where Enhance is, from the popup's status and the menu-bar title it flashes. */
-function enhancePhase(status: EnhanceStatus, menuBar: string): EnhancePhase {
+/** Where Enhance is, from the notch status. */
+function enhancePhase(status: EnhanceStatus): EnhancePhase {
   if (status.busy) return 'busy';
-  if (menuBar === 'Enhanced') return 'done';
+  if (status.outcome === 'done') return 'done';
   // The rewrite is on the clipboard: the IDE would not come forward to take it.
-  if (menuBar === 'Paste to apply') return 'copied';
-  if (menuBar === 'Enhance failed') return 'failed';
-  if (menuBar === 'Enhance off') return 'off';
+  if (status.outcome === 'copied') return 'copied';
+  if (status.outcome === 'failed') return 'failed';
+  if (status.outcome === 'off') return 'off';
   return status.available ? 'ready' : 'idle';
 }
 
@@ -358,7 +358,7 @@ function EnhanceCell({ phase }: { phase: EnhancePhase }) {
   );
 }
 
-/** The Enhance popup's content: the draft, and Smart / Quick Enhance. */
+/** The Enhance card: the draft, and Smart / Quick Enhance. */
 function EnhanceCard({ initial }: { initial: EnhanceStatus }) {
   const [status, setStatus] = React.useState(initial);
   // The draft changes as the user types; follow it while the card is open.
@@ -463,7 +463,7 @@ export function NotchApp() {
   const cells = snap?.cells ?? [];
   const hovered = cells.find(c => c.id === hoverId) ?? null;
   const enhanceOpen = hoverId === ENHANCE_ID;
-  const phase = snap ? enhancePhase(snap.enhance, snap.menuBarStatus) : 'idle';
+  const phase = snap ? enhancePhase(snap.enhance) : 'idle';
 
   React.useEffect(() => {
     document.documentElement.classList.add('notch-root');

@@ -45,9 +45,9 @@ pub fn armable<'a>(app_name: &str, label: &str, text: &'a str) -> Option<&'a str
         .then_some(text)
 }
 
-/// Arm or disarm Enhance for the focused `(text, label)` of `app`, and rebuild
-/// the tray only when availability flipped. Off while the engine is off.
-pub fn report_draft(handle: &tauri::AppHandle, app: FrontApp, text: &str, label: &str) {
+/// Arm or disarm Enhance for the focused `(text, label)` of `app`, and tell
+/// the notch when availability flipped. Off while the engine is off.
+pub fn report_draft(app: FrontApp, text: &str, label: &str) {
     let flipped = match armable(app.name(), label, text) {
         Some(text) if crate::store::engine_on("ax") => {
             crate::enhance::arm(app.pid, app.source(), text)
@@ -55,14 +55,14 @@ pub fn report_draft(handle: &tauri::AppHandle, app: FrontApp, text: &str, label:
         _ => crate::enhance::disarm(),
     };
     if flipped {
-        crate::tray::refresh(handle);
+        crate::notch::broadcast();
     }
 }
 
-/// Drop the armed draft, rebuilding the tray if there was one.
-pub fn disarm(handle: &tauri::AppHandle) {
+/// Drop the armed draft, and tell the notch if there was one.
+pub fn disarm() {
     if crate::enhance::disarm() {
-        crate::tray::refresh(handle);
+        crate::notch::broadcast();
     }
 }
 

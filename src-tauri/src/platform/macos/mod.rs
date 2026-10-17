@@ -1,4 +1,4 @@
-//! macOS Enhance UI: Accessibility draft tracking + tray rewrite (`engines.ax`),
+//! macOS Enhance: Accessibility draft tracking and write-back (`engines.ax`),
 //! and the two AppKit calls the overlay windows need.
 
 use std::process::Command;
@@ -579,8 +579,8 @@ fn focused_draft(app: FrontApp, renderers: &[i32]) -> Option<(String, String)> {
         })
 }
 
-/// Track frontmost watched app and Enhance eligibility for the tray.
-pub fn spawn_watcher(handle: tauri::AppHandle) {
+/// Track the frontmost watched app and whether its draft can be enhanced.
+pub fn spawn_watcher() {
     std::thread::spawn(move || {
         // The front app's own pid: a new one is a relaunch, which needs AX
         // switched on again.
@@ -591,8 +591,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
         loop {
             std::thread::sleep(TICK);
             tick = tick.wrapping_add(1);
-            // Our own tray or popup in front: keep the sticky Enhance so the
-            // item stays clickable.
+            // The notch is in front while its card is open: keep the armed draft.
             let Some(app) = watched_front(appkit::frontmost_app()) else {
                 continue;
             };
@@ -601,7 +600,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
                 ax_ready = false;
             }
             if !crate::store::engine_on("ax") {
-                disarm(&handle);
+                disarm();
                 continue;
             }
             // Re-assert Electron AX periodically; a one-shot enable often races page load.
@@ -629,7 +628,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
             // No focused field (a brief AX blip, or the caret is in the code
             // editor): keep the last armed draft rather than flicker.
             if let Some((text, label)) = focused_draft(app, &renderers) {
-                report_draft(&handle, app, &text, &label);
+                report_draft(app, &text, &label);
             }
         }
     });

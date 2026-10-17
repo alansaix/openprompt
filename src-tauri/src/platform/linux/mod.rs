@@ -107,7 +107,7 @@ fn stop_helper(helper: &mut Option<(Child, BufReader<ChildStdout>)>) {
     }
 }
 
-pub fn spawn_watcher(handle: tauri::AppHandle) {
+pub fn spawn_watcher() {
     std::thread::spawn(move || {
         let mut helper: Option<(Child, BufReader<ChildStdout>)> = None;
         let mut warned = false;
@@ -115,7 +115,7 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
             if !crate::store::engine_on("ax") {
                 // Engine off: stop reading anyone's screen until it is back on.
                 stop_helper(&mut helper);
-                disarm(&handle);
+                disarm();
                 std::thread::sleep(TICK);
                 continue;
             }
@@ -140,21 +140,21 @@ pub fn spawn_watcher(handle: tauri::AppHandle) {
             if read == 0 {
                 // EOF: it exited, which is how it reports that AT-SPI is absent.
                 stop_helper(&mut helper);
-                disarm(&handle);
+                disarm();
                 std::thread::sleep(std::time::Duration::from_secs(RETRY_SECS));
                 continue;
             }
             let line = line.trim_end_matches('\n');
             if let Some(err) = line.strip_prefix("ERR ") {
                 log_once(&mut warned, err);
-                disarm(&handle);
+                disarm();
                 continue;
             }
 
             // Nothing focused, or focused somewhere we do not read.
             match parse_atspi_line(line) {
-                Some((app, label, text)) => report_draft(&handle, app, &text, &label),
-                None => disarm(&handle),
+                Some((app, label, text)) => report_draft(app, &text, &label),
+                None => disarm(),
             }
         }
     });

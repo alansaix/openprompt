@@ -17,7 +17,9 @@ Read this top to bottom the first time. After that, only
 7. [Troubleshooting](#part-7--troubleshooting)
 8. [Optional: stop the Windows warning too](#part-8--optional-stop-the-windows-warning-too)
 
-Deeper background lives in [docs/6](docs/6-mac-distribution.md) (macOS),
+The short publish steps — sync the secrets, push the tag, or build Mac and
+Windows locally — are [docs/8](docs/8-publish.md). Deeper background lives in
+[docs/6](docs/6-mac-distribution.md) (macOS),
 [docs/9](docs/9-windows-distribution.md) (Windows),
 [docs/10](docs/10-linux-distribution.md) (Linux) and
 [docs/7](docs/7-updater.md) (in-app updates). This file is the practical

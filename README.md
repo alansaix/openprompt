@@ -72,18 +72,18 @@ Shipping a build — Apple account, keys, GitHub Actions, manual releases — is
 walkthrough: **[RELEASING.md](RELEASING.md)**. The numbered docs below explain
 the parts in more depth.
 
-|                                               | Covers                                       |
-| --------------------------------------------- | -------------------------------------------- |
-| [1. Setup](docs/1-setup.md)                   | Install, run, env, GitHub OAuth, permissions |
-| [2. Git Mode](docs/2-git-mode.md)             | Capture, index, Enhance, MCP server          |
-| [3. Git operations](docs/3-git-operations.md) | Branch, commit, push, GitHub                 |
-| [4. Agent Mode](docs/4-agent-mode.md)         | Connected CLIs, pipeline, ACP                |
-| [5. Pricing](docs/5-pricing-plans.md)         | Free vs Pro, hosted-API meters, team rules   |
-| [6. macOS](docs/6-mac-distribution.md)        | Developer ID, notarize, staple               |
-| [7. Updater](docs/7-updater.md)               | In-app updates                               |
+|                                               | Covers                                                       |
+| --------------------------------------------- | ------------------------------------------------------------ |
+| [1. Setup](docs/1-setup.md)                   | Install, run, env, GitHub OAuth, permissions                 |
+| [2. Git Mode](docs/2-git-mode.md)             | Capture, index, Enhance, MCP server                          |
+| [3. Git operations](docs/3-git-operations.md) | Branch, commit, push, GitHub                                 |
+| [4. Agent Mode](docs/4-agent-mode.md)         | Connected CLIs, pipeline, ACP                                |
+| [5. Pricing](docs/5-pricing-plans.md)         | Free vs Pro, hosted-API meters, team rules                   |
+| [6. macOS](docs/6-mac-distribution.md)        | Developer ID, notarize, staple                               |
+| [7. Updater](docs/7-updater.md)               | In-app updates                                               |
 | [8. Publish](docs/8-publish.md)               | Sync CI secrets, tag a release, local Mac and Windows builds |
-| [9. Windows](docs/9-windows-distribution.md)  | Code signing, SmartScreen, NSIS installer    |
-| [10. Linux](docs/10-linux-distribution.md)    | deb / rpm / AppImage, runtime deps, Wayland  |
+| [9. Windows](docs/9-windows-distribution.md)  | Code signing, SmartScreen, NSIS installer                    |
+| [10. Linux](docs/10-linux-distribution.md)    | deb / rpm / AppImage, runtime deps, Wayland                  |
 
 ```sh
 npm install

@@ -122,6 +122,8 @@ fn project_path(path: &str) -> Result<std::path::PathBuf, String> {
 #[tauri::command(async)]
 pub fn reveal_path(path: String) -> Result<(), String> {
     let target = project_path(&path)?;
+    // Linux opens the containing folder; it has no "reveal selection" flag.
+    #[cfg(not(target_os = "linux"))]
     let exists = std::path::Path::new(&path).exists();
     #[cfg(target_os = "macos")]
     {

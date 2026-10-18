@@ -111,14 +111,32 @@ fn paste_replace_enigo(text: &str) {
     std::thread::sleep(std::time::Duration::from_millis(40));
     if let Ok(mut enigo) = Enigo::new(&Settings::default()) {
         let _ = enigo.key(Key::Control, Direction::Press);
-        let _ = enigo.key(Key::A, Direction::Click);
+        let _ = enigo.key(select_all_key(), Direction::Click);
         let _ = enigo.key(Key::Control, Direction::Release);
         std::thread::sleep(std::time::Duration::from_millis(40));
         let _ = enigo.key(Key::Control, Direction::Press);
-        let _ = enigo.key(Key::V, Direction::Click);
+        let _ = enigo.key(paste_key(), Direction::Click);
         let _ = enigo.key(Key::Control, Direction::Release);
     }
     std::thread::sleep(std::time::Duration::from_millis(120));
     // Put the user's clipboard back before this owner goes away.
     let _ = cb.set_text(&saved);
+}
+
+/// `Key::A` / `Key::V` exist only on Windows. Linux takes the character.
+#[cfg(target_os = "windows")]
+fn select_all_key() -> enigo::Key {
+    enigo::Key::A
+}
+#[cfg(all(unix, not(target_os = "macos")))]
+fn select_all_key() -> enigo::Key {
+    enigo::Key::Unicode('a')
+}
+#[cfg(target_os = "windows")]
+fn paste_key() -> enigo::Key {
+    enigo::Key::V
+}
+#[cfg(all(unix, not(target_os = "macos")))]
+fn paste_key() -> enigo::Key {
+    enigo::Key::Unicode('v')
 }

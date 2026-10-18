@@ -1,10 +1,13 @@
 # Shipping OpenPrompt on Linux
 
-The Linux counterpart to [6-distribution.md](6-distribution.md) and
-[9-windows-distribution.md](9-windows-distribution.md). There is no Gatekeeper
-and no SmartScreen here, so nothing has to be bought or notarized. The two things
-that actually break a Linux build are **missing runtime libraries** and
-**Wayland**, and only the first is solved by a build setting.
+Linux distribution for OpenPrompt. macOS is
+[6. macOS](./6-mac-distribution.md). Windows is
+[9. Windows](./9-windows-distribution.md). The release that builds all three is
+[RELEASING.md](../RELEASING.md).
+
+Nothing has to be bought or notarized. The two things that actually break a
+Linux build are **missing runtime libraries** and **Wayland**, and only the
+first is solved by a build setting.
 
 ## What the user sees
 

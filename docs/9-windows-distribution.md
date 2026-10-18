@@ -1,9 +1,12 @@
 # Shipping OpenPrompt on Windows
 
-The Windows counterpart to [6-distribution.md](6-distribution.md). Branding is
-solved in the repo; the SmartScreen warning is not something a build setting can
-remove — it needs a **code-signing certificate**, which costs money and has to be
-issued to you.
+Windows distribution for OpenPrompt. macOS is
+[6. macOS](./6-mac-distribution.md). Linux is
+[10. Linux](./10-linux-distribution.md). The release that builds all three is
+[RELEASING.md](../RELEASING.md).
+
+Branding is solved in the repo. The SmartScreen warning needs a
+**code-signing certificate**, which costs money and has to be issued to you.
 
 ## What the user sees, with and without
 

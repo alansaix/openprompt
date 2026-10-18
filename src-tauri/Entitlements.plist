@@ -1,13 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Hardened-runtime entitlements, for a Developer ID build that is notarized and
-  distributed directly.
+  Hardened-runtime entitlements for a Developer ID build that is notarized and
+  distributed directly. See docs/6-mac-distribution.md.
 
-  ⚠️ These are NOT Mac App Store entitlements. MAS requires App Sandbox
-  (com.apple.security.app-sandbox), and OpenPrompt's core does things the
-  sandbox forbids outright - see docs/8-mac-app-store.md before attempting a MAS
-  build. Adding the sandbox key here without doing that work would produce an
-  app that installs and then silently fails to capture anything.
+  OpenPrompt launches tools the user installed and reads paths outside an open
+  panel, so these stay hardened-runtime entitlements. Leave
+  com.apple.security.app-sandbox out: adding it would install an app that then
+  fails to capture.
 -->
 <plist version="1.0">
 <dict>

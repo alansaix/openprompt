@@ -1,18 +1,14 @@
-# Shipping OpenPrompt outside the App Store
+# Shipping OpenPrompt on macOS
 
 You can hand people a `.dmg` they download, drag and run, with no warning and no
 right-click-Open trick, on **any** Mac — Apple Silicon or Intel, macOS 13 or
 later. It takes three things: a **Developer ID certificate**, **notarization**,
-and **stapling**. This is the same route Docker, Figma and every other
-non-App-Store Mac app uses.
+and **stapling**.
 
-New to this? **[RELEASING.md](../RELEASING.md)** is the step-by-step
-walkthrough — Apple account, keys, then either route. This doc is the reference
-behind it.
-
-For the App Store instead, read [8. Mac App Store](./8-mac-app-store.md) first —
-it is a different certificate, a different build, and a genuinely reduced
-product.
+This doc is macOS only. Windows is [9. Windows](./9-windows-distribution.md).
+Linux is [10. Linux](./10-linux-distribution.md). The shared release — keys,
+GitHub Actions, then one platform at a time — is
+**[RELEASING.md](../RELEASING.md)**.
 
 ## What the user sees, with and without
 
@@ -139,9 +135,11 @@ $EDITOR ~/private_keys/openprompt-signing.env
 ```
 
 Fill in `APPLE_SIGNING_IDENTITY` plus **one** of the two credential blocks.
-`APPLE_API_KEY_PATH` is not needed — `release.sh` derives it as
-`~/private_keys/AuthKey_$APPLE_API_KEY.p8`, which is what keeps the env file
-portable between machines. Use a different folder with
+Leave `APPLE_API_KEY_PATH` unset. `release.sh` derives it as
+`~/private_keys/AuthKey_$APPLE_API_KEY.p8`, which keeps the env file portable
+between machines. A leftover `APPLE_API_KEY_PATH` that points at a missing
+file (the old `~/.appstoreconnect/private_keys` layout) is ignored when that
+`.p8` is already in `~/private_keys`. Use a different folder with
 `KEYS_DIR=/some/folder ./scripts/release.sh`, or a different env file with
 `SIGNING_ENV=/some/file`.
 
@@ -279,92 +277,20 @@ that is genuinely hard to replace.
 
 Never commit the `.p12` (it is gitignored) and never put it in the app bundle.
 
-## Building every platform in CI
+## Releasing from CI
 
-`.github/workflows/release.yml` builds macOS (universal), Linux x64 and Windows
-(x64 + arm64) on GitHub-hosted runners and publishes them to the public releases
-repo. Tauri cannot cross-compile, so each platform runs on its own runner — CI
-is the only way to produce all of them from one command:
+`.github/workflows/release.yml` builds the universal macOS target on a macOS
+runner, signs it with the Developer ID `.p12`, and notarizes with the API key
+from `~/private_keys`. The tag, the secrets, and how that job sits next to the
+Linux and Windows jobs are in
+[RELEASING.md Part 4](../RELEASING.md#part-4--release-with-github-actions-all-platforms).
 
-```bash
-# bump version in tauri.conf.json AND package.json first
-git tag v0.1.5 && git push origin v0.1.5
-```
+The runner writes `AuthKey_<KEYID>.p8` to `~/private_keys/` and Tauri finds it
+there by name. `APPLE_CERTIFICATE` and `APPLE_CERTIFICATE_PASSWORD` stand in
+for the login keychain: Tauri imports the `.p12` into a temporary one.
 
-The run is three jobs: create a **draft** release, fill it from the build
-matrix, then publish it. Draft matters — the updater endpoint resolves to the
-latest _published_ release, so a release that is still being built must not be
-visible. If any platform fails, the draft stays a draft and nobody is offered a
-half-finished update.
-
-The matrix is `max-parallel: 1` deliberately. `tauri-action` builds
-`latest.json` by reading the copy already on the release and merging its own
-platform in; two jobs finishing at once both read the pre-merge copy, and the
-second overwrites the first — dropping a platform from the updater manifest with
-no error anywhere. Serial builds cost about an hour per release, which is the
-cheaper problem.
-
-### Secrets it needs
-
-Repository → Settings → Secrets and variables → Actions.
-
-Every value comes out of `~/private_keys` (step 4), and
-`./scripts/sync-ci-secrets.sh --apply` sets all of them with the GitHub CLI —
-the table is what it does. The workflow recreates the parts of that folder each
-runner needs, and its first job fails fast if any secret is missing.
-
-| Secret                                                            | From `~/private_keys/…`                                                     |
-| ----------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `RELEASES_TOKEN`                                                  | — fine-grained PAT, **Contents: read and write** on the releases repo       |
-| `APPLE_CERTIFICATE`                                               | `base64 -i apple-developer-id.p12 \| pbcopy`                                |
-| `APPLE_CERTIFICATE_PASSWORD`                                      | — the password you set on export                                            |
-| `APPLE_SIGNING_IDENTITY`                                          | `openprompt-signing.env`                                                    |
-| `APPLE_API_KEY`, `APPLE_API_ISSUER`                               | `openprompt-signing.env` — the Key ID also names the `.p8` on the runner    |
-| `APPLE_API_KEY_BASE64`                                            | `base64 -i AuthKey_KEYID.p8 \| pbcopy`                                      |
-| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `cat openprompt-updater.key`; the password line of `openprompt-signing.env` |
-
-Use the App Store Connect API key rather than an Apple ID here: it carries no
-personal account and can be revoked on its own. The workflow decodes the `.p8`
-to `~/private_keys/AuthKey_<KEYID>.p8` on the runner — the same path as on your
-Mac — and Tauri finds it there by name, so there is no `APPLE_API_KEY_PATH`
-secret. (Tauri uses that variable verbatim when it is set; a `~/...` value is
-never expanded.) To use an app-specific password instead, swap those three
-secrets for `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` in the
-`tauri-action` env block.
-
-`APPLE_CERTIFICATE` + `APPLE_CERTIFICATE_PASSWORD` replace having a keychain:
-Tauri imports the `.p12` into a temporary one itself, so there is no keychain
-step in the workflow.
-
-### Before the first run
-
-- The **releases repo must have at least one commit** (a README is enough).
-  Creating a release makes a tag, and a tag needs a commit to point at — an
-  empty repo fails with a bare `Not Found`.
-- `RELEASES_TOKEN` has to be a PAT, not the built-in `GITHUB_TOKEN`: that one is
-  scoped to this repo and cannot write to another.
-- The tag must equal `version` in `tauri.conf.json`. The first job checks and
-  fails fast, because a mismatch there is invisible until the updater silently
-  offers nothing.
-
-### What CI does not cover
-
-- **Windows builds come out unsigned.** SmartScreen still warns. That needs an
-  Authenticode certificate — [9. Windows](./9-windows-distribution.md). Both
-  signing routes are already written into the workflow, commented out; the
-  certificate goes in `~/private_keys` like everything else.
-- **Linux arm64** needs `ubuntu-22.04-arm`, which is free only on public repos;
-  this repo is private, so it is a paid larger runner. The matrix entry is
-  commented out.
-- **Nothing here has been run yet.** The Linux and Windows targets have never
-  been built from this tree — `src-tauri/src/platform/{linux,windows}` compiles
-  under different `cfg` gates than the macOS path that is exercised daily.
-  Expect the first run to surface missing system libraries, and read the failure
-  rather than assuming the workflow is wrong.
-
-`scripts/release.sh` is still the right tool for a one-off macOS build, for
-testing signing changes without pushing a tag, and for any platform you would
-rather build on hardware you control.
+`scripts/release.sh` remains the way to test a signing change on this Mac
+without pushing a tag.
 
 ## Troubleshooting
 

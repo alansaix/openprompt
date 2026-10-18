@@ -5,7 +5,7 @@ want fetch/push to private repos.
 
 The product itself is summarised in the [README](../README.md). Capture and
 indexing: [Git Mode](./2-git-mode.md). Shipping a signed build:
-[distribution](./6-distribution.md).
+[macOS distribution](./6-mac-distribution.md).
 
 ## Run
 
@@ -53,7 +53,9 @@ keys, the updater key and (eventually) the Windows certificate are
 **build-machine** credentials, never bundle contents: they all live in
 `~/private_keys` (`openprompt-signing.env` there has the template
 `.env.signing.example`), outside the repo and outside `.env`. See
-[6. Distribution](./6-distribution.md).
+[6. macOS](./6-mac-distribution.md). Windows and Linux are
+[9. Windows](./9-windows-distribution.md) and
+[10. Linux](./10-linux-distribution.md).
 
 ## App settings
 

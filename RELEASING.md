@@ -17,10 +17,11 @@ Read this top to bottom the first time. After that, only
 7. [Troubleshooting](#part-7--troubleshooting)
 8. [Optional: stop the Windows warning too](#part-8--optional-stop-the-windows-warning-too)
 
-Deeper background lives in [docs/6](docs/6-distribution.md) (macOS signing),
-[docs/7](docs/7-updater.md) (in-app updates) and
-[docs/9](docs/9-windows-distribution.md) (Windows). This file is the practical
-walkthrough; those explain the reasoning.
+Deeper background lives in [docs/6](docs/6-mac-distribution.md) (macOS),
+[docs/9](docs/9-windows-distribution.md) (Windows),
+[docs/10](docs/10-linux-distribution.md) (Linux) and
+[docs/7](docs/7-updater.md) (in-app updates). This file is the practical
+walkthrough; those explain each platform.
 
 ---
 
@@ -280,8 +281,11 @@ mv ~/.openprompt/signing.env    ~/private_keys/openprompt-signing.env
 mv ~/.appstoreconnect/private_keys/AuthKey_*.p8 ~/private_keys/
 ```
 
-Then delete the `APPLE_API_KEY_PATH=...` line from `openprompt-signing.env` —
-it pointed at the old location, and the path is derived now.
+Then delete the `APPLE_API_KEY_PATH=...` line from `openprompt-signing.env`.
+That line still names the old folder. With it gone, `release.sh` and
+`sync-ci-secrets.sh` use `~/private_keys/AuthKey_<KEYID>.p8`. If the line is
+left in and that old path is gone, both scripts fall back to the file in
+`~/private_keys` and say so.
 
 ### Values that ARE in tracked files
 
@@ -558,22 +562,22 @@ something is wrong. Only a browser download tests what your users experience.
 
 ## Part 7 — Troubleshooting
 
-| Symptom                                                              | Cause and fix                                                                                                                                  |
-| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0 valid identities found`                                           | The `.cer` was never double-clicked, or its private key is on another Mac. See below.                                                          |
-| `errSecInternalComponent` while signing                              | Login keychain is locked, or prompting for access. Unlock it and retry.                                                                        |
-| `spctl` says `source=Unnotarized Developer ID`                       | Signed but not notarized — the credentials in step 2.3 were missing.                                                                           |
-| `stapler validate` on the **app** → `does not have a ticket stapled` | Notarization failed or was skipped. Read the log (below). On the `.dmg` this message is normal.                                                |
-| `failed to run … bundle_dmg.sh` after `status Accepted`              | Terminal not allowed to control Finder. See [If the build fails at `bundle_dmg.sh`](#if-the-build-fails-at-bundle_dmgsh).                      |
-| Notarization rejected: `does not include a secure timestamp`         | Hardened runtime missing. Check `bundle.macOS.entitlements` still points at `Entitlements.plist`.                                              |
-| Users on Intel Macs say it will not open                             | Not a universal build. Run `lipo -archs`; rebuild with `--target universal-apple-darwin`.                                                      |
-| Workflow fails at "Check the secrets are all set"                    | A secret is missing on the source repo. `./scripts/sync-ci-secrets.sh` names it and where it comes from.                                       |
-| Workflow fails at "Create the draft release" with `Not Found`        | The releases repo has no commits, or `RELEASES_TOKEN` lacks Contents:write on it.                                                              |
-| Workflow fails on the tag check                                      | `tauri.conf.json` version and the git tag disagree. Bump the file, delete and re-push the tag.                                                 |
-| `Check for updates` in the app finds nothing after a release         | The release is still a draft, or `latest.json` is missing that platform. `curl` the URL in Part 6.                                             |
-| `npm run tauri build` says "private key not set"                     | Use `./scripts/release.sh`, which exports the updater key for you.                                                                             |
-| `folder not found` or `file not found` from `release.sh`             | `~/private_keys`, `openprompt-signing.env`, or `openprompt-updater.key` is missing. [Moving from the old layout](#moving-from-the-old-layout). |
-| `file not found: …/AuthKey_….p8`                                     | The `.p8` is missing or was renamed. It must keep Apple's `AuthKey_<KEYID>.p8` name, with `<KEYID>` = `APPLE_API_KEY`.                         |
+| Symptom                                                              | Cause and fix                                                                                                                                                                                                                                                                                               |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0 valid identities found`                                           | The `.cer` was never double-clicked, or its private key is on another Mac. See below.                                                                                                                                                                                                                       |
+| `errSecInternalComponent` while signing                              | Login keychain is locked, or prompting for access. Unlock it and retry.                                                                                                                                                                                                                                     |
+| `spctl` says `source=Unnotarized Developer ID`                       | Signed but not notarized — the credentials in step 2.3 were missing.                                                                                                                                                                                                                                        |
+| `stapler validate` on the **app** → `does not have a ticket stapled` | Notarization failed or was skipped. Read the log (below). On the `.dmg` this message is normal.                                                                                                                                                                                                             |
+| `failed to run … bundle_dmg.sh` after `status Accepted`              | Terminal not allowed to control Finder. See [If the build fails at `bundle_dmg.sh`](#if-the-build-fails-at-bundle_dmgsh).                                                                                                                                                                                   |
+| Notarization rejected: `does not include a secure timestamp`         | Hardened runtime missing. Check `bundle.macOS.entitlements` still points at `Entitlements.plist`.                                                                                                                                                                                                           |
+| Users on Intel Macs say it will not open                             | Not a universal build. Run `lipo -archs`; rebuild with `--target universal-apple-darwin`.                                                                                                                                                                                                                   |
+| Workflow fails at "Check the secrets are all set"                    | A secret is missing on the source repo. `./scripts/sync-ci-secrets.sh` names it and where it comes from.                                                                                                                                                                                                    |
+| Workflow fails at "Create the draft release" with `Not Found`        | The releases repo has no commits, or `RELEASES_TOKEN` lacks Contents:write on it.                                                                                                                                                                                                                           |
+| Workflow fails on the tag check                                      | `tauri.conf.json` version and the git tag disagree. Bump the file, delete and re-push the tag.                                                                                                                                                                                                              |
+| `Check for updates` in the app finds nothing after a release         | The release is still a draft, or `latest.json` is missing that platform. `curl` the URL in Part 6.                                                                                                                                                                                                          |
+| `npm run tauri build` says "private key not set"                     | Use `./scripts/release.sh`, which exports the updater key for you.                                                                                                                                                                                                                                          |
+| `folder not found` or `file not found` from `release.sh`             | `~/private_keys`, `openprompt-signing.env`, or `openprompt-updater.key` is missing. [Moving from the old layout](#moving-from-the-old-layout).                                                                                                                                                              |
+| `file not found: …/AuthKey_….p8`                                     | The `.p8` must be `~/private_keys/AuthKey_<KEYID>.p8`, with `<KEYID>` equal to `APPLE_API_KEY`. If the missing path is under `~/.appstoreconnect` or another old folder, `APPLE_API_KEY_PATH` in `openprompt-signing.env` is stale — delete that line. `release.sh` then uses the file in `~/private_keys`. |
 
 Read a notarization failure in full:
 

@@ -86,7 +86,15 @@ sync APPLE_CERTIFICATE "$(b64_or_empty "$KEYS_DIR/apple-developer-id.p12")" "app
 sync APPLE_CERTIFICATE_PASSWORD "${APPLE_CERTIFICATE_PASSWORD:-}" "openprompt-signing.env APPLE_CERTIFICATE_PASSWORD= (the .p12 export password)"
 sync APPLE_API_KEY "${APPLE_API_KEY:-}" "openprompt-signing.env APPLE_API_KEY="
 sync APPLE_API_ISSUER "${APPLE_API_ISSUER:-}" "openprompt-signing.env APPLE_API_ISSUER="
-P8=${APPLE_API_KEY_PATH:-$KEYS_DIR/AuthKey_${APPLE_API_KEY:-KEYID}.p8}
+CANONICAL_P8="$KEYS_DIR/AuthKey_${APPLE_API_KEY:-KEYID}.p8"
+P8=${APPLE_API_KEY_PATH:-$CANONICAL_P8}
+# A leftover APPLE_API_KEY_PATH (old ~/.appstoreconnect layout) must not hide
+# the .p8 that now lives in KEYS_DIR.
+if [ ! -f "$P8" ] && [ -f "$CANONICAL_P8" ]; then
+  echo "note: APPLE_API_KEY_PATH is missing ($P8); using $CANONICAL_P8" >&2
+  echo "      delete the APPLE_API_KEY_PATH line from $SIGNING_ENV" >&2
+  P8=$CANONICAL_P8
+fi
 sync APPLE_API_KEY_BASE64 "$(b64_or_empty "$P8")" "$(basename "$P8")"
 
 # --- Windows: only once docs/9 is done; both routes are optional today ------

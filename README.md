@@ -79,9 +79,8 @@ the parts in more depth.
 | [3. Git operations](docs/3-git-operations.md) | Branch, commit, push, GitHub                 |
 | [4. Agent Mode](docs/4-agent-mode.md)         | Connected CLIs, pipeline, ACP                |
 | [5. Pricing](docs/5-pricing-plans.md)         | Free vs Pro, hosted-API meters, team rules   |
-| [6. Distribution](docs/6-distribution.md)     | Developer ID, notarize, staple, CI           |
+| [6. macOS](docs/6-mac-distribution.md)        | Developer ID, notarize, staple               |
 | [7. Updater](docs/7-updater.md)               | In-app updates                               |
-| [8. Mac App Store](docs/8-mac-app-store.md)   | Why a sandboxed MAS build is blocked         |
 | [9. Windows](docs/9-windows-distribution.md)  | Code signing, SmartScreen, NSIS installer    |
 | [10. Linux](docs/10-linux-distribution.md)    | deb / rpm / AppImage, runtime deps, Wayland  |
 

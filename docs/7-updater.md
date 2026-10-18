@@ -36,7 +36,7 @@ installed copies can never be updated.
 **macOS code signing is now set up** - the Apple Developer account exists, and
 `release.sh` loads the Developer ID keys from
 `~/private_keys/openprompt-signing.env` and refuses to build an unsigned macOS
-artifact. Do [6. Distribution](./6-distribution.md) first if that file is not
+artifact. Do [6. macOS](./6-mac-distribution.md) first if that file is not
 filled in yet.
 
 Windows builds are still unsigned (SmartScreen warning) - that needs a separate
@@ -180,7 +180,7 @@ Apple's keys for Gatekeeper, yours for the update:
 ```bash
 export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/private_keys/openprompt-updater.key)"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="your-key-password"
-# …plus the APPLE_* variables from docs/6-distribution.md
+# …plus the APPLE_* variables from docs/6-mac-distribution.md
 npm run tauri build -- --target universal-apple-darwin
 ```
 
@@ -215,7 +215,7 @@ attached to the release and merging its own platform in - which is exactly why
 the build matrix in `release.yml` is `max-parallel: 1`. Two jobs finishing
 together both read the pre-merge copy, and the loser's platform vanishes from
 the manifest with no error. The secrets are listed in
-[6. Distribution](./6-distribution.md#building-every-platform-in-ci).
+[RELEASING.md Part 4](../RELEASING.md#part-4--release-with-github-actions-all-platforms).
 
 ## 5. Check for updates from the app
 
@@ -256,7 +256,7 @@ drift unless you change both.
 
 ## Order to do this in
 
-1. Get the notarized DMG working end to end first — `docs/6-distribution.md`.
+1. Get the notarized DMG working end to end first — `docs/6-mac-distribution.md`.
 2. Ship one version that way.
 3. Then add the updater and ship a second.
 

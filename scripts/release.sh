@@ -106,7 +106,7 @@ APPLE_SIGNING_IDENTITY is not set, so this build would be unsigned - macOS
 tells anyone who downloads it that the app is damaged and refuses to open it.
 
   mkdir -p "$KEYS_DIR" && cp .env.signing.example "$SIGNING_ENV"   # then fill it in
-  docs/6-distribution.md
+  docs/6-mac-distribution.md
 
 Building unsigned on purpose (local testing only)?
   ALLOW_UNSIGNED=1 ./scripts/release.sh
@@ -127,22 +127,35 @@ MSG
     # Signed but not notarized still trips Gatekeeper, so treat missing
     # notarization credentials as an error rather than a silent downgrade.
     if [ -n "${APPLE_API_KEY:-}" ]; then
-      # Apple names the file AuthKey_<KEYID>.p8 and Tauri would find it in
-      # ~/private_keys on its own - but not under a KEYS_DIR override, so hand
-      # it the path explicitly. Set APPLE_API_KEY_PATH only to put it elsewhere.
-      : "${APPLE_API_KEY_PATH:=$KEYS_DIR/AuthKey_$APPLE_API_KEY.p8}"
+      # Apple names the file AuthKey_<KEYID>.p8. Tauri searches ~/private_keys
+      # for that name, but not a KEYS_DIR override, so hand it the path.
+      # APPLE_API_KEY_PATH is only for a file that lives somewhere else. A
+      # leftover path (the old ~/.appstoreconnect layout) is ignored when the
+      # file is already in KEYS_DIR.
+      CANONICAL_P8="$KEYS_DIR/AuthKey_$APPLE_API_KEY.p8"
+      if [ -n "${APPLE_API_KEY_PATH:-}" ] && [ ! -f "$APPLE_API_KEY_PATH" ] && [ -f "$CANONICAL_P8" ]; then
+        echo "note: APPLE_API_KEY_PATH in $SIGNING_ENV does not exist:" >&2
+        echo "  $APPLE_API_KEY_PATH" >&2
+        echo "using $CANONICAL_P8. Delete the APPLE_API_KEY_PATH line from $SIGNING_ENV." >&2
+        APPLE_API_KEY_PATH=$CANONICAL_P8
+      fi
+      : "${APPLE_API_KEY_PATH:=$CANONICAL_P8}"
       export APPLE_API_KEY_PATH
       [ -n "${APPLE_API_ISSUER:-}" ] ||
         { echo "APPLE_API_KEY is set but APPLE_API_ISSUER is missing" >&2; exit 1; }
-      [ -f "$APPLE_API_KEY_PATH" ] ||
-        { echo "file not found: $APPLE_API_KEY_PATH" >&2; exit 1; }
+      [ -f "$APPLE_API_KEY_PATH" ] || {
+        echo "file not found: $APPLE_API_KEY_PATH" >&2
+        echo "expected: $CANONICAL_P8" >&2
+        echo "Keep Apple's AuthKey_<KEYID>.p8 name in $KEYS_DIR, or delete APPLE_API_KEY_PATH from $SIGNING_ENV." >&2
+        exit 1
+      }
     elif [ -n "${APPLE_ID:-}" ]; then
       [ -n "${APPLE_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] ||
         { echo "APPLE_ID is set but APPLE_PASSWORD or APPLE_TEAM_ID is missing" >&2; exit 1; }
     else
       echo "signing but NOT notarizing - users would still see a Gatekeeper warning." >&2
       echo "Set APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID, or" >&2
-      echo "APPLE_API_KEY + APPLE_API_ISSUER + APPLE_API_KEY_PATH. docs/6-distribution.md" >&2
+      echo "APPLE_API_KEY + APPLE_API_ISSUER + APPLE_API_KEY_PATH. docs/6-mac-distribution.md" >&2
       exit 1
     fi
     echo "signing as: ${APPLE_SIGNING_IDENTITY:-<APPLE_CERTIFICATE>}"

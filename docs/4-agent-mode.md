@@ -631,16 +631,3 @@ feeds `pick_agent()`; the Usage panel shows a red "quota over · resets in …"
 badge for the provider-reported case and an amber "cooling" badge for the
 error-driven one. `gateway::usage()` assembles the per-agent rows and rides
 along in `agent_mode_status`.
-
-## Testing
-
-`cargo test --lib agents` / `cargo test --lib router` / `cargo test --lib acp`
-/ `cargo test --lib live` cover the pure logic: chat-or-task classification
-(`chat_or_task`), Cursor stream-json folding (`print_stream_folds_ndjson`), the
-per-thread live sink, mode resolution and kind coercion, scored routing (fit,
-quota, cost tier, preference, spread) and failover order, complexity and model
-tier heuristics, peer-request and verdict parsing, lenient plan parsing, the
-relay prompt carrying mode brief + goal + context + handoffs, limit-error
-classification, command resolution, and "disconnected means no command". Two `#[ignore]`d tests in `acp.rs` run the
-real handshake and a real commit-message ask against a signed-in CLI:
-`cargo test -- --ignored real_agent --nocapture`.

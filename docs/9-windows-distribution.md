@@ -255,6 +255,18 @@ Authenticate for local signing:
 az login
 ```
 
+Or, so that `release.sh` is self-contained and matches CI, put the service
+principal from Step 10 into `~/private_keys/openprompt-signing.env` instead:
+
+```bash
+AZURE_CLIENT_ID="..."
+AZURE_CLIENT_SECRET="..."
+AZURE_TENANT_ID="..."
+```
+
+The script exports them for the `signCommand` below, checks that the command
+and the tool are in place, and verifies the installer's signature afterwards.
+
 ## Step 9 — Point Tauri at it
 
 `digestAlgorithm` and `timestampUrl` are already set in `tauri.conf.json`.
@@ -290,7 +302,8 @@ once. Then repeat Step 7 for this service principal, assigning it **Artifact
 Signing Certificate Profile Signer**.
 
 **b) Add three repository secrets** (Settings → Secrets and variables →
-Actions), alongside the ones in [RELEASING.md](../RELEASING.md):
+Actions), alongside the ones in [RELEASING.md](../RELEASING.md). They are the
+same three lines you put in `~/private_keys/openprompt-signing.env` in Step 8:
 
 | Secret                | Value          |
 | --------------------- | -------------- |
@@ -298,9 +311,9 @@ Actions), alongside the ones in [RELEASING.md](../RELEASING.md):
 | `AZURE_CLIENT_SECRET` | the `password` |
 | `AZURE_TENANT_ID`     | the `tenant`   |
 
-**c) Uncomment the Windows signing blocks** in
-`.github/workflows/release.yml` — the tool-install step and the three `AZURE_*`
-env lines on `tauri-action`. They are already written, just disabled.
+**c) Uncomment the Route 1 blocks** in `.github/workflows/release.yml` — the
+"Install the Windows signing tool" step and the three `AZURE_*` env lines on
+`tauri-action`. They are already written, just disabled.
 
 > Tauri's integration with this tool has broken and been fixed more than once
 > upstream (see tauri-apps/tauri
@@ -335,13 +348,24 @@ HSM offering from the issuer.
 
 ## Point Tauri at it
 
-Import the `.pfx` into the certificate store, then get its thumbprint:
+The certificate goes in the same folder as every other release key, under a
+fixed name, with its password in the env file beside it:
 
-```bash
-powershell -Command "Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Format-List Subject, Thumbprint"
+```
+~/private_keys/windows-codesign.pfx
+~/private_keys/openprompt-signing.env   →   WINDOWS_CERTIFICATE_PASSWORD="..."
 ```
 
-Add it to `bundle.windows` in `tauri.conf.json`:
+Tauri signs with whatever certificate `bundle.windows.certificateThumbprint`
+names in the **user certificate store** — it does not read the `.pfx` itself.
+So get the thumbprint once:
+
+```bash
+powershell -Command "(Get-PfxCertificate ~/private_keys/windows-codesign.pfx).Thumbprint"
+```
+
+and commit it to `bundle.windows` in `tauri.conf.json` (it is not a secret —
+it identifies the certificate, like a fingerprint):
 
 ```json
 "windows": {
@@ -350,6 +374,18 @@ Add it to `bundle.windows` in `tauri.conf.json`:
   "timestampUrl": "http://timestamp.digicert.com"
 }
 ```
+
+From then on `release.sh` does the rest on every machine: it imports the `.pfx`
+into `Cert:\CurrentUser\My`, refuses to build if the thumbprint there and the
+one in `tauri.conf.json` disagree (a renewed certificate has a new one, and
+Tauri would otherwise skip signing without a word), and checks the installer's
+signature afterwards. It needs **SignTool** from the Windows SDK on the build
+machine — Tauri shells out to it.
+
+For CI, the same file becomes two secrets, `WINDOWS_CERTIFICATE_BASE64`
+(`base64 -i ~/private_keys/windows-codesign.pfx | pbcopy`) and
+`WINDOWS_CERTIFICATE_PASSWORD`, and you uncomment the "Import the Windows
+signing certificate" step in `.github/workflows/release.yml`.
 
 For a token or HSM that cannot expose a thumbprint, use `signCommand` instead,
 exactly as in Step 9 but with your issuer's tool.

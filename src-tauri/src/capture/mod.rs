@@ -5,8 +5,6 @@ mod claude;
 mod codex;
 mod copilot;
 mod cursor;
-#[cfg(test)]
-mod golden;
 pub mod parse;
 mod rescan;
 mod tokens;

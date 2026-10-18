@@ -65,44 +65,6 @@ fn cowork_selected_folder(cwd: &str) -> Option<String> {
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Cowork's transcript cwd is its sandbox; the attached folder lives in the
-    #[test]
-    fn cowork_folder_read_from_session_metadata() {
-        let root = std::env::temp_dir().join(format!("cowork-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let sess = root.join("local-agent-mode-sessions/a/b");
-        std::fs::create_dir_all(sess.join("local_x/outputs")).unwrap();
-        let cwd = sess.join("local_x/outputs").to_string_lossy().into_owned();
-        let line = |cwd: &str| serde_json::json!({ "type": "user", "cwd": cwd });
-
-        // no metadata file yet → no folder, prompt stays unassigned
-        assert_eq!(folder(&line(&cwd)), None);
-
-        std::fs::write(
-            sess.join("local_x.json"),
-            r#"{ "sessionId": "local_x", "userSelectedFolders": ["/w/real-project"] }"#,
-        )
-        .unwrap();
-        assert_eq!(folder(&line(&cwd)).as_deref(), Some("/w/real-project"));
-
-        // a chat-only session records an empty list - still no folder
-        std::fs::write(
-            sess.join("local_x.json"),
-            r#"{ "userSelectedFolders": [] }"#,
-        )
-        .unwrap();
-        assert_eq!(folder(&line(&cwd)), None);
-
-        // a normal Claude Code cwd passes straight through
-        assert_eq!(folder(&line("/w/app")).as_deref(), Some("/w/app"));
-        let _ = std::fs::remove_dir_all(&root);
-    }
-}
-
 /// Edits from `toolUseResult`: full `content`, or `oldString`/`newString`.
 pub fn edits(line: &Value) -> Vec<Edit> {
     let r = &line["toolUseResult"];

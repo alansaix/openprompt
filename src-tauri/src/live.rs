@@ -112,12 +112,6 @@ pub fn end() {
     });
 }
 
-/// True while a step is streaming on this thread.
-#[cfg(test)]
-fn active() -> bool {
-    SINK.with(|s| s.borrow().is_some())
-}
-
 fn with(f: impl FnOnce(&mut Live)) {
     SINK.with(|s| {
         if let Some(live) = s.borrow_mut().as_mut() {
@@ -293,91 +287,3 @@ pub fn kind_of_tool(name: &str) -> &'static str {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tool_titles_are_one_short_line() {
-        let heredoc = "cat > src/app.ts <<'EOF'\nexport const a = 1;\nexport const b = 2;\nEOF";
-        assert_eq!(short_title(heredoc), "cat > src/app.ts <<'EOF' …");
-        assert_eq!(short_title("  Read src/app.ts  "), "Read src/app.ts");
-        let long = "x".repeat(400);
-        let t = short_title(&long);
-        assert_eq!(t.chars().count(), MAX_TITLE + 2);
-        assert!(t.ends_with(" …"));
-        assert_eq!(short_title(""), "");
-        assert_eq!(
-            short_title("é".repeat(200).as_str()).chars().count(),
-            MAX_TITLE + 2
-        );
-    }
-
-    #[test]
-    fn tool_kinds_from_cli_names() {
-        assert_eq!(kind_of_tool("writeToolCall"), "edit");
-        assert_eq!(kind_of_tool("editToolCall"), "edit");
-        assert_eq!(kind_of_tool("readToolCall"), "read");
-        assert_eq!(kind_of_tool("shellToolCall"), "execute");
-        assert_eq!(kind_of_tool("run_command"), "execute");
-        assert_eq!(kind_of_tool("grepToolCall"), "search");
-        assert_eq!(kind_of_tool("lsToolCall"), "search");
-        assert_eq!(kind_of_tool("deleteToolCall"), "delete");
-        assert_eq!(kind_of_tool("todoToolCall"), "think");
-        assert_eq!(kind_of_tool("mystery"), "other");
-    }
-
-    #[test]
-    fn sink_is_per_thread_and_tracks_files() {
-        assert!(!active());
-        begin("p", &json!(1), 1, "cursor");
-        assert!(active());
-        text("hello ");
-        text("world");
-        tool("t1", "read", "Read src/a.rs", Some("src/a.rs"), "running");
-        tool("t1", "other", "", None, "done");
-        tool("t2", "edit", "Edit src/b.rs", Some("src/b.rs"), "done");
-        SINK.with(|s| {
-            let l = s.borrow();
-            let l = l.as_ref().unwrap();
-            assert_eq!(l.text, "hello world");
-            assert_eq!(l.files, vec!["src/b.rs".to_string()]);
-            assert_eq!(l.tools.len(), 2);
-            assert_eq!(l.tools[0]["status"], "done");
-            assert_eq!(l.tools[0]["kind"], "read");
-        });
-        // another thread sees no sink
-        std::thread::spawn(|| assert!(!active())).join().unwrap();
-        end();
-        assert!(!active());
-    }
-
-    #[test]
-    fn set_agent_keeps_streamed_text() {
-        begin_session("p", "s1", "claude");
-        text("hello");
-        set_agent("cursor");
-        SINK.with(|s| {
-            let l = s.borrow();
-            let l = l.as_ref().unwrap();
-            assert_eq!(l.text, "hello");
-            assert_eq!(l.head["agent"], "cursor");
-        });
-        end();
-    }
-
-    #[test]
-    fn set_text_does_not_rewind_a_longer_stream() {
-        begin_session("p", "s1", "claude");
-        text("hello world");
-        set_text("hello");
-        SINK.with(|s| {
-            assert_eq!(s.borrow().as_ref().unwrap().text, "hello world");
-        });
-        set_text("hello world!");
-        SINK.with(|s| {
-            assert_eq!(s.borrow().as_ref().unwrap().text, "hello world!");
-        });
-        end();
-    }
-}

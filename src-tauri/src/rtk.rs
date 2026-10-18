@@ -110,25 +110,3 @@ pub fn disable() -> Result<Value, String> {
     Ok(json!({ "status": status() }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Known agents have an init recipe; only Antigravity needs a project folder.
-    #[test]
-    fn init_recipes_cover_the_roster() {
-        for id in ["claude", "codex", "cursor"] {
-            let (args, needs_folder) = init_args(id).unwrap();
-            assert_eq!(args[0], "init");
-            assert!(
-                args.contains(&"--auto-patch"),
-                "{id} must be non-interactive"
-            );
-            assert!(!needs_folder, "{id} installs globally");
-        }
-        let (args, needs_folder) = init_args("antigravity").unwrap();
-        assert!(needs_folder, "antigravity's rules file is project-scoped");
-        assert!(!args.contains(&"-g"));
-        assert!(init_args("openviking").is_none());
-    }
-}

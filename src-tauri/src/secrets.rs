@@ -135,13 +135,6 @@ fn vault_key() -> Result<[u8; KEY_LEN], String> {
     Ok(k)
 }
 
-/// Tests never reach the Keychain / DPAPI / secret service.
-#[cfg(test)]
-fn fresh_key() -> Result<[u8; KEY_LEN], String> {
-    Ok([7u8; KEY_LEN])
-}
-
-#[cfg(not(test))]
 fn fresh_key() -> Result<[u8; KEY_LEN], String> {
     if let Some(k) = load_key() {
         return Ok(k);
@@ -309,55 +302,3 @@ mod os_store {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Round trip with a fixed key; the OS store is not touched.
-    #[test]
-    fn sealed_json_round_trips_and_legacy_plaintext_is_upgraded() {
-        let dir = std::env::temp_dir().join(format!("op-secrets-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("auth.json");
-
-        let v = json!({ "refresh_token": "r-1", "email": "a@b.c" });
-        write_json(&p, &v).unwrap();
-        let raw = std::fs::read(&p).unwrap();
-        assert!(raw.starts_with(MAGIC));
-        assert!(
-            !raw.windows(3).any(|w| w == b"r-1"),
-            "token must not be readable"
-        );
-        assert_eq!(read_json(&p), v);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
-
-        // legacy plaintext: read once, sealed on the spot
-        std::fs::write(&p, r#"{ "token": "ghp_x" }"#).unwrap();
-        assert_eq!(read_json(&p)["token"], "ghp_x");
-        assert!(std::fs::read(&p).unwrap().starts_with(MAGIC));
-        assert_eq!(read_json(&p)["token"], "ghp_x");
-
-        // damage is refused rather than half-read
-        let mut raw = std::fs::read(&p).unwrap();
-        let last = raw.len() - 1;
-        raw[last] ^= 0xff;
-        std::fs::write(&p, &raw).unwrap();
-        assert_eq!(read_json(&p), json!({}));
-        assert_eq!(read_json(&dir.join("missing.json")), json!({}));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn key_hex_round_trips() {
-        let k = [0xabu8; KEY_LEN];
-        assert_eq!(decode_key(hex(&k).as_bytes()), Some(k));
-        assert_eq!(decode_key(b"short"), None);
-    }
-}

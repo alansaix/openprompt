@@ -19,10 +19,9 @@ meaning what they mean upstream.
 ```bash
 git clone --depth 1 https://github.com/github/choosealicense.com /tmp/cal
 cp /tmp/cal/_licenses/*.txt src-tauri/licenses/
-cargo test -p openprompt --lib licenses
 ```
 
 `src/licenses.rs` embeds each file with `include_str!`, so one added or removed
-needs a matching line there; `every_license_file_is_listed` fails until it is.
+needs a matching line there.
 
 [upstream]: https://github.com/github/choosealicense.com

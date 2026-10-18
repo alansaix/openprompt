@@ -112,30 +112,49 @@ Apple ID in secrets, and revocable on its own):
 1. <https://appstoreconnect.apple.com/access/integrations/api> → **+**
 2. Access: **Developer**. Download the `.p8` — you get exactly one chance
 3. Note the Key ID and the Issuer ID
-4. Keep the `.p8` outside the repo, e.g.
-   `~/.appstoreconnect/private_keys/AuthKey_KEYID.p8`
+4. Move the `.p8` to `~/private_keys/`, keeping Apple's `AuthKey_KEYID.p8`
+   name. Tauri searches that folder for that name, so nothing else has to point
+   at it.
 
 ## 4. Put the keys where the build finds them
 
 The keys are build-machine secrets: they must not go in the repo, and they must
 not go in `.env` (which Vite inlines into the shipped bundle — see
-[1. Setup](./1-setup.md)). `scripts/release.sh` reads them from a file outside
-the working tree:
+[1. Setup](./1-setup.md)). They all live in **one folder outside the working
+tree, `~/private_keys`**, which is the same on every machine you release from:
+
+| File                     | Contents                                                                                                                          |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `openprompt-signing.env` | the variables below (template `.env.signing.example`)                                                                             |
+| `openprompt-updater.key` | Tauri updater private key, with `.pub` beside it — [7. Updater](./7-updater.md)                                                   |
+| `AuthKey_KEYID.p8`       | App Store Connect API key from step 3                                                                                             |
+| `apple-developer-id.p12` | the certificate export from [Moving to a second machine](#moving-to-a-second-machine); CI reads it, local builds use the keychain |
+| `windows-codesign.pfx`   | Windows certificate, when there is one — [9. Windows](./9-windows-distribution.md)                                                |
 
 ```bash
-mkdir -p ~/.openprompt
-cp .env.signing.example ~/.openprompt/signing.env
-chmod 600 ~/.openprompt/signing.env
-$EDITOR ~/.openprompt/signing.env
+mkdir -p ~/private_keys && chmod 700 ~/private_keys
+cp .env.signing.example ~/private_keys/openprompt-signing.env
+chmod 600 ~/private_keys/*
+$EDITOR ~/private_keys/openprompt-signing.env
 ```
 
-Fill in `APPLE_SIGNING_IDENTITY` plus **one** of the two credential blocks. Use
-a different path with `SIGNING_ENV=/some/other/file ./scripts/release.sh`.
+Fill in `APPLE_SIGNING_IDENTITY` plus **one** of the two credential blocks.
+`APPLE_API_KEY_PATH` is not needed — `release.sh` derives it as
+`~/private_keys/AuthKey_$APPLE_API_KEY.p8`, which is what keeps the env file
+portable between machines. Use a different folder with
+`KEYS_DIR=/some/folder ./scripts/release.sh`, or a different env file with
+`SIGNING_ENV=/some/file`.
 
-`.env.signing`, `*.p8` and `*.p12` are gitignored, so a stray copy in the repo
-will not be committed by accident. Put the same values in your password manager
-now — a lost app-specific password is regenerated in a minute, but a lost
-certificate private key is not (step 2 again, and old builds keep working).
+`*signing.env`, `*.key`, `*.p8`, `*.p12`, `*.pfx` and `private_keys/` are
+gitignored, so a stray copy in the repo will not be committed by accident. Back
+the whole folder up to your password manager now — a lost app-specific password
+is regenerated in a minute, but a lost certificate private key is not (step 2
+again, and old builds keep working), and a lost updater key cuts every
+installed copy off from updates for good.
+
+If `~/private_keys`, `openprompt-signing.env`, or `openprompt-updater.key` is
+missing, `release.sh` stops with `folder not found` or `file not found` and
+that path.
 
 ## 5. Build targets for Intel Macs
 
@@ -155,10 +174,11 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 TARGET=universal-apple-darwin ./scripts/release.sh
 ```
 
-That script is the supported path. It loads `~/.openprompt/signing.env`, checks
-the certificate is actually in the keychain and that notarization credentials
-are complete, builds, verifies the result, and merges the build into
-`latest.json` for the in-app updater ([7. Updater](./7-updater.md)).
+That script is the supported path. It loads `~/private_keys/openprompt-signing.env`
+and the updater key beside it, checks the certificate is actually in the
+keychain and that notarization credentials are complete, builds, verifies the
+result, and merges the build into `latest.json` for the in-app updater
+([7. Updater](./7-updater.md)).
 
 It **fails before building** rather than quietly producing an unsigned artifact.
 For a local unsigned build — testing only, never for distribution:
@@ -183,7 +203,7 @@ With an API key instead of an Apple ID, swap the middle three for:
 ```bash
 export APPLE_API_KEY="KEYID"
 export APPLE_API_ISSUER="ISSUER-UUID"
-export APPLE_API_KEY_PATH="/absolute/path/AuthKey_KEYID.p8"
+# APPLE_API_KEY_PATH only if the .p8 is not ~/private_keys/AuthKey_KEYID.p8
 ```
 
 The DMG lands in
@@ -251,10 +271,11 @@ key only exists in the keychain of the Mac from step 2. Downloading the `.cer`
 again on a new Mac gives you a certificate that cannot sign anything.
 
 To move it: **Keychain Access → My Certificates**, right-click the
-`Developer ID Application` entry → **Export** → `.p12`, set a strong password.
-On the other Mac, double-click the `.p12` and enter that password. Store the
-`.p12` and its password in your password manager — it is the one piece of this
-setup that is genuinely hard to replace.
+`Developer ID Application` entry → **Export** → save as
+`~/private_keys/apple-developer-id.p12`, set a strong password. On the other
+Mac, double-click the `.p12` and enter that password. Store the `.p12` and its
+password in your password manager as well — it is the one piece of this setup
+that is genuinely hard to replace.
 
 Never commit the `.p12` (it is gitignored) and never put it in the app bundle.
 
@@ -287,21 +308,29 @@ cheaper problem.
 
 Repository → Settings → Secrets and variables → Actions.
 
-| Secret                                                            | From                                                                |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `RELEASES_TOKEN`                                                  | Fine-grained PAT, **Contents: read and write** on the releases repo |
-| `APPLE_CERTIFICATE`                                               | `base64 -i cert.p12 \| pbcopy` — the `.p12` exported in step 2      |
-| `APPLE_CERTIFICATE_PASSWORD`                                      | the password you set on export                                      |
-| `APPLE_SIGNING_IDENTITY`                                          | step 2                                                              |
-| `APPLE_API_KEY`, `APPLE_API_ISSUER`                               | step 3 — the Key ID and Issuer ID                                   |
-| `APPLE_API_KEY_BASE64`                                            | `base64 -i AuthKey_KEYID.p8 \| pbcopy`                              |
-| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | the updater key, [7. Updater](./7-updater.md)                       |
+Every value comes out of `~/private_keys` (step 4), and
+`./scripts/sync-ci-secrets.sh --apply` sets all of them with the GitHub CLI —
+the table is what it does. The workflow recreates the parts of that folder each
+runner needs, and its first job fails fast if any secret is missing.
+
+| Secret                                                            | From `~/private_keys/…`                                                     |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `RELEASES_TOKEN`                                                  | — fine-grained PAT, **Contents: read and write** on the releases repo       |
+| `APPLE_CERTIFICATE`                                               | `base64 -i apple-developer-id.p12 \| pbcopy`                                |
+| `APPLE_CERTIFICATE_PASSWORD`                                      | — the password you set on export                                            |
+| `APPLE_SIGNING_IDENTITY`                                          | `openprompt-signing.env`                                                    |
+| `APPLE_API_KEY`, `APPLE_API_ISSUER`                               | `openprompt-signing.env` — the Key ID also names the `.p8` on the runner    |
+| `APPLE_API_KEY_BASE64`                                            | `base64 -i AuthKey_KEYID.p8 \| pbcopy`                                      |
+| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `cat openprompt-updater.key`; the password line of `openprompt-signing.env` |
 
 Use the App Store Connect API key rather than an Apple ID here: it carries no
 personal account and can be revoked on its own. The workflow decodes the `.p8`
-to disk before building, because `APPLE_API_KEY_PATH` is a path, not a value.
-To use an app-specific password instead, swap those three secrets for
-`APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` in the `tauri-action` env block.
+to `~/private_keys/AuthKey_<KEYID>.p8` on the runner — the same path as on your
+Mac — and Tauri finds it there by name, so there is no `APPLE_API_KEY_PATH`
+secret. (Tauri uses that variable verbatim when it is set; a `~/...` value is
+never expanded.) To use an app-specific password instead, swap those three
+secrets for `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` in the
+`tauri-action` env block.
 
 `APPLE_CERTIFICATE` + `APPLE_CERTIFICATE_PASSWORD` replace having a keychain:
 Tauri imports the `.p12` into a temporary one itself, so there is no keychain
@@ -321,7 +350,9 @@ step in the workflow.
 ### What CI does not cover
 
 - **Windows builds come out unsigned.** SmartScreen still warns. That needs an
-  Authenticode certificate — [9. Windows](./9-windows-distribution.md).
+  Authenticode certificate — [9. Windows](./9-windows-distribution.md). Both
+  signing routes are already written into the workflow, commented out; the
+  certificate goes in `~/private_keys` like everything else.
 - **Linux arm64** needs `ubuntu-22.04-arm`, which is free only on public repos;
   this repo is private, so it is a paid larger runner. The matrix entry is
   commented out.

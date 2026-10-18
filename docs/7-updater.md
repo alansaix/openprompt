@@ -27,14 +27,17 @@ Wired up in the repo already:
   on a tag push, publishing straight to the releases repo. Tauri cannot
   cross-compile, so each platform gets its own runner
 
-The keypair lives at `~/.tauri/openprompt.key` (**no password** - it was
-generated non-interactively; regenerate with `-p` if you want one). Back it up
-before shipping anything: lose it and installed copies can never be updated.
+The keypair lives at `~/private_keys/openprompt-updater.key` (+ `.pub`), in the
+same folder as every other release key ([RELEASING.md Part 3](../RELEASING.md#part-3--put-the-keys-into-this-codebase)).
+It has **no password** - it was generated non-interactively; regenerate with
+`-p` if you want one. Back it up before shipping anything: lose it and
+installed copies can never be updated.
 
 **macOS code signing is now set up** - the Apple Developer account exists, and
-`release.sh` loads the Developer ID keys from `~/.openprompt/signing.env` and
-refuses to build an unsigned macOS artifact. Do
-[6. Distribution](./6-distribution.md) first if that file is not filled in yet.
+`release.sh` loads the Developer ID keys from
+`~/private_keys/openprompt-signing.env` and refuses to build an unsigned macOS
+artifact. Do [6. Distribution](./6-distribution.md) first if that file is not
+filled in yet.
 
 Windows builds are still unsigned (SmartScreen warning) - that needs a separate
 Authenticode certificate, see [9. Windows](./9-windows-distribution.md). Linux
@@ -61,9 +64,10 @@ leaving the others intact - so carry `latest.json` from machine to machine
 (copy it in before running, take the updated one away after). Skipping a
 platform is fine; its users just see no update.
 
-Same `~/.tauri/openprompt.key` on every machine. One public key is baked into
-every build, so a Windows update signed by a different key is rejected by the
-Windows app just as hard as by the Mac one.
+Same `~/private_keys/openprompt-updater.key` on every machine - copy the whole
+`~/private_keys` folder across. One public key is baked into every build, so a
+Windows update signed by a different key is rejected by the Windows app just as
+hard as by the Mac one.
 
 Then create a release at
 `github.com/alansaix/openprompt-releases/releases/new`, tag it `v<version>`
@@ -107,11 +111,12 @@ app came from you; this one proves an _update_ came from you. Both are required
 - Gatekeeper checks the first, the updater checks the second.
 
 ```bash
-npx tauri signer generate -w ~/.tauri/openprompt.key
+mkdir -p ~/private_keys && chmod 700 ~/private_keys
+npx tauri signer generate -w ~/private_keys/openprompt-updater.key
 ```
 
-It prints a **public key** and writes the private key to that path. Set a
-password when prompted.
+It prints a **public key**, writes the private key to that path and the public
+key to `openprompt-updater.key.pub` beside it. Set a password when prompted.
 
 > ⚠️ **Back the private key up somewhere you would still have after losing this
 > machine.** Lose it and you can never update the copies already installed -
@@ -173,15 +178,15 @@ first-time download.
 Apple's keys for Gatekeeper, yours for the update:
 
 ```bash
-export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/openprompt.key)"
+export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/private_keys/openprompt-updater.key)"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="your-key-password"
 # …plus the APPLE_* variables from docs/6-distribution.md
 npm run tauri build -- --target universal-apple-darwin
 ```
 
 `./scripts/release.sh` does both halves for you: it exports the updater key from
-`~/.tauri/openprompt.key` and loads the Apple keys from
-`~/.openprompt/signing.env`.
+`~/private_keys/openprompt-updater.key` and loads the Apple keys from
+`~/private_keys/openprompt-signing.env`.
 
 Then publish a `latest.json` alongside the artifacts:
 

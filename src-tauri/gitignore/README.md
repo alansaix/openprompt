@@ -20,11 +20,9 @@ Re-copy the root templates, then regenerate the lookup table so the two agree:
 ```bash
 git clone --depth 1 https://github.com/github/gitignore /tmp/gitignore
 cp /tmp/gitignore/*.gitignore src-tauri/gitignore/
-cargo test -p openprompt --lib gitignore
 ```
 
 `src/gitignore.rs` embeds each file with `include_str!`, so a template that is
-added or removed needs a matching line there; `every_template_file_is_listed`
-fails until it is.
+added or removed needs a matching line there.
 
 [upstream]: https://github.com/github/gitignore

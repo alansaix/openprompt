@@ -199,22 +199,6 @@ pub fn survey(root: &Path) -> Survey {
     out
 }
 
-/// Walk a user-chosen folder; returns `(absolute path, content)` for source files.
-#[cfg(test)]
-pub(super) fn collect_tree(root: &Path) -> Vec<(String, String)> {
-    let mut out = vec![];
-    for_each_source(root, |p| {
-        if let Ok(text) = read_text(p) {
-            out.push((p.to_string_lossy().into_owned(), text));
-            if out.len() >= MAX_FOLDER_FILES {
-                return false;
-            }
-        }
-        true
-    });
-    out
-}
-
 fn remember(
     conn: &Connection,
     project_id: &str,

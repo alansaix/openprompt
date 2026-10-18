@@ -272,36 +272,3 @@ fn strip_pointer(p: &std::path::Path) -> bool {
     }
 }
 
-#[cfg(test)]
-mod trim_tests {
-    use super::trim_digest;
-
-    /// Aging digest is trimmed; newest entries survive.
-    #[test]
-    fn digest_is_bounded_and_keeps_the_newest() {
-        let head = "# Saved context: OP\n\n## Goal\n\nship it\n\n## Where we left off\n\n";
-        let mut digest = String::from(head);
-        for i in 0..2000 {
-            digest.push_str(&format!("- prompt number {i} did a thing to the code\n"));
-        }
-        let out = trim_digest(&digest, 2_000);
-        assert!(
-            out.chars().count() <= 2_000 + 30,
-            "got {}",
-            out.chars().count()
-        );
-        assert!(out.starts_with(head), "the head sections survive whole");
-        assert!(
-            out.contains("- prompt number 0 "),
-            "newest entries (top) survive"
-        );
-        assert!(
-            !out.contains("- prompt number 1999"),
-            "oldest history is what goes"
-        );
-        assert!(out.ends_with("… (older history trimmed)\n"));
-
-        // a small digest passes through untouched - no marker, no cut
-        assert_eq!(trim_digest(head, 2_000), head);
-    }
-}

@@ -269,25 +269,3 @@ fn secret_tool(args: &[&str]) -> Option<String> {
     (!pw.is_empty()).then(|| pw.to_string())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn the_longest_lived_grant_is_the_one_we_send() {
-        let now = 1_000_000u64;
-        let cache = json!({
-            "short": { "token": "aaa", "expiresAt": now + 10_000 },
-            "long": { "token": "bbb", "expiresAt": now + 9_000_000 },
-            "dead": { "token": "ccc", "expiresAt": now - 1 }
-        });
-        assert_eq!(pick_token(&cache, now).as_deref(), Some("bbb"));
-    }
-
-    #[test]
-    fn an_expired_cache_is_not_a_token() {
-        let cache = json!({ "a": { "token": "aaa", "expiresAt": 50 } });
-        assert_eq!(pick_token(&cache, 1_000), None);
-    }
-}

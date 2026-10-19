@@ -1,117 +1,288 @@
-//! Host-level odds and ends: opening things, platform facts, the local model,
-//! and the macOS Accessibility permission.
+//! Host helpers: open URLs, platform facts, macOS Accessibility permission.
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// Open a URL in the user's default browser. Used by the GitHub sign-in flow.
 #[tauri::command(async)]
 pub fn open_url(url: String) -> Result<(), String> {
-    // ponytail: the OS opener instead of a plugin — three lines, no dependency
+    open_browser(&url)
+}
+
+/// Same thing, callable from Rust: the OpenPrompt sign-in flow
+pub fn open_browser(url: &str) -> Result<(), String> {
+    // ponytail: the OS opener instead of a plugin - three lines, no dependency
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("Only http(s) links can be opened".into());
     }
-    #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("open");
-        c.arg(&url);
-        c
-    };
     #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", "", &url]);
-        c
+    return windows_open(url);
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        #[cfg(target_os = "macos")]
+        let mut cmd = {
+            let mut c = std::process::Command::new("open");
+            c.arg(url);
+            c
+        };
+        #[cfg(target_os = "linux")]
+        let mut cmd = {
+            let mut c = std::process::Command::new("xdg-open");
+            c.arg(url);
+            c
+        };
+        cmd.status()
+            .map_err(|e| format!("Couldn't open the browser: {e}"))?;
+        Ok(())
+    }
+}
+
+/// Hand the URL to the shell the way the Windows "open" verb does.
+///
+/// Not `cmd /C start`: cmd parses `&` as a command separator before anything
+/// sees it as an argument, so an OAuth URL arrives at the browser truncated at
+/// its first parameter - Cognito then answers `Required parameters missing`
+/// because `client_id` and `redirect_uri` never left this machine. Quoting
+/// around cmd is possible but then `%xx` percent-escapes meet cmd's variable
+/// expansion. ShellExecuteW skips the shell entirely, and takes the URL as one
+/// wide string, so neither character means anything special.
+#[cfg(target_os = "windows")]
+fn windows_open(url: &str) -> Result<(), String> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb = HSTRING::from("open");
+    let file = HSTRING::from(url);
+    let rc = unsafe {
+        ShellExecuteW(
+            None,
+            &verb,
+            &file,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
     };
+    // Legacy API: the HINSTANCE-shaped return is an error code at or below 32.
+    if rc.0 as usize > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Couldn't open the browser (ShellExecute error {}).",
+            rc.0 as usize
+        ))
+    }
+}
+
+// -- files and folders: reveal / open, GitHub Desktop style --
+
+/// A path the UI may hand to the OS: inside a folder some project watches.
+///
+/// The frontend only ever sends paths it got from `git status` under a project
+/// folder, but the command is callable by any script in the webview, so the
+/// check is here. A deleted file is fine - its parent is what gets revealed.
+fn project_path(path: &str) -> Result<std::path::PathBuf, String> {
+    let raw = std::path::Path::new(path);
+    if !raw.is_absolute() {
+        return Err("Only absolute paths can be opened".into());
+    }
+    let target = if raw.exists() {
+        raw.canonicalize().map_err(|e| e.to_string())?
+    } else {
+        let parent = raw.parent().ok_or("Path has no parent folder")?;
+        parent
+            .canonicalize()
+            .map_err(|_| "That file and its folder are gone".to_string())?
+    };
+    let store = crate::store::read_store();
+    let ids: Vec<String> = store["projects"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| p["id"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let allowed = ids.iter().any(|id| {
+        crate::store::project_folders(&store, id).iter().any(|f| {
+            std::path::Path::new(f)
+                .canonicalize()
+                .map(|root| target.starts_with(&root))
+                .unwrap_or(false)
+        })
+    });
+    if !allowed {
+        return Err("That path is not inside a project folder".into());
+    }
+    Ok(target)
+}
+
+/// Show the file in Finder / Explorer / the file manager, selected when possible.
+#[tauri::command(async)]
+pub fn reveal_path(path: String) -> Result<(), String> {
+    let target = project_path(&path)?;
+    // Linux opens the containing folder; it has no "reveal selection" flag.
+    #[cfg(not(target_os = "linux"))]
+    let exists = std::path::Path::new(&path).exists();
+    #[cfg(target_os = "macos")]
+    {
+        let mut c = crate::proc::command("open");
+        if exists {
+            c.arg("-R");
+        }
+        c.arg(&target);
+        c.status().map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut c = crate::proc::command("explorer");
+        if exists && target.is_file() {
+            c.arg(format!("/select,{}", target.display()));
+        } else {
+            c.arg(&target);
+        }
+        let _ = c.status();
+    }
     #[cfg(target_os = "linux")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(&url);
-        c
-    };
-    cmd.status()
-        .map_err(|e| format!("Couldn't open the browser: {e}"))?;
+    {
+        // xdg-open has no "select"; open the containing folder.
+        let dir = if target.is_dir() {
+            target.clone()
+        } else {
+            target
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or(target.clone())
+        };
+        crate::proc::command("xdg-open")
+            .arg(dir)
+            .status()
+            .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
-// -- Claude CLI setup (see acp.rs) --
+/// Editors we know how to hand a path to, in the order they're offered.
+/// (id, label, CLI on PATH, macOS app name)
+const EDITORS: &[(&str, &str, &str, &str)] = &[
+    ("vscode", "Visual Studio Code", "code", "Visual Studio Code"),
+    ("cursor", "Cursor", "cursor", "Cursor"),
+    ("antigravity", "Antigravity", "antigravity", "Antigravity"),
+    ("windsurf", "Windsurf", "windsurf", "Windsurf"),
+    ("zed", "Zed", "zed", "Zed"),
+];
 
-/// Absolute path to invoke this binary as an MCP server - shown in Settings so
-/// users can paste it into each IDE's MCP config.
-#[tauri::command]
-pub fn mcp_command() -> String {
-    std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "aipub-agent".into())
+/// Editors installed on this machine, for the "Open in …" items.
+#[tauri::command(async)]
+pub fn editors() -> Value {
+    let found: Vec<Value> = EDITORS
+        .iter()
+        .filter(|(_, _, bin, app)| crate::acp::locate(bin).is_some() || mac_app_installed(app))
+        .map(|(id, label, _, _)| serde_json::json!({ "id": id, "label": label }))
+        .collect();
+    Value::Array(found)
 }
+
+fn mac_app_installed(app: &str) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    let name = format!("{app}.app");
+    std::path::Path::new("/Applications").join(&name).exists()
+        || std::env::var("HOME")
+            .map(|h| {
+                std::path::Path::new(&h)
+                    .join("Applications")
+                    .join(&name)
+                    .exists()
+            })
+            .unwrap_or(false)
+}
+
+/// Open a file or folder in the OS default app, or in one of [`EDITORS`].
+#[tauri::command(async)]
+pub fn open_path(path: String, editor: Option<String>) -> Result<(), String> {
+    let target = project_path(&path)?;
+    if !std::path::Path::new(&path).exists() {
+        return Err("That file is not on disk any more".into());
+    }
+    if let Some(id) = editor.as_deref().filter(|e| !e.is_empty()) {
+        let (_, label, bin, app) = EDITORS
+            .iter()
+            .find(|(eid, ..)| *eid == id)
+            .ok_or_else(|| format!("Unknown editor: {id}"))?;
+        if let Some(cli) = crate::acp::locate(bin) {
+            // The CLIs all take a path; a folder becomes the workspace, a file a tab.
+            crate::proc::command(cli)
+                .arg(&target)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Couldn't start {label}: {e}"))?;
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        if mac_app_installed(app) {
+            crate::proc::command("open")
+                .args(["-a", app])
+                .arg(&target)
+                .status()
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        let _ = app;
+        return Err(format!("{label} is not installed"));
+    }
+    #[cfg(target_os = "macos")]
+    crate::proc::command("open")
+        .arg(&target)
+        .status()
+        .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
+    crate::proc::command("xdg-open")
+        .arg(&target)
+        .status()
+        .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "windows")]
+    windows_open_path(&target)?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn windows_open_path(path: &std::path::Path) -> Result<(), String> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let verb = HSTRING::from("open");
+    let file = HSTRING::from(path.as_os_str());
+    let rc = unsafe {
+        ShellExecuteW(
+            None,
+            &verb,
+            &file,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if rc.0 as usize > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Couldn't open it (ShellExecute error {}).",
+            rc.0 as usize
+        ))
+    }
+}
+
+// -- Claude CLI setup (see acp.rs) --
 
 /// "macos" / "windows" / "linux" - the frontend hides macOS-only UI elsewhere.
 #[tauri::command]
 pub fn platform() -> String {
     std::env::consts::OS.into()
-}
-
-/// The local index (embedding) model for the Settings page.
-#[tauri::command(async)]
-pub fn models_status() -> Value {
-    crate::embed::status()
-}
-
-/// Download the index model in the background; progress arrives as
-/// `model-download` events. fastembed has no progress hook, so we poll the
-/// growing `models/` folder size against the known ~45 MB total.
-#[tauri::command(async)]
-pub fn download_model(app: tauri::AppHandle, which: String) -> Result<Value, String> {
-    if which != "index" {
-        return Err("unknown model".into());
-    }
-    std::thread::spawn(move || {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::Arc;
-        use tauri::Emitter;
-
-        let total = crate::embed::DOWNLOAD_BYTES;
-        let _ = app.emit(
-            "model-download",
-            json!({ "which": "index", "phase": "downloading", "done": 0, "total": total }),
-        );
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_c = stop.clone();
-        let app_c = app.clone();
-        std::thread::spawn(move || {
-            while !stop_c.load(Ordering::Relaxed) {
-                let done = crate::embed::models_dir_bytes().min(total);
-                let _ = app_c.emit(
-                    "model-download",
-                    json!({
-                        "which": "index",
-                        "phase": "downloading",
-                        "done": done,
-                        "total": total,
-                    }),
-                );
-                std::thread::sleep(std::time::Duration::from_millis(250));
-            }
-        });
-
-        let ok = crate::embed::ensure_downloaded();
-        stop.store(true, Ordering::Relaxed);
-        let _ = app.emit(
-            "model-download",
-            json!({
-                "which": "index",
-                "phase": if ok { "done" } else { "error" },
-                "done": if ok { total } else { crate::embed::models_dir_bytes().min(total) },
-                "total": total,
-                "error": if ok {
-                    Value::Null
-                } else {
-                    json!("Download failed — check your connection and the log.")
-                }
-            }),
-        );
-    });
-    Ok(json!({ "started": true }))
 }
 
 /// Whether the app has the macOS Accessibility permission the AX engine needs.
@@ -153,26 +324,26 @@ pub fn restart_app(app: tauri::AppHandle) {
     app.restart();
 }
 
-/// Tray enhance popup: is a draft armed, is a rewrite running, what's the text.
+/// The notch's Enhance: is a draft armed, is a rewrite running, what's the text.
 #[tauri::command(async)]
 pub fn enhance_status() -> Value {
     crate::enhance::status()
 }
 
-/// Run Smart Enhance or Fix Wording from the tray popup, then hide it.
+/// Run Smart Enhance or Quick Enhance from the notch.
 #[tauri::command(async)]
-pub fn enhance_trigger(app: tauri::AppHandle, mode: String) -> Result<(), String> {
+pub fn enhance_trigger(mode: String) -> Result<(), String> {
+    crate::account::sync();
     let m = match mode.as_str() {
         "wording" => crate::enhance::Mode::Wording,
-        "full" | _ => crate::enhance::Mode::Full,
+        _ => crate::enhance::Mode::Full,
     };
-    crate::tray::hide_popup(&app);
-    crate::enhance::run(app, m);
+    crate::enhance::run(m);
     Ok(())
 }
 
-/// Dismiss the tray enhance popup (blur / escape).
+/// Stop the running Enhance from the notch.
 #[tauri::command(async)]
-pub fn enhance_popup_hide(app: tauri::AppHandle) {
-    crate::tray::hide_popup(&app);
+pub fn enhance_cancel() {
+    crate::enhance::cancel();
 }

@@ -2,81 +2,140 @@
 // column; opening it replaces the prompts/changes panel with the project list.
 
 import * as React from 'react';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
-import { CreateProjectDialog, MAX_PROJECT_NAME_LEN } from '@/components/create-project-dialog';
-import { exportProjectPrompts } from '@/lib/export-prompts';
+import { CreateProjectDialog } from '@/components/create-project-dialog';
 import {
   BookOpenIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   CirclePlusIcon,
-  DownloadIcon,
-  MoreHorizontalIcon,
-  PauseIcon,
-  PencilIcon,
-  PlayIcon,
   SearchIcon,
   Settings2Icon,
-  Trash2Icon,
 } from 'lucide-react';
-import { toast } from 'sonner';
-import { paneToolbarClass } from '@/components/workspace/shared';
-import { isActive, type Project } from '@/store';
+import { PaneEmpty, paneToolbarClass } from '@/components/workspace/shared';
+import { isActive, isLocked, type Project } from '@/store';
 
-/** Resizable sidebar bounds (px). Current width = min; default & max step up from there. */
+/** Resizable sidebar bounds (px). Current = min; default & max step up from there. */
 export const SIDEBAR_WIDTH_MIN = 280;
 export const SIDEBAR_WIDTH_DEFAULT = 320;
 export const SIDEBAR_WIDTH_MAX = 380;
 const SIDEBAR_WIDTH_STORAGE_KEY = 'openprompt.workspaceSidebarWidth';
 
-function clampSidebarWidth(px: number) {
-  return Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, px));
+/** Icon-only navigation rail, dragged from its right edge. */
+export const COLLAPSED_NAV_MIN = 48;
+export const COLLAPSED_NAV_DEFAULT = 56;
+export const COLLAPSED_NAV_MAX = 88;
+const COLLAPSED_NAV_STORAGE_KEY = 'openprompt.navSidebarCollapsedWidth';
+
+/** Git tab's Changes / History column (px). Wider max: long paths live there. */
+export const GIT_FILES_WIDTH_MIN = 220;
+export const GIT_FILES_WIDTH_DEFAULT = SIDEBAR_WIDTH_DEFAULT;
+export const GIT_FILES_WIDTH_MAX = 720;
+const GIT_FILES_WIDTH_STORAGE_KEY = 'openprompt.gitFilesWidth';
+
+/** Notes tab's note list (px). */
+export const NOTES_LIST_WIDTH_MIN = 220;
+export const NOTES_LIST_WIDTH_DEFAULT = SIDEBAR_WIDTH_DEFAULT;
+export const NOTES_LIST_WIDTH_MAX = 560;
+const NOTES_LIST_WIDTH_STORAGE_KEY = 'openprompt.notesListWidth';
+
+/** What a list pane leaves for the detail beside it, however wide it is dragged. */
+const PANE_DETAIL_MIN = 256;
+
+type WidthBounds = { min: number; initial: number; max: number; storageKey: string };
+
+const COLLAPSED_NAV_BOUNDS: WidthBounds = {
+  min: COLLAPSED_NAV_MIN,
+  initial: COLLAPSED_NAV_DEFAULT,
+  max: COLLAPSED_NAV_MAX,
+  storageKey: COLLAPSED_NAV_STORAGE_KEY,
+};
+const SIDEBAR_BOUNDS: WidthBounds = {
+  min: SIDEBAR_WIDTH_MIN,
+  initial: SIDEBAR_WIDTH_DEFAULT,
+  max: SIDEBAR_WIDTH_MAX,
+  storageKey: SIDEBAR_WIDTH_STORAGE_KEY,
+};
+const GIT_FILES_BOUNDS: WidthBounds = {
+  min: GIT_FILES_WIDTH_MIN,
+  initial: GIT_FILES_WIDTH_DEFAULT,
+  max: GIT_FILES_WIDTH_MAX,
+  storageKey: GIT_FILES_WIDTH_STORAGE_KEY,
+};
+const NOTES_LIST_BOUNDS: WidthBounds = {
+  min: NOTES_LIST_WIDTH_MIN,
+  initial: NOTES_LIST_WIDTH_DEFAULT,
+  max: NOTES_LIST_WIDTH_MAX,
+  storageKey: NOTES_LIST_WIDTH_STORAGE_KEY,
+};
+
+function clampWidth(px: number, b: WidthBounds) {
+  return Math.min(b.max, Math.max(b.min, px));
 }
 
-export function readSidebarWidth(): number {
+function readWidth(b: WidthBounds): number {
   try {
-    const raw = localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+    const raw = localStorage.getItem(b.storageKey);
     if (raw) {
       const n = parseInt(raw, 10);
-      if (!Number.isNaN(n)) return clampSidebarWidth(n);
+      if (!Number.isNaN(n)) return clampWidth(n, b);
     }
   } catch {
     /* ignore */
   }
-  return SIDEBAR_WIDTH_DEFAULT;
+  return b.initial;
 }
 
 export function useWorkspaceSidebarWidth() {
-  const [width, setWidth] = React.useState(readSidebarWidth);
+  return useResizableWidth(SIDEBAR_BOUNDS);
+}
+
+/** Width of the icon-only navigation rail. */
+export function useCollapsedNavWidth() {
+  return useResizableWidth(COLLAPSED_NAV_BOUNDS);
+}
+
+/**
+ * Width of the Git tab's file list, dragged from its right edge or from the
+ * toolbar cell above it. `leftOf` is what sits to its left (the sidebar).
+ */
+export function useGitFilesWidth(leftOf: number) {
+  return useResizableWidth(GIT_FILES_BOUNDS, usePaneRoom(leftOf));
+}
+
+/** Width of the Notes tab's note list, dragged from its right edge or the toolbar cell above it. */
+export function useNotesListWidth(leftOf: number) {
+  return useResizableWidth(NOTES_LIST_BOUNDS, usePaneRoom(leftOf));
+}
+
+/** Widest a list pane may be now, so the detail beside it keeps its minimum. */
+function usePaneRoom(leftOf: number) {
+  const [viewport, setViewport] = React.useState(() => window.innerWidth);
+  React.useEffect(() => {
+    const onResize = () => setViewport(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  return viewport - leftOf - PANE_DETAIL_MIN;
+}
+
+/**
+ * A dragged width kept in localStorage. `room` caps it for the current window
+ * without forgetting the stored width, which comes back when there is space.
+ */
+function useResizableWidth(bounds: WidthBounds, room = Infinity) {
+  const [stored, setWidth] = React.useState(() => readWidth(bounds));
+  const maxNow = Math.max(bounds.min, Math.min(bounds.max, room));
+  const width = Math.min(stored, maxNow);
 
   React.useEffect(() => {
     try {
-      localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(width));
+      localStorage.setItem(bounds.storageKey, String(stored));
     } catch {
       /* ignore */
     }
-  }, [width]);
+  }, [bounds.storageKey, stored]);
 
   const onResizePointerDown = React.useCallback(
     (e: React.PointerEvent) => {
@@ -85,7 +144,7 @@ export function useWorkspaceSidebarWidth() {
       const startX = e.clientX;
       const startW = width;
       const onMove = (ev: PointerEvent) => {
-        setWidth(clampSidebarWidth(startW + ev.clientX - startX));
+        setWidth(clampWidth(startW + ev.clientX - startX, { ...bounds, max: maxNow }));
       };
       const onUp = () => {
         document.removeEventListener('pointermove', onMove);
@@ -98,15 +157,15 @@ export function useWorkspaceSidebarWidth() {
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', onUp);
     },
-    [width]
+    [width, maxNow, bounds]
   );
 
   return { width, onResizePointerDown };
 }
 
 /** Git toolbar segment bounds (px). */
-export const TOOLBAR_GIT_SEGMENT_MIN = 112;
-export const TOOLBAR_GIT_SEGMENT_DEFAULT = 168;
+export const TOOLBAR_GIT_SEGMENT_MIN = 88;
+export const TOOLBAR_GIT_SEGMENT_DEFAULT = 128;
 export const TOOLBAR_GIT_SEGMENT_MAX = 280;
 
 /** Push / PR needs more room for “Create Pull Request”. */
@@ -292,12 +351,6 @@ export function ResizableToolbarSegment({
   );
 }
 
-/** Mobile-only fallback when sidebar width is not applied. */
-export const WORKSPACE_SIDEBAR_MOBILE = 'w-full min-w-0 shrink-0';
-
-/** @deprecated use pixel width via useWorkspaceSidebarWidth */
-export const WORKSPACE_SIDEBAR = 'w-full min-w-0 shrink-0 sm:w-[15rem] md:w-[16rem] lg:w-[17.5rem]';
-
 /** @deprecated use pixel width for project toolbar cell on sm+ */
 export const WORKSPACE_SIDEBAR_TOOLBAR =
   'w-[9.5rem] min-w-[9.5rem] shrink-0 sm:w-[15rem] md:w-[16rem] lg:w-[17.5rem]';
@@ -369,30 +422,51 @@ export function ToolbarSegmentCell({
   );
 }
 
+/** Full-height top-bar cell - same chrome as the project picker and git segments. */
+export const topBarCellClass =
+  'h-full shrink-0 border-r bg-card text-left outline-none transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-50';
+
 export function ToolbarSegment({
   label,
   children,
   className = '',
   active = false,
+  compact = false,
 }: {
   label: string;
   children: React.ReactNode;
   className?: string;
   active?: boolean;
+  /** One line, caption for screen readers only - for segments sharing a bar. */
+  compact?: boolean;
 }) {
   return (
     <div
       className={
-        'flex min-h-11 min-w-0 flex-col justify-center gap-0.5 overflow-hidden px-2 py-2 text-left transition-colors sm:min-h-12 sm:px-3 sm:py-2.5 ' +
+        'flex min-w-0 overflow-hidden px-2 text-left transition-colors sm:px-3 ' +
+        (compact ? 'min-h-10 ' : 'min-h-11 sm:min-h-12 ') +
+        (compact ? 'items-center ' : 'flex-col justify-center gap-0.5 py-2 sm:py-2.5 ') +
         (active ? 'bg-row-selected' : 'hover:bg-muted/80') +
         ' ' +
         className
       }
     >
-      <span className="truncate whitespace-nowrap text-[11px] leading-tight text-muted-foreground sm:text-xs">
+      <span
+        className={
+          compact
+            ? 'sr-only'
+            : 'truncate whitespace-nowrap text-[11px] leading-tight text-muted-foreground sm:text-xs'
+        }
+      >
         {label}
       </span>
-      <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium sm:gap-2 sm:text-sm">
+      <span
+        className={
+          'flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium sm:gap-2 sm:text-sm' +
+          // one row, so the content has to fill it or trailing actions bunch up left
+          (compact ? ' flex-1' : '')
+        }
+      >
         {children}
       </span>
     </div>
@@ -405,10 +479,7 @@ type ProjectPickerProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: (id: string) => void;
-  onCreate: (name: string, folders: string[]) => void;
-  onToggleActive: (id: string, active: boolean) => void;
-  onDelete: (id: string) => void;
-  onRename: (id: string, name: string) => void;
+  onCreate: (name: string, folders: string[], link?: string) => void;
   onOpenContext: (id: string) => void;
   sidebarWidthPx?: number;
 };
@@ -420,15 +491,9 @@ function useProjectPickerState({
   onOpenChange,
   onSelect,
   onCreate,
-  onToggleActive,
-  onDelete,
-  onRename,
-  onOpenContext,
 }: ProjectPickerProps) {
   const [filter, setFilter] = React.useState('');
   const [createOpen, setCreateOpen] = React.useState(false);
-  const [pendingDelete, setPendingDelete] = React.useState<Project | null>(null);
-  const [renaming, setRenaming] = React.useState<{ id: string; name: string } | null>(null);
 
   const current = projects.find(p => p.id === selectedId);
   const q = filter.trim().toLowerCase();
@@ -437,11 +502,6 @@ function useProjectPickerState({
   React.useEffect(() => {
     if (!open) setFilter('');
   }, [open]);
-
-  const commitRename = () => {
-    if (renaming?.name.trim()) onRename(renaming.id, renaming.name.trim());
-    setRenaming(null);
-  };
 
   const pick = (id: string) => {
     onSelect(id);
@@ -454,25 +514,16 @@ function useProjectPickerState({
     setFilter,
     createOpen,
     setCreateOpen,
-    pendingDelete,
-    setPendingDelete,
-    renaming,
-    setRenaming,
     shown,
     q,
-    commitRename,
     pick,
     onCreate,
-    onToggleActive,
-    onDelete,
-    onOpenContext,
-    onOpenChange,
     selectedId,
     projects,
   };
 }
 
-/** Top-left segment — same width as the sidebar column. */
+/** Top-left segment - same width as the sidebar column. */
 export function ProjectPickerTrigger({
   projects,
   selectedId,
@@ -480,9 +531,6 @@ export function ProjectPickerTrigger({
   onOpenChange,
   onSelect,
   onCreate,
-  onToggleActive,
-  onDelete,
-  onRename,
   onOpenContext,
   sidebarWidthPx,
 }: ProjectPickerProps) {
@@ -493,9 +541,6 @@ export function ProjectPickerTrigger({
     onOpenChange,
     onSelect,
     onCreate,
-    onToggleActive,
-    onDelete,
-    onRename,
     onOpenContext,
   });
 
@@ -503,18 +548,48 @@ export function ProjectPickerTrigger({
     <ToolbarSegmentCell
       active={open}
       pixelWidth={sidebarWidthPx}
-      className="!border-r-0"
-      onClick={() => onOpenChange(!open)}
+      className="!border-r-0 bg-sidebar text-sidebar-foreground hover:bg-sidebar"
     >
-      <ToolbarSegment label="Current project" active={open} className="pointer-events-none w-full">
-        <BookOpenIcon className="size-3.5 shrink-0 opacity-70 sm:size-4" />
-        <span className="min-w-0 flex-1 truncate">{current?.name ?? 'Select project'}</span>
-        {open ? (
-          <ChevronUpIcon className="size-3.5 shrink-0 opacity-50 sm:size-4" />
-        ) : (
-          <ChevronDownIcon className="size-3.5 shrink-0 opacity-50 sm:size-4" />
-        )}
-      </ToolbarSegment>
+      <div className="flex h-10 w-full items-center gap-0.5 px-2">
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 text-left outline-none hover:bg-sidebar-accent/70"
+          onClick={() => onOpenChange(!open)}
+        >
+          <BookOpenIcon className="size-4 shrink-0 opacity-70" />
+          <span className="min-w-0 flex-1 truncate text-sm">
+            {current?.name ?? 'Select project'}
+          </span>
+          {open ? (
+            <ChevronUpIcon className="size-3.5 shrink-0 opacity-50" />
+          ) : (
+            <ChevronDownIcon className="size-3.5 shrink-0 opacity-50" />
+          )}
+        </button>
+        <button
+          type="button"
+          title="Filter projects"
+          className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground"
+          onClick={() => onOpenChange(true)}
+        >
+          <SearchIcon className="size-4" />
+          <span className="sr-only">Filter projects</span>
+        </button>
+        {current ? (
+          <button
+            type="button"
+            title="Project settings"
+            className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground"
+            onClick={() => {
+              onOpenChange(false);
+              onOpenContext(current.id);
+            }}
+          >
+            <Settings2Icon className="size-4" />
+            <span className="sr-only">Project settings</span>
+          </button>
+        ) : null}
+      </div>
     </ToolbarSegmentCell>
   );
 }
@@ -527,9 +602,6 @@ export function ProjectListPanel({
   onOpenChange,
   onSelect,
   onCreate,
-  onToggleActive,
-  onDelete,
-  onRename,
   onOpenContext,
 }: ProjectPickerProps) {
   const s = useProjectPickerState({
@@ -539,9 +611,6 @@ export function ProjectListPanel({
     onOpenChange,
     onSelect,
     onCreate,
-    onToggleActive,
-    onDelete,
-    onRename,
     onOpenContext,
   });
 
@@ -549,7 +618,7 @@ export function ProjectListPanel({
 
   return (
     <>
-      <div className="flex min-h-0 flex-1 flex-col bg-card">
+      <div className="flex min-h-0 flex-1 flex-col bg-sidebar text-sidebar-foreground">
         <div className={paneToolbarClass}>
           <div className="relative min-w-0 flex-1">
             <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -573,121 +642,50 @@ export function ProjectListPanel({
 
         <div className="min-h-0 flex-1 overflow-y-auto py-1">
           {s.shown.length === 0 ? (
-            <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-              {s.projects.length === 0 ? 'No projects yet' : 'No matching projects'}
-            </p>
+            <PaneEmpty
+              title={s.projects.length === 0 ? 'No projects yet' : 'No matching projects'}
+              description={
+                s.projects.length === 0
+                  ? 'Create a project to start capturing prompts and running agents.'
+                  : 'Try a different name or clear the filter.'
+              }
+            />
           ) : (
             <>
               <p className="px-3 py-2 text-xs font-medium text-muted-foreground sm:text-sm">
                 {s.q ? 'Matching' : 'Recent'}
               </p>
               {s.shown.map(p => (
-                <div key={p.id} className="group relative flex items-center pr-1">
-                  {s.renaming?.id === p.id ? (
-                    <div className="flex flex-1 items-center gap-2 px-3 py-2">
-                      <Input
-                        autoFocus
-                        className="h-9 text-sm font-normal"
-                        value={s.renaming.name}
-                        maxLength={MAX_PROJECT_NAME_LEN}
-                        onChange={e => s.setRenaming({ id: p.id, name: e.target.value })}
-                        onBlur={s.commitRename}
-                        onKeyDown={e => {
-                          if (e.key === 'Enter') s.commitRename();
-                          if (e.key === 'Escape') s.setRenaming(null);
-                        }}
-                      />
-                    </div>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        className={
-                          'flex min-w-0 flex-1 items-center gap-2 py-2 pr-8 pl-3 text-left text-sm ' +
-                          (p.id === s.selectedId ? 'bg-row-selected' : 'hover:bg-muted/80')
-                        }
-                        onClick={() => s.pick(p.id)}
-                      >
-                        <BookOpenIcon className="size-4 shrink-0 opacity-60" />
-                        <span className="truncate font-normal leading-relaxed">{p.name}</span>
-                        {p.id === s.selectedId && (
-                          <ChevronUpIcon className="ml-auto size-4 shrink-0 text-muted-foreground" />
-                        )}
-                      </button>
-                      <DropdownMenu>
-                        <DropdownMenuTrigger
-                          render={
-                            <button
-                              type="button"
-                              className="absolute top-1/2 right-1 flex size-7 -translate-y-1/2 items-center justify-center rounded opacity-0 transition-opacity group-hover:opacity-100 hover:bg-muted"
-                            />
-                          }
-                        >
-                          <MoreHorizontalIcon className="size-4" />
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="w-44">
-                          <DropdownMenuItem
-                            onClick={() => s.setRenaming({ id: p.id, name: p.name })}
-                          >
-                            <PencilIcon />
-                            Rename
-                          </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => s.onToggleActive(p.id, !isActive(p))}>
-                            {isActive(p) ? <PauseIcon /> : <PlayIcon />}
-                            {isActive(p) ? 'Pause monitoring' : 'Resume monitoring'}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={() => {
-                              s.onOpenContext(p.id);
-                              s.onOpenChange(false);
-                            }}
-                          >
-                            <Settings2Icon />
-                            Project settings
-                          </DropdownMenuItem>
-                          <DropdownMenuSub>
-                            <DropdownMenuSubTrigger>
-                              <DownloadIcon />
-                              Export prompts
-                            </DropdownMenuSubTrigger>
-                            <DropdownMenuSubContent>
-                              <DropdownMenuItem
-                                onClick={() => {
-                                  exportProjectPrompts(p, 'md');
-                                  toast('Exported as Markdown');
-                                }}
-                              >
-                                Markdown (.md)
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                onClick={() => {
-                                  exportProjectPrompts(p, 'txt');
-                                  toast('Exported as text');
-                                }}
-                              >
-                                Text (.txt)
-                              </DropdownMenuItem>
-                            </DropdownMenuSubContent>
-                          </DropdownMenuSub>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            variant="destructive"
-                            onClick={() => s.setPendingDelete(p)}
-                          >
-                            <Trash2Icon />
-                            Delete
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                      {!isActive(p) && (
-                        <span
-                          className="pointer-events-none absolute top-1/2 right-8 size-2 -translate-y-1/2 rounded-full border border-muted-foreground/50"
-                          title="Monitoring paused"
-                        />
-                      )}
-                    </>
+                <button
+                  key={p.id}
+                  type="button"
+                  className={
+                    'flex w-full min-w-0 items-center gap-2 py-2 pr-3 pl-3 text-left text-sm ' +
+                    (p.id === s.selectedId ? 'bg-row-selected' : 'hover:bg-muted/80')
+                  }
+                  onClick={() => s.pick(p.id)}
+                >
+                  <BookOpenIcon
+                    className={
+                      isLocked(p)
+                        ? 'size-4 shrink-0 text-destructive'
+                        : 'size-4 shrink-0 opacity-60'
+                    }
+                    aria-label={isLocked(p) ? 'Locked' : undefined}
+                  />
+                  <span className="min-w-0 flex-1 truncate font-normal leading-relaxed">
+                    {p.name}
+                  </span>
+                  {!isLocked(p) && !isActive(p) && (
+                    <span
+                      className="size-2 shrink-0 rounded-full border border-muted-foreground/50"
+                      title="Monitoring paused"
+                    />
                   )}
-                </div>
+                  {p.id === s.selectedId && (
+                    <ChevronUpIcon className="size-4 shrink-0 text-muted-foreground" />
+                  )}
+                </button>
               ))}
             </>
           )}
@@ -699,47 +697,6 @@ export function ProjectListPanel({
         onOpenChange={s.setCreateOpen}
         onCreate={s.onCreate}
       />
-
-      <AlertDialog
-        open={s.pendingDelete !== null}
-        onOpenChange={v => {
-          if (!v) s.setPendingDelete(null);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete project?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This will permanently delete{' '}
-              <span className="font-medium text-foreground">{s.pendingDelete?.name}</span> and all
-              of its prompts. This action cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              className="h-9"
-              variant="destructive"
-              onClick={() => {
-                if (s.pendingDelete) s.onDelete(s.pendingDelete.id);
-                s.setPendingDelete(null);
-              }}
-            >
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
-  );
-}
-
-/** @deprecated Use ProjectPickerTrigger + ProjectListPanel */
-export function ProjectPicker(props: ProjectPickerProps) {
-  return (
-    <>
-      <ProjectPickerTrigger {...props} />
-      <ProjectListPanel {...props} />
     </>
   );
 }

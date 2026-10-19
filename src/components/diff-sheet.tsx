@@ -1,16 +1,8 @@
 import * as React from 'react';
-import { toast } from 'sonner';
-import { CopyIcon, GitBranchIcon, Undo2Icon } from 'lucide-react';
+import { Undo2Icon } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet';
-import { getChanges, revertPrompt, type FileChange, type GitProject, type Prompt } from '@/store';
+import { folderBasename } from '@/components/workspace/shared';
 
 type Line = {
   type: 'ctx' | 'add' | 'del' | 'gap';
@@ -21,66 +13,141 @@ type Line = {
   hidden?: Line[];
 };
 
-/** Line diff: trim common prefix/suffix, LCS on the changed middle (with a
- *  size cap — huge middles render as full remove + full add), then collapse
- *  long unchanged runs GitHub-style. */
-function diffLines(beforeText: string, afterText: string): Line[] {
-  // empty text = no lines (''.split gives ['']) so created/deleted files
-  // render as pure adds/removes without a phantom empty row
-  const a = beforeText === '' ? [] : beforeText.split('\n');
-  const b = afterText === '' ? [] : afterText.split('\n');
-  let start = 0;
-  while (start < a.length && start < b.length && a[start] === b[start]) start++;
-  let endA = a.length;
-  let endB = b.length;
-  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
-    endA--;
-    endB--;
-  }
-  const midA = a.slice(start, endA);
-  const midB = b.slice(start, endB);
-  const m = midA.length;
-  const n = midB.length;
-  const keepA = new Array<boolean>(m).fill(false);
-  const keepB = new Array<boolean>(n).fill(false);
-  if (m * n > 0 && m * n <= 250_000) {
-    const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
-    for (let i = m - 1; i >= 0; i--)
-      for (let j = n - 1; j >= 0; j--)
-        dp[i][j] =
-          midA[i] === midB[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-    let i = 0;
-    let j = 0;
-    while (i < m && j < n) {
-      if (midA[i] === midB[j]) {
-        keepA[i++] = true;
-        keepB[j++] = true;
-      } else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
-      else j++;
-    }
-  }
-  const lines: Line[] = [];
-  for (let k = 0; k < start; k++) lines.push({ type: 'ctx', text: a[k], oldN: k + 1, newN: k + 1 });
+/** Split on newlines; treat CRLF and CR as LF so line-ending-only files look unchanged. */
+function splitLines(text: string): string[] {
+  if (text === '') return [];
+  return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+}
+
+function lcsKeep(
+  a: string[],
+  b: string[],
+  as: number,
+  ae: number,
+  bs: number,
+  be: number,
+  keepA: boolean[],
+  keepB: boolean[]
+) {
+  const m = ae - as;
+  const n = be - bs;
+  const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+  for (let i = m - 1; i >= 0; i--)
+    for (let j = n - 1; j >= 0; j--)
+      dp[i][j] =
+        a[as + i] === b[bs + j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
   let i = 0;
   let j = 0;
-  while (i < m || j < n) {
-    if (i < m && !keepA[i]) {
-      lines.push({ type: 'del', text: midA[i], oldN: start + i + 1 });
+  while (i < m && j < n) {
+    if (a[as + i] === b[bs + j]) {
+      keepA[as + i] = true;
+      keepB[bs + j] = true;
       i++;
-    } else if (j < n && !keepB[j]) {
-      lines.push({ type: 'add', text: midB[j], newN: start + j + 1 });
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+    else j++;
+  }
+}
+
+/** Unique lines that appear once on each side, in order — git patience anchors. */
+function uniqueAnchors(
+  a: string[],
+  b: string[],
+  as: number,
+  ae: number,
+  bs: number,
+  be: number
+): [number, number][] {
+  const countA = new Map<string, number>();
+  const countB = new Map<string, number>();
+  for (let i = as; i < ae; i++) countA.set(a[i]!, (countA.get(a[i]!) ?? 0) + 1);
+  for (let j = bs; j < be; j++) countB.set(b[j]!, (countB.get(b[j]!) ?? 0) + 1);
+  const posB = new Map<string, number>();
+  for (let j = bs; j < be; j++) {
+    const line = b[j]!;
+    if (countB.get(line) === 1 && countA.get(line) === 1) posB.set(line, j);
+  }
+  const anchors: [number, number][] = [];
+  let lastJ = bs - 1;
+  for (let i = as; i < ae; i++) {
+    const j = posB.get(a[i]!);
+    if (j === undefined || j <= lastJ) continue;
+    anchors.push([i, j]);
+    lastJ = j;
+  }
+  return anchors;
+}
+
+function matchRange(
+  a: string[],
+  b: string[],
+  as: number,
+  ae: number,
+  bs: number,
+  be: number,
+  keepA: boolean[],
+  keepB: boolean[]
+) {
+  while (as < ae && bs < be && a[as] === b[bs]) {
+    keepA[as] = true;
+    keepB[bs] = true;
+    as++;
+    bs++;
+  }
+  while (ae > as && be > bs && a[ae - 1] === b[be - 1]) {
+    ae--;
+    be--;
+    keepA[ae] = true;
+    keepB[be] = true;
+  }
+  if (as >= ae || bs >= be) return;
+  const m = ae - as;
+  const n = be - bs;
+  if (m * n <= 250_000) {
+    lcsKeep(a, b, as, ae, bs, be, keepA, keepB);
+    return;
+  }
+  const anchors = uniqueAnchors(a, b, as, ae, bs, be);
+  if (anchors.length === 0) {
+    if (m * n <= 1_000_000) lcsKeep(a, b, as, ae, bs, be, keepA, keepB);
+    return;
+  }
+  let ai = as;
+  let bi = bs;
+  for (const [i, j] of anchors) {
+    matchRange(a, b, ai, i, bi, j, keepA, keepB);
+    keepA[i] = true;
+    keepB[j] = true;
+    ai = i + 1;
+    bi = j + 1;
+  }
+  matchRange(a, b, ai, ae, bi, be, keepA, keepB);
+}
+
+/** Line diff: common ends, then LCS (or unique-line anchors if the middle is large). */
+function diffLines(beforeText: string, afterText: string): Line[] {
+  const a = splitLines(beforeText);
+  const b = splitLines(afterText);
+  const keepA = new Array<boolean>(a.length).fill(false);
+  const keepB = new Array<boolean>(b.length).fill(false);
+  matchRange(a, b, 0, a.length, 0, b.length, keepA, keepB);
+  const lines: Line[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && !keepA[i]) {
+      lines.push({ type: 'del', text: a[i]!, oldN: i + 1 });
+      i++;
+    } else if (j < b.length && !keepB[j]) {
+      lines.push({ type: 'add', text: b[j]!, newN: j + 1 });
       j++;
     } else {
-      lines.push({ type: 'ctx', text: midA[i], oldN: start + i + 1, newN: start + j + 1 });
+      lines.push({ type: 'ctx', text: a[i]!, oldN: i + 1, newN: j + 1 });
       i++;
       j++;
     }
   }
-  const shift = b.length - a.length;
-  for (let k = endA; k < a.length; k++)
-    lines.push({ type: 'ctx', text: a[k], oldN: k + 1, newN: k + 1 + shift });
-  // collapse unchanged runs longer than 7 to 3 lines each side + an
-  // expandable gap holding the rest (nothing is ever dropped)
+  // Collapse unchanged runs longer than 7 to 3 lines each side plus a gap.
   const out: Line[] = [];
   let run: Line[] = [];
   const flush = (last: boolean) => {
@@ -107,7 +174,16 @@ function diffLines(beforeText: string, afterText: string): Line[] {
   return out;
 }
 
-function DiffRow({ line }: { line: Line }) {
+/**
+ * Rows drawn before "Show more". Every row is four DOM nodes, and a new or
+ * deleted file is all rows - thousands of them, inserted in one blocking commit
+ * right after the click. Past this the rest waits for the user to ask.
+ */
+const ROW_BUDGET = 400;
+/** Rows each "Show more" adds - big enough to be quick, small enough not to stall. */
+const ROW_STEP = 2000;
+
+const DiffRow = React.memo(function DiffRow({ line }: { line: Line }) {
   const isAdd = line.type === 'add';
   const isDel = line.type === 'del';
   const gutterBg = isAdd ? 'bg-diff-add-gutter' : isDel ? 'bg-diff-del-gutter' : '';
@@ -138,10 +214,11 @@ function DiffRow({ line }: { line: Line }) {
       <span className="whitespace-pre pr-4 text-xs text-diff-code">{line.text}</span>
     </div>
   );
-}
+});
 
 type DiffChange = {
   path: string;
+  folder?: string | null;
   before?: string | null;
   after?: string | null;
   reverted?: boolean;
@@ -174,15 +251,19 @@ function ImagePane({ label, b64, mime }: { label: string; b64?: string | null; m
   );
 }
 
-/** One file's before/after as a GitHub-style split diff. Used for a prompt's
- *  recorded changes and, in the repository panel, for uncommitted files. */
+/** One file's before/after as a GitHub-style split diff. */
 export function FileDiff({
   change,
   uncommitted,
+  onDiscard,
+  discardBusy,
 }: {
   change: DiffChange;
   /** Shown only where it's known: whether this file is still uncommitted. */
   uncommitted?: boolean;
+  /** Prompt diffs only: restore this one file to its pre-prompt content. */
+  onDiscard?: () => void;
+  discardBusy?: boolean;
 }) {
   const isImage = change.binary === 'image';
   const isBinary = change.binary === true;
@@ -192,16 +273,64 @@ export function FileDiff({
   );
   // gap indices the user has expanded back to full content
   const [expanded, setExpanded] = React.useState<ReadonlySet<number>>(new Set());
-  const added = lines.filter(l => l.type === 'add').length;
-  const removed = lines.filter(l => l.type === 'del').length;
+  const [rowLimit, setRowLimit] = React.useState(ROW_BUDGET);
+  // Another file in the same slot starts collapsed and short again.
+  const [shownFor, setShownFor] = React.useState(lines);
+  if (shownFor !== lines) {
+    setShownFor(lines);
+    setExpanded(new Set());
+    setRowLimit(ROW_BUDGET);
+  }
+  const { added, removed } = React.useMemo(() => {
+    let add = 0;
+    let del = 0;
+    for (const l of lines) {
+      if (l.type === 'add') add++;
+      else if (l.type === 'del') del++;
+    }
+    return { added: add, removed: del };
+  }, [lines]);
+
+  // What fits in the row budget, gaps as one row each unless expanded.
+  const { rows, hiddenRows } = React.useMemo(() => {
+    const rows: React.ReactNode[] = [];
+    let used = 0;
+    let hiddenRows = 0;
+    lines.forEach((l, i) => {
+      const open = l.type === 'gap' && expanded.has(i);
+      const size = open ? (l.hidden?.length ?? 0) : 1;
+      if (used >= rowLimit) {
+        hiddenRows += size;
+        return;
+      }
+      if (l.type !== 'gap') rows.push(<DiffRow key={i} line={l} />);
+      else if (open) {
+        const room = rowLimit - used;
+        (l.hidden ?? [])
+          .slice(0, room)
+          .forEach((h, j) => rows.push(<DiffRow key={`${i}-${j}`} line={h} />));
+        hiddenRows += Math.max(0, size - room);
+      } else
+        rows.push(
+          <button
+            key={i}
+            type="button"
+            className="block w-full cursor-pointer bg-diff-hunk px-3 py-0.5 text-center text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            onClick={() => setExpanded(prev => new Set(prev).add(i))}
+          >
+            ⋯ show {l.hidden?.length ?? 0} unchanged lines ⋯
+          </button>
+        );
+      used += size;
+    });
+    return { rows, hiddenRows };
+  }, [lines, expanded, rowLimit]);
   return (
-    // shrink-0: without it the flex-col scroll parent squeezes each file card
-    // to fit and overflow-hidden clips the rows — diffs must keep their full
-    // height and let the parent scroll instead
+    // shrink-0 so the flex parent does not squeeze cards and clip the diff rows.
     <div className="shrink-0 overflow-hidden border-b border-border bg-diff-canvas">
       <div className="flex items-center gap-2 border-b border-border bg-diff-panel px-3 py-2.5">
         <span className="min-w-0 truncate text-sm font-normal leading-relaxed text-foreground">
-          {change.path}
+          {change.folder ? `${folderBasename(change.folder)}/${change.path}` : change.path}
         </span>
         {!isImage && !isBinary ? (
           <Badge
@@ -254,6 +383,19 @@ export function FileDiff({
             {uncommitted ? 'uncommitted' : 'committed'}
           </Badge>
         )}
+        {onDiscard && !change.reverted && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-6 shrink-0 gap-1 px-1.5 text-xs text-destructive hover:text-destructive"
+            disabled={discardBusy}
+            title="Restore just this file to its content before this prompt"
+            onClick={onDiscard}
+          >
+            <Undo2Icon className="size-3" />
+            Revert
+          </Button>
+        )}
       </div>
       {isImage ? (
         <div className="flex flex-col gap-4 p-4 sm:flex-row">
@@ -262,181 +404,26 @@ export function FileDiff({
         </div>
       ) : isBinary ? (
         <p className="px-4 py-8 text-center text-sm text-muted-foreground">
-          Binary file — text diff not shown
+          Binary file - text diff not shown
           {change.beforeSize != null || change.afterSize != null
             ? ` (${change.beforeSize ?? 0} → ${change.afterSize ?? 0} bytes)`
             : ''}
         </p>
       ) : (
         <div className="overflow-x-auto font-mono text-xs leading-5">
-          <div className="min-w-full w-max">
-            {lines.map((l, i) => {
-              if (l.type !== 'gap') return <DiffRow key={i} line={l} />;
-              if (expanded.has(i))
-                return (l.hidden ?? []).map((h, j) => <DiffRow key={`${i}-${j}`} line={h} />);
-              return (
-                <button
-                  key={i}
-                  type="button"
-                  className="block w-full cursor-pointer bg-diff-hunk px-3 py-0.5 text-center text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                  onClick={() => setExpanded(prev => new Set(prev).add(i))}
-                >
-                  ⋯ show {l.hidden?.length ?? 0} unchanged lines ⋯
-                </button>
-              );
-            })}
-          </div>
+          <div className="min-w-full w-max">{rows}</div>
+          {hiddenRows > 0 && (
+            <button
+              type="button"
+              className="sticky left-0 block w-full cursor-pointer border-t border-border bg-diff-hunk px-3 py-1.5 text-center text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              onClick={() => setRowLimit(n => n + ROW_STEP)}
+            >
+              Show {Math.min(hiddenRows, ROW_STEP).toLocaleString()} more of{' '}
+              {hiddenRows.toLocaleString()} remaining lines
+            </button>
+          )}
         </div>
       )}
     </div>
-  );
-}
-
-/** Is this prompt's file still uncommitted in the working tree?
- *
- *  A prompt's paths are relative to the folder it was captured in, git's are
- *  relative to the repository root — `prefix` bridges the two when a project
- *  watches a subdirectory of a repo. `undefined` = we can't tell (no repo). */
-function uncommitted(git: GitProject | null, change: FileChange): boolean | undefined {
-  const repo = git?.repos.find(r => r.isRepo && r.folder === change.folder);
-  if (!repo) return undefined;
-  const full = `${repo.prefix ?? ''}${change.path}`;
-  return repo.files.some(f => f.path === full);
-}
-
-/** GitHub-Desktop-style side panel: the prompt itself, every file it changed
- *  with before/after diffs, and a selective revert for just this prompt.
- *
- *  The counts here are *this prompt's*. The project's own uncommitted total is
- *  shown next to them, labelled, and never added in — a prompt's edits may
- *  already be committed and the working tree holds edits no prompt made. */
-export function DiffSheet({
-  prompt,
-  git,
-  onOpenChange,
-  onOpenRepo,
-  onReverted,
-}: {
-  prompt: Prompt | null;
-  /** Repository state of the whole project (see App.tsx). */
-  git: GitProject | null;
-  onOpenChange: (open: boolean) => void;
-  onOpenRepo: () => void;
-  onReverted: () => void;
-}) {
-  const [changes, setChanges] = React.useState<FileChange[]>([]);
-  const [busy, setBusy] = React.useState(false);
-  const promptId = prompt?.id;
-  React.useEffect(() => {
-    if (promptId)
-      getChanges(promptId)
-        .then(setChanges)
-        .catch(() => setChanges([]));
-    else setChanges([]);
-  }, [promptId]);
-
-  const revertable = changes.some(c => !c.reverted);
-  const revert = () => {
-    if (!promptId) return;
-    setBusy(true);
-    revertPrompt(promptId)
-      .then(res => {
-        if (res.reverted.length) toast(`Reverted ${res.reverted.length} file(s)`);
-        if (res.skipped.length)
-          toast.warning(`Skipped (changed since this prompt): ${res.skipped.join(', ')}`);
-        return getChanges(promptId).then(setChanges);
-      })
-      .then(onReverted)
-      .catch(e => toast.error(String(e)))
-      .finally(() => setBusy(false));
-  };
-
-  return (
-    <Sheet open={prompt !== null} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="w-full gap-0 sm:max-w-2xl! lg:max-w-3xl!">
-        <SheetHeader className="border-b pr-12">
-          <SheetTitle>Prompt</SheetTitle>
-          <SheetDescription className="max-h-40 overflow-y-auto whitespace-pre-wrap">
-            {prompt?.text}
-          </SheetDescription>
-          {/* where and when this prompt was typed, including the branch it was
-              typed on — captured at the moment it landed (see git.rs) */}
-          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-            <Badge variant="outline" className="font-normal">
-              {prompt?.source}
-            </Badge>
-            {prompt?.at ? <span>{new Date(prompt.at).toLocaleString()}</span> : null}
-            {prompt?.branch ? (
-              <Badge variant="outline" className="gap-1 font-normal" title="Branch at capture time">
-                <GitBranchIcon className="size-3" />
-                {prompt.branch}
-                {prompt.commit ? ` · ${prompt.commit}` : ''}
-              </Badge>
-            ) : null}
-            {prompt?.folder ? (
-              <span className="max-w-full truncate font-mono" title={prompt.folder}>
-                {prompt.folder}
-              </span>
-            ) : null}
-          </div>
-          {/* the two totals, side by side and never added together */}
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
-            <span>
-              <span className="font-medium">{changes.length}</span> file(s) changed by this prompt
-            </span>
-            {git && git.repoCount > 0 && (
-              <>
-                <span className="text-muted-foreground">·</span>
-                <button
-                  type="button"
-                  className="text-muted-foreground underline-offset-4 hover:underline"
-                  onClick={onOpenRepo}
-                >
-                  {git.changed} uncommitted in the project overall
-                </button>
-              </>
-            )}
-          </div>
-          <div className="mt-2 flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              className="ml-auto shrink-0"
-              onClick={() =>
-                prompt &&
-                navigator.clipboard
-                  .writeText(prompt.text)
-                  .then(() => toast('Copied to clipboard'))
-                  .catch(() => {})
-              }
-            >
-              <CopyIcon />
-              Copy
-            </Button>
-            {changes.length > 0 && (
-              <Button
-                variant="destructive"
-                size="sm"
-                disabled={!revertable || busy}
-                onClick={revert}
-              >
-                <Undo2Icon />
-                {busy ? 'Reverting…' : revertable ? 'Revert this prompt' : 'Reverted'}
-              </Button>
-            )}
-          </div>
-        </SheetHeader>
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
-          {changes.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No file changes recorded for this prompt. Changes are tracked from the folder your IDE
-              was editing when the prompt was captured — send a prompt from Cursor/Claude first.
-            </p>
-          ) : (
-            changes.map(c => <FileDiff key={c.id} change={c} uncommitted={uncommitted(git, c)} />)
-          )}
-        </div>
-      </SheetContent>
-    </Sheet>
   );
 }

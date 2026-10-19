@@ -1,42 +1,194 @@
-// Small pieces every workspace pane needs: the source badges, the git status
-// marks, and the one select style that has to match across panes.
+// Source badges, git status marks, and the shared select style.
+import type { ReactNode } from 'react';
+import { CheckIcon } from 'lucide-react';
+
+import { cn } from '@/lib/utils';
 import type { GitFile } from '@/store';
 
-export type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity';
+/** Brand marks per agent id; the dark ones are inverted on a dark background. */
+const AGENT_LOGOS: Record<string, { src: string; invertDark?: boolean }> = {
+  claude: { src: '/sources/claude.svg' },
+  codex: { src: '/sources/codex.svg', invertDark: true },
+  cursor: { src: '/sources/cursor.svg', invertDark: true },
+  antigravity: { src: '/sources/antigravity.svg' },
+  copilot: { src: '/sources/copilot.svg', invertDark: true },
+  openprompt: { src: '/logo-mark.png', invertDark: true },
+};
+
+export function AgentLogo({ id, className }: { id: string; className?: string }) {
+  const logo = AGENT_LOGOS[id];
+  if (!logo) return <span className={cn('size-4 shrink-0', className)} aria-hidden />;
+  return (
+    <img
+      src={logo.src}
+      alt=""
+      className={cn('size-4 shrink-0', logo.invertDark && 'dark:invert', className)}
+    />
+  );
+}
+
+/** Sidebar empty state - same centered title + copy as the Git changes pane. */
+export function PaneEmpty({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
+      <p className="text-sm font-medium">{title}</p>
+      {description ? <p className="max-w-xs text-sm text-muted-foreground">{description}</p> : null}
+      {children}
+    </div>
+  );
+}
+
+export type SourceFilter =
+  'all' | 'claude' | 'cursor' | 'antigravity' | 'codex' | 'vscode' | 'agent';
 export type DateSort = 'newest' | 'oldest';
 
-export const selectClass =
-  'h-9 shrink-0 rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
-
-/** Horizontal toolbar row — matches Changes / Prompts filter bars. */
+/** Horizontal toolbar row - matches Changes / Prompts filter bars. */
 export const paneToolbarClass =
   'flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain border-b px-3 py-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden';
 
-/** Settings / profile / project context — same scale as workspace UI. */
-export const settingsPageClass =
-  'mx-auto flex w-full max-w-5xl flex-col gap-4 px-4 py-4 md:gap-5 md:py-5 lg:px-6';
+/** Settings / profile / project context - same scale as workspace UI. */
+export const settingsPageClass = 'mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 py-6 md:px-6';
 
-export const settingsCardTitleClass = 'text-sm font-medium leading-snug';
+/** One settings block: a title, a line of explanation, then the controls. */
+export function SettingsSection({
+  title,
+  description,
+  action,
+  children,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="flex flex-col gap-3">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-sm font-medium leading-snug">{title}</h2>
+          {description ? (
+            <div className="mt-1 text-sm leading-relaxed text-muted-foreground">{description}</div>
+          ) : null}
+        </div>
+        {action ? <div className="shrink-0">{action}</div> : null}
+      </div>
+      {children}
+    </section>
+  );
+}
 
-export const settingsCardDescriptionClass =
-  'text-xs leading-relaxed text-muted-foreground sm:text-sm';
+/** A row of exclusive choices, one track instead of a grid of cards. */
+export const settingsChoiceRowClass = 'grid gap-1 rounded-lg bg-muted/60 p-1';
 
-export const settingsSectionTitleClass = 'text-xs font-medium sm:text-sm';
+/** In-card section headings - same size as card titles. */
+export const settingsSectionTitleClass = 'text-base font-medium leading-snug';
 
 export const settingsFieldLabelClass = 'text-sm font-normal';
 
 export const settingsBodyTextClass = 'text-sm font-normal leading-relaxed text-muted-foreground';
 
+/** Exclusive choice tile — Appearance theme, Notch size/edge/weekly. */
+export function SettingsChoiceTile({
+  active,
+  icon,
+  title,
+  description,
+  disabled,
+  onClick,
+}: {
+  active: boolean;
+  icon: ReactNode;
+  title: string;
+  description: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-pressed={active}
+      onClick={onClick}
+      className={cn(
+        'flex flex-col gap-1 rounded-md px-3 py-2 text-left outline-none hover:bg-background/80 focus-visible:ring-2 focus-visible:ring-ring/50',
+        active && 'bg-background',
+        disabled && 'pointer-events-none opacity-50'
+      )}
+    >
+      <div className="flex w-full items-center justify-between">
+        <div className="flex items-center gap-2 text-sm font-normal">
+          {icon}
+          {title}
+        </div>
+        {active && <CheckIcon className="size-4 text-primary" aria-hidden />}
+      </div>
+      <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{description}</p>
+    </button>
+  );
+}
+
 export const SOURCE_META: Record<string, { label: string; logo: string; invertDark?: boolean }> = {
   claude: { label: 'Claude', logo: '/sources/claude.svg' },
   cursor: { label: 'Cursor', logo: '/sources/cursor.svg', invertDark: true },
   antigravity: { label: 'Antigravity', logo: '/sources/antigravity.svg' },
+  codex: { label: 'Codex', logo: '/sources/codex.svg', invertDark: true },
+  vscode: { label: 'VS Code', logo: '/sources/vscode.svg' },
+  agent: { label: 'Agent Mode', logo: '' },
 };
 
 export function sourceMeta(source: string) {
   const key = source.trim().toLowerCase();
   return SOURCE_META[key] ?? { label: source || 'Unknown', logo: '' };
 }
+
+export function folderBasename(path: string) {
+  return path.split(/[/\\]/).filter(Boolean).pop() || path;
+}
+
+/**
+ * Group prompt file changes by workspace folder when more than one is present.
+ * `always` names the repository even when there is only one, so the files say
+ * where they are and not only which of several.
+ */
+export function groupFileChanges<T extends { folder?: string | null }>(
+  changes: T[],
+  { always = false }: { always?: boolean } = {}
+): { folder: string | null; label: string | null; items: T[] }[] {
+  const keys = [...new Set(changes.map(c => c.folder || ''))];
+  const named = keys.filter(Boolean).length;
+  if (named < 2 && !(always && named > 0)) return [{ folder: null, label: null, items: changes }];
+  return keys
+    .slice()
+    .sort()
+    .map(folder => ({
+      folder: folder || null,
+      label: folder ? folderBasename(folder) : 'Other folder',
+      items: changes.filter(c => (c.folder || '') === folder),
+    }));
+}
+
+/**
+ * Sidebar row box. A transparent border is always on so hover fill and the
+ * selected outline swap in place instead of changing the item's size.
+ */
+export const sidebarItemClass =
+  'flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-left text-sm hover:bg-sidebar-accent/60';
+
+/** Agents / Recent chats — same type size as Git, Notes, and Captures. */
+export const sidebarSectionLabelClass =
+  'flex min-w-0 items-center gap-1 text-sm text-muted-foreground hover:text-foreground';
+
+/** Rows under those sections — one step smaller than Git / Notes. */
+export const sidebarNestedItemClass =
+  'flex w-full items-center gap-2 rounded-md border border-transparent py-1.5 pr-2 pl-5 text-left text-[13px] font-normal hover:bg-sidebar-accent/60';
 
 export const STATUS_MARK: Record<
   GitFile['status'],

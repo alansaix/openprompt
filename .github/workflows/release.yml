@@ -1,0 +1,316 @@
+# Build every platform and publish them to the PUBLIC releases repo.
+#
+# Trigger:  git tag v0.1.5 && git push origin v0.1.5
+#           (or run it by hand from the Actions tab)
+#
+# The tag must match `version` in src-tauri/tauri.conf.json - the updater
+# compares against that file, not package.json. The first job checks this.
+#
+# Secrets this needs are listed in RELEASING.md Part 4. Every one of them is a
+# file (or a line of openprompt-signing.env) in ~/private_keys on the release
+# machine - that folder is the single source: `scripts/sync-ci-secrets.sh
+# --apply` pushes it here, and this workflow recreates the parts of it each
+# runner needs. The first job checks they are all present, so a missing one
+# fails in seconds rather than producing an unsigned build 40 minutes later.
+#
+# Local alternative, one OS at a time: ./scripts/release.sh (docs/7-updater.md).
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to build, e.g. v0.1.5'
+        required: true
+
+env:
+  # Artifacts go to a public repo: this one is private and the updater fetches
+  # release assets anonymously, which 404s on a private repo. Must match
+  # plugins.updater.endpoints in tauri.conf.json and REPO in scripts/release.sh.
+  RELEASES_OWNER: alansaix
+  RELEASES_REPO: openprompt-releases
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # A draft release for the build jobs to upload into. Draft matters: the
+  # updater endpoint resolves to the latest *published* release, so a
+  # half-finished release must not be visible while the matrix is still running.
+  create-release:
+    runs-on: ubuntu-22.04
+    outputs:
+      release_id: ${{ steps.create.outputs.release_id }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # tauri-action does not fail when the Apple secrets are missing - it
+      # quietly builds an unsigned, un-notarized app, and only the verify step
+      # at the end of a 40-minute job would notice. Check up front instead.
+      # TAURI_SIGNING_PRIVATE_KEY_PASSWORD is allowed to be absent (the key has
+      # none); the Windows ones are optional until docs/9 is done.
+      - name: Check the secrets are all set
+        env:
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+        run: |
+          missing=0
+          for name in RELEASES_TOKEN TAURI_SIGNING_PRIVATE_KEY APPLE_SIGNING_IDENTITY \
+                      APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD \
+                      APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_BASE64; do
+            if [ -z "${!name}" ]; then
+              echo "::error::secret $name is not set"
+              missing=1
+            fi
+          done
+          if [ "$missing" = 1 ]; then
+            echo "::error::Run scripts/sync-ci-secrets.sh --apply on a machine with ~/private_keys (RELEASING.md Part 4)."
+            exit 1
+          fi
+          echo "all required secrets present"
+
+      - name: Check the tag matches tauri.conf.json
+        id: version
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::tag $TAG does not match tauri.conf.json version $VERSION."
+            echo "::error::The updater compares against tauri.conf.json - bump it (and package.json) first."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Create the draft release
+        id: create
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          SLUG="$RELEASES_OWNER/$RELEASES_REPO"
+          # Reuse the draft if a previous run of this tag left one behind,
+          # otherwise every re-run strands a half-filled release.
+          ID=$(gh api "repos/$SLUG/releases" --jq ".[] | select(.tag_name==\"$TAG\") | .id" | head -1)
+          if [ -z "$ID" ]; then
+            ID=$(gh api "repos/$SLUG/releases" -f tag_name="$TAG" \
+                   -f name="OpenPrompt $TAG" -F draft=true -F prerelease=false \
+                   --jq .id)
+          fi
+          echo "release_id=$ID" >> "$GITHUB_OUTPUT"
+
+  # ---------------------------------------------------------------------------
+  build:
+    needs: create-release
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      # Serial on purpose. tauri-action builds latest.json by reading the copy
+      # already attached to the release and merging its own platform in; two
+      # jobs finishing at once both read the pre-merge copy and one overwrites
+      # the other, silently dropping a platform from the updater manifest.
+      max-parallel: 1
+      matrix:
+        include:
+          # One macOS job covers both architectures - a universal binary is the
+          # only way an Intel Mac and an Apple Silicon Mac share one download.
+          - platform: macos-latest
+            target: universal-apple-darwin
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+          - platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            rust_targets: x86_64-unknown-linux-gnu
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            rust_targets: x86_64-pc-windows-msvc
+          # Windows on ARM. Cross-compiled from the x64 runner; drop this entry
+          # if it fails - a Surface Pro X runs the x64 build under emulation.
+          - platform: windows-latest
+            target: aarch64-pc-windows-msvc
+            rust_targets: aarch64-pc-windows-msvc
+          # Linux on ARM needs `ubuntu-22.04-arm`, which is free only on public
+          # repos - this one is private, so it is a paid larger runner. Add:
+          # - platform: ubuntu-22.04-arm
+          #   target: aarch64-unknown-linux-gnu
+          #   rust_targets: aarch64-unknown-linux-gnu
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # Tauri's own prerequisite list for Ubuntu 22.04, plus patchelf (AppImage)
+      # and libxdo-dev, which enigo needs for the Enhance write-back.
+      - name: Install Linux dependencies
+        if: startsWith(matrix.platform, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            patchelf
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+
+      # Keyed on the target so the four jobs do not fight over one cache entry.
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: ${{ matrix.target }}
+
+      - run: npm ci
+
+      # Windows code signing is off until docs/9-windows-distribution.md is
+      # done: the installer is unsigned and SmartScreen warns. Both routes are
+      # written out below - pick the one docs/9 ends in, uncomment its step and
+      # add its secrets. Locally, scripts/release.sh reads the same credentials
+      # from ~/private_keys.
+      #
+      # Route 1 - Azure Artifact Signing (was Trusted Signing). Uncomment this
+      # step AND the three AZURE_* lines on tauri-action, and add `signCommand`
+      # to bundle.windows in tauri.conf.json (docs/9 step 9).
+      # - name: Install the Windows signing tool
+      #   if: startsWith(matrix.platform, 'windows')
+      #   run: cargo install artifact-signing-cli
+      #
+      # Route 2 - your own OV/EV certificate. Locally that is
+      # ~/private_keys/windows-codesign.pfx; here it arrives as two secrets,
+      # WINDOWS_CERTIFICATE_BASE64 (`base64 -i windows-codesign.pfx | pbcopy`)
+      # and WINDOWS_CERTIFICATE_PASSWORD. Tauri signs with whatever
+      # bundle.windows.certificateThumbprint names in tauri.conf.json, so that
+      # value is committed and the step checks the certificate matches it.
+      # - name: Import the Windows signing certificate
+      #   if: startsWith(matrix.platform, 'windows')
+      #   shell: pwsh
+      #   env:
+      #     WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+      #     WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      #   run: |
+      #     $pfx = Join-Path $HOME 'private_keys\windows-codesign.pfx'
+      #     New-Item -ItemType Directory -Force (Split-Path $pfx) | Out-Null
+      #     [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
+      #     $pw = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+      #     $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pw
+      #     $want = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).bundle.windows.certificateThumbprint
+      #     if ($want -ne $cert.Thumbprint) { throw "tauri.conf.json certificateThumbprint is '$want' but the certificate is $($cert.Thumbprint)" }
+
+      # The .p8 has to exist on disk for notarytool. It goes where it lives on
+      # the release Mac - ~/private_keys, under Apple's AuthKey_<KEYID>.p8 name -
+      # because Tauri searches exactly that folder for exactly that name when
+      # APPLE_API_KEY_PATH is unset. (Setting APPLE_API_KEY_PATH to a `~/...`
+      # value would not work: Tauri uses it verbatim, and nothing expands the
+      # tilde.) Outside the workspace, so it cannot end up in a bundle.
+      - name: Write the App Store Connect key
+        if: startsWith(matrix.platform, 'macos')
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+        run: |
+          [ -n "$APPLE_API_KEY" ] || { echo "::error::APPLE_API_KEY secret is not set - it names the .p8 file"; exit 1; }
+          mkdir -p ~/private_keys && chmod 700 ~/private_keys
+          echo "${{ secrets.APPLE_API_KEY_BASE64 }}" | base64 --decode > ~/private_keys/AuthKey_"$APPLE_API_KEY".p8
+          chmod 600 ~/private_keys/AuthKey_"$APPLE_API_KEY".p8
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          # Signs the update payload. Unrelated to Apple - without it the
+          # in-app updater rejects everything this workflow produces.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Developer ID signing. Tauri imports the .p12 into a temporary
+          # keychain itself; there is no keychain step to write.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          # Notarization. The .p8 itself is found in ~/private_keys by name
+          # (step above). Swap these two for APPLE_ID / APPLE_PASSWORD /
+          # APPLE_TEAM_ID to use an app-specific password instead.
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          # Windows signing, Route 1 only (Route 2 needs no env - the
+          # certificate is in the store). See the commented steps above.
+          # AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          # AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          # AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        with:
+          owner: ${{ env.RELEASES_OWNER }}
+          repo: ${{ env.RELEASES_REPO }}
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          args: --target ${{ matrix.target }}
+
+      # Tauri has historically swallowed Windows signing failures rather than
+      # failing the build, so check rather than trust a green run. Unsigned is
+      # only a warning while Windows builds are deliberately unsigned.
+      - name: Verify the Windows build
+        if: startsWith(matrix.platform, 'windows')
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          $sig = Get-AuthenticodeSignature $exe.FullName
+          Write-Host "$($exe.Name): $($sig.Status)"
+          if ($sig.Status -eq 'NotSigned') {
+            Write-Host "::warning::Windows installer is unsigned - SmartScreen will warn. See docs/9-windows-distribution.md"
+          } elseif ($sig.Status -ne 'Valid') {
+            Write-Host "::error::Signature status is $($sig.Status): $($sig.StatusMessage)"
+            exit 1
+          } elseif (-not $sig.TimeStamperCertificate) {
+            Write-Host "::error::Signed but not timestamped - it dies with the certificate."
+            exit 1
+          }
+
+      # tauri-action does not verify what it just signed. These are the same
+      # checks scripts/release.sh runs; each one failing is a warning a
+      # downloader would see.
+      - name: Verify the macOS build
+        if: startsWith(matrix.platform, 'macos')
+        run: |
+          APP=$(ls -d src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app | head -1)
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          spctl -a -vvv -t exec "$APP"        # expect: source=Notarized Developer ID
+          xcrun stapler validate "$APP"
+          lipo -archs "$APP/Contents/MacOS/openprompt"   # expect: x86_64 arm64
+
+  # ---------------------------------------------------------------------------
+  # Only now does the release become visible - and only now does the updater
+  # start offering it, since the endpoint resolves to the latest published
+  # release. If any build failed, the draft stays a draft.
+  publish:
+    needs: [create-release, build]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          SLUG="$RELEASES_OWNER/$RELEASES_REPO"
+          ID="${{ needs.create-release.outputs.release_id }}"
+          gh api --method PATCH "repos/$SLUG/releases/$ID" -F draft=false
+
+      - name: Confirm the updater manifest is complete
+        run: |
+          sleep 10
+          URL="https://github.com/$RELEASES_OWNER/$RELEASES_REPO/releases/latest/download/latest.json"
+          curl -sfL "$URL" | tee /dev/stderr | \
+            node -e '
+              let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
+                const j = JSON.parse(s);
+                const got = Object.keys(j.platforms || {});
+                console.log("latest.json covers:", got.join(", "));
+                if (j.version !== "${{ needs.create-release.outputs.version }}")
+                  throw new Error("latest.json is for " + j.version + ", not this release");
+                if (!got.length) throw new Error("latest.json has no platforms");
+              });'

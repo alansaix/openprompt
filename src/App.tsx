@@ -1,50 +1,75 @@
 import { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
 import { type View } from '@/components/app-sidebar';
+import { LockedProject } from '@/components/locked-project';
 import { AuthPage } from '@/components/auth-page';
+import { AppUserMenu } from '@/components/app-user-menu';
+import { GetProButton } from '@/components/get-pro-button';
 import { CreateProjectDialog } from '@/components/create-project-dialog';
 import { ProfileView } from '@/components/profile-view';
-import { SettingsView } from '@/components/settings-view';
+import { SettingsView, type SettingsNavId } from '@/components/settings-view';
 import { SiteHeader } from '@/components/site-header';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty';
 import { Onboarding } from '@/components/onboarding';
+import { SetupProgressRing } from '@/components/setup-progress';
+import { LEGAL_UPDATED } from '@/lib/legal';
 import { ContextView } from '@/components/context-view';
+import { AgentLanding } from '@/components/agent-landing';
 import { ProjectWorkspace, type WorkspaceTab } from '@/components/project-workspace';
-import { googleSignOut, restoreSession, type AuthSession } from '@/lib/auth';
+import { restoreSession, signOut as endSession, type AuthSession } from '@/lib/auth';
+import { closeProjectTerminals } from '@/lib/terminals';
+import { forgetDrafts } from '@/lib/use-draft';
+import { shareIndexWithIdes } from '@/components/ide-index-card';
 import {
   createProject,
   setProjectActive,
   getPrompts,
+  absorbStore,
   getStore,
+  ideIndexStatus,
+  legalAccepted,
+  retainPrompts,
+  storeRevision,
+  isLocked,
   scanProject,
+  rescanCaptures,
+  syncAccount,
+  NOTCH_OPEN_EVENT,
+  type NotchOpenRequest,
   type PagedPrompt,
   type Store,
 } from './store';
 import './App.css';
 
-type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity';
+type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity' | 'codex' | 'vscode' | 'agent';
 type DateSort = 'newest' | 'oldest';
 
 function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [onboarding, setOnboarding] = useState(false);
+  /** False until onboarding/policy check finishes, so the window does not flash. */
+  const [gateChecked, setGateChecked] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [store, setStore] = useState<Store>({ projects: [] });
   const [view, setView] = useState<View>('prompts');
-  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('prompts');
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('changes');
   const [selected, setSelected] = useState('');
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [favOnly, setFavOnly] = useState(false);
   const [dateSort, setDateSort] = useState<DateSort>('newest');
   const [platform, setPlatform] = useState('');
+  /** Which Settings section a deep link asked for. */
+  const [settingsSection, setSettingsSection] = useState<SettingsNavId>('plan');
+  /** Which create-project route the landing asked for ('' = the plain dialog). */
+  const [createRoute, setCreateRoute] = useState<'' | 'new' | 'existing' | 'clone'>('');
   const [scanning, setScanning] = useState(false);
   const [trusted, setTrusted] = useState(true);
   const [wasUntrusted, setWasUntrusted] = useState(false);
-  // pages fetched via "Load older" (get_store only carries the newest 1000
-  // per project); reset when the project selection changes
+  // Extra pages from "Load older" (get_store has the newest 200). Reset on change.
   const [older, setOlder] = useState<PagedPrompt[]>([]);
   const [hasOlder, setHasOlder] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -56,22 +81,87 @@ function App() {
       .finally(() => setAuthReady(true));
   }, []);
 
+  /** Run onboarding unless `onboarded` and the current policy are both accepted. */
+  useEffect(() => {
+    if (!session) {
+      setGateChecked(false);
+      return;
+    }
+    let alive = true;
+    void (async () => {
+      try {
+        const [s, legal] = await Promise.all([getStore(), legalAccepted(LEGAL_UPDATED)]);
+        if (!alive) return;
+        setOnboarding(!s.onboarded || !legal.accepted);
+      } catch {
+        // Store unreadable: run onboarding rather than opening an unconfirmed app.
+        if (alive) setOnboarding(true);
+      } finally {
+        if (alive) setGateChecked(true);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [session]);
+
   useEffect(() => {
     setOlder([]);
     setHasOlder(true);
   }, [selected]);
+
+  // The notch opens a session's project, or a Settings section.
+  useEffect(() => {
+    const un = listen<NotchOpenRequest>(NOTCH_OPEN_EVENT, e => {
+      const { projectId, section } = e.payload;
+      if (section) {
+        setSettingsSection(section as SettingsNavId);
+        setView('settings');
+      } else if (projectId) {
+        setSelected(projectId);
+        setView('prompts');
+      }
+    });
+    return () => void un.then(f => f());
+  }, []);
   useEffect(() => {
     if (!session) return;
-    const apply = (s: Store) => setStore({ ...s, projects: s.projects ?? [] });
-    const refresh = () =>
-      getStore()
-        .then(apply)
+    let alive = true;
+    let rev = '';
+    const refresh = () => {
+      const id = selected;
+      if (!id) {
+        getStore()
+          .then(s => {
+            if (alive) setStore(prev => absorbStore(prev, s));
+          })
+          .catch(() => {});
+        return;
+      }
+      storeRevision(id)
+        .then(next => {
+          if (!alive || next === rev) return;
+          return getStore(id).then(s => {
+            if (!alive) return;
+            rev = next;
+            setStore(prev => retainPrompts(prev, s, id));
+          });
+        })
         .catch(() => {});
+    };
     refresh();
-    // ponytail: 2s poll picks up captured prompts + tray changes; file watching if it ever matters
+    // Prompt text is fetched only when this project's stamp changes.
     const t = setInterval(refresh, 2000);
-    return () => clearInterval(t);
-  }, [session]);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [session, selected]);
+
+  useEffect(() => {
+    if (!session) return;
+    void syncAccount();
+  }, [session, selected]);
 
   const projects = store.projects ?? [];
   const projectIds = projects.map(p => p.id).join('\0');
@@ -85,7 +175,7 @@ function App() {
     }
     if (projects.some(p => p.id === selected)) return;
     setSelected(projects[0]!.id);
-    // projectIds tracks membership without depending on the array identity from polling
+    // projectIds tracks membership without depending on poll array identity
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectIds, selected]);
 
@@ -110,8 +200,8 @@ function App() {
     return () => clearInterval(t);
   }, [platform, axEngineOn]);
 
-  const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
+  /** Every captured prompt for this project - the chat history groups from this. */
+  const allPrompts = useMemo(() => {
     const names = new Map(projects.map(p => [p.id, p.name]));
     const base = projects
       .filter(p => p.id === selected)
@@ -120,28 +210,31 @@ function App() {
     const extra = older
       .filter(pr => !seen.has(pr.id) && names.has(pr.projectId))
       .map(pr => ({ ...pr, project: names.get(pr.projectId)! }));
-    return [...base, ...extra]
-      .filter(pr => {
-        if (favOnly && !pr.favorite) return false;
-        if (sourceFilter !== 'all' && pr.source.trim().toLowerCase() !== sourceFilter) {
-          return false;
-        }
-        return !q || pr.text.toLowerCase().includes(q);
-      })
-      .sort((a, b) => (dateSort === 'newest' ? b.at - a.at : a.at - b.at));
-  }, [projects, older, selected, query, sourceFilter, favOnly, dateSort]);
+    return [...base, ...extra].sort((a, b) => (dateSort === 'newest' ? b.at - a.at : a.at - b.at));
+  }, [projects, older, selected, dateSort]);
+
+  /** …and the filtered view of it, which is what one thread renders. */
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return allPrompts.filter(pr => {
+      if (favOnly && !pr.favorite) return false;
+      if (sourceFilter !== 'all' && pr.source.trim().toLowerCase() !== sourceFilter) {
+        return false;
+      }
+      return !q || pr.text.toLowerCase().includes(q);
+    });
+  }, [allPrompts, query, sourceFilter, favOnly]);
 
   const toggleFavorite = (id: string, favorite: boolean) => {
     invoke<Store>('set_favorite', { id, favorite })
       .then(s => {
-        setStore(s);
+        setStore(prev => retainPrompts(prev, s, selected));
         setOlder(o => o.map(pr => (pr.id === id ? { ...pr, favorite } : pr)));
       })
       .catch(e => toast.error(String(e)));
   };
 
   const loadOlder = () => {
-    // cursor = oldest already-loaded prompt for the current selection
     const all = [
       ...projects.filter(p => p.id === selected).flatMap(p => p.prompts ?? []),
       ...older,
@@ -169,16 +262,24 @@ function App() {
   const rescan = () => {
     if (scanning) return;
     setScanning(true);
-    scanProject(selected)
-      .then(s => {
-        setStore(s);
-        toast('Checked for file changes');
+    rescanCaptures(selected)
+      .then(found => scanProject(selected).then(s => ({ found, s })))
+      .then(({ found, s }) => {
+        setStore(prev => retainPrompts(prev, s, selected));
+        const parts = [
+          found.prompts && `${found.prompts} prompt${found.prompts === 1 ? '' : 's'}`,
+          found.changes && `${found.changes} file change${found.changes === 1 ? '' : 's'}`,
+          found.usage && `usage for ${found.usage}`,
+        ].filter(Boolean);
+        toast(parts.length ? `Recovered ${parts.join(', ')}` : 'Nothing was missing');
       })
       .catch(e => toast.error(String(e)))
       .finally(() => setScanning(false));
   };
 
   const selectedProject = projects.find(p => p.id === selected);
+  // Locked: not monitored, index dropped — hide Git/Agent/settings, not stale data.
+  const projectLocked = !!selectedProject && isLocked(selectedProject);
 
   const title =
     view === 'settings'
@@ -194,27 +295,19 @@ function App() {
   }
 
   if (!session) {
-    return (
-      <AuthPage
-        onSignedIn={async s => {
-          setSession(s);
-          // fresh sign-in on a machine that never ran onboarding → run it;
-          // restored sessions skip this entirely
-          try {
-            if (!(await getStore()).onboarded) setOnboarding(true);
-          } catch {
-            /* store unreadable — go straight to the app */
-          }
-        }}
-      />
-    );
+    return <AuthPage onSignedIn={setSession} />;
+  }
+
+  if (!gateChecked) {
+    return <div className="h-full w-full bg-background" />;
   }
 
   if (onboarding) {
     return (
       <Onboarding
+        store={store}
         onDone={s => {
-          setStore(s);
+          setStore(prev => absorbStore(prev, s));
           setOnboarding(false);
         }}
       />
@@ -223,18 +316,91 @@ function App() {
 
   const goPrompts = () => {
     setView('prompts');
-    setWorkspaceTab('prompts');
   };
 
-  const handleCreate = async (name: string, folders: string[]) => {
+  const appUser = {
+    name: session.name,
+    email: session.email,
+    picture: session.picture,
+  };
+
+  const openView = (v: View) => {
+    setView(v);
+  };
+
+  const signOut = async () => {
+    await endSession();
+    setSession(null);
+  };
+
+  /** Setup ring + account, pinned to the right of every header in the app. */
+  const headerActions = (
+    <>
+      <SetupProgressRing store={store} onResume={() => setOnboarding(true)} />
+      <GetProButton />
+      <AppUserMenu user={appUser} onView={openView} onSignOut={signOut} />
+    </>
+  );
+
+  const handleCreate = async (name: string, folders: string[], link?: string) => {
     try {
-      const s = await createProject(name, folders);
-      setStore({ ...s, projects: s.projects ?? [] });
+      const s = await createProject(name, folders, link);
+      setStore(prev => absorbStore(prev, s));
       const created = (s.projects ?? []).find(p => p.name === name.trim());
       if (created) {
         setSelected(created.id);
         goPrompts();
-        toast('Project created — monitoring its folders');
+        toast(
+          link
+            ? 'Project created - counted as one with your other device'
+            : 'Project created - monitoring its folders'
+        );
+        // Its agents reach the other folders only through the IDE index.
+        void ideIndexStatus()
+          .then(st => {
+            if (st.on || !st.ides.some(i => i.found)) return;
+            toast.warning("IDE agents can't see this project yet", {
+              description: 'Sharing the project index with IDE agents is off.',
+              action: { label: 'Turn on', onClick: () => void shareIndexWithIdes() },
+            });
+          })
+          .catch(() => {});
+      }
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  const renameProject = async (id: string, name: string) => {
+    try {
+      const s = await invoke<Store>('rename_project', { id, name });
+      setStore(prev => absorbStore(prev, s));
+      toast('Project renamed');
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  const toggleProjectActive = async (id: string, active: boolean) => {
+    try {
+      const s = await setProjectActive(id, active);
+      setStore(prev => absorbStore(prev, s));
+      toast(active ? 'Monitoring resumed' : 'Monitoring paused');
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  const deleteProject = async (id: string) => {
+    try {
+      const s = await invoke<Store>('delete_project', { id });
+      closeProjectTerminals(id);
+      forgetDrafts(id);
+      const next = s.projects ?? [];
+      setStore(prev => absorbStore(prev, { ...s, projects: next }));
+      if (selected === id || !next.some(p => p.id === selected)) {
+        setSelected(next[0]?.id ?? '');
+        goPrompts();
       }
     } catch (e) {
       toast.error(String(e));
@@ -272,9 +438,10 @@ function App() {
       ) : null}
       {view === 'settings' ? (
         <>
-          <SiteHeader title={title} onBack={goPrompts} />
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+          <SiteHeader title={title} onBack={goPrompts} actions={headerActions} />
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <SettingsView
+              initialSection={settingsSection}
               settings={store.settings}
               onSaved={next => setStore(prev => ({ ...prev, settings: next.settings }))}
             />
@@ -282,17 +449,25 @@ function App() {
         </>
       ) : view === 'profile' ? (
         <>
-          <SiteHeader title={title} onBack={goPrompts} />
+          <SiteHeader title={title} onBack={goPrompts} actions={headerActions} />
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
             <ProfileView session={session} />
           </div>
         </>
       ) : view === 'context' ? (
         <>
-          <SiteHeader title={title} onBack={goPrompts} />
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-            {selectedProject ? (
-              <ContextView project={selectedProject} onStore={setStore} />
+          <SiteHeader title={title} onBack={goPrompts} actions={headerActions} />
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            {selectedProject && projectLocked ? (
+              <LockedProject project={selectedProject} />
+            ) : selectedProject ? (
+              <ContextView
+                project={selectedProject}
+                onStore={s => setStore(prev => absorbStore(prev, s))}
+                onRename={renameProject}
+                onToggleActive={toggleProjectActive}
+                onDelete={deleteProject}
+              />
             ) : (
               <Empty className="border-0 py-16">
                 <EmptyHeader>
@@ -309,59 +484,24 @@ function App() {
         <ProjectWorkspace
           project={selectedProject}
           projects={projects}
-          user={{
-            name: session.name,
-            email: session.email,
-            picture: session.picture,
+          user={appUser}
+          onView={openView}
+          onOpenAgentSettings={() => {
+            setSettingsSection('agents');
+            openView('settings');
           }}
-          onView={v => {
-            setView(v);
-            if (v === 'prompts') setWorkspaceTab('prompts');
-          }}
-          onSignOut={async () => {
-            await googleSignOut(session);
-            setSession(null);
-          }}
+          onSignOut={signOut}
           onSelectProject={id => {
             setSelected(id);
-            setWorkspaceTab('prompts');
           }}
           onCreateProject={handleCreate}
-          onToggleActive={async (id, active) => {
-            try {
-              const s = await setProjectActive(id, active);
-              setStore({ ...s, projects: s.projects ?? [] });
-              toast(active ? 'Monitoring resumed' : 'Monitoring paused');
-            } catch (e) {
-              toast.error(String(e));
-            }
-          }}
-          onDeleteProject={async id => {
-            try {
-              const s = await invoke<Store>('delete_project', { id });
-              const next = s.projects ?? [];
-              setStore({ ...s, projects: next });
-              if (selected === id || !next.some(p => p.id === selected)) {
-                setSelected(next[0]?.id ?? '');
-                goPrompts();
-              }
-            } catch (e) {
-              toast.error(String(e));
-            }
-          }}
-          onRenameProject={async (id, name) => {
-            try {
-              setStore(await invoke<Store>('rename_project', { id, name }));
-              toast('Project renamed');
-            } catch (e) {
-              toast.error(String(e));
-            }
-          }}
+          onDeleteProject={deleteProject}
           onOpenContext={id => {
             setSelected(id);
             setView('context');
           }}
           prompts={shown}
+          allPrompts={allPrompts}
           tab={workspaceTab}
           onTab={setWorkspaceTab}
           query={query}
@@ -378,26 +518,27 @@ function App() {
           onLoadOlder={loadOlder}
           scanning={scanning}
           onRescan={rescan}
-          onPromptReverted={() => getStore().then(setStore)}
+          onPromptReverted={() =>
+            getStore(selected).then(s => setStore(prev => retainPrompts(prev, s, selected)))
+          }
+          locked={projectLocked}
+          store={store}
+          onResumeOnboarding={() => setOnboarding(true)}
         />
       ) : (
         <>
-          <SiteHeader title="OpenPrompt" />
-          <Empty className="border-0 py-16">
-            <EmptyHeader>
-              <EmptyTitle>No project yet</EmptyTitle>
-              <EmptyDescription>
-                Create a project and link at least one folder to start capturing prompts.
-              </EmptyDescription>
-              <Button className="mt-4" onClick={() => setCreateOpen(true)}>
-                Create project
-              </Button>
-            </EmptyHeader>
-          </Empty>
+          <SiteHeader title="OpenPrompt" actions={headerActions} />
+          <AgentLanding
+            onStart={route => {
+              setCreateRoute(route ?? '');
+              setCreateOpen(true);
+            }}
+          />
           <CreateProjectDialog
             open={createOpen}
             onOpenChange={setCreateOpen}
             onCreate={handleCreate}
+            initialRoute={createRoute}
           />
         </>
       )}

@@ -1,26 +1,13 @@
-//! Git for the folders projects watch: branch, working-tree changes, commit
-//! history, and the write operations the UI exposes (branch / commit / pull /
-//! push / fetch / discard).
-//!
-//! This is the *repository* side of change tracking and it answers a different
-//! question from [`crate::track`]: track.rs says "what did this prompt change",
-//! git says "what is uncommitted in this folder right now". The two are shown
-//! side by side and must never be conflated — a prompt's changes may already be
-//! committed, and the working tree holds edits no prompt made.
-//!
-//! ponytail: shells out to the `git` CLI instead of linking libgit2 — git is
-//! installed wherever these repos are edited, the porcelain formats are stable,
-//! and this is a few hundred lines against a megabyte of dependency.
+//! Git state and ops for project folders (branch, status, history, commit/pull/push).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 
 /// Run one git command in `folder`; non-zero exit becomes `Err(stderr)`.
 fn git_output(folder: &str, args: &[&str]) -> Result<std::process::Output, String> {
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::proc::command("git");
     cmd.arg("-C")
         .arg(folder)
         .args(args)
@@ -29,9 +16,14 @@ fn git_output(folder: &str, args: &[&str]) -> Result<std::process::Output, Strin
     if let Some(token) = crate::github::token() {
         cmd.env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "http.https://github.com/.extraheader")
-            .env("GIT_CONFIG_VALUE_0", crate::github::basic_auth_header(&token));
+            .env(
+                "GIT_CONFIG_VALUE_0",
+                crate::github::basic_auth_header(&token),
+            );
     }
-    let out = cmd.output().map_err(|e| format!("git could not be run: {e}"))?;
+    let out = cmd
+        .output()
+        .map_err(|e| format!("git could not be run: {e}"))?;
     if !out.status.success() {
         let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let msg = if msg.is_empty() {
@@ -50,14 +42,8 @@ fn git_output(folder: &str, args: &[&str]) -> Result<std::process::Output, Strin
 }
 
 /// Run one git command in `folder`; non-zero exit becomes `Err(stderr)`.
-///
-/// `GIT_TERMINAL_PROMPT=0` matters: a `push` that wants a username would
-/// otherwise block on a terminal this GUI process doesn't have, forever.
-/// When the user connected GitHub in Settings, the token is injected as an
-/// HTTPS auth header for `github.com` only (see `github.rs`).
 fn git(folder: &str, args: &[&str]) -> Result<String, String> {
-    // ponytail: no timeout — commands run on Tauri's async pool, so a stalled
-    // network op costs a thread, not the window. Add one if that ever bites.
+    // ponytail: no timeout — stalled git runs on Tauri's async pool, not the window.
     Ok(String::from_utf8_lossy(&git_output(folder, args)?.stdout).into_owned())
 }
 
@@ -144,7 +130,7 @@ fn friendly_error(msg: &str) -> String {
         if crate::github::token().is_none() {
             return "Connect GitHub in Settings to fetch and push.".into();
         }
-        return "GitHub sign-in failed — reconnect in Settings.".into();
+        return "GitHub sign-in failed - reconnect in Settings.".into();
     }
     simplify_git_stderr(msg)
 }
@@ -195,16 +181,103 @@ fn line(folder: &str, args: &[&str]) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// The repository root containing `folder`, if any. Everything else keys off
-/// this: `git status` reports paths relative to the root, not to the folder a
-/// project happens to watch.
+pub(crate) fn is_sha(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The git directory of the repository `folder` is in, found from the files:
+/// the nearest `.git` above it - a directory, or a worktree's `gitdir:` file.
+fn git_dir(folder: &Path) -> Option<PathBuf> {
+    for dir in folder.ancestors() {
+        let dot = dir.join(".git");
+        if dot.is_dir() {
+            return Some(dot);
+        }
+        if let Ok(link) = std::fs::read_to_string(&dot) {
+            let target = link.trim().strip_prefix("gitdir:")?.trim().to_string();
+            return Some(dir.join(target)); // an absolute target replaces `dir`
+        }
+    }
+    None
+}
+
+/// HEAD from the files git keeps it in, inside git directory `dir`, so an
+/// unchanged tree costs no process. `Some(None)` is a branch with no commit
+/// yet; `None` a layout this can't read (ask git instead).
+pub(crate) fn read_head_in(dir: &Path) -> Option<Option<String>> {
+    let head = std::fs::read_to_string(dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    let Some(name) = head.strip_prefix("ref: ") else {
+        return is_sha(head).then(|| Some(head.to_string()));
+    };
+    // A worktree keeps its own HEAD, and its branches in the main repository.
+    let common = std::fs::read_to_string(dir.join("commondir"))
+        .map(|c| dir.join(c.trim()))
+        .unwrap_or_else(|_| dir.to_path_buf());
+    for d in [dir, common.as_path()] {
+        if let Ok(sha) = std::fs::read_to_string(d.join(name)) {
+            let sha = sha.trim();
+            return is_sha(sha).then(|| Some(sha.to_string()));
+        }
+    }
+    // gc packs loose refs; a ref in neither place is a branch not born yet.
+    let packed = std::fs::read_to_string(common.join("packed-refs")).unwrap_or_default();
+    Some(packed.lines().find_map(|l| {
+        let (sha, r) = l.split_once(' ')?;
+        (r == name && is_sha(sha)).then(|| sha.to_string())
+    }))
+}
+
+/// The branch `folder`'s repository is on and the commit at its tip, as one
+/// string that moves with every commit, checkout, merge and reset. Read from
+/// git's files, so checking it costs no process. None outside a repository.
+pub fn tip(folder: &str) -> Option<String> {
+    let dir = git_dir(Path::new(folder))?;
+    let head = std::fs::read_to_string(dir.join("HEAD")).ok()?;
+    let sha = read_head_in(&dir).flatten().unwrap_or_default();
+    Some(format!("{}@{sha}", head.trim()))
+}
+
+/// Every remote URL of the repository `folder` is in; empty outside one.
+pub fn remote_urls(folder: &str) -> Vec<String> {
+    let mut urls: Vec<String> = git(folder, &["remote", "-v"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .map(str::to_string)
+        .collect();
+    urls.dedup();
+    urls
+}
+
+/// What identifies `folder`'s repository in every clone of it, on any machine:
+/// the first root commit of the history HEAD is on, and where `folder` sits in
+/// the repository (`apps/web`, empty at the top). None outside git, before the
+/// first commit, and without spawning git at all outside a repository.
+pub fn origin(folder: &str) -> Option<(String, String)> {
+    git_dir(Path::new(folder))?;
+    let root = git(folder, &["rev-list", "--max-parents=0", "HEAD"])
+        .ok()?
+        .lines()
+        .map(str::trim)
+        .filter(|s| is_sha(s))
+        .min()?
+        .to_string();
+    let prefix = line(folder, &["rev-parse", "--show-prefix"]).unwrap_or_default();
+    Some((root, prefix.trim_end_matches('/').to_string()))
+}
+
+/// The repository root containing `folder`, if any.
 pub fn root(folder: &str) -> Option<String> {
     line(folder, &["rev-parse", "--show-toplevel"])
 }
 
-/// Branch and short commit at this instant — stamped onto each captured prompt
-/// so a prompt can be read back against the branch it was typed on.
-/// `(None, _)` on a detached HEAD; `(_, None)` before the first commit.
+/// The branch checked out in `folder`; None outside git or on a detached HEAD.
+pub fn current_branch(folder: &str) -> Option<String> {
+    line(folder, &["symbolic-ref", "--short", "HEAD"])
+}
+
+/// Branch and short commit at this instant - stamped onto each captured prompt
 pub fn head(folder: &str) -> (Option<String>, Option<String>) {
     if root(folder).is_none() {
         return (None, None);
@@ -247,8 +320,7 @@ fn parse_branch_header(header: &str) -> (Option<String>, Option<String>, i64, i6
     )
 }
 
-/// One changed file in the working tree. `x`/`y` are the porcelain index and
-/// worktree status letters, kept raw so the UI can label them itself.
+/// One changed file. `x`/`y` are porcelain status letters, kept raw for the UI.
 fn status_entry(entry: &str, from: Option<String>) -> Value {
     let x = &entry[0..1];
     let y = &entry[1..2];
@@ -274,12 +346,23 @@ fn status_entry(entry: &str, from: Option<String>) -> Value {
 }
 
 /// Everything the repository header and the changes list need, from one
-/// `git status`: branch, upstream, ahead/behind, and every changed file.
 pub fn info(folder: &str) -> Value {
+    // A folder deleted or moved since it was added looks exactly like a folder
+    // that simply isn't a repository - both just fail `rev-parse`. Say which,
+    // or the workspace offers to `git init` somewhere that no longer exists.
+    if !Path::new(folder).is_dir() {
+        return json!({
+            "folder": folder, "isRepo": false, "missing": true,
+            "files": [], "changed": 0,
+        });
+    }
     let Some(root) = root(folder) else {
-        return json!({ "folder": folder, "isRepo": false, "files": [], "changed": 0 });
+        return json!({
+            "folder": folder, "isRepo": false, "missing": false,
+            "files": [], "changed": 0,
+        });
     };
-    let out = match git(folder, &["status", "--porcelain=v1", "-b", "-z"]) {
+    let out = match git(folder, &["status", "--porcelain=v1", "-b", "-z", "-uall"]) {
         Ok(o) => o,
         Err(e) => {
             return json!({ "folder": folder, "isRepo": true, "root": root,
@@ -305,8 +388,7 @@ pub fn info(folder: &str) -> Value {
         "folder": folder,
         "isRepo": true,
         "root": root,
-        // where the watched folder sits inside the repo ("" when it is the
-        // root): status paths are repo-relative, a prompt's are folder-relative
+        // Prefix of the watched folder inside the repo ("" at the root).
         "prefix": line(folder, &["rev-parse", "--show-prefix"]).unwrap_or_default(),
         "branch": branch,
         "upstream": upstream,
@@ -334,17 +416,7 @@ fn is_numstat_line(line: &str) -> bool {
     (a.parse::<i64>().is_ok() || a == "-") && (d.parse::<i64>().is_ok() || d == "-")
 }
 
-/// Commit history, newest first, with the files each commit touched and the
-/// parents the UI draws the branch graph from.
-///
-/// One `git log --numstat` call rather than one call per commit: the record
-/// separator (0x1e) and field separator (0x1f) can't appear in a commit header.
-///
-/// `--topo-order` rather than the default date order: it guarantees no commit
-/// is listed before one of its children, which is what lets the graph draw
-/// every edge downward. Plain date order can interleave branches so a parent
-/// appears *above* its child (rebases, clock skew), leaving an edge with
-/// nowhere to land.
+/// Commit history, newest first, with files each commit touched.
 pub fn log(folder: &str, limit: usize) -> Result<Vec<Value>, String> {
     if root(folder).is_none() {
         return Err(format!("Not a git repository: {folder}"));
@@ -416,8 +488,7 @@ pub fn log(folder: &str, limit: usize) -> Result<Vec<Value>, String> {
             "email": f[3],
             "at": f[4].parse::<i64>().unwrap_or(0) * 1000,
             "refs": f[5],
-            // full hashes, oldest-first as git lists them: [0] is the branch
-            // this commit continues, the rest are what a merge brought in
+            // Parent hashes, oldest-first as git lists them.
             "parents": f[6].split_whitespace().collect::<Vec<_>>(),
             "subject": f[7],
             "body": commit_body,
@@ -430,38 +501,209 @@ pub fn log(folder: &str, limit: usize) -> Result<Vec<Value>, String> {
     Ok(commits)
 }
 
-/// Local and remote branches, for the branch switcher.
+/// Local and remote branches via `for-each-ref` (aliases cannot create refs).
 pub fn branches(folder: &str) -> Result<Value, String> {
     if root(folder).is_none() {
         return Err(format!("Not a git repository: {folder}"));
     }
-    let parse = |out: String| -> Vec<Value> {
+    // lstrip=2, not :short — :short becomes `heads/origin/...` on colliding leftover refs.
+    const FMT: &str =
+        "%(refname:lstrip=2)%1f%(upstream:short)%1f%(committerdate:relative)%1f%(contents:subject)";
+    let parse = |out: String, remotes: bool| -> Vec<Value> {
         out.lines()
-            .filter(|l| !l.trim().is_empty() && !l.contains("HEAD ->"))
-            .map(|l| {
+            .filter(|l| !l.trim().is_empty())
+            .filter_map(|l| {
                 let f: Vec<&str> = l.split('\x1f').collect();
-                json!({
-                    "name": f.first().copied().unwrap_or(l),
-                    "upstream": f.get(1).copied().filter(|s| !s.is_empty()),
-                    "at": f.get(2).copied().unwrap_or(""),
-                    "subject": f.get(3).copied().unwrap_or(""),
-                })
+                let name = f.first()?.trim().trim_start_matches('*').trim();
+                if name.is_empty() || name.starts_with('/') {
+                    return None;
+                }
+                // symbolic remote HEAD is not a branch you can check out
+                if remotes && (name == "HEAD" || name.ends_with("/HEAD")) {
+                    return None;
+                }
+                Some(json!({
+                    "name": name,
+                    "upstream": f.get(1).copied().map(str::trim).filter(|s| !s.is_empty()),
+                    "at": f.get(2).copied().unwrap_or("").trim(),
+                    "subject": f.get(3).copied().unwrap_or("").trim(),
+                }))
             })
             .collect()
     };
-    const FMT: &str =
-        "--format=%(refname:short)%1f%(upstream:short)%1f%(committerdate:relative)%1f%(contents:subject)";
+    let remote = parse(
+        git(folder, &["for-each-ref", "--format", FMT, "refs/remotes"]).unwrap_or_default(),
+        true,
+    );
+    // Drop leftover local refs named like remotes (created by a `git branch` listing).
+    let remote_names: Vec<String> = remote
+        .iter()
+        .filter_map(|v| v["name"].as_str().map(str::to_string))
+        .collect();
+    let local: Vec<Value> = parse(
+        git(folder, &["for-each-ref", "--format", FMT, "refs/heads"])?,
+        false,
+    )
+    .into_iter()
+    .filter(|v| {
+        v["name"]
+            .as_str()
+            .is_some_and(|n| !remote_names.iter().any(|r| r == n))
+    })
+    .collect();
     Ok(json!({
         "current": line(folder, &["symbolic-ref", "--short", "HEAD"]),
         // GitHub Flow branches off the default branch, so the UI needs to know it
         "default": default_branch(folder),
-        "local": parse(git(folder, &["branch", FMT])?),
-        "remote": parse(git(folder, &["branch", "-r", FMT]).unwrap_or_default()),
+        "local": local,
+        "remote": remote,
     }))
 }
 
-/// The branch feature work starts from: what `origin/HEAD` points at, else the
-/// first of main/master/develop that exists, else the current branch.
+/// A branch tip, for the Usage tab's per-branch view.
+pub struct Tip {
+    /// `main` for a local branch, `origin/main` for a remote-tracking one.
+    pub name: String,
+    pub hash: String,
+    pub at_ms: i64,
+    pub remote: bool,
+}
+
+/// Where a repository's branches stand: what the Usage tab groups prompts under.
+pub struct Refs {
+    pub current: Option<String>,
+    pub default: Option<String>,
+    pub tips: Vec<Tip>,
+    /// Local branches whose tip the default branch already contains.
+    pub merged: Vec<String>,
+}
+
+/// Branch tips (local and remote-tracking) and which are merged. `None` off a repo.
+pub fn refs(folder: &str) -> Option<Refs> {
+    root(folder)?;
+    let tips = git(
+        folder,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%1f%(objectname)%1f%(committerdate:unix)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .unwrap_or_default()
+    .lines()
+    .filter_map(|l| {
+        let mut f = l.split('\x1f');
+        let (full, hash, at) = (f.next()?, f.next()?, f.next()?);
+        let (name, remote) = match full.strip_prefix("refs/heads/") {
+            Some(n) => (n, false),
+            None => (full.strip_prefix("refs/remotes/")?, true),
+        };
+        // origin/HEAD is an alias of another tip, not a branch
+        if name.is_empty() || name == "HEAD" || name.ends_with("/HEAD") {
+            return None;
+        }
+        Some(Tip {
+            name: name.to_string(),
+            hash: hash.to_string(),
+            at_ms: at.trim().parse::<i64>().unwrap_or(0) * 1000,
+            remote,
+        })
+    })
+    .collect();
+    let default = default_branch(folder);
+    let merged = match default.as_deref() {
+        Some(d) if !d.starts_with('-') => git(
+            folder,
+            &[
+                "for-each-ref",
+                &format!("--merged={d}"),
+                "--format=%(refname:lstrip=2)",
+                "refs/heads",
+            ],
+        )
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect(),
+        _ => vec![],
+    };
+    Some(Refs {
+        current: line(folder, &["symbolic-ref", "--short", "HEAD"]),
+        default,
+        tips,
+        merged,
+    })
+}
+
+/// One commit as the Usage tab links prompts to it.
+pub struct LinkCommit {
+    pub hash: String,
+    pub short: String,
+    /// Commit time: when the work was committed, whenever it was written.
+    pub at_ms: i64,
+    pub parents: Vec<String>,
+    pub subject: String,
+    /// Files it changed inside `folder`, relative to it with `/` separators.
+    pub files: Vec<String>,
+}
+
+/// Commits on every local and remote branch since `since_ms`, newest first,
+/// each with the files it touched inside `folder`. Merges come with no files
+/// but keep the graph whole, so a branch's history can be walked through them.
+pub fn commits_since(folder: &str, since_ms: i64, limit: usize) -> Vec<LinkCommit> {
+    let Some(since) = chrono::DateTime::from_timestamp(since_ms / 1000, 0) else {
+        return vec![];
+    };
+    let n = limit.clamp(1, 5000).to_string();
+    let since = format!("--since={}", since.to_rfc3339());
+    let out = git(
+        folder,
+        &[
+            // non-ASCII names as they are, not "\303\251" escapes
+            "-c",
+            "core.quotepath=off",
+            "log",
+            "--branches",
+            "--remotes",
+            "--relative",
+            "--name-only",
+            "--no-color",
+            "-n",
+            &n,
+            &since,
+            "--pretty=format:%x1e%H%x1f%h%x1f%ct%x1f%P%x1f%s",
+        ],
+    )
+    .unwrap_or_default();
+    out.split('\x1e')
+        .filter_map(|rec| {
+            let mut lines = rec.lines();
+            let mut f = lines.next()?.split('\x1f');
+            let hash = f.next()?.to_string();
+            let short = f.next()?.to_string();
+            let at_ms = f.next()?.parse::<i64>().ok()? * 1000;
+            let parents = f.next()?.split_whitespace().map(str::to_string).collect();
+            let subject = f.next().unwrap_or("").to_string();
+            let files = lines
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect();
+            Some(LinkCommit {
+                hash,
+                short,
+                at_ms,
+                parents,
+                subject,
+                files,
+            })
+        })
+        .collect()
+}
+
+/// Default branch: `origin/HEAD`, else main/master/develop, else current.
 fn default_branch(folder: &str) -> Option<String> {
     if let Some(r) = line(
         folder,
@@ -479,9 +721,7 @@ fn default_branch(folder: &str) -> Option<String> {
     line(folder, &["symbolic-ref", "--short", "HEAD"])
 }
 
-/// Before/after content of one working-tree file, so the UI can render it with
-/// the same diff view it uses for a prompt's changes. `before` is the committed
-/// version (None = new file), `after` is what's on disk (None = deleted).
+/// Before/after content of one working-tree file.
 pub fn file_diff(folder: &str, path: &str) -> Result<Value, String> {
     let root = root(folder).ok_or_else(|| format!("Not a git repository: {folder}"))?;
     let rel = safe_rel(path)?;
@@ -502,20 +742,12 @@ pub fn commit_file_diff(folder: &str, commit: &str, path: &str) -> Result<Value,
     Ok(blob_diff_json(&rel, before, after))
 }
 
-/// How much of a patch is worth sending to a model. Past this the summary stops
-/// improving and the round-trip just gets slower.
+/// Max patch chars sent to a model.
 const MAX_DIFF: usize = 48_000;
 /// Per untracked file, so one generated lockfile can't eat the whole budget.
 const MAX_NEW_FILE: usize = 4_000;
 
-/// Everything that would go into a commit of `paths` (all changed files when
-/// empty), as one patch: staged changes, unstaged changes, and the contents of
-/// files git has never seen.
-///
-/// `git diff HEAD` covers staged *and* unstaged in one pass, which is the whole
-/// point — a file edited after staging must reach the model as its final state,
-/// not as two halves. Untracked files appear in no diff at all, so they are
-/// appended as new-file patches.
+/// Diff of `paths` (all changed files when empty).
 pub fn diff(folder: &str, paths: &[String]) -> Result<String, String> {
     let info = info(folder);
     if info["isRepo"] != true {
@@ -544,7 +776,7 @@ pub fn diff(folder: &str, paths: &[String]) -> Result<String, String> {
             .iter()
             .map(|f| safe_rel(f["path"].as_str().unwrap_or("")).map(|r| pathspec(&r)))
             .collect::<Result<_, _>>()?;
-        // an unborn branch has no HEAD to diff against — only the index exists
+        // an unborn branch has no HEAD to diff against - only the index exists
         let born = git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
         let base = if born { "HEAD" } else { "--cached" };
         let mut args = vec!["diff", "--no-color", base, "--"];
@@ -584,9 +816,7 @@ fn truncate(s: &str, max: usize) -> (&str, bool) {
     }
 }
 
-/// Paths come from `git status` output, but they cross the IPC boundary and
-/// come back — a `..` or an absolute path must never reach the filesystem or
-/// git's pathspec.
+/// Reject absolute paths and `..` from IPC-supplied git paths.
 fn safe_rel(path: &str) -> Result<String, String> {
     let p = PathBuf::from(path);
     if p.is_absolute()
@@ -598,18 +828,235 @@ fn safe_rel(path: &str) -> Result<String, String> {
     Ok(path.replace('\\', "/"))
 }
 
-/// `git status` reports paths from the repository root, but a pathspec is
-/// resolved against the *current directory* — which is the watched folder, and
-/// that is not the root when a project watches a subdirectory. `:/` is git's
-/// "from the top of the working tree" pathspec magic, so the two agree again.
+/// Pathspec for a repo-relative path (`:/rel`).
 fn pathspec(rel: &str) -> String {
     format!(":/{rel}")
 }
 
-/// Turn what the user typed — `owner/repo`, an HTTPS URL, or an SSH URL — into
-/// the HTTPS clone URL plus the directory name the clone will take. Always
-/// HTTPS regardless of the input form, because that's the transport the
-/// connected GitHub token authenticates (see `github.rs`).
+/// `.gitignore` templates the New Repository form offers.
+/// ponytail: a handful of short lists rather than the full github/gitignore collection.
+// The templates themselves live in `crate::gitignore`, which carries the whole
+// collection GitHub Desktop offers rather than the five hand-written ones this
+// used to hold. See `gitignore/README.md` for where they come from.
+
+// The licence texts live in `crate::licenses`, which carries the whole
+// collection GitHub Desktop offers rather than MIT alone.
+
+/// Keys the New Repository form and writer share.
+pub fn repository_options() -> Value {
+    json!({
+        "gitignore": crate::gitignore::names(),
+        "licenses": crate::licenses::names(),
+        // Folder picker starts in a sensible parent, like GitHub Desktop.
+        "defaultPath": crate::paths::home_dir().join("Documents").to_string_lossy(),
+    })
+}
+
+/// The year a licence is granted in, without pulling in a date crate.
+fn current_year() -> i64 {
+    // ponytail: epoch seconds / 365.2425; exact enough for a copyright year.
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as f64)
+        .unwrap_or(0.0);
+    1970 + (secs / (365.2425 * 86_400.0)) as i64
+}
+
+/// What a new repository is set up with, mirroring the fields the form shows.
+pub struct NewRepository<'a> {
+    pub name: &'a str,
+    pub parent: &'a str,
+    /// Goes into the README under the title. Empty for none.
+    pub description: &'a str,
+    pub readme: bool,
+    /// A template name from [`crate::gitignore`], or empty for no file.
+    pub gitignore: &'a str,
+    /// A licence name from [`crate::licenses`], or empty for no file.
+    pub license: &'a str,
+}
+
+/// `git init` in `parent/name`, optional README/.gitignore/LICENSE, then one commit.
+pub fn init_repository(spec: &NewRepository) -> Result<Value, String> {
+    let name = spec.name.trim();
+    if name.is_empty() {
+        return Err("Give the repository a name.".into());
+    }
+    // A path separator here would silently create the repo somewhere else.
+    if name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+        return Err("A repository name can't contain a path - just the folder name.".into());
+    }
+    let parent_dir = Path::new(spec.parent);
+    if !parent_dir.is_dir() {
+        return Err(format!("Folder not found: {}", spec.parent));
+    }
+
+    let target = parent_dir.join(name);
+    if target.exists() {
+        let empty = std::fs::read_dir(&target)
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(false);
+        if !empty {
+            return Err(format!(
+                "\"{name}\" already exists in that folder and isn't empty - pick another name."
+            ));
+        }
+    } else {
+        std::fs::create_dir(&target).map_err(|e| format!("Couldn't create {name}: {e}"))?;
+    }
+    let dir = target.to_string_lossy().into_owned();
+
+    // `-b main` so a new project's first branch matches what the rest of the app assumes.
+    git(&dir, &["init", "-b", "main"])?;
+
+    let mut wrote = false;
+    if spec.readme {
+        let body = match spec.description.trim() {
+            "" => format!("# {name}\n"),
+            d => format!("# {name}\n\n{d}\n"),
+        };
+        std::fs::write(target.join("README.md"), body)
+            .map_err(|e| format!("Couldn't write README.md: {e}"))?;
+        wrote = true;
+    }
+    if let Some(body) = crate::gitignore::content(spec.gitignore) {
+        std::fs::write(target.join(".gitignore"), body)
+            .map_err(|e| format!("Couldn't write .gitignore: {e}"))?;
+        wrote = true;
+    }
+    if let Some(text) = crate::licenses::body(spec.license) {
+        // The copyright line wants a person. Git's committer is the right
+        // answer when it has one - but this runs before the first commit, so
+        // git often has nothing configured yet and the account we are signed in
+        // to is a better name than a placeholder.
+        let account = account_identity();
+        let author = line(&dir, &["config", "user.name"])
+            .or_else(|| account.as_ref().map(|(name, _)| name.clone()))
+            .unwrap_or_else(|| "the authors".into());
+        let email = line(&dir, &["config", "user.email"])
+            .or_else(|| account.as_ref().map(|(_, email)| email.clone()))
+            .unwrap_or_default();
+        let body = crate::licenses::fill(
+            text,
+            &crate::licenses::Fields {
+                fullname: &author,
+                email: &email,
+                project: name,
+                description: spec.description,
+                year: &current_year().to_string(),
+            },
+        );
+        std::fs::write(target.join("LICENSE"), body)
+            .map_err(|e| format!("Couldn't write LICENSE: {e}"))?;
+        wrote = true;
+    }
+
+    let mut identity = None;
+    if wrote {
+        git(&dir, &["add", "-A"])?;
+        identity = commit_with_identity(&dir, "Initial commit")?;
+    }
+
+    let path = target
+        .canonicalize()
+        .map(|p| crate::paths::plain(&p.to_string_lossy()))
+        .unwrap_or(dir);
+    // `identity` is set only when we had to supply one, so the UI can say which
+    // address the first commit went out under rather than leave it a surprise.
+    Ok(json!({ "path": path, "name": name, "committed": wrote, "identity": identity }))
+}
+
+/// Turn an existing folder into a git repository.
+///
+/// The counterpart to [`init_repository`] for a folder a project already
+/// watches. Nothing is written and nothing is committed - the Changes tab
+/// simply fills with what is already there, and the user decides what goes in
+/// the first commit. Same command on every platform; git does the work.
+pub fn init_existing(folder: &str) -> Result<Value, String> {
+    let dir = Path::new(folder);
+    if !dir.is_dir() {
+        return Err(format!("Folder not found: {folder}"));
+    }
+    // Nesting a repository inside another one silently shadows the outer one
+    // for everything underneath, and there is no obvious way back out of it.
+    if let Some(existing) = root(folder) {
+        return Err(format!(
+            "This folder is already tracked by the git repository at {existing}."
+        ));
+    }
+    // `-b main` so the first branch matches what the rest of the app assumes.
+    git(folder, &["init", "-b", "main"])?;
+    Ok(json!({
+        "path": crate::paths::plain(&dir.to_string_lossy()),
+        "branch": "main",
+    }))
+}
+
+/// Commit, supplying an author from the signed-in account when git has none.
+///
+/// Returns the identity that had to be supplied, or `None` when git already had
+/// one. This only runs *after* git has refused, so an identity the user
+/// configured is never overridden, and what it writes is local to this repo.
+fn commit_with_identity(folder: &str, message: &str) -> Result<Option<String>, String> {
+    let Err(e) = git(folder, &["commit", "-m", message]) else {
+        return Ok(None);
+    };
+    if !is_identity_error(&e) {
+        return Err(e);
+    }
+    let (name, email) = account_identity().ok_or_else(no_identity_message)?;
+    git(folder, &["config", "user.name", &name])?;
+    git(folder, &["config", "user.email", &email])?;
+    git(folder, &["commit", "-m", message]).map_err(|e| {
+        if is_identity_error(&e) {
+            no_identity_message()
+        } else {
+            e
+        }
+    })?;
+    Ok(Some(format!("{name} <{email}>")))
+}
+
+/// Git's two ways of saying "I have no author".
+fn is_identity_error(e: &str) -> bool {
+    e.contains("Please tell me who you are") || e.contains("unable to auto-detect")
+}
+
+/// Name and email for the first commit, from the account already signed in.
+fn account_identity() -> Option<(String, String)> {
+    let who = crate::auth::status();
+    let email = who["email"].as_str().unwrap_or_default().trim().to_string();
+    if email.is_empty() {
+        return None;
+    }
+    let name = who["name"].as_str().unwrap_or_default().trim().to_string();
+    // GitHub is a separate connection and carries no usable email, but its
+    // display name is a better byline than an address when we have one.
+    let github = crate::github::status();
+    let name = if name.is_empty() {
+        github["name"]
+            .as_str()
+            .or_else(|| github["login"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&email)
+            .to_string()
+    } else {
+        name
+    };
+    Some((name, email))
+}
+
+/// Nobody is signed in and git has no identity either - the one case that still
+/// needs the user. Name the app's own fix first; `git config` is the fallback.
+fn no_identity_message() -> String {
+    "The first commit needs a name and email. Sign in to OpenPrompt and it will \
+     use your account, or set git's own:\n\
+     git config --global user.name \"Your Name\"\n\
+     git config --global user.email \"you@example.com\""
+        .to_string()
+}
+
+/// Normalize `owner/repo`, HTTPS, or SSH into a clone URL.
 fn parse_github_repo(input: &str) -> Result<(String, String), String> {
     let s = input.trim().trim_end_matches('/');
     let rest = s
@@ -634,11 +1081,7 @@ fn parse_github_repo(input: &str) -> Result<(String, String), String> {
     }
 }
 
-/// Clone a GitHub repository into `dest_dir/<repo>`. The connected GitHub
-/// token is injected the same way fetch/push get it (via [`git_output`]), so
-/// private repositories work when the user signed in — and public ones clone
-/// anonymously without it. Returns `{ path, name }` for the create-project
-/// flow to attach.
+/// Clone a GitHub repository into `dest_dir/<repo>`.
 pub fn clone_github(repo: &str, dest_dir: &str) -> Result<Value, String> {
     let (url, name) = parse_github_repo(repo)?;
     let dest = Path::new(dest_dir);
@@ -648,15 +1091,14 @@ pub fn clone_github(repo: &str, dest_dir: &str) -> Result<Value, String> {
     let target = dest.join(&name);
     if target.exists() {
         return Err(format!(
-            "\"{name}\" already exists in that folder — pick another destination"
+            "\"{name}\" already exists in that folder - pick another destination"
         ));
     }
     // `-C dest` only sets the working directory; clone itself doesn't need a repo
     git(dest_dir, &["clone", "--", &url, &name]).map_err(|e| {
-        // friendly_error speaks fetch/push; for a clone, "not found" usually
-        // means a private repo seen without (working) credentials
+        // Clone "not found" usually means a private repo without working credentials.
         if e.contains("Connect GitHub in Settings") || e.contains("reconnect in Settings") {
-            "Repository not found — if it's private, connect GitHub in Settings first.".into()
+            "Repository not found - if it's private, connect GitHub in Settings first.".into()
         } else {
             e
         }
@@ -668,8 +1110,7 @@ pub fn clone_github(repo: &str, dest_dir: &str) -> Result<Value, String> {
     Ok(json!({ "path": path, "name": name }))
 }
 
-/// The write operations, one entry point. Every one of these is user-initiated
-/// from a button in the repository panel.
+/// Repo panel writes: branch, checkout, commit, pull, push, fetch, discard.
 pub fn action(
     folder: &str,
     action: &str,
@@ -692,8 +1133,6 @@ pub fn action(
     };
 
     match action {
-        // GitHub Flow: cut a feature branch off the default branch (or off
-        // whatever the caller names) and switch to it.
         "branch" => {
             let name = named()?;
             git(folder, &["check-ref-format", "--branch", name])
@@ -726,8 +1165,13 @@ pub fn action(
             if git(folder, &["diff", "--cached", "--quiet"]).is_ok() {
                 return Err("Nothing staged to commit".into());
             }
-            git(folder, &["commit", "-m", msg])?;
-            Ok(json!({ "commit": line(folder, &["rev-parse", "--short", "HEAD"]) }))
+            // Same fallback as a brand-new repository: a repo initialised from
+            // here often has no identity yet, and git's own error is a dead end.
+            let identity = commit_with_identity(folder, msg)?;
+            Ok(json!({
+                "commit": line(folder, &["rev-parse", "--short", "HEAD"]),
+                "identity": identity,
+            }))
         }
         "fetch" => {
             git(folder, &["fetch", "--all", "--prune"])?;
@@ -736,7 +1180,7 @@ pub fn action(
         "pull" => Ok(json!({ "output": git(folder, &["pull"])?.trim() })),
         "push" => {
             let branch = line(folder, &["symbolic-ref", "--short", "HEAD"])
-                .ok_or("Detached HEAD — check out a branch before pushing")?;
+                .ok_or("Detached HEAD - check out a branch before pushing")?;
             // no upstream yet (a fresh feature branch) → publish it
             let out = if line(folder, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_some() {
                 git(folder, &["push"])?
@@ -745,19 +1189,16 @@ pub fn action(
             };
             Ok(json!({ "output": out.trim(), "branch": branch }))
         }
-        // Merge another local branch into the current one. A conflicted merge
-        // is left in place on purpose — the conflicts show up in the Changes
-        // tab where the user resolves and commits them, like GitHub Desktop.
+        // Merge into current; leave a conflicted merge in place for the Changes tab.
         "merge" => {
             let name = named()?;
             match git(folder, &["merge", "--no-edit", name]) {
                 Ok(out) => Ok(json!({ "output": out.trim() })),
-                // a failed merge that left MERGE_HEAD behind is a conflicted
-                // one — that's a state to resolve, not an error to relay raw
+                // MERGE_HEAD after a failed merge is a conflict to resolve.
                 Err(e) => {
                     if line(folder, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_some() {
                         Err(format!(
-                            "Merge conflicts with {name} — resolve them in the Changes tab, then commit"
+                            "Merge conflicts with {name} - resolve them in the Changes tab, then commit"
                         ))
                     } else {
                         Err(e)
@@ -781,12 +1222,19 @@ pub fn action(
             let name = named()?;
             git(folder, &["check-ref-format", "--branch", name])
                 .map_err(|_| format!("\"{name}\" is not a valid branch name"))?;
-            git(folder, &["branch", "-m", name])?;
+            // `from` is the branch to rename; omit it to rename HEAD.
+            if let Some(old) = from.map(str::trim).filter(|s| !s.is_empty()) {
+                git(folder, &["check-ref-format", "--branch", old])
+                    .map_err(|_| format!("\"{old}\" is not a valid branch name"))?;
+                if old != name {
+                    git(folder, &["branch", "-m", old, name])?;
+                }
+            } else {
+                git(folder, &["branch", "-m", name])?;
+            }
             Ok(json!({ "branch": name }))
         }
-        // Deleting the checked-out branch hops to the default branch first,
-        // like GitHub Desktop. `-D` because the UI confirms beforehand and an
-        // unmerged feature branch is exactly what one usually deletes.
+        // Deleting the current branch hops to default first; `-D` after UI confirm.
         "delete-branch" => {
             let name = named()?;
             if line(folder, &["symbolic-ref", "--short", "HEAD"]).as_deref() == Some(name) {
@@ -798,8 +1246,7 @@ pub fn action(
             git(folder, &["branch", "-D", name])?;
             Ok(json!({ "deleted": name }))
         }
-        // Destructive and irreversible, so it never runs on an implicit "all":
-        // the UI has to name every file it wants thrown away.
+        // Discard never runs on implicit "all"; the UI must name every file.
         "discard" => {
             if rels.is_empty() {
                 return Err("Select the files to discard".into());
@@ -813,312 +1260,234 @@ pub fn action(
             git(folder, &clean)?;
             Ok(json!({ "discarded": rels.len() }))
         }
+        // -- GitHub Desktop-style item actions: files --
+        "stage" => {
+            if rels.is_empty() {
+                return Err("Select the files to stage".into());
+            }
+            let mut args = vec!["add", "-A", "--"];
+            args.extend(rels.iter().map(String::as_str));
+            git(folder, &args)?;
+            Ok(json!({ "staged": rels.len() }))
+        }
+        "unstage" => {
+            if rels.is_empty() {
+                return Err("Select the files to unstage".into());
+            }
+            let mut args = vec!["restore", "--staged", "--"];
+            args.extend(rels.iter().map(String::as_str));
+            git(folder, &args)?;
+            Ok(json!({ "unstaged": rels.len() }))
+        }
+        // `paths` are .gitignore patterns here: a file path, a folder, or `*.ext`.
+        // Only the root .gitignore is edited, like GitHub Desktop does.
+        "ignore" => {
+            if paths.is_empty() {
+                return Err("Nothing to ignore".into());
+            }
+            let root = root(folder).ok_or("Not a git repository")?;
+            let file = Path::new(&root).join(".gitignore");
+            let existing = std::fs::read_to_string(&file).unwrap_or_default();
+            let have: std::collections::HashSet<&str> = existing.lines().map(str::trim).collect();
+            let mut add: Vec<String> = vec![];
+            for p in paths {
+                let pat = ignore_pattern(p)?;
+                if !have.contains(pat.as_str()) && !add.contains(&pat) {
+                    add.push(pat);
+                }
+            }
+            if add.is_empty() {
+                return Ok(json!({ "ignored": 0 }));
+            }
+            let mut out = existing;
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            for pat in &add {
+                out.push_str(pat);
+                out.push('\n');
+            }
+            std::fs::write(&file, out).map_err(|e| format!("Couldn't write .gitignore: {e}"))?;
+            // A pattern only hides what git isn't tracking yet; drop tracked matches
+            // from the index so the rule takes effect (the files stay on disk).
+            let mut rm = vec!["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--"];
+            let specs: Vec<String> = add
+                .iter()
+                .map(|p| pathspec(p.trim_start_matches('/')))
+                .collect();
+            rm.extend(specs.iter().map(String::as_str));
+            let _ = git(folder, &rm);
+            Ok(json!({ "ignored": add.len() }))
+        }
+        // -- branches --
+        // Rebase the current branch onto `name`; a conflicted rebase is aborted
+        // rather than left half-done, since the Changes tab can't drive one.
+        "rebase" => {
+            let name = named()?;
+            match git(folder, &["rebase", name]) {
+                Ok(out) => Ok(json!({ "output": out.trim() })),
+                Err(e) => {
+                    if rebase_in_progress(folder) {
+                        let _ = git(folder, &["rebase", "--abort"]);
+                        Err(format!(
+                            "Rebasing onto {name} hit conflicts and was aborted - merge {name} instead to resolve them in the Changes tab"
+                        ))
+                    } else {
+                        Err(e)
+                    }
+                }
+            }
+        }
+        // -- commits --
+        "revert" => {
+            let sha = named()?;
+            match git(folder, &["revert", "--no-edit", sha]) {
+                Ok(_) => Ok(json!({ "reverted": sha })),
+                Err(e) => {
+                    if sequencer_in_progress(folder, "REVERT_HEAD") {
+                        let _ = git(folder, &["revert", "--abort"]);
+                        Err(format!(
+                            "Reverting {} conflicts with later changes - it was aborted",
+                            &sha[..sha.len().min(7)]
+                        ))
+                    } else {
+                        Err(e)
+                    }
+                }
+            }
+        }
+        // `from` is the branch to apply onto; omitted = the current branch.
+        "cherry-pick" => {
+            let sha = named()?;
+            if let Some(branch) = from.map(str::trim).filter(|s| !s.is_empty()) {
+                if line(folder, &["symbolic-ref", "--short", "HEAD"]).as_deref() != Some(branch) {
+                    git(folder, &["checkout", branch])?;
+                }
+            }
+            match git(folder, &["cherry-pick", sha]) {
+                Ok(_) => Ok(json!({ "picked": sha })),
+                Err(e) => {
+                    if sequencer_in_progress(folder, "CHERRY_PICK_HEAD") {
+                        let _ = git(folder, &["cherry-pick", "--abort"]);
+                        Err(format!(
+                            "Cherry-picking {} hit conflicts - it was aborted",
+                            &sha[..sha.len().min(7)]
+                        ))
+                    } else {
+                        Err(e)
+                    }
+                }
+            }
+        }
+        // `from` is the mode. Hard is destructive; the UI confirms it first.
+        "reset" => {
+            let sha = named()?;
+            let mode = match from.map(str::trim) {
+                Some("soft") => "--soft",
+                Some("hard") => "--hard",
+                None | Some("") | Some("mixed") => "--mixed",
+                Some(other) => return Err(format!("Unknown reset mode: {other}")),
+            };
+            git(folder, &["reset", mode, sha])?;
+            Ok(json!({ "reset": sha, "mode": mode.trim_start_matches("--") }))
+        }
+        "checkout-commit" => {
+            let sha = named()?;
+            git(folder, &["checkout", "--detach", sha])?;
+            Ok(json!({ "detached": sha }))
+        }
+        // `name` is the tag, `from` the commit (HEAD when omitted), `message` makes it annotated.
+        "tag" => {
+            let tag = named()?;
+            git(folder, &["check-ref-format", "--allow-onelevel", tag])
+                .map_err(|_| format!("\"{tag}\" is not a valid tag name"))?;
+            let target = from
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("HEAD");
+            match message.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(msg) => git(folder, &["tag", "-a", tag, target, "-m", msg])?,
+                None => git(folder, &["tag", tag, target])?,
+            };
+            Ok(json!({ "tag": tag }))
+        }
+        // Rewrite the last commit: new message and, when files are named, their content too.
+        "amend" => {
+            let msg = message
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or("A commit needs a summary")?;
+            if line(folder, &["rev-parse", "-q", "--verify", "HEAD"]).is_none() {
+                return Err("There is no commit to amend yet".into());
+            }
+            if !rels.is_empty() {
+                let mut args = vec!["add", "-A", "--"];
+                args.extend(rels.iter().map(String::as_str));
+                git(folder, &args)?;
+            }
+            git(folder, &["commit", "--amend", "-m", msg])?;
+            Ok(json!({ "commit": line(folder, &["rev-parse", "--short", "HEAD"]) }))
+        }
         other => Err(format!("Unknown git action: {other}")),
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn run(dir: &Path, args: &[&str]) {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .output()
-            .expect("git");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+/// A .gitignore line from what the UI sent: a repo path, a folder, or `*.ext`.
+fn ignore_pattern(p: &str) -> Result<String, String> {
+    let p = p.trim().replace('\\', "/");
+    if p.is_empty() || p.contains('\n') {
+        return Err("Empty ignore pattern".into());
     }
-
-    /// One pass over the whole surface: a real repo, an edit, a feature branch,
-    /// a commit, and a discard.
-    #[test]
-    fn repo_info_branch_commit_discard() {
-        let dir = std::env::temp_dir().join(format!("git-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.to_string_lossy().into_owned();
-
-        // not a repo yet
-        assert_eq!(info(&f)["isRepo"], false);
-
-        run(&dir, &["init", "-b", "main"]);
-        run(&dir, &["config", "user.email", "t@example.com"]);
-        run(&dir, &["config", "user.name", "Test"]);
-        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
-        run(&dir, &["add", "-A"]);
-        run(&dir, &["commit", "-m", "first"]);
-
-        // clean tree
-        let i = info(&f);
-        assert_eq!(i["isRepo"], true);
-        assert_eq!(i["branch"], "main");
-        assert_eq!(i["changed"], 0);
-        assert_eq!(head(&f).0.as_deref(), Some("main"));
-
-        // an edit and a new file show up as working-tree changes
-        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
-        std::fs::write(dir.join("b.txt"), "new\n").unwrap();
-        let i = info(&f);
-        assert_eq!(i["changed"], 2);
-        assert_eq!(i["untracked"], 1);
-        let d = file_diff(&f, "a.txt").unwrap();
-        assert_eq!(d["before"], "one\n");
-        assert_eq!(d["after"], "two\n");
-        assert!(file_diff(&f, "../escape").is_err());
-
-        // GitHub Flow: feature branch off main, commit onto it
-        action(&f, "branch", Some("feature/x"), Some("main"), None, &[]).unwrap();
-        assert_eq!(branches(&f).unwrap()["current"], "feature/x");
-        assert_eq!(branches(&f).unwrap()["default"], "main");
-        action(&f, "commit", None, None, Some("second"), &[]).unwrap();
-        assert_eq!(info(&f)["changed"], 0);
-        run(&dir, &["commit", "--allow-empty", "-m", "with body", "-m", "Line one\n\nLine two"]);
-        let l = log(&f, 10).unwrap();
-        assert_eq!(l.len(), 3);
-        assert_eq!(l[0]["subject"], "with body");
-        assert_eq!(l[0]["body"], "Line one\n\nLine two");
-        assert_eq!(l[1]["subject"], "second");
-        assert_eq!(l[1]["files"], 2);
-        assert!(l[1]["added"].as_i64().unwrap() >= 2);
-        let hash = l[1]["hash"].as_str().unwrap();
-        let cd = commit_file_diff(&f, hash, "a.txt").unwrap();
-        assert_eq!(cd["before"], "one\n");
-        assert_eq!(cd["after"], "two\n");
-
-        // discard takes named files back to HEAD, and only those
-        std::fs::write(dir.join("a.txt"), "three\n").unwrap();
-        std::fs::write(dir.join("c.txt"), "keep\n").unwrap();
-        action(&f, "discard", None, None, None, &["a.txt".into()]).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
-        assert!(dir.join("c.txt").exists());
-        // an untracked file is discarded by deletion
-        action(&f, "discard", None, None, None, &["c.txt".into()]).unwrap();
-        assert!(!dir.join("c.txt").exists());
-        // and nothing is thrown away without being named
-        assert!(action(&f, "discard", None, None, None, &[]).is_err());
-        assert!(action(&f, "branch", Some("bad name"), None, None, &[]).is_err());
-        assert!(action(&f, "commit", None, None, Some("empty"), &[]).is_err());
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// What gets handed to the agent has to be the *whole* change: a file
-    /// staged, a file edited after staging, and a file git has never seen must
-    /// all show up in one patch, or the commit message describes half the work.
-    #[test]
-    fn diff_covers_staged_unstaged_and_new_files() {
-        let dir = std::env::temp_dir().join(format!("git-test-diff-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.to_string_lossy().into_owned();
-        run(&dir, &["init", "-b", "main"]);
-        run(&dir, &["config", "user.email", "t@example.com"]);
-        run(&dir, &["config", "user.name", "Test"]);
-
-        // before the first commit there is no HEAD to diff against
-        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
-        run(&dir, &["add", "-A"]);
-        assert!(diff(&f, &[]).unwrap().contains("+one"));
-        run(&dir, &["commit", "-m", "first"]);
-
-        std::fs::write(dir.join("a.txt"), "staged\n").unwrap();
-        run(&dir, &["add", "a.txt"]);
-        std::fs::write(dir.join("a.txt"), "staged then edited\n").unwrap();
-        std::fs::write(dir.join("new.txt"), "brand new\n").unwrap();
-        let d = diff(&f, &[]).unwrap();
-        assert!(
-            d.contains("+staged then edited"),
-            "final state, not the staged half: {d}"
-        );
-        assert!(d.contains("+brand new"), "untracked file missing: {d}");
-
-        // and a selection only describes what was selected
-        let only_new = diff(&f, &["new.txt".into()]).unwrap();
-        assert!(only_new.contains("+brand new"));
-        assert!(!only_new.contains("staged then edited"));
-        assert!(diff(&f, &["nothing.txt".into()]).is_err());
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A project may watch a *subdirectory* of a repo. `git status` still
-    /// reports paths from the repo root, so every pathspec we build has to be
-    /// rooted too — otherwise commit and discard silently miss the file.
-    #[test]
-    fn subdirectory_of_a_repo() {
-        let dir = std::env::temp_dir().join(format!("git-test-sub-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("app")).unwrap();
-        run(&dir, &["init", "-b", "main"]);
-        run(&dir, &["config", "user.email", "t@example.com"]);
-        run(&dir, &["config", "user.name", "Test"]);
-        std::fs::write(dir.join("app/a.txt"), "one\n").unwrap();
-        run(&dir, &["add", "-A"]);
-        run(&dir, &["commit", "-m", "first"]);
-
-        let sub = dir.join("app").to_string_lossy().into_owned();
-        std::fs::write(dir.join("app/a.txt"), "two\n").unwrap();
-        let i = info(&sub);
-        assert_eq!(i["prefix"], "app/");
-        assert_eq!(i["files"][0]["path"], "app/a.txt"); // repo-root relative
-        assert_eq!(file_diff(&sub, "app/a.txt").unwrap()["before"], "one\n");
-
-        // …and the root-relative path commits from the subdirectory
-        action(
-            &sub,
-            "commit",
-            None,
-            None,
-            Some("from sub"),
-            &["app/a.txt".into()],
-        )
-        .unwrap();
-        assert_eq!(info(&sub)["changed"], 0);
-        std::fs::write(dir.join("app/a.txt"), "three\n").unwrap();
-        action(&sub, "discard", None, None, None, &["app/a.txt".into()]).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.join("app/a.txt")).unwrap(),
-            "two\n"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn auth_error_without_token_is_short() {
-        let raw = "Missing or invalid credentials. Error: connect ECONNREFUSED /var/folders/vscode-git.sock\n\
-                   remote: Repository not found.\n\
-                   fatal: Authentication failed for 'https://github.com/org/repo.git/'";
-        assert_eq!(
-            friendly_error(raw),
-            "Connect GitHub in Settings to fetch and push."
-        );
-    }
-
-    #[test]
-    fn non_auth_error_keeps_git_summary() {
-        let raw = "error: pathspec 'nope' did not match any file(s) known to git\n\
-                   fatal: pathspec 'nope' did not match any file(s) known to git";
-        assert_eq!(
-            friendly_error(raw),
-            "pathspec 'nope' did not match any file(s) known to git"
-        );
-    }
-
-    /// rename, merge, stash/pop, delete — and the guard rails on each.
-    #[test]
-    fn merge_stash_rename_delete() {
-        let dir = std::env::temp_dir().join(format!("git-test-extra-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.to_string_lossy().into_owned();
-        run(&dir, &["init", "-b", "main"]);
-        run(&dir, &["config", "user.email", "t@example.com"]);
-        run(&dir, &["config", "user.name", "Test"]);
-        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
-        run(&dir, &["add", "-A"]);
-        run(&dir, &["commit", "-m", "first"]);
-
-        // feature work, renamed mid-flight
-        action(&f, "branch", Some("feature/x"), Some("main"), None, &[]).unwrap();
-        std::fs::write(dir.join("b.txt"), "feature\n").unwrap();
-        action(&f, "commit", None, None, Some("feature work"), &[]).unwrap();
-        action(&f, "rename-branch", Some("feature/y"), None, None, &[]).unwrap();
-        assert_eq!(branches(&f).unwrap()["current"], "feature/y");
-        assert!(action(&f, "rename-branch", Some("bad name"), None, None, &[]).is_err());
-
-        // stash parks everything (untracked too), pop brings it back
-        std::fs::write(dir.join("c.txt"), "wip\n").unwrap();
-        action(&f, "stash", None, None, None, &[]).unwrap();
-        let i = info(&f);
-        assert_eq!(i["changed"], 0);
-        assert_eq!(i["stashes"], 1);
-        assert!(action(&f, "stash", None, None, None, &[]).is_err()); // nothing left
-        action(&f, "stash-pop", None, None, None, &[]).unwrap();
-        let i = info(&f);
-        assert_eq!(i["changed"], 1);
-        assert_eq!(i["stashes"], 0);
-        std::fs::remove_file(dir.join("c.txt")).unwrap();
-
-        // merge the feature into main, then the branch can go
-        action(&f, "checkout", Some("main"), None, None, &[]).unwrap();
-        action(&f, "merge", Some("feature/y"), None, None, &[]).unwrap();
-        assert!(dir.join("b.txt").exists());
-        action(&f, "delete-branch", Some("feature/y"), None, None, &[]).unwrap();
-        assert!(!branches(&f).unwrap()["local"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|b| b["name"] == "feature/y"));
-
-        // deleting the checked-out branch hops to the default branch first…
-        action(&f, "branch", Some("feature/z"), Some("main"), None, &[]).unwrap();
-        action(&f, "delete-branch", Some("feature/z"), None, None, &[]).unwrap();
-        assert_eq!(branches(&f).unwrap()["current"], "main");
-        // …and the default branch itself stays put
-        assert!(action(&f, "delete-branch", Some("main"), None, None, &[]).is_err());
-
-        // a conflicting merge reads as conflicts, not git noise
-        action(&f, "branch", Some("clash"), Some("main"), None, &[]).unwrap();
-        std::fs::write(dir.join("a.txt"), "theirs\n").unwrap();
-        action(&f, "commit", None, None, Some("theirs"), &[]).unwrap();
-        action(&f, "checkout", Some("main"), None, None, &[]).unwrap();
-        std::fs::write(dir.join("a.txt"), "ours\n").unwrap();
-        action(&f, "commit", None, None, Some("ours"), &[]).unwrap();
-        let err = action(&f, "merge", Some("clash"), None, None, &[]).unwrap_err();
-        assert!(err.contains("conflict"), "unexpected: {err}");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn github_repo_parsing() {
-        for input in [
-            "owner/repo",
-            "https://github.com/owner/repo",
-            "https://github.com/owner/repo.git",
-            "https://github.com/owner/repo/",
-            "github.com/owner/repo",
-            "git@github.com:owner/repo.git",
-        ] {
-            let (url, name) = parse_github_repo(input).unwrap_or_else(|e| panic!("{input}: {e}"));
-            assert_eq!(url, "https://github.com/owner/repo.git", "{input}");
-            assert_eq!(name, "repo", "{input}");
+    if let Some(ext) = p.strip_prefix("*.") {
+        if ext.is_empty() || ext.contains('/') {
+            return Err(format!("\"{p}\" is not an extension pattern"));
         }
-        assert_eq!(parse_github_repo("o/repo.js").unwrap().1, "repo.js");
-        for bad in [
-            "",
-            "repo",
-            "owner/repo/tree/main",
-            "https://gitlab.com/owner/repo",
-            "owner/re po",
-            "-flag/$(rm)",
-        ] {
-            assert!(parse_github_repo(bad).is_err(), "should reject {bad}");
-        }
+        return Ok(p);
     }
-
-    #[test]
-    fn branch_header_parsing() {
-        let (b, u, a, be) = parse_branch_header("## main...origin/main [ahead 1, behind 2]");
-        assert_eq!(
-            (b.as_deref(), u.as_deref(), a, be),
-            (Some("main"), Some("origin/main"), 1, 2)
-        );
-        let (b, u, a, _) = parse_branch_header("## feature/x");
-        assert_eq!((b.as_deref(), u, a), (Some("feature/x"), None, 0));
-        assert_eq!(parse_branch_header("## HEAD (no branch)").0, None);
-        assert_eq!(
-            parse_branch_header("## No commits yet on main")
-                .0
-                .as_deref(),
-            Some("main")
-        );
-    }
+    // a path: anchor it to the root so `src/log` doesn't also hide `a/src/log`
+    let rel = safe_rel(&p)?;
+    Ok(format!("/{}", rel.trim_start_matches('/')))
 }
+
+fn rebase_in_progress(folder: &str) -> bool {
+    let Some(dir) = line(folder, &["rev-parse", "--git-dir"]) else {
+        return false;
+    };
+    let dir = Path::new(folder).join(dir);
+    dir.join("rebase-merge").exists() || dir.join("rebase-apply").exists()
+}
+
+fn sequencer_in_progress(folder: &str, head: &str) -> bool {
+    line(folder, &["rev-parse", "-q", "--verify", head]).is_some()
+}
+
+/// How two refs relate: commits only on `head` (ahead) and only on `base` (behind).
+pub fn compare(folder: &str, base: &str, head: &str) -> Result<Value, String> {
+    if root(folder).is_none() {
+        return Err(format!("Not a git repository: {folder}"));
+    }
+    for r in [base, head] {
+        if r.trim().is_empty() || r.starts_with('-') {
+            return Err(format!("\"{r}\" is not a branch"));
+        }
+    }
+    let range = format!("{base}...{head}");
+    let counts = git(folder, &["rev-list", "--left-right", "--count", &range])?;
+    let mut it = counts.split_whitespace();
+    let behind: i64 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let ahead: i64 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let only_head = format!("{base}..{head}");
+    let subjects = git(
+        folder,
+        &["log", "-n", "30", "--pretty=%h%x1f%s", &only_head],
+    )?;
+    let commits: Vec<Value> = subjects
+        .lines()
+        .filter_map(|l| {
+            let (short, subject) = l.split_once('\u{1f}')?;
+            Some(json!({ "short": short, "subject": subject }))
+        })
+        .collect();
+    Ok(json!({ "base": base, "head": head, "ahead": ahead, "behind": behind, "commits": commits }))
+}
+

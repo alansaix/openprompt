@@ -1,16 +1,12 @@
 // Commit history and the branch graph drawn beside it.
 
 import * as React from 'react';
-import {
-  laneColor,
-  layoutCommits,
-  parseRefs,
-  type CommitRef,
-  type GraphRow,
-} from '@/lib/commit-graph';
+import { MoreHorizontalIcon } from 'lucide-react';
+import { laneColor, layoutCommits, type GraphRow } from '@/lib/commit-graph';
 import { type GitCommit } from '@/store';
+import { PaneEmpty } from '@/components/workspace/shared';
 
-const ROW_H = 68;
+const ROW_H = 92;
 const LANE_W = 16;
 const RAIL_PAD = 10;
 const NODE_R = 4;
@@ -40,7 +36,7 @@ export function CommitRail({
       width={width}
       height={ROW_H}
       viewBox={`0 0 ${width} ${ROW_H}`}
-      className="shrink-0"
+      className="pointer-events-none shrink-0"
       aria-hidden="true"
     >
       {row.through.map(lane => (
@@ -87,69 +83,89 @@ export function CommitRail({
   );
 }
 
-const REF_STYLE: Record<CommitRef['kind'], string> = {
-  head: 'border-primary/40 bg-primary/10 text-foreground',
-  branch: 'border-border bg-muted text-muted-foreground',
-  remote: 'border-border bg-transparent text-muted-foreground',
-  tag: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400',
-};
-
 export function HistoryPane({
   commits,
   openHash,
   onSelect,
+  onMenu,
 }: {
   commits: GitCommit[];
   openHash: string;
   onSelect: (c: GitCommit) => void;
+  /** Right-click or the row's "…": the commit's actions, at that point. */
+  onMenu?: (c: GitCommit, at: { x: number; y: number }) => void;
 }) {
   const graph = React.useMemo(() => layoutCommits(commits), [commits]);
 
   if (commits.length === 0) {
-    return <p className="p-6 text-sm text-muted-foreground">No commits yet.</p>;
+    return (
+      <PaneEmpty
+        title="No commits yet"
+        description="Commit history for this repository will show up here."
+      />
+    );
   }
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto py-2 pr-2">
+    <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto py-2 pr-2">
       {commits.map((c, i) => {
         const row = graph.rows[i];
-        const refs = parseRefs(c.refs);
         return (
-          <button
+          <div
             key={c.hash}
-            type="button"
-            style={{ height: ROW_H }}
+            role="button"
+            tabIndex={0}
+            style={{ minHeight: ROW_H }}
             className={
-              'flex w-full items-stretch text-left text-sm ' +
+              'group/commit relative flex w-full min-w-0 cursor-default items-stretch text-left text-sm outline-none ' +
               (openHash === c.hash ? 'bg-row-selected' : 'hover:bg-muted/80')
             }
             onClick={() => onSelect(c)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onSelect(c);
+              }
+            }}
+            onContextMenu={e => {
+              if (!onMenu) return;
+              e.preventDefault();
+              onSelect(c);
+              onMenu(c, { x: e.clientX, y: e.clientY });
+            }}
           >
             {row ? (
               <CommitRail row={row} lanes={graph.lanes} selected={openHash === c.hash} />
             ) : null}
-            <span className="flex min-w-0 flex-1 flex-col justify-center gap-1 py-2 pl-2 pr-3">
-              <span className="flex min-w-0 items-center gap-1.5">
-                {refs.slice(0, 2).map(r => (
-                  <span
-                    key={r.kind + r.label}
-                    className={
-                      'shrink-0 rounded border px-1.5 py-px text-xs leading-4 ' + REF_STYLE[r.kind]
-                    }
-                    title={r.kind === 'tag' ? `tag ${r.label}` : r.label}
-                  >
-                    {r.label}
-                  </span>
-                ))}
-                <span className="truncate font-normal leading-relaxed">{c.subject}</span>
-              </span>
-              <span className="flex items-center gap-2.5 text-xs text-muted-foreground">
-                <span>{c.short}</span>
+            <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5 py-2 pl-2 pr-3">
+              <span className="min-w-0 truncate font-normal leading-snug">{c.subject}</span>
+              <span className="flex min-w-0 items-center gap-2.5 text-xs text-muted-foreground">
+                <span className="shrink-0">{c.short}</span>
                 <span className="truncate">{c.author}</span>
                 {row?.merge ? <span className="shrink-0">merge</span> : null}
                 <span className="ml-auto shrink-0">{new Date(c.at).toLocaleDateString()}</span>
               </span>
+              {c.refs ? (
+                <span className="min-w-0 text-xs leading-4 text-muted-foreground break-words">
+                  {c.refs}
+                </span>
+              ) : null}
             </span>
-          </button>
+            {onMenu && (
+              <button
+                type="button"
+                aria-label={`Actions for ${c.short}`}
+                className="absolute top-2 right-2 hidden size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground group-hover/commit:flex"
+                onClick={e => {
+                  e.stopPropagation();
+                  onSelect(c);
+                  const r = e.currentTarget.getBoundingClientRect();
+                  onMenu(c, { x: r.left, y: r.bottom + 2 });
+                }}
+              >
+                <MoreHorizontalIcon className="size-4" />
+              </button>
+            )}
+          </div>
         );
       })}
     </div>

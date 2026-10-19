@@ -1,128 +1,142 @@
-//! System-tray / menu-bar item: Enhance popup, open, quit.
-//!
-//! When a draft is ready, left-click opens a small styled popup (shadcn buttons
-//! in the webview) instead of burying enhance actions in a native menu. Right-
-//! click still gets the plain Open / Quit menu.
+//! System tray: notch placement, settings, open, quit.
 
-use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Rect, WebviewWindow};
+use tauri::{image::Image, AppHandle, Manager, Theme};
 
-/// Logical size — matches CSS pixels on Retina (PhysicalSize halves the webview).
-const POPUP_W: f64 = 300.0;
-const POPUP_H: f64 = 236.0;
+/// Black mark — macOS template, and the Linux icon on a light bar.
+const TRAY_LIGHT: &[u8] = include_bytes!("../../public/menu-bar.png");
+/// White mark — Linux on a dark taskbar. Template mode is macOS-only, so a
+/// black PNG there reads as a black square. Windows takes the sized set below.
+#[cfg(not(windows))]
+const TRAY_DARK: &[u8] = include_bytes!("../../public/menu-bar-dark.png");
+
+/// Windows only, ascending: the notification area draws at the small-icon
+/// metric, and `tray-icon` builds the HICON at exactly the size we hand it.
+/// These are the app icon itself (the same tile as the taskbar and the
+/// installer), not the menu-bar mark. Regenerate with `node scripts/gen-win-icons.mjs`.
+#[cfg(windows)]
+const TRAY_APP_SIZES: [(i32, &[u8]); 4] = [
+    (16, include_bytes!("../../public/tray-app-16.png")),
+    (20, include_bytes!("../../public/tray-app-20.png")),
+    (24, include_bytes!("../../public/tray-app-24.png")),
+    (32, include_bytes!("../../public/tray-app-32.png")),
+];
+
+fn png_icon(bytes: &'static [u8]) -> Image<'static> {
+    Image::from_bytes(bytes).expect("tray icon")
+}
+
+/// macOS tints a black template itself. Windows uses the app icon, at the
+/// notification area's small-icon size. Linux picks the mark by theme.
+pub fn icon_for(app: &AppHandle) -> Image<'static> {
+    if cfg!(target_os = "macos") {
+        return png_icon(TRAY_LIGHT);
+    }
+    png_icon(mark_png(is_dark(app)))
+}
+
+/// 16px at 100% DPI, 20/24/32 as the display scales. Smallest asset that
+/// covers it, so the shell never has to enlarge one. The tile is the app
+/// icon, so a light or dark bar gets the same picture.
+#[cfg(windows)]
+fn mark_png(_dark: bool) -> &'static [u8] {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+    let want = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    let pick = TRAY_APP_SIZES
+        .iter()
+        .find(|(px, _)| *px >= want)
+        .or_else(|| TRAY_APP_SIZES.last())
+        .expect("tray icon sizes are never empty");
+    pick.1
+}
+
+#[cfg(not(windows))]
+fn mark_png(dark: bool) -> &'static [u8] {
+    if dark {
+        TRAY_DARK
+    } else {
+        TRAY_LIGHT
+    }
+}
+
+pub fn icon_as_template() -> bool {
+    cfg!(target_os = "macos")
+}
+
+fn is_dark(app: &AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|w| w.theme().ok())
+        .map(|t| t == Theme::Dark)
+        .unwrap_or(true)
+}
+
+/// Re-pick the Windows/Linux tray mark: colour when the OS theme changes,
+/// and on Windows the size when the display scale does.
+pub fn apply_icon(app: &AppHandle) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    if let Some(tray) = app.tray_by_id("tray") {
+        let _ = tray.set_icon(Some(icon_for(app)));
+    }
+}
 
 pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::MenuBuilder;
-    // Open + Quit only — enhance lives in the popup panel.
+    use tauri::menu::{CheckMenuItem, MenuBuilder, SubmenuBuilder};
+    let cfg = crate::notch::config();
+    let left = cfg.edge == "left";
+    let show = CheckMenuItem::with_id(
+        app,
+        "notch:toggle",
+        "Show Notch",
+        true,
+        cfg.visible,
+        None::<&str>,
+    )?;
+    let pos_left =
+        CheckMenuItem::with_id(app, "notch:left", "Position Left", true, left, None::<&str>)?;
+    let pos_right = CheckMenuItem::with_id(
+        app,
+        "notch:right",
+        "Position Right",
+        true,
+        !left,
+        None::<&str>,
+    )?;
+    let size = cfg.size.as_str();
+    let size_min =
+        CheckMenuItem::with_id(app, "notch:min", "Min", true, size == "small", None::<&str>)?;
+    let size_mid = CheckMenuItem::with_id(
+        app,
+        "notch:medium",
+        "Medium",
+        true,
+        size == "medium" || !["small", "large"].contains(&size),
+        None::<&str>,
+    )?;
+    let size_max =
+        CheckMenuItem::with_id(app, "notch:max", "Max", true, size == "large", None::<&str>)?;
+    let notch = SubmenuBuilder::new(app, "Notch Setting")
+        .item(&show)
+        .separator()
+        .item(&pos_left)
+        .item(&pos_right)
+        .separator()
+        .item(&size_min)
+        .item(&size_mid)
+        .item(&size_max)
+        .build()?;
     MenuBuilder::new(app)
         .text("open", "Open OpenPrompt")
+        .item(&notch)
+        .text("settings", "Open Settings")
         .separator()
         .text("quit", "Quit OpenPrompt")
         .build()
 }
 
-/// Menu-bar title: "Enhancing…" while a call is in flight, "Enhance" while a
-/// draft is ready, otherwise nothing — just the icon.
-fn tray_title() -> String {
-    if crate::enhance::busy() {
-        return "Enhancing…".into();
+/// Rebuild the tray menu so the notch item says what it will do.
+pub fn refresh_menu(app: &AppHandle) {
+    if let (Some(tray), Ok(menu)) = (app.tray_by_id("tray"), build_menu(app)) {
+        let _ = tray.set_menu(Some(menu));
     }
-    if crate::enhance::available() {
-        return "Enhance".into();
-    }
-    String::new()
-}
-
-/// Rebuild the tray menu + title (must run on main thread).
-pub fn refresh(handle: &tauri::AppHandle) {
-    let h = handle.clone();
-    let _ = handle.run_on_main_thread(move || {
-        if let Some(tray) = h.tray_by_id("tray") {
-            if let Ok(menu) = build_menu(&h) {
-                let _ = tray.set_menu(Some(menu));
-            }
-            let title = tray_title();
-            let _ = tray.set_title(Some(title.as_str()));
-        }
-        if !crate::enhance::available() {
-            hide_popup(&h);
-        }
-    });
-}
-
-/// Set the tray title to a status word with no auto-restore — for in-progress
-/// states like "Enhancing…"; a later flash()/refresh() overwrites it.
-pub fn set_status(handle: &tauri::AppHandle, msg: &str) {
-    let h = handle.clone();
-    let msg = msg.to_string();
-    let _ = handle.run_on_main_thread(move || {
-        if let Some(tray) = h.tray_by_id("tray") {
-            let _ = tray.set_title(Some(&msg));
-        }
-    });
-}
-
-/// Briefly show a status word as the tray title, then restore it.
-pub fn flash(handle: &tauri::AppHandle, msg: &str) {
-    set_status(handle, msg);
-    hide_popup(handle);
-    let h2 = handle.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        refresh(&h2);
-    });
-}
-
-pub fn hide_popup(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window("enhance-popup") {
-        let _ = win.hide();
-    }
-}
-
-fn position_popup(win: &WebviewWindow, rect: &Rect) {
-    use tauri::{Position, Size};
-    let scale = win.scale_factor().unwrap_or(1.0);
-    let popup_w_phys = (POPUP_W * scale).round() as i32;
-    let (x, y) = match rect.position {
-        Position::Physical(p) => (p.x, p.y),
-        Position::Logical(p) => ((p.x * scale).round() as i32, (p.y * scale).round() as i32),
-    };
-    let (w, h) = match rect.size {
-        Size::Physical(s) => (s.width as i32, s.height as i32),
-        Size::Logical(s) => ((s.width * scale).round() as i32, (s.height * scale).round() as i32),
-    };
-    let mut px = x + w / 2 - popup_w_phys / 2;
-    let py = y + h + (10.0 * scale).round() as i32;
-    if let Ok(Some(monitor)) = win.current_monitor() {
-        let origin = monitor.position();
-        let size = monitor.size();
-        let max_x = origin.x + size.width as i32 - popup_w_phys;
-        px = px.clamp(origin.x, max_x.max(origin.x));
-    }
-    let _ = win.set_size(LogicalSize::new(POPUP_W, POPUP_H));
-    let _ = win.set_position(PhysicalPosition::new(px, py));
-}
-
-/// Left-click on the tray: toggle the enhance popup when a draft is armed,
-/// otherwise open the main window.
-pub fn on_left_click(app: &AppHandle, rect: &Rect) {
-    if crate::enhance::available() {
-        toggle_popup(app, Some(rect));
-        return;
-    }
-    crate::show_main_window(app);
-}
-
-fn toggle_popup(app: &AppHandle, rect: Option<&Rect>) {
-    let Some(win) = app.get_webview_window("enhance-popup") else {
-        return;
-    };
-    if win.is_visible().unwrap_or(false) {
-        let _ = win.hide();
-        return;
-    }
-    if let Some(rect) = rect {
-        position_popup(&win, rect);
-    }
-    let _ = win.show();
-    let _ = win.set_focus();
 }

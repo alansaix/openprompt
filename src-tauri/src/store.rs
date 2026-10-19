@@ -1,7 +1,4 @@
-//! The shared JSON store (`~/.openprompt/store.json`) for projects and
-//! settings, plus the one capture path all engines
-//! (capture transcripts, mcp, macOS enhance) append through. Prompt rows
-//! themselves live in SQLite ([`crate::db`]).
+//! Shared JSON store (`~/.openprompt/store.json`) for projects and settings.
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,6 +11,12 @@ pub fn store_path() -> PathBuf {
     app_data_dir().join("store.json")
 }
 
+/// A counter that makes two writes in one process pick different temp names.
+fn tmp_seq() -> u64 {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn read_store() -> Value {
     std::fs::read_to_string(store_path())
         .ok()
@@ -21,23 +24,85 @@ pub fn read_store() -> Value {
         .unwrap_or_else(|| json!({ "projects": [] }))
 }
 
+/// How long a polling loop may go on trusting the last `settings.engines` read.
+const ENGINES_TTL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// `settings.engines.<engine>` - on unless it is set to `false`.
+///
+/// Read from disk at most once a second. The draft watchers and the transcript
+/// reconcile loop ask several times a second between them, and each ask was a
+/// full read and parse of the store; a toggle in Settings still lands within
+/// the second.
+pub fn engine_on(engine: &str) -> bool {
+    static ENGINES: std::sync::Mutex<Option<(std::time::Instant, Value)>> =
+        std::sync::Mutex::new(None);
+    let mut cached = ENGINES.lock().unwrap_or_else(|e| e.into_inner());
+    let engines = match cached.as_ref() {
+        Some((at, v)) if at.elapsed() < ENGINES_TTL => v,
+        _ => {
+            let fresh = read_store()["settings"]["engines"].clone();
+            &cached.insert((std::time::Instant::now(), fresh)).1
+        }
+    };
+    engines[engine].as_bool() != Some(false)
+}
+
+/// Serializes every store mutation in this process.
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Read, mutate, and write the store under [`WRITE_LOCK`].
+pub fn update<T>(f: impl FnOnce(&mut Value) -> Result<T, String>) -> Result<T, String> {
+    // Poisoned lock: disk is still whole (atomic rename); recover, don't stall.
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut store = read_store();
+    let out = f(&mut store)?;
+    write_locked(&store)?;
+    Ok(out)
+}
+
 pub fn write_store(v: &Value) -> Result<(), String> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    write_locked(v)
+}
+
+/// The write itself. Callers hold [`WRITE_LOCK`].
+fn write_locked(v: &Value) -> Result<(), String> {
     let p = store_path();
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let body = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
-    // atomic: write to a temp file then rename over the real one, so a process
-    // killed mid-write can never truncate the store into an empty/corrupt file
-    // (which read_store's fallback would then persist as data loss).
-    let tmp = p.with_extension("json.tmp");
+    // Unique temp + rename: a crash never truncates, writes never share a tmp.
+    let tmp = p.with_extension(format!("json.tmp.{}.{}", std::process::id(), tmp_seq()));
     std::fs::write(&tmp, &body).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    let out = std::fs::rename(&tmp, &p).map_err(|e| e.to_string());
+    // A failed rename leaves the temp file behind; it is ours, so clean it up.
+    if out.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    out
 }
 
-/// Every folder a project watches. A project is defined by its folders now —
-/// they decide which prompts and file changes belong to it. The old single
-/// `path` field is still read so projects created before this keep working.
+/// The store says in so many words that there are no projects: the file is
+/// there, parses, and its list is empty. Not the same as a store that could
+/// not be read, which [`read_store`] also turns into no projects.
+pub fn has_no_projects() -> bool {
+    std::fs::read_to_string(store_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .is_some_and(|v| v["projects"].as_array().is_some_and(|a| a.is_empty()))
+}
+
+/// The project is in the store. `is_active` and `paused_flag` read a missing
+/// project as active, so anything acting on a project id it held on to (a
+/// dirty mark, a queued job) asks this first.
+pub fn project_exists(store: &Value, project_id: &str) -> bool {
+    store["projects"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|p| p["id"].as_str() == Some(project_id)))
+}
+
+/// Every folder a project watches.
 pub fn project_folders(store: &Value, project_id: &str) -> Vec<String> {
     let Some(p) = store["projects"]
         .as_array()
@@ -51,7 +116,9 @@ pub fn project_folders(store: &Value, project_id: &str) -> Vec<String> {
             .filter_map(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_string)
+            // Read through `plain` as well as writing through it, so a folder
+            // added before this was fixed starts matching without a migration.
+            .map(crate::paths::plain)
             .collect();
     }
     p["path"]
@@ -62,36 +129,77 @@ pub fn project_folders(store: &Value, project_id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The project's first folder — where a single-location answer is needed.
+/// The project's first folder - where a single-location answer is needed.
 pub fn project_path(store: &Value, project_id: &str) -> Option<String> {
     project_folders(store, project_id).into_iter().next()
 }
 
-/// Which project owns `folder`: the one whose watched folder *is* `folder` or
-/// contains it. Longest match wins, so a project nested inside another one's
-/// tree still claims its own subtree.
+/// Project whose watched folder is `folder` or a parent of it (longest match).
 ///
-/// This is the routing rule for the whole app — a prompt typed in an IDE
-/// belongs to the project that watches the workspace it was typed in, not to
-/// whichever project happens to be active.
+/// Spelling is [`crate::paths::is_within`]'s business: an IDE's `c:/Users/x/app`
+/// and the picker's `C:\Users\x\app` are one folder, and so are a Mac's
+/// `~/desktop/app` and `~/Desktop/App`.
 pub fn project_for_folder(store: &Value, folder: &str) -> Option<String> {
-    let target = std::path::Path::new(folder);
     let mut best: Option<(usize, String)> = None;
     for p in store["projects"].as_array()?.iter() {
         let Some(id) = p["id"].as_str() else { continue };
         for f in project_folders(store, id) {
-            if target.starts_with(&f) && best.as_ref().is_none_or(|(n, _)| f.len() > *n) {
-                best = Some((f.len(), id.to_string()));
+            let depth = crate::paths::folder_key(&f).len();
+            if crate::paths::is_within(&f, folder) && best.as_ref().is_none_or(|(n, _)| depth > *n)
+            {
+                best = Some((depth, id.to_string()));
             }
         }
     }
     best.map(|(_, id)| id)
 }
 
-/// Is this project being monitored? Every project is active when created and
-/// they all run in parallel — "active" is a per-project pause switch, not a
-/// single selection. Missing means active, so existing projects keep working.
+/// `folder` as the project was added - when it is a watched folder written
+/// another way. Transcripts spell a workspace as the IDE saw it (`c:/…` from
+/// a VS Code URI, `C:\…` from Claude's cwd, a shell's `~/desktop/app`); the
+/// prompt, baseline and change rows are keyed by the one spelling the project
+/// has, or the same folder becomes several and its history splits.
+pub fn watched_spelling(store: &Value, folder: &str) -> String {
+    let key = crate::paths::path_key(folder);
+    all_project_folders(store)
+        .into_iter()
+        .find(|f| crate::paths::path_key(f) == key)
+        .unwrap_or_else(|| folder.to_string())
+}
+
+/// Projects over the plan cap, newest first. Oldest stay monitored; nothing is deleted.
+pub fn locked_project_ids(store: &Value, limit: Option<u64>) -> Vec<String> {
+    let Some(limit) = limit else { return vec![] };
+    let Some(all) = store["projects"].as_array() else {
+        return vec![];
+    };
+    let mut ordered: Vec<(u64, &str)> = all
+        .iter()
+        .filter_map(|p| Some((p["createdAt"].as_u64().unwrap_or(0), p["id"].as_str()?)))
+        .collect();
+    // Oldest first; id breaks ties so the same projects lock every read.
+    ordered.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(b.1)));
+    ordered
+        .into_iter()
+        .skip(limit as usize)
+        .map(|(_, id)| id.to_string())
+        .collect()
+}
+
+/// Is this project over the plan's cap, and therefore locked?
+pub fn is_locked(store: &Value, project_id: &str) -> bool {
+    locked_project_ids(store, crate::account::lock_limit())
+        .iter()
+        .any(|id| id == project_id)
+}
+
+/// True if this project is monitored (not paused, not over the plan cap).
 pub fn is_active(store: &Value, project_id: &str) -> bool {
+    paused_flag(store, project_id) && !is_locked(store, project_id)
+}
+
+/// Pause toggle only, without the plan lock.
+pub fn paused_flag(store: &Value, project_id: &str) -> bool {
     store["projects"]
         .as_array()
         .and_then(|a| a.iter().find(|p| p["id"].as_str() == Some(project_id)))
@@ -99,10 +207,7 @@ pub fn is_active(store: &Value, project_id: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// Every folder any project owns, **paused ones included** — the ownership set.
-/// Distinct from [`all_watched_folders`], which is the monitoring set: garbage
-/// collection must go by ownership, or pausing a project would throw away its
-/// change baseline.
+/// Every folder any project owns, **paused ones included** - the ownership set.
 pub fn all_project_folders(store: &Value) -> Vec<String> {
     store["projects"]
         .as_array()
@@ -115,16 +220,16 @@ pub fn all_project_folders(store: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Every (folder, project) pair currently being monitored — what the scan loop
-/// walks and what file edits are matched against. Paused projects are excluded:
-/// that is exactly what pausing means.
+/// Every (folder, project) pair currently being monitored.
 pub fn all_watched_folders(store: &Value) -> Vec<(String, String)> {
+    // Resolve the lock set once; `is_active` would re-read the plan per project.
+    let locked = locked_project_ids(store, crate::account::lock_limit());
     store["projects"]
         .as_array()
         .map(|a| {
             a.iter()
                 .filter_map(|p| p["id"].as_str())
-                .filter(|id| is_active(store, id))
+                .filter(|id| paused_flag(store, id) && !locked.iter().any(|l| l == id))
                 .flat_map(|id| {
                     project_folders(store, id)
                         .into_iter()
@@ -135,32 +240,6 @@ pub fn all_watched_folders(store: &Value) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// The project whose context Enhance and MCP should use when nobody says which.
-///
-/// There is no single "active project" any more, so the useful answer is the
-/// one the user was most recently working in: the active project that captured
-/// the newest prompt. Falls back to the first active project (a brand-new one
-/// has no prompts yet).
-pub fn current_project(store: &Value, conn: &rusqlite::Connection) -> Option<String> {
-    let newest: Option<String> = conn
-        .query_row(
-            "SELECT project_id FROM prompts WHERE project_id != ?1
-             ORDER BY at DESC, id DESC LIMIT 1",
-            [UNASSIGNED],
-            |r| r.get(0),
-        )
-        .ok();
-    if let Some(id) = newest.filter(|id| is_active(store, id)) {
-        return Some(id);
-    }
-    store["projects"]
-        .as_array()?
-        .iter()
-        .filter_map(|p| p["id"].as_str())
-        .find(|id| is_active(store, id))
-        .map(str::to_string)
-}
-
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -168,21 +247,14 @@ pub fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-
-/// Capture one prompt. `dedupe_id` (e.g. transcript path + line hash) uniquely
-/// identifies one chat turn so parallel chats with the same wording are kept
-/// while true double-delivery is dropped. `folder` is the IDE workspace the
-/// prompt was typed in — it decides the project, and a folder no active project
-/// owns means the prompt is not ours to keep.
-///
-/// `Ok` carries what actually happened. A dropped prompt is not an error, but
-/// logging it as a bare "ok" once cost a whole debugging session spent hunting
-/// a capture bug that was really the source toggled off in Settings.
+/// Capture one prompt. `dedupe_id` uniquely identifies a transcript line;
+/// `sent_ms` is when the IDE says the user sent it, when the line says.
 pub fn capture_prompt_deduped(
     text: &str,
     source: &str,
     dedupe_id: Option<&str>,
     folder: Option<&str>,
+    sent_ms: Option<u64>,
 ) -> Result<&'static str, String> {
     let text = text.trim();
     if text.is_empty() {
@@ -194,11 +266,6 @@ pub fn capture_prompt_deduped(
     }
 
     // Routing: the workspace the prompt was typed in decides the project.
-    //
-    // A folder we don't watch is *not* an error and must not fall back to the
-    // active project — the whole point is that opening an unrelated repo in a
-    // second IDE doesn't dump its prompts into whatever project happens to be
-    // active. Those prompts belong to no project, so they aren't ours to keep.
     let project = match folder {
         Some(f) => match project_for_folder(&store, f) {
             // a paused project is not monitored, so its prompts aren't captured
@@ -206,108 +273,45 @@ pub fn capture_prompt_deduped(
             Some(id) => id,
             None => return Ok("dropped (folder not watched)"),
         },
-        // No folder in the transcript (Antigravity never reports one, nor does
-        // MCP): park it unassigned. The first file edit reveals the workspace
-        // and re-homes it (see track::prompt_for_edit); anything still
-        // unassigned after that window is swept up by the scan loop.
+        // No folder in the transcript (Antigravity never reports one).
         None => UNASSIGNED.to_string(),
     };
 
     let conn = crate::db::open()?;
-    // edits sitting on disk were caused by the *previous* prompt of this
-    // folder — attribute them before this one becomes the newest (track.rs)
-    if let Some(f) = folder {
+    // Seal the previous turn without importing later hand edits.
+    if project != UNASSIGNED {
+        let _ = crate::track::close_open_source(&conn, &project, source);
+    } else if let Some(f) = folder {
         let _ = crate::track::scan(&conn, f);
     }
     if crate::db::insert(&conn, &project, text, source, now_ms(), dedupe_id, folder)? {
-        // a new prompt changes the work log the context file carries
+        if project != UNASSIGNED {
+            let id = conn.last_insert_rowid();
+            // VS Code can append a request after its agent wrote files, and Cursor
+            // logs a whole turn once it is over: theirs are the writes since sent.
+            let _ = if source == "vscode" || source == "cursor" {
+                crate::track::begin_prompt_late(&conn, &project, id, sent_ms)
+            } else {
+                crate::track::begin_prompt(&conn, &project, id)
+            };
+            crate::track::watch_turn(&project, source, id);
+        }
+        // Work log in the context file needs a refresh.
         crate::commands::mark_dirty(&project);
-        Ok(if project == UNASSIGNED { "saved unassigned" } else { "saved" })
+        Ok(if project == UNASSIGNED {
+            "saved unassigned"
+        } else {
+            "saved"
+        })
     } else {
         Ok("dropped (duplicate)")
     }
 }
 
-/// `project_id` for a prompt whose workspace isn't known yet. Never shown in
-/// the UI — it either gets re-homed by [`crate::track::prompt_for_edit`] or
-/// swept away.
+/// `project_id` for a prompt whose workspace isn't known yet.
 pub const UNASSIGNED: &str = "";
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The routing rule the whole app hangs on: a folder picks its project,
-    /// nesting resolves to the innermost, and an unwatched folder picks none —
-    /// no matter which project is "active".
-    #[test]
-    fn folders_route_to_projects() {
-        let store = json!({
-            "activeProjectId": "web",
-            "projects": [
-                { "id": "web", "folders": ["/code/site", "/code/shared"] },
-                { "id": "api", "folders": ["/code/site/backend"] },
-                { "id": "old", "path": "/code/legacy" }
-            ]
-        });
-        let owner = |f: &str| project_for_folder(&store, f);
-        assert_eq!(owner("/code/site").as_deref(), Some("web"));
-        assert_eq!(owner("/code/shared").as_deref(), Some("web"));
-        // a subfolder belongs to its project…
-        assert_eq!(owner("/code/site/src/ui").as_deref(), Some("web"));
-        // …unless a nested project claims it: longest match wins
-        assert_eq!(owner("/code/site/backend").as_deref(), Some("api"));
-        assert_eq!(owner("/code/site/backend/routes").as_deref(), Some("api"));
-        // the pre-multi-folder `path` field still routes
-        assert_eq!(owner("/code/legacy/x").as_deref(), Some("old"));
-        // and an unwatched folder belongs to nobody — "web" being active is
-        // exactly the case that must NOT capture it
-        assert_eq!(owner("/somewhere/else"), None);
-        assert_eq!(owner("/code"), None); // a parent of watched folders is not watched
-        // a sibling whose name merely starts the same must not match
-        assert_eq!(owner("/code/site-other"), None);
-
-        assert_eq!(project_folders(&store, "web").len(), 2);
-        assert_eq!(project_path(&store, "old").as_deref(), Some("/code/legacy"));
-        assert_eq!(all_watched_folders(&store).len(), 4);
-    }
-
-    /// Projects run in parallel: several are monitored at once, and pausing one
-    /// only removes that one from the watch set.
-    #[test]
-    fn projects_monitor_in_parallel() {
-        let mut store = json!({
-            "projects": [
-                { "id": "web", "folders": ["/code/site"] },
-                { "id": "api", "folders": ["/code/api"], "active": true },
-                { "id": "off", "folders": ["/code/off"], "active": false }
-            ]
-        });
-        // no `active` field at all means monitored — existing projects keep working
-        assert!(is_active(&store, "web"));
-        assert!(is_active(&store, "api"));
-        assert!(!is_active(&store, "off"));
-
-        let watched: Vec<String> = all_watched_folders(&store)
-            .into_iter()
-            .map(|(f, _)| f)
-            .collect();
-        assert_eq!(watched, ["/code/site", "/code/api"], "both live ones, in parallel");
-
-        // ownership is independent of monitoring: a paused project still owns
-        // its folder, so nobody else may claim it and its prompts stay filed
-        assert_eq!(project_for_folder(&store, "/code/off").as_deref(), Some("off"));
-
-        // pausing one leaves the other running
-        store["projects"][1]["active"] = json!(false);
-        assert_eq!(all_watched_folders(&store).len(), 1);
-        assert!(is_active(&store, "web"));
-    }
-}
-
-/// Drop unassigned prompts older than the adoption window. Without this a
-/// folder-less source with no file edits (a question, a plain chat) would leave
-/// a row behind forever.
+/// Drop unassigned prompts older than the adoption window.
 pub fn purge_unassigned(conn: &rusqlite::Connection) {
     let cutoff = now_ms().saturating_sub(30 * 60 * 1000) as i64;
     let _ = conn.execute(

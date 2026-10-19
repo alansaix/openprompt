@@ -1,18 +1,12 @@
-//! Repository commands: git state, GitHub sign-in, and commit messages.
-//!
-//! Prompt changes and repository changes are deliberately separate: `get_changes`
-//! is "what this prompt did", `git_project` is "what is uncommitted in this
-//! project right now". Neither is a subset of the other.
+//! Git state, GitHub sign-in, and commit-message commands.
 
 use serde_json::{json, Value};
 
 use crate::store::read_store;
 
-use super::log_line;
+use super::{log_line, scan::mark_dirty};
 
-/// Repository state of every folder a project watches, plus the totals the
-/// project header shows. Folders that aren't repositories are reported as
-/// `isRepo: false` rather than dropped — the UI says so.
+/// Repository state of every folder a project watches.
 #[tauri::command(async)]
 pub fn git_project(project_id: String) -> Value {
     let folders = crate::store::project_folders(&read_store(), &project_id);
@@ -42,8 +36,7 @@ pub fn git_log(folder: String, limit: Option<usize>) -> Result<Vec<Value>, Strin
     crate::git::log(&folder, limit.unwrap_or(50))
 }
 
-/// Local + remote branches, the current one, and the default branch new
-/// feature branches should be cut from.
+/// Local + remote branches, current branch, and the default for new feature branches.
 #[tauri::command(async)]
 pub fn git_branches(folder: String) -> Result<Value, String> {
     crate::git::branches(&folder)
@@ -61,8 +54,7 @@ pub fn git_commit_file_diff(folder: String, commit: String, path: String) -> Res
     crate::git::commit_file_diff(&folder, &commit, &path)
 }
 
-/// Write operations: branch, checkout, commit, pull, push, fetch, discard.
-/// All user-initiated from the repository panel.
+/// Write ops from the repository panel.
 #[tauri::command(async)]
 pub fn git_action(
     folder: String,
@@ -72,15 +64,38 @@ pub fn git_action(
     message: Option<String>,
     paths: Option<Vec<String>>,
 ) -> Result<Value, String> {
+    crate::account::sync();
     let paths = paths.unwrap_or_default();
-    crate::git::action(
+    let out = crate::git::action(
         &folder,
         &action,
         name.as_deref(),
         from.as_deref(),
         message.as_deref(),
         &paths,
-    )
+    )?;
+    touch_project_index(&folder);
+    Ok(out)
+}
+
+/// Prompt-attributed changes and the materialized index go stale after git
+/// rewrites the working tree; reconcile and queue a rebuild.
+fn touch_project_index(folder: &str) {
+    let store = read_store();
+    let Some(project_id) = crate::store::project_for_folder(&store, folder) else {
+        return;
+    };
+    let Ok(conn) = crate::db::open() else {
+        return;
+    };
+    let _ = crate::track::reconcile_project_changes(&conn, &project_id);
+    mark_dirty(&project_id);
+}
+
+/// Commits only on `head` vs only on `base` - the "Compare" view for two branches.
+#[tauri::command(async)]
+pub fn git_compare(folder: String, base: String, head: String) -> Result<Value, String> {
+    crate::git::compare(&folder, &base, &head)
 }
 
 /// Whether GitHub is connected (Settings). Never returns the token itself.
@@ -92,6 +107,7 @@ pub fn github_status() -> Value {
 /// Save a personal access token after verifying it with the GitHub API.
 #[tauri::command(async)]
 pub fn github_connect(token: String) -> Result<Value, String> {
+    crate::policy::check(crate::policy::Rule::ConnectGitHub)?;
     crate::github::connect(&token, "token")
 }
 
@@ -103,6 +119,7 @@ pub fn github_disconnect() -> Result<Value, String> {
 /// Start the browser sign-in: returns the code to show and the URL to open.
 #[tauri::command(async)]
 pub fn github_device_authorize(client_id: Option<String>) -> Result<Value, String> {
+    crate::policy::check(crate::policy::Rule::ConnectGitHub)?;
     crate::github::device_authorize(client_id.as_deref())
 }
 
@@ -112,30 +129,48 @@ pub fn github_device_poll(client_id: Option<String>, device_code: String) -> Res
     crate::github::device_poll(client_id.as_deref(), &device_code)
 }
 
-/// Clone a GitHub repository (`owner/repo` or a URL) into `dest_dir`, for the
-/// create-project flow. Uses the connected token when there is one, so private
-/// repositories clone too. Returns `{ path, name }` of the new folder.
+/// Clone a GitHub repository (`owner/repo` or a URL) into `dest_dir`.
 #[tauri::command(async)]
 pub fn github_clone(repo: String, dest_dir: String) -> Result<Value, String> {
+    crate::policy::check_clone(&repo)?;
     crate::git::clone_github(&repo, &dest_dir)
 }
 
+/// Start a fresh repository in `parent_dir/name`.
+#[tauri::command(async)]
+pub fn git_init_repository(
+    name: String,
+    parent_dir: String,
+    description: Option<String>,
+    readme: Option<bool>,
+    gitignore: Option<String>,
+    license: Option<String>,
+) -> Result<Value, String> {
+    crate::policy::check_new_repository()?;
+    crate::git::init_repository(&crate::git::NewRepository {
+        name: &name,
+        parent: &parent_dir,
+        description: description.as_deref().unwrap_or(""),
+        // The form ticks this by default, and so does a caller that omits it.
+        readme: readme.unwrap_or(true),
+        gitignore: gitignore.as_deref().unwrap_or(""),
+        license: license.as_deref().unwrap_or(""),
+    })
+}
+
+/// `git init` a folder the project already watches but git doesn't track yet.
+#[tauri::command(async)]
+pub fn git_init_existing(folder: String) -> Result<Value, String> {
+    crate::git::init_existing(&folder)
+}
+
+/// Templates, licences, and starting folder for the New Repository form.
+#[tauri::command(async)]
+pub fn git_repository_options() -> Value {
+    crate::git::repository_options()
+}
+
 /// Suggest a commit message for the files about to be committed.
-///
-/// Three sources, tried in order, because each fails in a way the next one
-/// covers:
-///
-/// 1. **The connected agent CLI**, from the real diff — staged and unstaged
-///    together, plus files git has never seen. Private and free, and it works
-///    on a project added a minute ago with a working tree full of changes.
-/// 2. **The aipub.io API**, from the same diff. Covers "no agent connected",
-///    "agent not signed in", "agent broke" — the cases where a local-only
-///    feature would just leave a dead button.
-/// 3. **The prompts that touched these files** (see track.rs). Covers being
-///    offline entirely. Deterministic, no model at all.
-///
-/// `source` says which one answered, and `error` carries why the ones above it
-/// didn't, so the UI never has to guess.
 #[tauri::command(async)]
 pub fn suggest_commit(folder: String, paths: Vec<String>) -> Result<Value, String> {
     let reply = |summary: String, description: String, source: &str, why: &str| {
@@ -144,36 +179,77 @@ pub fn suggest_commit(folder: String, paths: Vec<String>) -> Result<Value, Strin
     };
     let diff = match crate::git::diff(&folder, &paths) {
         Ok(d) => d,
-        // no diff means nothing to describe from — the prompt index is all
-        // that's left, and it may still know something
+        // No diff: fall back to the prompt index.
         Err(e) => return from_prompts(&folder, &paths, &e),
     };
 
-    let agent_err = if !crate::acp::commit_on() {
-        // connected but switched off for this job — go straight to the API
-        "Switched off for commit messages in Settings.".to_string()
-    } else {
-        match crate::acp::commit_message(&folder, &diff) {
-            Ok((summary, description)) if !summary.is_empty() => {
-                return Ok(reply(summary, description, "agent", ""))
-            }
-            Ok(_) => "The agent returned no summary.".to_string(),
-            Err(e) => e,
-        }
-    };
-    log_line(&format!("commit: agent path failed ({agent_err}), trying aipub.io"));
+    // Project instructions, digest and the indexed files the diff touches - from
+    // every folder of the project, not just this repo.
+    let store = crate::store::read_store();
+    let project = crate::store::project_for_folder(&store, &folder);
+    let context = project
+        .as_deref()
+        .map(|p| {
+            let probe: String =
+                paths.join("\n") + "\n" + &diff.chars().take(2_000).collect::<String>();
+            crate::context::request_context(p, &probe, COMMIT_CONTEXT_BUDGET)
+        })
+        .unwrap_or_default();
+    let instructions = crate::context::instructions_for("", Some(&folder)).unwrap_or_default();
 
-    match crate::aipub::commit_message(&diff) {
-        Ok((summary, description)) => Ok(reply(summary, description, "api", &agent_err)),
-        Err(api_err) => {
-            log_line(&format!("commit: aipub.io failed too ({api_err})"));
-            from_prompts(&folder, &paths, &format!("{agent_err} / {api_err}"))
+    // One allowance, whichever model writes it. Spent, the prompt index still answers.
+    if let Err(why) = crate::account::check(crate::account::Op::Commit) {
+        return from_prompts(&folder, &paths, &why);
+    }
+    let cli = || {
+        let (summary, description) = crate::acp::commit_message(&folder, &diff, &context)?;
+        if summary.is_empty() {
+            return Err("The agent returned no summary.".to_string());
+        }
+        crate::account::record(crate::account::Op::Commit);
+        Ok(format!("{summary}\n\n{description}"))
+    };
+    // The hosted route counts its own call.
+    let api = || {
+        let (summary, description) = crate::hosted::commit_message(
+            &crate::acp::diff_with_conventions(&diff, &instructions),
+            &crate::hosted::place(project.as_deref(), &folder),
+        )?;
+        Ok(format!("{summary}\n\n{description}"))
+    };
+    let mut via = "agent";
+    let api_tagged = || api().map(|m| format!("{API_TAG}{m}"));
+    match crate::acp::oneshot(crate::acp::commit_on(), &cli, &api_tagged) {
+        Ok(message) => {
+            let message = match message.strip_prefix(API_TAG) {
+                Some(rest) => {
+                    via = "api";
+                    rest.to_string()
+                }
+                None => message,
+            };
+            let (summary, description) = message
+                .split_once("\n\n")
+                .map(|(s, d)| (s.to_string(), d.trim().to_string()))
+                .unwrap_or((message.trim().to_string(), String::new()));
+            Ok(reply(summary, description, via, ""))
+        }
+        Err(why) => {
+            log_line(&format!(
+                "commit: every provider failed ({why}), using the prompt index"
+            ));
+            from_prompts(&folder, &paths, &why)
         }
     }
 }
 
-/// Last resort: the local prompt index, tagged with why the model paths didn't
-/// answer.
+/// Marks a hosted answer inside [`crate::acp::oneshot`]'s single string result.
+const API_TAG: &str = "\u{1}api\u{1}";
+
+/// Room for project context in the commit ask; the diff comes on top.
+const COMMIT_CONTEXT_BUDGET: usize = 6_000;
+
+/// Last resort: the local prompt index, tagged with why the model paths didn't answer.
 fn from_prompts(folder: &str, paths: &[String], why: &str) -> Result<Value, String> {
     let mut out = suggest_from_prompts(folder, paths)?;
     out["source"] = json!("prompts");
@@ -181,8 +257,7 @@ fn from_prompts(folder: &str, paths: &[String], why: &str) -> Result<Value, Stri
     Ok(out)
 }
 
-/// The pre-agent suggestion: the newest prompt that touched these files becomes
-/// the summary, the rest become the description. Local, deterministic, offline.
+/// Offline fallback: newest prompt that touched these files.
 fn suggest_from_prompts(folder: &str, paths: &[String]) -> Result<Value, String> {
     let (folder, paths) = (folder.to_string(), paths.to_vec());
     let conn = crate::db::open()?;

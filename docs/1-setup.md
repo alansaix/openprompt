@@ -1,0 +1,113 @@
+# Setup
+
+Run the desktop app from a clean checkout, then configure GitHub sign-in if you
+want fetch/push to private repos.
+
+The product itself is summarised in the [README](../README.md). Capture and
+indexing: [Git Mode](./2-git-mode.md). Shipping a signed build:
+[macOS distribution](./6-mac-distribution.md).
+
+## Run
+
+```sh
+npm install
+npm run tauri dev     # dev
+npm run tauri build   # release bundle
+```
+
+On first launch macOS may ask for **Accessibility** permission (System Settings
+→ Privacy & Security → Accessibility) — required for Claude Desktop capture and
+Enhance. The dashboard shows a warning until it's granted.
+
+## Configuration
+
+Every build-time identifier lives in **`src/app-config.ts`**, each overridable
+by the matching `VITE_…` variable in `.env` (see `.env.example`). Nothing else
+reads `import.meta.env` directly.
+
+**A `.env` file is not a secret store.** Vite inlines every `VITE_*` value into
+the JavaScript bundle at build time, so anything you put there ships in
+plaintext inside the distributed app and can be read by unzipping it. A `.env`
+value and a hardcoded one are exactly as public as each other.
+
+| value                   | ships in the app | safe?                                                          |
+| ----------------------- | ---------------- | -------------------------------------------------------------- |
+| `VITE_GITHUB_CLIENT_ID` | yes              | yes — public identifier; the device flow has no secret         |
+| `OPENPROMPT_API_BASE`   | no               | Rust reads process env or project `.env` at startup (not Vite) |
+
+Signing in to OpenPrompt needs no configuration at all. `src-tauri/src/auth.rs`
+asks the website (`GET /api/desktop/auth-config`) which Cognito hosted-UI domain
+and app client to use, then runs authorization code + PKCE against it with
+`identity_provider=Google`. There is no client secret anywhere in the bundle, and
+the Google credentials live only in the Amplify backend of `openprompt-web`.
+
+If your `.env` still has `VITE_GOOGLE_CLIENT_ID` or `VITE_GOOGLE_CLIENT_SECRET`,
+delete them — nothing reads them.
+
+Anything that bills you, signs something, or grants server-side access does not
+belong in the desktop bundle — put it behind the hosted API
+(`src-tauri/src/hosted.rs` → openprompt.tech).
+
+Release-signing secrets are the other half of that rule. The Apple Developer ID
+keys, the updater key and (eventually) the Windows certificate are
+**build-machine** credentials, never bundle contents: they all live in
+`~/private_keys` (`openprompt-signing.env` there has the template
+`.env.signing.example`), outside the repo and outside `.env`. See
+[6. macOS](./6-mac-distribution.md). Windows and Linux are
+[9. Windows](./9-windows-distribution.md) and
+[10. Linux](./10-linux-distribution.md).
+
+## App settings
+
+- **GitHub** — sign in so fetch/push can authenticate (GitHub no longer accepts
+  passwords for git). **Connect with GitHub** runs the OAuth device flow: the
+  browser opens, you approve a short code, and the token is stored in
+  `~/.openprompt/github.json` — never in `store.json`. Needs
+  `VITE_GITHUB_CLIENT_ID` (below); a personal access token with the `repo` scope
+  works as a fallback. Git ops send the token only to `github.com`.
+- **Run on boot** — start OpenPrompt at login.
+- **Keep running in background** (default on) — closing the window keeps capture
+  and the tray alive; quit from the menu-bar item.
+
+## Shipping a build (GitHub sign-in)
+
+Register the OAuth app **once**, as the developer. Every user then signs in with
+their own GitHub account through it, and their token stays on their own machine.
+
+1. [github.com/settings/developers](https://github.com/settings/developers) →
+   **OAuth Apps** → **New OAuth App**.
+2. **Application name** is what users see on the consent screen. **Homepage URL**
+   and **Authorization callback URL** are required fields but unused by the
+   device flow — the homepage URL works for both.
+3. Tick **Enable Device Flow**. It is off by default, and without it GitHub
+   answers the sign-in request with `device_flow_disabled`.
+4. **Register application**, then copy the **Client ID** into `GITHUB_CLIENT_ID`
+   in `src/app-config.ts`. Don't generate a client secret; the device flow has
+   no use for one.
+
+That's it — `npm run tauri build` now produces a build where sign-in works for
+every user, with no per-machine configuration. The client ID is public by design
+and compiled into the bundle. `.env`'s `VITE_GITHUB_CLIENT_ID` overrides it for
+forks or a staging app, and the build refuses to run when neither is set
+(`ALLOW_NO_GITHUB_OAUTH=1` overrides, shipping token-only auth).
+
+An OAuth App rather than a GitHub App on purpose: OAuth app tokens are
+long-lived, while GitHub App user tokens expire after 8 hours.
+
+Per user, at runtime: the token lives in `~/.openprompt/github.json`, `0600`,
+never in `store.json`, and is re-checked at startup so an account revoked from
+github.com shows as disconnected.
+
+**Organization repos.** If a user's repo belongs to an org with OAuth app access
+restrictions enabled, an org owner has to approve the app once before pushes to
+it work. Personal repos are unaffected, and Settings → _Use a token instead_ is
+the way around a locked-down org.
+
+## Known limits
+
+- Claude Desktop AX capture is macOS-only (`lsappinfo` + Accessibility +
+  listen-only CGEventTap).
+- Transcript capture (Cursor, Claude Code, Codex, Antigravity) works on every
+  platform from the IDE's on-disk project folder.
+- Claude's closed Electron UI can't host an in-app button; the menu-bar item is
+  the equivalent.

@@ -1,21 +1,38 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
-  FileCheck2Icon,
+  DownloadIcon,
+  FileIcon,
+  FileTextIcon,
+  NotebookPenIcon,
   FolderIcon,
   FolderPlusIcon,
-  FileIcon,
+  LayersIcon,
+  MonitorSmartphoneIcon,
+  PauseIcon,
+  PlayIcon,
   PlusIcon,
   RefreshCwIcon,
+  Settings2Icon,
   Trash2Icon,
   XIcon,
+  type LucideIcon,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   DropdownMenu,
@@ -23,17 +40,36 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+} from '@/components/ui/sidebar';
+import { cn } from '@/lib/utils';
 import {
   addContextFiles,
   getContext,
   getStore,
+  createNote,
+  gitProject,
+  indexDetails,
   removeContextFiles,
   projectFolders,
   setProjectFolders,
   setProjectContext,
   syncContext,
-  syncIdeContext,
+  isActive,
+  isLocked,
+  type GitInfo,
+  type IndexDetails,
   type IndexProgress,
   type IndexResult,
   type ProjectContext,
@@ -41,25 +77,100 @@ import {
   type SkippedFile,
   type Store,
 } from '@/store';
-import { MAX_PROJECT_FOLDERS } from '@/components/nav-main';
+import { NoteEditor } from '@/components/workspace/note-editor';
+import { NotesPane } from '@/components/workspace/notes-pane';
+import { exportProjectPrompts } from '@/lib/export-prompts';
+import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
+import { MAX_PROJECT_FOLDERS, MAX_PROJECT_NAME_LEN } from '@/components/create-project-dialog';
+import { IdeIndexNotice } from '@/components/ide-index-card';
+import { IndexRepos } from '@/components/index-details';
+import { ProjectDevices } from '@/components/project-devices';
+import { fmtInt } from '@/lib/usage';
 import {
+  SettingsSection,
   settingsBodyTextClass,
-  settingsCardDescriptionClass,
-  settingsCardTitleClass,
   settingsFieldLabelClass,
   settingsPageClass,
-  settingsSectionTitleClass,
 } from '@/components/workspace/shared';
 
 const textareaClass =
   'min-h-32 w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30';
 
+/** General actions share one width so Pause, Export, and Delete line up. */
+const settingsActionClass = 'w-48 shrink-0';
+
+type ProjectSettingsNavId = 'general' | 'folders' | 'devices' | 'instructions' | 'notes' | 'index';
+
+const PROJECT_SETTINGS_NAV: { id: ProjectSettingsNavId; label: string; icon: LucideIcon }[] = [
+  { id: 'general', label: 'General', icon: Settings2Icon },
+  { id: 'folders', label: 'Folders', icon: FolderIcon },
+  { id: 'devices', label: 'Devices', icon: MonitorSmartphoneIcon },
+  { id: 'instructions', label: 'Instructions', icon: FileTextIcon },
+  { id: 'notes', label: 'Notes', icon: NotebookPenIcon },
+  { id: 'index', label: 'Index', icon: LayersIcon },
+];
+
+function ProjectNotes({ projectId }: { projectId: string }) {
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [title, setTitle] = useState('');
+  const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    setSelectedId(null);
+    setTitle('');
+  }, [projectId]);
+
+  const create = async () => {
+    try {
+      const note = await createNote(projectId);
+      setTitle('');
+      setSelectedId(note.id);
+      setRefresh(k => k + 1);
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1">
+      <div className="flex w-64 min-w-0 shrink-0 flex-col border-r">
+        <NotesPane
+          projectId={projectId}
+          selectedId={selectedId}
+          onSelect={setSelectedId}
+          onCreate={() => void create()}
+          onRenamed={(id, next) => {
+            if (id === selectedId) setTitle(next);
+          }}
+          refreshKey={refresh}
+        />
+      </div>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+        <NoteEditor
+          noteId={selectedId}
+          title={title}
+          onTitle={setTitle}
+          onMissing={() => {
+            setSelectedId(null);
+            setTitle('');
+            setRefresh(k => k + 1);
+          }}
+          onSaved={() => setRefresh(k => k + 1)}
+        />
+      </div>
+    </div>
+  );
+}
+
 function reportSkipped(skipped: SkippedFile[] | undefined) {
   if (!skipped?.length) return;
-  toast.error(
-    `${skipped.length} path${skipped.length > 1 ? 's' : ''} skipped: ` +
-      skipped.map(s => `${s.path.split('/').pop()} (${s.why})`).join(', ')
-  );
+  toast.error(`${skipped.length} path${skipped.length > 1 ? 's' : ''} skipped`, {
+    description:
+      skipped
+        .slice(0, 3)
+        .map(s => `${s.path.split(/[/\\]/).pop()} (${s.why})`)
+        .join(', ') + (skipped.length > 3 ? ` · +${skipped.length - 3} more` : ''),
+  });
 }
 
 function shortPath(p: string) {
@@ -99,7 +210,7 @@ function progressFrom(p: IndexProgress): ProgressState {
   }
   return {
     phase: 'done',
-    label: `Indexed ${p.prompts ?? 0} prompts · ${p.paths ?? 0} paths · ${p.added ?? 0} files`,
+    label: `Indexed ${p.prompts ?? 0} prompts · ${p.added ?? 0} files`,
     pct: 100,
     done: p.added ?? 0,
     total: p.added ?? 0,
@@ -107,29 +218,57 @@ function progressFrom(p: IndexProgress): ProgressState {
 }
 
 function toastResult(r: IndexResult, verb: string) {
-  const extra = r.contextFile ? ` · updated OpenPrompt.context.mdc` : '';
-  toast(
-    `${verb}: ${r.prompts} prompts, ${r.changeFiles} change files, ${r.paths} paths → ${r.files} files${extra}`
-  );
+  toast(`${verb}: ${r.files} file${r.files === 1 ? '' : 's'} indexed`);
 }
 
 export function ContextView({
   project,
   onStore,
+  onRename,
+  onToggleActive,
+  onDelete,
 }: {
   project: Project;
   onStore: (s: Store) => void;
+  onRename: (id: string, name: string) => void | Promise<void>;
+  onToggleActive: (id: string, active: boolean) => void | Promise<void>;
+  onDelete: (id: string) => void | Promise<void>;
 }) {
   const [ctx, setCtx] = useState<ProjectContext | null>(null);
   const [draft, setDraft] = useState('');
+  const [nameDraft, setNameDraft] = useState(project.name);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<ProgressState | null>(null);
   const [dropping, setDropping] = useState(false);
+  const [section, setSection] = useState<ProjectSettingsNavId>('general');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmDeleteProject, setConfirmDeleteProject] = useState(false);
 
-  // Folders are the routing key for the whole project, so editing them goes
-  // straight to the backend (which re-seeds the change baseline) rather than
-  // sitting in local state.
+  // Folders are the routing key: save to the backend, not local state.
   const folders = projectFolders(project);
+
+  // Each folder's repository: its branch for the index view, and whether it
+  // is gone from disk. A project keeps watching a folder that disappears - it
+  // may be an unmounted drive - so this page is where the user finds out which
+  // one and decides whether to drop it.
+  const [gitRepos, setGitRepos] = useState<GitInfo[]>([]);
+  useEffect(() => {
+    let live = true;
+    gitProject(project.id)
+      .then(g => live && setGitRepos(g.repos))
+      .catch(() => live && setGitRepos([]));
+    return () => {
+      live = false;
+    };
+  }, [project.id, JSON.stringify(folders)]);
+  const missing = useMemo(
+    () => new Set(gitRepos.filter(r => r.missing).map(r => r.folder)),
+    [gitRepos]
+  );
+
+  // A team that lists its repositories allows only clones of them as folders.
+  const rules = useTeamRules();
+  const listed = rules.repos;
   const saveFolders = async (next: string[]) => {
     try {
       onStore(await setProjectFolders(project.id, next));
@@ -154,7 +293,32 @@ export function ContextView({
     load();
   }, [load]);
 
-  // Background index jobs emit `context-index` — never block the UI thread waiting.
+  useEffect(() => {
+    setSection('general');
+    setConfirmDeleteProject(false);
+  }, [project.id]);
+
+  useEffect(() => {
+    setNameDraft(project.name);
+  }, [project.id, project.name]);
+
+  // What the index holds, folder by folder: read when the Index page opens,
+  // and again after every index job (each reloads `ctx`). It walks the
+  // folders on disk, so nothing reads it while the page is closed.
+  const [details, setDetails] = useState<IndexDetails | null>(null);
+  useEffect(() => {
+    if (section !== 'index') return;
+    let live = true;
+    indexDetails(project.id)
+      .then(d => live && setDetails(d))
+      .catch(e => live && toast.error(String(e)));
+    return () => {
+      live = false;
+    };
+  }, [project.id, section, ctx]);
+  useEffect(() => setDetails(null), [project.id]);
+
+  // Background index jobs emit `context-index` — never block the UI thread.
   useEffect(() => {
     let alive = true;
     const un = listen<IndexProgress>('context-index', e => {
@@ -264,6 +428,25 @@ export function ContextView({
     };
   }, [addPaths]);
 
+  const commitRename = () => {
+    const next = nameDraft.trim();
+    if (!next) {
+      setNameDraft(project.name);
+      return;
+    }
+    if (next === project.name) return;
+    void onRename(project.id, next);
+  };
+
+  const exportPrompts = (format: 'md' | 'txt') => {
+    void exportProjectPrompts(project, format)
+      .then(() => toast(format === 'md' ? 'Exported as Markdown' : 'Exported as text'))
+      .catch(e => toast.error(String(e)));
+  };
+
+  const monitoringOn = isActive(project);
+  const pauseLocked = monitoringOn && !rules.can('pauseProjects');
+
   const saveInstructions = async () => {
     try {
       onStore(await setProjectContext(project.id, { instructions: draft }));
@@ -279,336 +462,489 @@ export function ContextView({
   const promptCount = ctx?.promptCount ?? 0;
   const changeFileCount = ctx?.changeFileCount ?? 0;
   const fileCount = ctx?.fileCount ?? 0;
-  const hasIndex = promptCount > 0 || paths.length > 0 || fileCount > 0;
+  const agentTaskCount = ctx?.agentTaskCount ?? 0;
+  const noteCount = ctx?.noteCount ?? 0;
+  const hasIndex =
+    promptCount > 0 || paths.length > 0 || fileCount > 0 || noteCount > 0 || agentTaskCount > 0;
 
   return (
-    <div
-      className={`${settingsPageClass} ${
-        dropping ? 'outline-2 outline-dashed outline-primary' : ''
-      }`}
+    <SidebarProvider
+      className={cn(
+        'h-full min-h-0 flex-1',
+        dropping && 'outline-2 outline-dashed outline-primary'
+      )}
+      style={{ '--sidebar-width': '14rem' } as React.CSSProperties}
     >
-      <Card>
-        <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Project folders</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            These decide what belongs to {project.name}. A prompt typed in an IDE is filed here only
-            if its workspace is one of these folders — prompts from anywhere else are not saved,
-            even while this project is active.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3 pt-(--card-spacing)">
-          {folders.map(f => (
-            <div key={f} className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2">
-              <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
-              <span className="truncate text-sm font-normal leading-relaxed" title={f}>
-                {f}
-              </span>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                className="ml-auto"
-                disabled={folders.length === 1}
-                title={
-                  folders.length === 1
-                    ? 'A project needs at least one folder'
-                    : 'Stop watching this folder'
-                }
-                onClick={() => saveFolders(folders.filter(x => x !== f))}
-              >
-                <XIcon />
-                <span className="sr-only">Remove {f}</span>
-              </Button>
-            </div>
-          ))}
-          <Button
-            variant="outline"
-            disabled={folders.length >= MAX_PROJECT_FOLDERS}
-            title={
-              folders.length >= MAX_PROJECT_FOLDERS
-                ? `A project can have at most ${MAX_PROJECT_FOLDERS} folders`
-                : 'Add project folder'
-            }
-            onClick={async () => {
-              if (folders.length >= MAX_PROJECT_FOLDERS) return;
-              const picked = await open({
-                directory: true,
-                multiple: true,
-                title: 'Add project folder',
-              });
-              if (!picked) return;
-              const list = Array.isArray(picked) ? picked : [picked];
-              const room = MAX_PROJECT_FOLDERS - folders.length;
-              const next = [...folders, ...list.filter(p => !folders.includes(p)).slice(0, room)];
-              await saveFolders(next);
-            }}
-          >
-            <FolderPlusIcon />
-            Add folder ({folders.length}/{MAX_PROJECT_FOLDERS})
-          </Button>
-        </CardContent>
-      </Card>
+      <Sidebar
+        collapsible="none"
+        className="border-r"
+        role="navigation"
+        aria-label="Project settings"
+      >
+        <SidebarContent>
+          <SidebarGroup>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {PROJECT_SETTINGS_NAV.map(item => (
+                  <SidebarMenuItem key={item.id}>
+                    <SidebarMenuButton
+                      isActive={section === item.id}
+                      onClick={() => setSection(item.id)}
+                    >
+                      <item.icon />
+                      <span>{item.label}</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        </SidebarContent>
+      </Sidebar>
+      <SidebarInset className="flex min-h-0 flex-col overflow-hidden">
+        {section === 'notes' ? (
+          <ProjectNotes projectId={project.id} />
+        ) : (
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
+            <div className={settingsPageClass}>
+              <IdeIndexNotice key={project.id} />
+              {section === 'general' && (
+                <>
+                  <SettingsSection
+                    title="Name"
+                    description="Shown in the project list and in the top bar."
+                  >
+                    <Input
+                      value={nameDraft}
+                      maxLength={MAX_PROJECT_NAME_LEN}
+                      aria-label="Project name"
+                      onChange={e => setNameDraft(e.target.value)}
+                      onBlur={commitRename}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') e.currentTarget.blur();
+                      }}
+                    />
+                  </SettingsSection>
 
-      <Card>
-        <CardHeader className="border-b">
-          <CardTitle className={settingsCardTitleClass}>Settings for {project.name}</CardTitle>
-          <CardDescription className={settingsCardDescriptionClass}>
-            Instructions, this project&apos;s saved prompts (with change files), and any paths you
-            add — shareable with any IDE.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-5 pt-(--card-spacing)">
-          <div className="flex items-start gap-3">
-            <Checkbox
-              id="context-on"
-              checked={enabled}
-              onCheckedChange={async v => {
-                try {
-                  onStore(await setProjectContext(project.id, { enabled: v === true }));
-                  await load();
-                } catch (e) {
-                  toast.error(String(e));
-                }
-              }}
-            />
-            <div className="space-y-1">
-              <Label htmlFor="context-on" className={settingsFieldLabelClass}>
-                Send with Enhance
-              </Label>
-              <p className={settingsBodyTextClass}>
-                When on, your instructions, saved prompts, and indexed files go with every Enhance
-                and can be shared to other IDEs. Turn off to pause — nothing is deleted.
-              </p>
-            </div>
-          </div>
+                  <SettingsSection
+                    title="Monitoring"
+                    description={
+                      monitoringOn
+                        ? 'Prompts typed in these folders are saved.'
+                        : 'Monitoring is paused. Prompts typed here are not saved until you resume.'
+                    }
+                  >
+                    <Button
+                      variant="outline"
+                      className={settingsActionClass}
+                      disabled={isLocked(project) || pauseLocked}
+                      title={pauseLocked ? LOCKED_BY_TEAM : undefined}
+                      onClick={() => void onToggleActive(project.id, !monitoringOn)}
+                    >
+                      {monitoringOn ? <PauseIcon /> : <PlayIcon />}
+                      {monitoringOn ? 'Pause monitoring' : 'Resume monitoring'}
+                    </Button>
+                  </SettingsSection>
 
-          <div className="space-y-3">
-            <div>
-              <h3 className={settingsSectionTitleClass}>Instructions</h3>
-              <p className={settingsBodyTextClass}>
-                Standing rules — stack, conventions, things never to do.
-              </p>
-            </div>
-            <textarea
-              className={`${textareaClass} font-normal`}
-              value={draft}
-              placeholder={
-                'e.g. TypeScript strict mode, pnpm not npm, never edit files under generated/.'
-              }
-              onChange={e => setDraft(e.target.value)}
-            />
-            <div className="flex items-center gap-2">
-              <Button disabled={draft === ctx?.instructions} onClick={saveInstructions}>
-                Save instructions
-              </Button>
-              {draft !== ctx?.instructions && (
-                <Button variant="ghost" onClick={() => setDraft(ctx?.instructions ?? '')}>
-                  Discard
-                </Button>
+                  {rules.can('exportPrompts') && (
+                    <SettingsSection
+                      title="Export prompts"
+                      description="Download the prompts in this project as a file."
+                    >
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          variant="outline"
+                          className={settingsActionClass}
+                          onClick={() => exportPrompts('md')}
+                        >
+                          <DownloadIcon />
+                          Markdown (.md)
+                        </Button>
+                        <Button
+                          variant="outline"
+                          className={settingsActionClass}
+                          onClick={() => exportPrompts('txt')}
+                        >
+                          <DownloadIcon />
+                          Text (.txt)
+                        </Button>
+                      </div>
+                    </SettingsSection>
+                  )}
+
+                  {rules.can('deleteProjects') && (
+                    <SettingsSection
+                      title="Delete project"
+                      description="Permanently delete this project and all of its prompts."
+                    >
+                      <Button
+                        variant="destructive"
+                        className={settingsActionClass}
+                        onClick={() => setConfirmDeleteProject(true)}
+                      >
+                        <Trash2Icon />
+                        Delete project
+                      </Button>
+                    </SettingsSection>
+                  )}
+                </>
               )}
+
+              {section === 'folders' && (
+                <SettingsSection
+                  title="Project folders"
+                  description="IDE prompts are saved here only if they were typed in one of these folders."
+                >
+                  <div className="space-y-3">
+                    {folders.map(f => (
+                      <div key={f} className="flex items-center gap-2 py-1">
+                        <FolderIcon
+                          className={`size-4 shrink-0 ${
+                            missing.has(f) ? 'text-destructive' : 'text-muted-foreground'
+                          }`}
+                        />
+                        <span className="truncate text-sm font-normal leading-relaxed" title={f}>
+                          {f}
+                        </span>
+                        {missing.has(f) && (
+                          <span
+                            className="shrink-0 rounded-md border border-destructive/40 px-1.5 py-0.5 text-xs text-destructive"
+                            title="Deleted, moved, or on a drive that isn't mounted"
+                          >
+                            Missing
+                          </span>
+                        )}
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          className="ml-auto"
+                          disabled={folders.length === 1}
+                          title={
+                            folders.length === 1
+                              ? 'A project needs at least one folder'
+                              : 'Stop watching this folder'
+                          }
+                          onClick={() => saveFolders(folders.filter(x => x !== f))}
+                        >
+                          <XIcon />
+                          <span className="sr-only">Remove {f}</span>
+                        </Button>
+                      </div>
+                    ))}
+                    <Button
+                      variant="outline"
+                      disabled={folders.length >= MAX_PROJECT_FOLDERS}
+                      title={
+                        folders.length >= MAX_PROJECT_FOLDERS
+                          ? `A project can have at most ${MAX_PROJECT_FOLDERS} folders`
+                          : 'Add project folder'
+                      }
+                      onClick={async () => {
+                        if (folders.length >= MAX_PROJECT_FOLDERS) return;
+                        const picked = await open({
+                          directory: true,
+                          multiple: true,
+                          title: 'Add project folder',
+                        });
+                        if (!picked) return;
+                        const list = Array.isArray(picked) ? picked : [picked];
+                        const room = MAX_PROJECT_FOLDERS - folders.length;
+                        const next = [
+                          ...folders,
+                          ...list.filter(p => !folders.includes(p)).slice(0, room),
+                        ];
+                        await saveFolders(next);
+                      }}
+                    >
+                      <FolderPlusIcon />
+                      Add folder ({folders.length}/{MAX_PROJECT_FOLDERS})
+                    </Button>
+                    {listed && (
+                      <p className="text-xs text-muted-foreground">
+                        Your team allows only clones of its repositories:{' '}
+                        {listed.length ? listed.join(', ') : 'none listed yet'}.
+                      </p>
+                    )}
+                  </div>
+                </SettingsSection>
+              )}
+
+              {section === 'devices' && <ProjectDevices project={project} onStore={onStore} />}
+
+              {section === 'instructions' && (
+                <SettingsSection
+                  title="Instructions"
+                  description="Standing rules for this project: stack, conventions, and what never to do."
+                >
+                  <div className="space-y-5">
+                    <div className="flex items-start gap-3">
+                      <Checkbox
+                        id="context-on"
+                        checked={enabled}
+                        onCheckedChange={async v => {
+                          try {
+                            onStore(await setProjectContext(project.id, { enabled: v === true }));
+                            await load();
+                          } catch (e) {
+                            toast.error(String(e));
+                          }
+                        }}
+                      />
+                      <div className="space-y-1">
+                        <Label htmlFor="context-on" className={settingsFieldLabelClass}>
+                          Send with Enhance
+                        </Label>
+                        <p className={settingsBodyTextClass}>
+                          Include this project&apos;s context in Enhance. Off pauses it without
+                          deleting anything.
+                        </p>
+                      </div>
+                    </div>
+                    <textarea
+                      className={`${textareaClass} font-normal`}
+                      value={draft}
+                      placeholder={
+                        'e.g. TypeScript strict mode, pnpm not npm, never edit files under generated/.'
+                      }
+                      onChange={e => setDraft(e.target.value)}
+                    />
+                    <div className="flex items-center gap-2">
+                      <Button disabled={draft === ctx?.instructions} onClick={saveInstructions}>
+                        Save instructions
+                      </Button>
+                      {draft !== ctx?.instructions && (
+                        <Button variant="ghost" onClick={() => setDraft(ctx?.instructions ?? '')}>
+                          Discard
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </SettingsSection>
+              )}
+
+              {section === 'index' && (
+                <SettingsSection
+                  title="Index"
+                  description="Saved prompts, notes, chats, and files. Sync rebuilds it."
+                >
+                  <div className="space-y-3">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        {progress ? (
+                          <>
+                            <span className={cn(settingsBodyTextClass, 'truncate')}>
+                              {progress.label}
+                            </span>
+                            <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
+                              {progress.phase === 'scanning'
+                                ? '…'
+                                : `${progress.done} / ${progress.total}`}
+                            </span>
+                          </>
+                        ) : !hasIndex ? (
+                          <>
+                            <span className={settingsBodyTextClass}>Not indexed yet</span>
+                            <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
+                              0 / 0
+                            </span>
+                          </>
+                        ) : (
+                          <span
+                            className={cn(
+                              settingsBodyTextClass,
+                              'flex flex-wrap items-center gap-x-1.5 gap-y-1'
+                            )}
+                          >
+                            <span>{promptCount.toLocaleString()} prompts</span>
+                            <span>· {changeFileCount.toLocaleString()} change files</span>
+                            <span>· {fileCount.toLocaleString()} files</span>
+                            {agentTaskCount > 0 && (
+                              <span title="Agent Mode chats folded into this index">
+                                · {agentTaskCount.toLocaleString()} chats
+                              </span>
+                            )}
+                            {noteCount > 0 && (
+                              <span title="Project notes folded into this index">
+                                · {noteCount.toLocaleString()} notes
+                              </span>
+                            )}
+                            {!enabled ? <span>· paused</span> : null}
+                          </span>
+                        )}
+                      </div>
+                      <div className="h-2 overflow-hidden rounded-full bg-muted">
+                        <div
+                          className={`h-full rounded-full bg-primary transition-all ${
+                            progress?.pct === null ? 'w-1/3 animate-pulse' : ''
+                          }`}
+                          style={
+                            progress?.pct === null
+                              ? undefined
+                              : { width: `${progress?.pct ?? (hasIndex ? 100 : 0)}%` }
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-nowrap items-center gap-2 overflow-x-auto [&>*]:shrink-0">
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
+                            <Button disabled={busy} title="Add folder or files to the index" />
+                          }
+                        >
+                          <PlusIcon />
+                          Add
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="start">
+                          <DropdownMenuItem onClick={() => void pickFolder()}>
+                            <FolderIcon />
+                            Folder…
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onClick={() => void pickFiles()}>
+                            <FileIcon />
+                            Files…
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                      <Button
+                        variant="outline"
+                        disabled={busy}
+                        title="Rebuild the index"
+                        onClick={() => void startJob(() => syncContext(project.id), 'Synced')}
+                      >
+                        <RefreshCwIcon className={busy && progress ? 'animate-spin' : undefined} />
+                        Sync
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        className="text-destructive hover:text-destructive"
+                        disabled={busy}
+                        title="Clear the index"
+                        onClick={() => setConfirmDelete(true)}
+                      >
+                        <Trash2Icon />
+                        Delete index
+                      </Button>
+                    </div>
+
+                    {paths.length > 0 && (
+                      <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto">
+                        {paths.map(p => (
+                          <li
+                            key={p.path}
+                            className="flex items-center gap-2 py-2 text-sm font-normal"
+                          >
+                            {p.kind === 'folder' ? (
+                              <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+                            ) : (
+                              <FileIcon className="size-4 shrink-0 text-muted-foreground" />
+                            )}
+                            <span className="truncate leading-relaxed" title={p.path}>
+                              {p.path}
+                            </span>
+                            <Badge variant="outline" className="ml-auto h-5 shrink-0 text-sm">
+                              {(() => {
+                                const n = details?.roots.find(r => r.path === p.path)?.files;
+                                return n === undefined
+                                  ? p.kind
+                                  : `${fmtInt(n)} file${n === 1 ? '' : 's'}`;
+                              })()}
+                            </Badge>
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              title="Remove from index"
+                              disabled={busy}
+                              onClick={() =>
+                                void startJob(
+                                  () => removeContextFiles(project.id, [p.path]),
+                                  'Updated'
+                                )
+                              }
+                            >
+                              <XIcon />
+                              <span className="sr-only">Remove {p.path}</span>
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </SettingsSection>
+              )}
+
+              {section === 'index' && <IndexRepos details={details} git={gitRepos} />}
             </div>
           </div>
-
-          <div className="space-y-3 border-t pt-5">
-            <div>
-              <h3 className={settingsSectionTitleClass}>Project index</h3>
-              <p className={settingsBodyTextClass}>
-                Indexes saved prompts and their change files first. Optionally add files or folders.
-                Sync picks up new prompts and refreshes paths.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 text-sm font-normal">
-                {progress ? (
-                  <>
-                    <span className="truncate text-muted-foreground">{progress.label}</span>
-                    <span className="shrink-0 tabular-nums text-muted-foreground">
-                      {progress.phase === 'scanning' ? '…' : `${progress.done} / ${progress.total}`}
-                    </span>
-                  </>
-                ) : !hasIndex ? (
-                  <>
-                    <span className="text-muted-foreground">Not indexed yet</span>
-                    <span className="shrink-0 tabular-nums text-muted-foreground">0 / 0</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="flex flex-wrap items-center gap-2 text-muted-foreground">
-                      <Badge variant={enabled ? 'secondary' : 'outline'}>
-                        {promptCount.toLocaleString()} prompts
-                      </Badge>
-                      <span>{changeFileCount.toLocaleString()} change files</span>
-                      <span>· {paths.length.toLocaleString()} paths</span>
-                      <span>· {fileCount.toLocaleString()} files</span>
-                      {!enabled ? ' · paused' : ''}
-                    </span>
-                  </>
-                )}
-              </div>
-              <div className="h-2 overflow-hidden rounded-full bg-muted">
-                <div
-                  className={`h-full rounded-full bg-primary transition-all ${
-                    progress?.pct === null ? 'w-1/3 animate-pulse' : ''
-                  }`}
-                  style={
-                    progress?.pct === null
-                      ? undefined
-                      : { width: `${progress?.pct ?? (hasIndex ? 100 : 0)}%` }
-                  }
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={<Button disabled={busy} title="Add folder or files to the index" />}
-                >
-                  <PlusIcon />
-                  Add
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start">
-                  <DropdownMenuItem onClick={() => void pickFolder()}>
-                    <FolderIcon />
-                    Folder…
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => void pickFiles()}>
-                    <FileIcon />
-                    Files…
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <Button
-                variant="outline"
-                disabled={busy}
-                title="Pick up new prompts and refresh path contents"
-                onClick={() => void startJob(() => syncContext(project.id), 'Synced')}
-              >
-                <RefreshCwIcon className={busy && progress ? 'animate-spin' : undefined} />
-                Sync
-              </Button>
-              <Button
-                variant="ghost"
-                className="text-destructive hover:text-destructive"
-                disabled={busy || (!hasIndex && paths.length === 0)}
-                title="Clear user paths and indexed file contents"
-                onClick={async () => {
+        )}
+      </SidebarInset>
+      <AlertDialog open={confirmDeleteProject} onOpenChange={setConfirmDeleteProject}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete project?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will permanently delete{' '}
+              <span className="font-medium text-foreground">{project.name}</span> and all of its
+              prompts. This action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="h-9"
+              variant="destructive"
+              onClick={() => {
+                setConfirmDeleteProject(false);
+                void onDelete(project.id);
+              }}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog
+        open={confirmDelete}
+        onOpenChange={open => !busy && !open && setConfirmDelete(false)}
+      >
+        <AlertDialogContent className="data-[size=default]:sm:max-w-md">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this index?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Clears indexed prompts, notes, chats, and added paths. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-9" disabled={busy}>
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              className="h-9 bg-destructive text-white hover:bg-destructive/90"
+              disabled={busy}
+              onClick={e => {
+                e.preventDefault();
+                void (async () => {
+                  setBusy(true);
                   try {
                     await removeContextFiles(project.id, [], true);
                     onStore(await getStore());
                     await load();
+                    setConfirmDelete(false);
                     toast('Index deleted');
-                  } catch (e) {
-                    toast.error(String(e));
-                  }
-                }}
-              >
-                <Trash2Icon />
-                Delete index
-              </Button>
-            </div>
-
-            {paths.length > 0 && (
-              <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto">
-                {paths.map(p => (
-                  <li
-                    key={p.path}
-                    className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2 text-sm font-normal"
-                  >
-                    {p.kind === 'folder' ? (
-                      <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
-                    ) : (
-                      <FileIcon className="size-4 shrink-0 text-muted-foreground" />
-                    )}
-                    <span className="truncate leading-relaxed" title={p.path}>
-                      {p.path}
-                    </span>
-                    <Badge variant="outline" className="ml-auto shrink-0">
-                      {p.kind}
-                    </Badge>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      title="Remove from index"
-                      disabled={busy}
-                      onClick={() =>
-                        void startJob(() => removeContextFiles(project.id, [p.path]), 'Updated')
-                      }
-                    >
-                      <XIcon />
-                      <span className="sr-only">Remove {p.path}</span>
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-
-          <div className="space-y-3 border-t pt-5">
-            <div>
-              <h3 className={settingsSectionTitleClass}>Project context file</h3>
-              <p className={settingsBodyTextClass}>
-                Saves instructions, prompts, and indexed paths into{' '}
-                <code className="rounded bg-muted px-1 py-0.5 text-xs">OpenPrompt.context.mdc</code>{' '}
-                in this project&apos;s folder — one file every IDE can read. Sync keeps it up to
-                date once it exists.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                disabled={busy}
-                title="Write OpenPrompt.context.mdc into the project folder"
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    const r = await syncIdeContext(project.id, true);
-                    toast(
-                      r.written.length
-                        ? `Wrote ${r.written.join(', ')} in ${r.folder}`
-                        : `Already up to date in ${r.folder}`
-                    );
-                  } catch (e) {
-                    toast.error(String(e));
+                  } catch (err) {
+                    toast.error(String(err));
                   } finally {
                     setBusy(false);
                   }
-                }}
-              >
-                <FileCheck2Icon />
-                Write to project
-              </Button>
-              <Button
-                variant="ghost"
-                className="text-destructive hover:text-destructive"
-                disabled={busy}
-                title="Delete OpenPrompt.context.mdc from the project folder"
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    const r = await syncIdeContext(project.id, false);
-                    toast(
-                      r.written.length
-                        ? `Removed ${r.written.join(', ')} from ${r.folder}`
-                        : 'Nothing to remove'
-                    );
-                  } catch (e) {
-                    toast.error(String(e));
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                <Trash2Icon />
-                Remove from project
-              </Button>
-            </div>
-            <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">
-              Uses the folder from your latest IDE prompt. MCP:{' '}
-              <code className="rounded bg-muted px-1 py-0.5">get_project_context</code>.
-            </p>
-          </div>
-        </CardContent>
-      </Card>
-    </div>
+                })();
+              }}
+            >
+              {busy ? 'Deleting…' : 'Delete index'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </SidebarProvider>
   );
 }

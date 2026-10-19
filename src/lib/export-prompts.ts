@@ -1,4 +1,4 @@
-import type { Project } from '@/store';
+import { getStore, teamRules, type Project } from '@/store';
 
 function slug(name: string) {
   return (
@@ -21,7 +21,7 @@ function downloadFile(filename: string, content: string, mime: string) {
 }
 
 function sortedPrompts(project: Project) {
-  return [...project.prompts].sort((a, b) => b.at - a.at);
+  return [...(project.prompts ?? [])].sort((a, b) => b.at - a.at);
 }
 
 function toMarkdown(project: Project) {
@@ -63,11 +63,23 @@ function toText(project: Project) {
 
 export type ExportFormat = 'md' | 'txt';
 
-export function exportProjectPrompts(project: Project, format: ExportFormat) {
-  const base = `aipub-${slug(project.name)}-prompts`;
+export async function exportProjectPrompts(project: Project, format: ExportFormat) {
+  // The download happens here, in the window, so this is where the team's rule holds.
+  if ((await teamRules()).deny.includes('exportPrompts')) {
+    throw new Error(
+      'Your team has turned off exporting prompts. Ask your team owner if you need it.'
+    );
+  }
+  let source = project;
+  if (!project.prompts?.length) {
+    const store = await getStore(project.id);
+    const full = store.projects.find(p => p.id === project.id);
+    if (full?.prompts) source = { ...project, prompts: full.prompts };
+  }
+  const base = `openprompt-${slug(project.name)}-prompts`;
   if (format === 'md') {
-    downloadFile(`${base}.md`, toMarkdown(project), 'text/markdown;charset=utf-8');
+    downloadFile(`${base}.md`, toMarkdown(source), 'text/markdown;charset=utf-8');
   } else {
-    downloadFile(`${base}.txt`, toText(project), 'text/plain;charset=utf-8');
+    downloadFile(`${base}.txt`, toText(source), 'text/plain;charset=utf-8');
   }
 }

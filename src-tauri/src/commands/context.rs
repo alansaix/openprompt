@@ -1,17 +1,12 @@
-//! Per-project context: instructions, the file index, and the background jobs
-//! that rebuild it.
-//!
-//! Indexing is slow and must never block the UI, so every entry point here
-//! returns immediately and reports progress through `context-index` events.
+//! Per-project instructions and file index; progress via `context-index` events.
 
 use serde_json::{json, Value};
 
-use crate::store::{read_store, write_store};
+use crate::store::read_store;
 
 use super::{projects::get_store, INDEXING};
 
-/// Custom instructions and the context / index on/off switches. Each field is
-/// optional so the UI can save any one alone.
+/// Custom instructions and context / index switches. Each field is optional.
 #[tauri::command]
 pub fn set_project_context(
     id: String,
@@ -19,24 +14,25 @@ pub fn set_project_context(
     enabled: Option<bool>,
     index_on: Option<bool>,
 ) -> Result<Value, String> {
-    let mut store = read_store();
-    let proj = store["projects"]
-        .as_array_mut()
-        .ok_or("corrupt store")?
-        .iter_mut()
-        .find(|p| p["id"].as_str() == Some(id.as_str()))
-        .ok_or("Project not found")?;
-    if let Some(text) = instructions {
-        proj["instructions"] = json!(text.trim());
-    }
-    if let Some(on) = enabled {
-        proj["contextOn"] = json!(on);
-    }
-    if let Some(on) = index_on {
-        proj["indexOn"] = json!(on);
-    }
-    write_store(&store)?;
-    Ok(get_store())
+    crate::store::update(|store| {
+        let proj = store["projects"]
+            .as_array_mut()
+            .ok_or("corrupt store")?
+            .iter_mut()
+            .find(|p| p["id"].as_str() == Some(id.as_str()))
+            .ok_or("Project not found")?;
+        if let Some(text) = instructions {
+            proj["instructions"] = json!(text.trim());
+        }
+        if let Some(on) = enabled {
+            proj["contextOn"] = json!(on);
+        }
+        if let Some(on) = index_on {
+            proj["indexOn"] = json!(on);
+        }
+        Ok(())
+    })?;
+    Ok(get_store(None))
 }
 
 /// The project's context as the panel shows it.
@@ -53,19 +49,26 @@ pub fn get_context(project_id: String) -> Result<Value, String> {
     Ok(out)
 }
 
-/// Add file/folder roots to the project index, then rebuild (prompts + paths).
-/// Runs fully in the background — returns immediately; progress via `context-index` events.
+/// What the index holds, repository by repository, for the Index page.
+#[tauri::command(async)]
+pub fn index_details(project_id: String) -> Result<Value, String> {
+    let store = read_store();
+    let conn = crate::db::open()?;
+    Ok(crate::context::details(&conn, &store, &project_id, true))
+}
+
+/// Add index roots and rebuild in the background (`context-index` events).
 #[tauri::command]
 pub fn add_context_files(
     app: tauri::AppHandle,
     project_id: String,
     paths: Vec<String>,
 ) -> Result<Value, String> {
+    // Project indexing is available on Free and Pro (see pricing).
     start_index_job(app, project_id, IndexAction::Add(paths))
 }
 
-/// Remove user path roots. `clear: true` wipes instantly; otherwise rebuilds
-/// in the background.
+/// Remove user path roots. `clear: true` wipes now; else rebuilds in the background.
 #[tauri::command]
 pub fn remove_context_files(
     app: tauri::AppHandle,
@@ -75,7 +78,9 @@ pub fn remove_context_files(
 ) -> Result<Value, String> {
     if clear == Some(true) {
         let n = crate::context::clear(&crate::db::open()?, &project_id)?;
-        return Ok(json!({ "cleared": n, "started": false }));
+        // Same click also clears any context file an earlier version wrote.
+        let removed = crate::context::remove_leftovers(&project_id).len();
+        return Ok(json!({ "cleared": n, "removed": removed, "started": false }));
     }
     start_index_job(app, project_id, IndexAction::Remove(paths))
 }
@@ -84,20 +89,6 @@ pub fn remove_context_files(
 #[tauri::command]
 pub fn sync_context(app: tauri::AppHandle, project_id: String) -> Result<Value, String> {
     start_index_job(app, project_id, IndexAction::Sync)
-}
-
-/// The project's context as markdown (MCP / legacy).
-#[tauri::command(async)]
-pub fn context_bundle(project_id: String) -> Result<String, String> {
-    crate::context::bundle(&project_id)
-}
-
-/// Write or remove `OpenPrompt.context.mdc` in the project's folder.
-#[tauri::command]
-pub async fn sync_ide_context(project_id: String, write: bool) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || crate::context::sync_ide_files(&project_id, write))
-        .await
-        .map_err(|e| e.to_string())?
 }
 
 // -- background index jobs (don't block the UI) --
@@ -131,7 +122,7 @@ fn start_index_job(
                 return;
             }
             let now = Instant::now();
-            // hard cap UI traffic — Channel floods were freezing the webview
+            // hard cap UI traffic - Channel floods were freezing the webview
             if now.duration_since(last_emit) < Duration::from_millis(300) {
                 return;
             }
@@ -145,32 +136,30 @@ fn start_index_job(
                 IndexAction::Sync => {
                     let mut out =
                         crate::context::reindex(&crate::db::open()?, &project_id, Some(&mut send))?;
-                    if let Some(w) = crate::context::refresh_context_file_if_present(&project_id) {
-                        out["contextFile"] = w;
+                    // Nothing is written into the folders any more; Sync takes out
+                    // what earlier versions left there.
+                    let gone = crate::context::remove_leftovers(&project_id);
+                    if !gone.is_empty() {
+                        out["removed"] = json!(gone);
                     }
                     Ok(out)
                 }
-                IndexAction::Add(paths) => {
-                    crate::context::add_paths(&crate::db::open()?, &project_id, &paths, Some(&mut send))
-                }
-                IndexAction::Remove(paths) => {
-                    crate::context::remove_paths(
-                        &crate::db::open()?,
-                        &project_id,
-                        &paths,
-                        Some(&mut send),
-                    )
-                }
+                IndexAction::Add(paths) => crate::context::add_paths(
+                    &crate::db::open()?,
+                    &project_id,
+                    &paths,
+                    Some(&mut send),
+                ),
+                IndexAction::Remove(paths) => crate::context::remove_paths(
+                    &crate::db::open()?,
+                    &project_id,
+                    &paths,
+                    Some(&mut send),
+                ),
             }
         })();
 
         INDEXING.store(false, Ordering::SeqCst);
-
-        if result.is_ok() {
-            if let Ok(conn) = crate::db::open() {
-                crate::embed::embed_missing(&conn, &project_id);
-            }
-        }
 
         match result {
             Ok(mut r) => {
@@ -192,4 +181,19 @@ fn start_index_job(
     });
 
     Ok(json!({ "started": true }))
+}
+
+/// The project index MCP server: the switch, and which installed IDEs have it.
+#[tauri::command(async)]
+pub fn ide_index_status() -> Value {
+    crate::mcp::install::status()
+}
+
+/// Register (or remove) the project index MCP server in every installed IDE.
+#[tauri::command(async)]
+pub fn ide_index_set(on: bool) -> Result<Value, String> {
+    if on {
+        crate::policy::check(crate::policy::Rule::ConnectApps)?;
+    }
+    crate::mcp::install::set(on)
 }

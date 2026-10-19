@@ -1,22 +1,37 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
-import { ThemeProvider } from 'next-themes';
-import { TooltipProvider } from '@/components/ui/tooltip';
-import { Toaster } from '@/components/ui/sonner';
-import App from './App';
-import { EnhancePopupShell } from './enhance-popup';
 
 const root = document.getElementById('root') as HTMLElement;
-const isEnhancePopup = getCurrentWebviewWindow().label === 'enhance-popup';
+const label = getCurrentWebviewWindow().label;
 
-ReactDOM.createRoot(root).render(
-  <React.StrictMode>
-    <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
-      <TooltipProvider>
-        {isEnhancePopup ? <EnhancePopupShell /> : <App />}
-        {!isEnhancePopup && <Toaster />}
-      </TooltipProvider>
-    </ThemeProvider>
-  </React.StrictMode>
-);
+// Each window loads only its own screen. A static import here put the main app
+// (and its syntax highlighter) into the notch as well.
+if (label === 'notch') {
+  document.documentElement.classList.add('notch-root');
+  void import('./notch/notch-app').then(({ NotchApp }) => {
+    ReactDOM.createRoot(root).render(
+      <React.StrictMode>
+        <NotchApp />
+      </React.StrictMode>
+    );
+  });
+} else {
+  void Promise.all([
+    import('./App'),
+    import('next-themes'),
+    import('@/components/ui/tooltip'),
+    import('@/components/ui/sonner'),
+  ]).then(([{ default: App }, { ThemeProvider }, { TooltipProvider }, { Toaster }]) => {
+    ReactDOM.createRoot(root).render(
+      <React.StrictMode>
+        <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
+          <TooltipProvider>
+            <App />
+            <Toaster />
+          </TooltipProvider>
+        </ThemeProvider>
+      </React.StrictMode>
+    );
+  });
+}

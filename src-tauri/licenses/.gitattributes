@@ -1,0 +1,5 @@
+# Copied verbatim from choosealicense.com and embedded with include_str!, so
+# the bytes written into a LICENSE file must be upstream's. `-text` turns off
+# end-of-line conversion, which the repo's `* text=auto` would otherwise apply
+# per platform.
+* -text

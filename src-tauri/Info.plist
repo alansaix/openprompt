@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Merged into the app's Info.plist at bundle time (Tauri picks this file up
+  automatically on macOS).
+
+  Every string here is a *purpose string*: macOS shows it verbatim in the system
+  prompt, and App Review rejects placeholders or vague ones. Each says what
+  OpenPrompt does with the access and why the user is being asked, in the same
+  terms as the in-app permission prompt that precedes it.
+-->
+<plist version="1.0">
+<dict>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>OpenPrompt reads and writes files in the project folders you add, so it can capture your prompts, track what changed, and let a coding agent you choose work on them.</string>
+
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>OpenPrompt needs this to work on a project you keep on your Desktop. It only reads folders you add to a project.</string>
+
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>OpenPrompt needs this to work on a project you keep in Downloads. It only reads folders you add to a project.</string>
+
+    <key>NSAppleEventsUsageDescription</key>
+    <string>OpenPrompt reads the prompt you are typing in your IDE so it can improve it when you ask. It never sends anything without you pressing Enhance.</string>
+
+    <!-- The app is a developer tool: it is only useful with a running IDE and
+         local CLIs, so it declares no background modes and no location, camera,
+         microphone, contacts or calendar access. Nothing here is optional
+         cover - if a key is absent, the app does not use that capability. -->
+</dict>
+</plist>

@@ -1,0 +1,724 @@
+// The usage notch window: a black pill on the right screen edge with one ring
+// per agent, and a hover card with its limit windows and live sessions. The
+// Enhance cell on top rewrites the prompt typed in another app.
+// A port of Codenotch's notch page; the state comes whole from the Rust side
+// (src-tauri/src/notch), so this file only draws it and reports geometry.
+
+import * as React from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { Loader2Icon, MinusIcon, PenLineIcon, PencilIcon, SquareIcon } from 'lucide-react';
+
+import {
+  NOTCH_EVENT,
+  enhanceStatus,
+  enhanceCancel,
+  enhanceTrigger,
+  notchReady,
+  notchState,
+  setNotchConfig,
+  type EnhanceStatus,
+  type NotchCell,
+  type NotchSession,
+  type NotchSnapshot,
+  type NotchWindow,
+  type NotchWorkState,
+} from '@/store';
+
+import { fmtTokens, hasMeasured, measuredLines, measuredSource } from '@/lib/measured-usage';
+import { QUOTA_STALE_MS, claudeQuotaCurrent } from '@/lib/notch-quota';
+import './notch.css';
+
+const AMPLE = '#00FF88';
+const WATCH = '#F2FF00';
+const CRIT = '#FF3F00';
+const TRACK = '#303030';
+const INK = '#FFFFFF';
+/** Designed page height - the window is this times the chosen size. */
+const PAGE_H = 680;
+/** The card is clipped, not scrolled; rows past this are counted instead. */
+const SESSION_ROWS = 5;
+/** The pointer has to be gone this long before the card closes. */
+const HIDE_GRACE_MS = 250;
+
+const SCALE = { small: 0.85, medium: 1, large: 1.2 } as const;
+
+/** Brand marks, drawn white by the stylesheet. */
+const GLYPHS: Record<string, string> = {
+  claude: '/sources/claude.svg',
+  codex: '/sources/codex.svg',
+  cursor: '/sources/cursor.svg',
+  antigravity: '/sources/antigravity.svg',
+  copilot: '/sources/copilot.svg',
+  openprompt: '/logo-mark.png',
+};
+
+const DOT: Record<NotchWorkState, string> = {
+  running: INK,
+  attention: WATCH,
+  done: AMPLE,
+  idle: TRACK,
+};
+
+const tone = (f: number) => (f >= 0.8 ? CRIT : f >= 0.5 ? WATCH : AMPLE);
+
+/** Whole percents, except where rounding would read as nothing used or nothing left. */
+function smallPct(v: number) {
+  if (v <= 0) return '0';
+  const t = Math.round(v * 10) / 10;
+  if (t < 0.1) return '<0.1';
+  if (t > 99.9) return '>99.9';
+  return t.toFixed(1);
+}
+const pctText = (v: number) => (v > 0 && v < 1 ? smallPct(v) : String(Math.round(v)));
+
+function usedCopy(v: number) {
+  if ((v > 0 && v < 1) || (v > 99 && v < 100)) {
+    const left = 100 - v > 99.9 ? '>99.9' : smallPct(Math.max(0, 100 - v));
+    return `${smallPct(v)}% used · ${left}% left`;
+  }
+  const u = Math.round(v);
+  return `${u}% used · ${Math.max(0, 100 - u)}% left`;
+}
+
+/** Calendar days, so a clock change cannot move the answer. */
+function daysApart(from: number, to: number) {
+  const day = (ms: number) => {
+    const d = new Date(ms);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  };
+  return Math.round((day(to) - day(from)) / 86_400_000);
+}
+
+function resetCopy(ms: number | null | undefined, now: number) {
+  if (!ms) return '';
+  const diff = ms - now;
+  if (diff <= 0) return 'Resetting…';
+  const min = Math.round(diff / 60_000);
+  if (min < 60) return `Resets in ${Math.max(1, min)} min`;
+  const d = new Date(ms);
+  // A weekday only names a day in the coming week.
+  if (daysApart(now, ms) >= 7) {
+    return `Resets ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+  }
+  const t = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  if (diff < 86_400_000) return `Resets at ${t}`;
+  return `Resets ${d.toLocaleDateString(undefined, { weekday: 'short' })} ${t}`;
+}
+
+function ago(ms: number, now: number) {
+  const m = Math.max(0, Math.round((now - ms) / 60_000));
+  return m < 60 ? `${m}m ago` : `${Math.round(m / 60)}h ago`;
+}
+
+function arc(r: number, frac: number, color: string, width: number, opacity?: number) {
+  const c = 2 * Math.PI * r;
+  return (
+    <circle
+      cx="28"
+      cy="28"
+      r={r}
+      fill="none"
+      stroke={color}
+      strokeWidth={width}
+      strokeDasharray={`${(c * Math.min(Math.max(frac, 0), 1)).toFixed(2)} ${c.toFixed(2)}`}
+      transform="rotate(-90 28 28)"
+      opacity={opacity}
+    />
+  );
+}
+
+function Glyph({ id, small = false }: { id: string; small?: boolean }) {
+  const src = GLYPHS[id];
+  if (src) {
+    const cls = ['notch-mark', small && 'small', id === 'openprompt' && 'brand']
+      .filter(Boolean)
+      .join(' ');
+    return <img className={cls} src={src} alt="" />;
+  }
+  return small ? null : <span>{id.slice(0, 2)}</span>;
+}
+
+function windowCurrent(cell: NotchCell, w: NotchWindow | undefined, now: number) {
+  if (!w || cell.id !== 'claude') return !!w;
+  return claudeQuotaCurrent(cell.status, cell.fetchedAt, w.resetsAt, now);
+}
+
+function Ring({ cell, weeklyRing, now }: { cell: NotchCell; weeklyRing: string; now: number }) {
+  const headRaw = cell.headline != null ? cell.windows[cell.headline] : undefined;
+  const head = windowCurrent(cell, headRaw, now) ? headRaw : undefined;
+  const weekRaw =
+    weeklyRing !== 'off' && cell.weekly != null && cell.weekly !== cell.headline
+      ? cell.windows[cell.weekly]
+      : undefined;
+  const week = windowCurrent(cell, weekRaw, now) ? weekRaw : undefined;
+  // Inside, the week shares the gap with the work arc, so it stands down while that shows.
+  const weekShown =
+    week && !(weeklyRing === 'inside' && cell.state !== 'idle' && cell.state !== 'done');
+  const r = weeklyRing === 'inside' ? 16 : 31;
+  return (
+    <svg viewBox="0 0 56 56">
+      <circle cx="28" cy="28" r="22" fill="#111" />
+      <circle cx="28" cy="28" r="25" fill="none" stroke={TRACK} strokeWidth="5" />
+      {head && arc(25, head.usedPercent / 100, tone(head.usedPercent / 100), 5)}
+      {weekShown && week && (
+        <>
+          <circle
+            cx="28"
+            cy="28"
+            r={r}
+            fill="none"
+            stroke={TRACK}
+            strokeWidth="2.4"
+            opacity={0.7}
+          />
+          {arc(r, week.usedPercent / 100, tone(week.usedPercent / 100), 2.4, 0.85)}
+        </>
+      )}
+      {cell.state === 'running' && <g className="notch-arc-spin">{arc(19, 0.28, INK, 2.5)}</g>}
+      {cell.state === 'attention' && (
+        <g className="notch-arc-pulse">
+          <circle cx="28" cy="28" r="19" fill="none" stroke={WATCH} strokeWidth="2.5" />
+        </g>
+      )}
+    </svg>
+  );
+}
+
+function WindowBlock({ w, now, current }: { w: NotchWindow; now: number; current: boolean }) {
+  const f = w.usedPercent / 100;
+  const reset =
+    current || !w.resetsAt
+      ? resetCopy(w.resetsAt, now)
+      : `Last reported reset: ${new Date(w.resetsAt).toLocaleString()}`;
+  return (
+    <div className="notch-win">
+      <div className="notch-row">
+        <span className="notch-label">{w.label}</span>
+        <span className="notch-reset">{reset}</span>
+      </div>
+      <div className="notch-track">
+        <div
+          className="notch-fill"
+          style={{
+            width: `${(Math.min(Math.max(f, 0), 1) * 100).toFixed(0)}%`,
+            background: tone(f),
+          }}
+        />
+      </div>
+      <div className="notch-used">{usedCopy(w.usedPercent)}</div>
+    </div>
+  );
+}
+
+function SessionRow({ s }: { s: NotchSession }) {
+  const open = s.projectId
+    ? () => void invoke('notch_open', { projectId: s.projectId }).catch(() => {})
+    : undefined;
+  return (
+    <div className={`notch-srow${open ? ' link' : ''}`} title={s.prompt || s.title} onClick={open}>
+      <span className="notch-dot" style={{ background: DOT[s.state] }} />
+      <span className="notch-sname">{s.title}</span>
+      {(s.detail || s.state === 'done') && (
+        <span className="notch-sdetail">{s.detail || 'Done'}</span>
+      )}
+      <button
+        type="button"
+        className="notch-x"
+        aria-label="Dismiss"
+        onClick={e => {
+          e.stopPropagation();
+          void invoke('notch_dismiss', { id: s.id }).catch(() => {});
+        }}
+      >
+        ✕
+      </button>
+    </div>
+  );
+}
+
+function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: number }) {
+  // Agent Mode runs show under OpenPrompt and under every agent they are using.
+  const sessions = snap.sessions.filter(
+    s => s.provider === cell.id || (s.state === 'running' && s.agents.includes(cell.id))
+  );
+  const stale =
+    cell.status === 'stale' || (cell.fetchedAt > 0 && now - cell.fetchedAt > QUOTA_STALE_MS);
+  const claudeKnown =
+    cell.id === 'claude' &&
+    cell.windows.length > 0 &&
+    cell.windows.some(w => !claudeQuotaCurrent(cell.status, cell.fetchedAt, w.resetsAt, now));
+  return (
+    <>
+      <div className="notch-head">
+        <Glyph id={cell.id} small />
+        <span className="notch-title">{cell.label} Usage</span>
+      </div>
+      {stale && cell.fetchedAt > 0 && (
+        <div className="notch-sub">Updated {ago(cell.fetchedAt, now)}</div>
+      )}
+      {cell.windows.length === 0 && hasMeasured(cell.measured) ? (
+        <div className="notch-win">
+          {measuredLines(cell.measured).map(line => (
+            <div key={line} className="notch-row">
+              <span className="notch-label">{line}</span>
+            </div>
+          ))}
+          <div className="notch-used">{measuredSource(cell.measured)}</div>
+        </div>
+      ) : cell.windows.length === 0 ? (
+        <div className="notch-note">{cell.note || 'Waiting for the first reading…'}</div>
+      ) : (
+        <>
+          {claudeKnown && <div className="notch-note">Last known usage — not current.</div>}
+          {cell.windows.map((w, i) => (
+            <WindowBlock
+              key={`${w.label}-${i}`}
+              w={w}
+              now={now}
+              current={
+                cell.id !== 'claude' ||
+                claudeQuotaCurrent(cell.status, cell.fetchedAt, w.resetsAt, now)
+              }
+            />
+          ))}
+        </>
+      )}
+      {sessions.length > 0 && (
+        <div className="notch-sessions">
+          {sessions.slice(0, SESSION_ROWS).map(s => (
+            <SessionRow key={s.id} s={s} />
+          ))}
+          {sessions.length > SESSION_ROWS && (
+            <div className="notch-more">and {sessions.length - SESSION_ROWS} more</div>
+          )}
+        </div>
+      )}
+      {!snap.monitoring && (
+        <div className="notch-note">Allow IDE monitoring in OpenPrompt to see sessions here.</div>
+      )}
+    </>
+  );
+}
+
+// ---- Enhance ----
+
+const ENHANCE_ID = 'enhance';
+
+type EnhancePhase = 'busy' | 'done' | 'copied' | 'failed' | 'off' | 'ready' | 'idle';
+
+/** Where Enhance is, from the notch status. */
+function enhancePhase(status: EnhanceStatus): EnhancePhase {
+  if (status.busy) return 'busy';
+  if (status.outcome === 'done') return 'done';
+  // The rewrite is on the clipboard: the IDE would not come forward to take it.
+  if (status.outcome === 'copied') return 'copied';
+  if (status.outcome === 'failed') return 'failed';
+  if (status.outcome === 'off') return 'off';
+  return status.available ? 'ready' : 'idle';
+}
+
+const PHASE_WORD: Record<EnhancePhase, string> = {
+  busy: 'Working',
+  done: 'Done',
+  copied: 'Paste',
+  failed: 'Failed',
+  off: 'Off',
+  ready: 'Enhance',
+  idle: 'Enhance',
+};
+
+function EnhanceCell({ phase }: { phase: EnhancePhase }) {
+  const full = phase === 'ready' || phase === 'done' || phase === 'copied' || phase === 'failed';
+  return (
+    <div
+      className="notch-cell"
+      data-cell={ENHANCE_ID}
+      title={
+        phase === 'ready'
+          ? 'Click for Smart Enhance'
+          : phase === 'busy'
+            ? 'Click to stop'
+            : undefined
+      }
+    >
+      <div className={`notch-ringwrap${phase === 'idle' || phase === 'off' ? ' notch-dim' : ''}`}>
+        <svg viewBox="0 0 56 56">
+          <circle cx="28" cy="28" r="22" fill="#111" />
+          <circle cx="28" cy="28" r="25" fill="none" stroke={TRACK} strokeWidth="5" />
+          {full && arc(25, 1, phase === 'failed' ? CRIT : AMPLE, 5)}
+          {phase === 'busy' && <g className="notch-arc-spin">{arc(19, 0.28, INK, 2.5)}</g>}
+        </svg>
+        <div className="notch-glyph">
+          <PencilIcon className="notch-icon" strokeWidth={2.25} />
+        </div>
+      </div>
+      <div className="notch-pct notch-word">{PHASE_WORD[phase]}</div>
+    </div>
+  );
+}
+
+/** The Enhance card: the draft, and Smart / Quick Enhance. */
+function EnhanceCard({ initial }: { initial: EnhanceStatus }) {
+  const [status, setStatus] = React.useState(initial);
+  // The draft changes as the user types; follow it while the card is open.
+  React.useEffect(() => {
+    let alive = true;
+    const refresh = () =>
+      enhanceStatus()
+        .then(s => alive && setStatus(s))
+        .catch(() => {});
+    const t = window.setInterval(refresh, 350);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+    };
+  }, []);
+  const run = (mode: 'full' | 'wording') => {
+    if (status.busy) return;
+    setStatus(s => ({ ...s, busy: true }));
+    void enhanceTrigger(mode).catch(() => {});
+  };
+  return (
+    <>
+      <div className="notch-head">
+        <PencilIcon className="notch-icon small" strokeWidth={2.25} />
+        <span className="notch-title">Enhance</span>
+        {(status.available || status.busy) && status.source ? (
+          <span className="notch-badge">{status.source}</span>
+        ) : null}
+      </div>
+      {!status.available && !status.busy ? (
+        <div className="notch-note">
+          Start typing a prompt in Claude, Cursor, Codex, Antigravity or VS Code, then enhance it
+          from here.
+        </div>
+      ) : (
+        <>
+          <div className="notch-draft">{status.draft || '…'}</div>
+          {status.busy ? (
+            <div className="notch-btn notch-busy">
+              <Loader2Icon className="notch-btn-icon notch-spin" />
+              Enhancing…
+              <button
+                type="button"
+                className="notch-stop"
+                title="Stop enhancing - the draft stays as you typed it"
+                onClick={() => void enhanceCancel().catch(() => {})}
+              >
+                <SquareIcon className="notch-stop-icon" />
+                Stop
+              </button>
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="notch-btn primary"
+                title="Rewrite with project context"
+                onClick={() => run('full')}
+              >
+                <PencilIcon className="notch-btn-icon" strokeWidth={2.25} />
+                Smart Enhance
+              </button>
+              <button
+                type="button"
+                className="notch-btn"
+                title="Fix the wording of the draft alone - no project context"
+                onClick={() => run('wording')}
+              >
+                <PenLineIcon className="notch-btn-icon" />
+                Quick Enhance
+              </button>
+            </>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+type Rect = { left: number; top: number; right: number; bottom: number };
+const inRect = (x: number, y: number, r: Rect, pad: number) =>
+  x >= r.left - pad && y >= r.top - pad && x < r.right + pad && y < r.bottom + pad;
+
+export function NotchApp() {
+  const [snap, setSnap] = React.useState<NotchSnapshot | null>(null);
+  /** The hovered cell; the card is open while this is set. */
+  const [hoverId, setHoverId] = React.useState<string | null>(null);
+  const [now, setNow] = React.useState(() => Date.now());
+
+  const pillRef = React.useRef<HTMLDivElement>(null);
+  const cardRef = React.useRef<HTMLDivElement>(null);
+  const tailRef = React.useRef<HTMLDivElement>(null);
+  const hoverRef = React.useRef<string | null>(null);
+  const hideTimer = React.useRef<number | undefined>(undefined);
+  const press = React.useRef<{ x: number; y: number; id: string | null } | null>(null);
+  const dragging = React.useRef(false);
+
+  const snapRef = React.useRef(snap);
+  hoverRef.current = hoverId;
+  snapRef.current = snap;
+  const scale = SCALE[snap?.config.size ?? 'medium'] ?? 1;
+  const cells = snap?.cells ?? [];
+  const hovered = cells.find(c => c.id === hoverId) ?? null;
+  const enhanceOpen = hoverId === ENHANCE_ID;
+  const phase = snap ? enhancePhase(snap.enhance) : 'idle';
+
+  React.useEffect(() => {
+    document.documentElement.classList.add('notch-root');
+    const noMenu = (e: MouseEvent) => e.preventDefault();
+    document.addEventListener('contextmenu', noMenu);
+    const painted = requestAnimationFrame(() => {
+      requestAnimationFrame(() => void notchReady().catch(() => {}));
+    });
+    return () => {
+      cancelAnimationFrame(painted);
+      document.documentElement.classList.remove('notch-root');
+      document.removeEventListener('contextmenu', noMenu);
+    };
+  }, []);
+
+  React.useEffect(() => {
+    let alive = true;
+    notchState()
+      .then(s => alive && setSnap(s))
+      .catch(() => {});
+    const un = listen<NotchSnapshot>(NOTCH_EVENT, e => setSnap(e.payload));
+    const unLeft = listen('notch-pointer-left', () => {
+      window.clearTimeout(hideTimer.current);
+      setHoverId(null);
+    });
+    const unDrag = listen('notch-drag-end', () => {
+      dragging.current = false;
+      press.current = null;
+    });
+    // Resets and ages move with time.
+    const t = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+      for (const u of [un, unLeft, unDrag]) void u.then(f => f());
+    };
+  }, []);
+
+  // A card for an agent that is no longer listed closes.
+  React.useEffect(() => {
+    if (hoverId && hoverId !== ENHANCE_ID && !cells.some(c => c.id === hoverId)) {
+      setHoverId(null);
+    }
+  }, [cells, hoverId]);
+
+  // Place the card beside the hovered ring, then report what is clickable.
+  // Rust makes everything else click-through, so this runs on every change.
+  React.useLayoutEffect(() => {
+    const pill = pillRef.current;
+    if (!pill) return;
+    const card = cardRef.current;
+    const tail = tailRef.current;
+    if (card && tail && hoverId) {
+      const ring = pill.querySelector<HTMLElement>(`[data-cell="${hoverId}"] .notch-ringwrap`);
+      const rr = (ring ?? pill).getBoundingClientRect();
+      // Viewport coordinates are scaled; the card is placed in page coordinates.
+      const cy = (rr.top + rr.height / 2) / scale;
+      const ch = card.offsetHeight;
+      const top = Math.max(8, Math.min(Math.round(cy - ch / 2), PAGE_H - ch - 8));
+      card.style.top = `${top}px`;
+      const th = tail.offsetHeight || 36;
+      const ty = Math.max(top + 16 + th / 2, Math.min(top + ch - 16 - th / 2, cy));
+      tail.style.top = `${Math.round(ty - th / 2)}px`;
+    }
+    const k = window.devicePixelRatio || 1;
+    const rect = (el: HTMLElement) => {
+      const r = el.getBoundingClientRect();
+      return [r.left * k, r.top * k, r.width * k, r.height * k];
+    };
+    const rects = [pill, ...(hoverId && card && tail ? [tail, card] : [])].map(rect);
+    void invoke('notch_set_hot', { rects, expanded: !!hoverId, provider: hoverId }).catch(() => {});
+  }, [snap, hoverId, scale]);
+
+  // Hover by geometry: pill, card, and the gap between them. Element events
+  // are unreliable in a transparent click-through window. The points come from
+  // the page's own mousemove where the window gets one, and from Rust's
+  // pointer watcher where it does not: the macOS panel never has focus, and a
+  // WKWebView without focus sees clicks but no mouse moves.
+  React.useEffect(() => {
+    const scheduleHide = () => {
+      window.clearTimeout(hideTimer.current);
+      hideTimer.current = window.setTimeout(() => setHoverId(null), HIDE_GRACE_MS);
+    };
+    const cellAt = (x: number, y: number) => {
+      for (const el of pillRef.current?.querySelectorAll<HTMLElement>('[data-cell]') ?? []) {
+        if (inRect(x, y, el.getBoundingClientRect(), 6)) return el.dataset.cell ?? null;
+      }
+      return null;
+    };
+    const hot = (x: number, y: number) => {
+      const pill = pillRef.current?.getBoundingClientRect();
+      if (!pill) return false;
+      if (inRect(x, y, pill, 4)) return true;
+      const card = hoverRef.current ? cardRef.current?.getBoundingClientRect() : undefined;
+      if (!card) return false;
+      if (inRect(x, y, card, 4)) return true;
+      const box = {
+        left: Math.min(pill.left, card.left),
+        top: Math.min(pill.top, card.top),
+        right: Math.max(pill.right, card.right),
+        bottom: Math.max(pill.bottom, card.bottom),
+      };
+      return inRect(x, y, box, 0);
+    };
+    /** The cursor is at (x, y) in CSS px: open, keep or start closing the card. */
+    const hoverAt = (x: number, y: number) => {
+      if (dragging.current) return;
+      if (hot(x, y)) {
+        window.clearTimeout(hideTimer.current);
+        const id = cellAt(x, y);
+        if (id) setHoverId(id);
+      } else if (hoverRef.current) {
+        scheduleHide();
+      }
+    };
+    const onMove = (e: MouseEvent) => {
+      if (press.current && !dragging.current) {
+        if (
+          Math.abs(e.clientY - press.current.y) > 4 ||
+          Math.abs(e.clientX - press.current.x) > 4
+        ) {
+          dragging.current = true;
+          window.clearTimeout(hideTimer.current);
+          setHoverId(null);
+          void invoke('notch_drag_begin').catch(() => {
+            dragging.current = false;
+          });
+        }
+      }
+      hoverAt(e.clientX, e.clientY);
+    };
+    const unPointer = listen<[number, number]>('notch-pointer', e =>
+      hoverAt(e.payload[0], e.payload[1])
+    );
+    const onOut = (e: MouseEvent) => {
+      if (!e.relatedTarget && hoverRef.current) scheduleHide();
+    };
+    const onUp = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      if (dragging.current) {
+        void invoke('notch_drag_end').catch(() => {});
+      } else if (snapRef.current?.config.minimized && press.current) {
+        void setNotchConfig({ ...snapRef.current.config, minimized: false }).catch(() => {});
+      } else if (press.current?.id === ENHANCE_ID) {
+        // The cell's click is the popup's first button.
+        const status = snapRef.current?.enhance;
+        if (status?.busy) void enhanceCancel().catch(() => {});
+        else if (status?.available) void enhanceTrigger('full').catch(() => {});
+      }
+      press.current = null;
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseout', onOut);
+    document.addEventListener('mouseup', onUp);
+    return () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseout', onOut);
+      document.removeEventListener('mouseup', onUp);
+      void unPointer.then(f => f());
+      window.clearTimeout(hideTimer.current);
+    };
+  }, []);
+
+  if (!snap) return null;
+
+  const minimized = !!snap.config.minimized;
+  const setMinimized = (next: boolean) => {
+    if (next) setHoverId(null);
+    void setNotchConfig({ ...snap.config, minimized: next }).catch(() => {});
+  };
+
+  return (
+    <div
+      className="notch"
+      data-edge={snap.config.edge === 'left' ? 'left' : 'right'}
+      style={{ transform: minimized || scale === 1 ? undefined : `scale(${scale})` }}
+    >
+      {!minimized && (hovered || enhanceOpen) && (
+        <>
+          <div ref={cardRef} className="notch-card">
+            {hovered ? (
+              <Card cell={hovered} snap={snap} now={now} />
+            ) : (
+              <EnhanceCard initial={snap.enhance} />
+            )}
+          </div>
+          <div ref={tailRef} className="notch-tail" />
+        </>
+      )}
+      <div
+        ref={pillRef}
+        className={`notch-pill${minimized ? ' min' : ''}`}
+        onMouseDown={e => {
+          if (e.button !== 0) return;
+          const cell = (e.target as HTMLElement).closest<HTMLElement>('[data-cell]');
+          press.current = {
+            x: e.clientX,
+            y: e.clientY,
+            id: cell?.dataset.cell ?? hoverRef.current,
+          };
+        }}
+        onContextMenu={e => {
+          e.preventDefault();
+          setHoverId(null);
+          void invoke('notch_menu').catch(() => {});
+        }}
+      >
+        {minimized ? (
+          <img className="notch-mark brand" src="/logo-mark.png" alt="" title="Open notch" />
+        ) : (
+          <>
+            <EnhanceCell phase={phase} />
+            {cells.map(cell => {
+              const head = cell.headline != null ? cell.windows[cell.headline] : undefined;
+              const live = !!head && (cell.id !== 'claude' || windowCurrent(cell, head, now));
+              const stale =
+                cell.status === 'stale' ||
+                (cell.fetchedAt > 0 && now - cell.fetchedAt > QUOTA_STALE_MS);
+              return (
+                <div key={cell.id} className="notch-cell" data-cell={cell.id}>
+                  <div
+                    className={`notch-ringwrap${stale || (cell.id === 'claude' && head && !live) ? ' notch-dim' : ''}`}
+                  >
+                    <Ring cell={cell} weeklyRing={snap.config.weeklyRing} now={now} />
+                    <div
+                      className={`notch-glyph${live && head && head.usedPercent >= 100 ? ' notch-dim' : ''}`}
+                    >
+                      <Glyph id={cell.id} />
+                    </div>
+                  </div>
+                  <div className="notch-pct">
+                    {live && head
+                      ? `${pctText(head.usedPercent)}%`
+                      : cell.windows.length === 0 && hasMeasured(cell.measured)
+                        ? fmtTokens(cell.measured.tokens5h)
+                        : '—'}
+                  </div>
+                </div>
+              );
+            })}
+          </>
+        )}
+        {!minimized && (
+          <div className="notch-winbtns" onMouseDown={e => e.stopPropagation()}>
+            <button
+              type="button"
+              className="notch-winbtn"
+              title="Minimize"
+              onClick={() => setMinimized(true)}
+            >
+              <MinusIcon />
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

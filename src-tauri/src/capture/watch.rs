@@ -125,6 +125,14 @@ fn read_new_lines(path: &Path, st: &mut FileState) -> Vec<String> {
         budget = budget.saturating_sub(n);
         lines.extend(take_lines(st, &buf));
     }
+    // Older Cursor ends its last line without `\n`. That line waited for the
+    // next write, and a prompt written last waited for a reply that might never
+    // come. A whole JSON object is a whole line; a `\n` after it is an empty
+    // line, skipped.
+    if serde_json::from_slice::<Value>(&st.pending).is_ok_and(|v| v.is_object()) {
+        let raw = std::mem::take(&mut st.pending);
+        push_line(&mut lines, &raw);
+    }
     lines
 }
 
@@ -254,7 +262,11 @@ fn record_edits(source: &str, path: &Path, line: &Value) {
     }
     let Ok(conn) = crate::db::open() else { return };
     let store = read_store();
-    let from_line = extract_folder(source, path, line);
+    // Antigravity's workspace can be several roots, and its edit paths are
+    // absolute: each file names its own folder.
+    let from_line = (source != "antigravity")
+        .then(|| extract_folder(source, path, line))
+        .flatten();
     for e in edits {
         // The file's own connected folder, not the transcript's. Claude's cwd
         // and Cursor's workspace are only one folder of the project.
@@ -318,9 +330,10 @@ fn handle_path(path: &Path, states: &States) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        let v = full_line(source, path, v);
         // The notch reads the same lines for "working / waiting / done".
         crate::notch::sessions::observe(source, path, &v, || workspace(source, path, &v));
-        if let Some(text) = extract_prompt(source, &v) {
+        if let Some(text) = user_prompt(source, path, &v) {
             // Sent: stop offering Enhance for it, even if the box still reads stale.
             if crate::enhance::sent(&text) {
                 crate::notch::broadcast();
@@ -374,6 +387,21 @@ fn handle_path(path: &Path, states: &States) {
     super::tokens::flush(billed);
 }
 
+/// The line as its IDE kept it in full: Antigravity cuts long steps short in
+/// the transcript this reads.
+pub(super) fn full_line(source: &str, path: &Path, v: Value) -> Value {
+    if source == "antigravity" {
+        super::antigravity::untruncated(path, v)
+    } else {
+        v
+    }
+}
+
+/// The prompt a line carries, unless the session is one Codex runs for itself.
+pub(super) fn user_prompt(source: &str, path: &Path, v: &Value) -> Option<String> {
+    extract_prompt(source, v).filter(|_| source != "codex" || !super::codex::is_subagent(path))
+}
+
 /// The stored prompt a captured line became, with its token tally opened.
 fn stored_prompt(dedupe_id: &str, transcript: &Path) -> Option<i64> {
     let conn = crate::db::open().ok()?;
@@ -397,10 +425,25 @@ fn workspace(source: &str, path: &Path, line: &Value) -> Option<String> {
     let store = read_store();
     match extract_folder(source, path, line) {
         Some(f) if !holds_watched(&crate::store::all_watched_folders(&store), &f) => {
-            Some(crate::store::watched_spelling(&store, &f))
+            Some(prompt_folder(&store, f))
         }
         _ => remembered_folder(path),
     }
+}
+
+/// `folder` as the project spells it - or, for a git worktree no watched
+/// folder holds, the checkout it was made from. Its prompts were dropped as
+/// "folder not watched".
+pub(super) fn prompt_folder(store: &Value, folder: String) -> String {
+    let folder = if crate::store::project_for_folder(store, &folder).is_none() {
+        crate::git::main_worktree(Path::new(&folder))
+            .map(|m| crate::paths::path_slash(&m))
+            .filter(|m| crate::store::project_for_folder(store, m).is_some())
+            .unwrap_or(folder)
+    } else {
+        folder
+    };
+    crate::store::watched_spelling(store, &folder)
 }
 
 /// `folder` is not watched itself but has a watched folder inside it.
@@ -811,5 +854,31 @@ fn should_enter(root: &Path, dir: &Path, child: &str) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn a_last_line_without_newline_is_read_once() {
+        let dir = std::env::temp_dir().join(format!("op-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.jsonl");
+        std::fs::write(&p, "{\"a\":1}\n{\"b\":2}").unwrap();
+        let append = |s: &str| {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+            f.write_all(s.as_bytes()).unwrap();
+        };
+        let mut st = FileState::default();
+        assert_eq!(read_new_lines(&p, &mut st), ["{\"a\":1}", "{\"b\":2}"]);
+        // the newline that ends it, then a line still being written
+        append("\n{\"c\":");
+        assert!(read_new_lines(&p, &mut st).is_empty());
+        append("3}\n");
+        assert_eq!(read_new_lines(&p, &mut st), ["{\"c\":3}"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 

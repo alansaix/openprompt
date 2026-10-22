@@ -161,6 +161,7 @@ pub fn enabled() -> bool {
 pub fn agent_label(id: &str) -> &'static str {
     match id {
         "copilot" => "Copilot",
+        "claude-desktop" => "Claude Desktop",
         "openprompt" => "OpenPrompt",
         other => crate::acp::agent(other).map(|a| a.label).unwrap_or("Agent"),
     }

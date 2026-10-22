@@ -75,15 +75,32 @@ pub fn folder(path: &std::path::Path) -> Option<String> {
         return file_uri_path(uri).map(|p| logical_path(std::path::Path::new(&p)));
     }
     let ws = file_uri_path(v["workspace"].as_str()?)?;
-    let ws_file: Value = serde_json::from_str(&std::fs::read_to_string(&ws).ok()?).ok()?;
-    let first = ws_file["folders"].as_array()?.first()?["path"].as_str()?;
-    let p = std::path::Path::new(first);
-    let joined = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        std::path::Path::new(&ws).parent()?.join(p)
-    };
-    Some(logical_path(&joined))
+    workspace_root(std::path::Path::new(&ws), &crate::store::read_store())
+}
+
+/// The root of a `.code-workspace` (or Cursor's untitled `workspace.json`) a
+/// prompt belongs to: the first one a project watches, else the first. Roots
+/// are relative to the file or `file://` URIs.
+pub(super) fn workspace_root(ws: &std::path::Path, store: &Value) -> Option<String> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(ws).ok()?).ok()?;
+    let roots = v["folders"]
+        .as_array()?
+        .iter()
+        .filter_map(|f| {
+            let p = f["path"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| file_uri_path(f["uri"].as_str()?))?;
+            let p = std::path::Path::new(&p);
+            let joined = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                ws.parent()?.join(p)
+            };
+            Some(logical_path(&joined))
+        })
+        .collect();
+    super::parse::watched_root(store, roots)
 }
 
 /// Collapse `.` and `..` without touching the filesystem.
@@ -106,7 +123,7 @@ fn logical_path(path: &std::path::Path) -> String {
 }
 
 /// `file:///Users/x/My%20App` -> `/Users/x/My App`; Windows `file:///c%3A/...` -> `c:/...`.
-fn file_uri_path(uri: &str) -> Option<String> {
+pub(super) fn file_uri_path(uri: &str) -> Option<String> {
     let rest = uri.strip_prefix("file://")?;
     let decoded = percent_decode(rest);
     // Windows URIs carry a leading slash before the drive letter.

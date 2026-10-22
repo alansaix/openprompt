@@ -222,6 +222,9 @@ pub fn provider_windows(agent_id: &str) -> Vec<Value> {
             .map(|rl| codex_windows(&rl))
             .unwrap_or_default(),
         "claude" => claude_cached_windows(),
+        "claude-desktop" => live_cached("claude-desktop", claude_desktop_live_fetch)
+            .map(|v| claude_windows(&v))
+            .unwrap_or_default(),
         "cursor" => live_cached("cursor", cursor_live_fetch)
             .map(|v| cursor_windows(&v))
             .unwrap_or_default(),
@@ -992,21 +995,11 @@ fn note_claude_usage(status: Option<u16>, body: Option<Value>) -> Option<Value> 
 /// keychain item or credentials file Claude Code reads, so the CLI is not
 /// left holding a dead grant. A rejected refresh token is the same "run
 /// `/login`" state the CLI shows. A good answer clears that note.
+///
+/// Claude Code's sign-in only. The Claude app's is its own reading
+/// ([`claude_desktop_live_fetch`]): preferring it here swapped one account's
+/// numbers for the other's whenever the app's token came and went.
 fn claude_live_fetch() -> Option<Value> {
-    // The Claude app's Usage screen is this sign-in. Claude Code's own
-    // credential file can be a different account and sit at 0% while the
-    // app shows a real session.
-    if let Some(token) = crate::claude_desktop::access_token() {
-        let (status, body) = claude_usage(&token);
-        if matches!(status, Some(s) if s < 400) {
-            if let Some(body) = body {
-                if !claude_windows(&body).is_empty() {
-                    crate::acp::note_auth_error("claude", None);
-                    return Some(body);
-                }
-            }
-        }
-    }
     let dirs = claude_profile_dirs();
     if dirs.len() <= 1 {
         let dir = dirs
@@ -1034,6 +1027,16 @@ fn claude_live_fetch() -> Option<Value> {
         windows.extend(part);
     }
     (!windows.is_empty()).then(|| json!({ "openpromptProfiles": true, "windows": windows }))
+}
+
+/// The Claude app's Settings → Usage, from its own sign-in. It can be a
+/// different account from Claude Code's. Its token is never refreshed here:
+/// an expired one reads nothing and the notch keeps the last reading.
+fn claude_desktop_live_fetch() -> Option<Value> {
+    let token = crate::claude_desktop::access_token()?;
+    claude_usage(&token)
+        .1
+        .filter(|body| !claude_windows(body).is_empty())
 }
 
 fn fetch_claude_or_cli(dir: &std::path::Path) -> Option<Value> {

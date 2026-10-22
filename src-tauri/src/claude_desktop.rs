@@ -25,6 +25,15 @@ pub fn access_token() -> Option<String> {
     None
 }
 
+/// Claude Desktop has kept a sign-in, fresh or expired. Its notch cell stays
+/// while the token is expired, so the two Claude rings do not come and go.
+pub fn signed_in() -> bool {
+    user_data_dirs().iter().any(|dir| {
+        std::fs::read_to_string(dir.join("config.json"))
+            .is_ok_and(|cfg| cfg.contains("\"oauth:tokenCache"))
+    })
+}
+
 fn token_in(dir: &std::path::Path, now: u64) -> Option<String> {
     let cfg: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).ok()?).ok()?;

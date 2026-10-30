@@ -152,8 +152,8 @@ fn empty_note(agent: &str) -> &'static str {
         "claude" => "Sign in to Claude Code to see usage.",
         "claude-desktop" => "Open the Claude app to see its usage.",
         "codex" => "Run Codex once to see usage.",
-        "cursor" => "Sign in to Cursor (the editor) to see usage.",
-        "antigravity" => "Open Antigravity to read its quota.",
+        "cursor" => "Sign in to Cursor to see usage.",
+        "antigravity" => "Usage shows while the Antigravity app is open.",
         _ => "Waiting for the first reading…",
     }
 }

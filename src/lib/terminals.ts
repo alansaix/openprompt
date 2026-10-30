@@ -57,6 +57,8 @@ export function subscribeTerminals(listener: () => void) {
 export const terminalSnapshot = () => snap;
 
 function updateTab(id: string, patch: Partial<TerminalTab>) {
+  // A sign-in terminal has no tab; the workspace need not hear about it.
+  if (!snap.tabs.some(t => t.id === id)) return;
   commit({ tabs: snap.tabs.map(t => (t.id === id ? { ...t, ...patch } : t)) });
 }
 
@@ -135,6 +137,22 @@ export function mountTerminal(id: string, container: HTMLElement) {
   if (!t) return () => {};
   t.mount(container);
   return () => t.unmount(container);
+}
+
+/**
+ * The CLI's own sign-in, in `container` and outside the tab row. `onExit` runs
+ * when it finishes (or gives up); the returned function stops it.
+ */
+export function signInTerminal(
+  agentId: string,
+  label: string,
+  container: HTMLElement,
+  onExit: () => void
+) {
+  const t = new AgentTerminal(crypto.randomUUID(), agentId, label, '', true, onExit);
+  t.mount(container);
+  t.setVisible(true);
+  return () => t.dispose();
 }
 
 /** The tab came into view (drawn with WebGL, given the keyboard) or left it. */
@@ -251,7 +269,10 @@ class AgentTerminal {
     private readonly id: string,
     private readonly agentId: string,
     private readonly name: string,
-    private readonly cwd: string
+    private readonly cwd: string,
+    /** Run the CLI's sign-in instead of its prompt. */
+    private readonly login = false,
+    private readonly onExit?: () => void
   ) {
     this.host.className = 'agent-terminal';
     watchTheme();
@@ -387,6 +408,7 @@ class AgentTerminal {
         cwd: this.cwd,
         cols,
         rows,
+        login: this.login,
         output,
       });
       if (this.disposed || run !== this.run) {
@@ -415,6 +437,7 @@ class AgentTerminal {
     const how = code ? ` with code ${code}` : '';
     this.term.write(`\r\n\x1b[2m[${this.name} exited${how}]\x1b[0m\r\n`);
     this.ended('exited');
+    this.onExit?.();
   }
 
   private ended(state: 'exited' | 'failed') {

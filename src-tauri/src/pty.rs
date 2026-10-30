@@ -70,11 +70,23 @@ pub fn open(
     cwd: &str,
     cols: u16,
     rows: u16,
+    login: bool,
     output: Channel,
 ) -> Result<Value, String> {
     let path = program(agent_id)?;
-    let id = start(&path, &[], cwd, cols, rows, output)?;
+    let args = if login { login_args(agent_id) } else { &[] };
+    let id = start(&path, args, cwd, cols, rows, output)?;
     Ok(json!({ "id": id, "windowsBuild": windows_build() }))
+}
+
+/// What signs `agent_id`'s CLI in. The vendor's page it opens signs up too.
+/// The rest have no sign-in command: started bare, they ask by themselves.
+fn login_args(agent_id: &str) -> &'static [&'static str] {
+    match agent_id {
+        "claude" => &["auth", "login"],
+        "codex" | "cursor" => &["login"],
+        _ => &[],
+    }
 }
 
 /// Run `path` with `args` on a new pseudo terminal; returns the session id.

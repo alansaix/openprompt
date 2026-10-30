@@ -1707,46 +1707,56 @@ fn cursor_item(conn: &rusqlite::Connection, key: &str) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
-/// What to tell the user when cursor-agent has no usable sign-in.
-pub const CURSOR_SIGN_IN: &str =
-    "Cursor isn't signed in. Run `cursor-agent login` in a terminal, then Refresh.";
-
-/// Cursor's usage summary, read the way [`claude_live_fetch`] reads Claude's: a
-/// 401 here is the same reason every Cursor prompt would fail, so it is recorded
-/// on the binding and shown before anyone starts a run. A good answer clears it.
+/// Cursor's usage summary, read the way [`claude_live_fetch`] reads Claude's:
+/// with cursor-agent's own sign-in, the one onboarding's Sign in makes, so
+/// usage shows without the editor. The editor's is the fallback. Neither
+/// decides whether the agent is signed in - `--list-models` does (at Connect
+/// and in `refresh_probes`).
 fn cursor_live_fetch() -> Option<Value> {
-    let db = rusqlite::Connection::open_with_flags(
-        cursor_state_db(),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    );
-    // No state db at all means Cursor was never installed here, which is not
-    // the same as being signed out - say nothing.
-    let conn = db.ok()?;
-    let token = cursor_item(&conn, "cursorAuth/accessToken");
-    // Editor's cached WorkOS id first; JWT `sub` when that row is missing.
-    let account = cursor_item(&conn, "cursorAuth/stripeMembershipAuthId")
-        .or_else(|| token.as_deref().and_then(cursor_account_from_token));
-    let Some((token, account)) = token.zip(account) else {
-        // The db is there and the session is not: signed out.
-        crate::acp::note_auth_error("cursor", Some(CURSOR_SIGN_IN));
-        return None;
-    };
+    let (account, token) = cursor_cli_session().or_else(cursor_editor_session)?;
     let cookie = cursor_cookie(&account, &token);
-    let (status, body) = http_get_status(
+    http_get_status(
         "https://cursor.com/api/usage-summary",
         &[("Cookie", &cookie)],
-    );
-    match status {
-        Some(401 | 403) => {
-            crate::acp::note_auth_error("cursor", Some(CURSOR_SIGN_IN));
-        }
-        Some(s) if s < 400 => {
-            crate::acp::note_auth_error("cursor", None);
-        }
-        // Offline or a 5xx is unknown, not signed out.
-        _ => {}
-    }
-    body
+    )
+    .1
+}
+
+/// `(account, token)` from what `cursor-agent login` saved: a login-keychain
+/// item that lists `security` as allowed, so reading it asks nothing.
+#[cfg(target_os = "macos")]
+fn cursor_cli_session() -> Option<(String, String)> {
+    let out = std::process::Command::new("security")
+        .args(["find-generic-password", "-s", "cursor-access-token", "-w"])
+        .output()
+        .ok()?;
+    let token = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    let account = cursor_account_from_token(&token)?;
+    Some((account, token))
+}
+
+// ponytail: cursor-agent's store on Linux / Windows is unread; the editor's
+// session covers those, as before. Read it here once its location is known.
+#[cfg(not(target_os = "macos"))]
+fn cursor_cli_session() -> Option<(String, String)> {
+    None
+}
+
+/// `(account, token)` from the Cursor editor's state db. Cursor 3 encrypts
+/// these (`cursor-safe-storage:…`) with a key in Cursor's own keychain item,
+/// which is not ours to ask for: sent as-is it is only a 401.
+fn cursor_editor_session() -> Option<(String, String)> {
+    let conn = rusqlite::Connection::open_with_flags(
+        cursor_state_db(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    let token =
+        cursor_item(&conn, "cursorAuth/accessToken").filter(|t| !t.starts_with("cursor-safe-"))?;
+    // Editor's cached WorkOS id first; JWT `sub` when that row is missing.
+    let account = cursor_item(&conn, "cursorAuth/stripeMembershipAuthId")
+        .or_else(|| cursor_account_from_token(&token))?;
+    Some((account, token))
 }
 
 /// "pro_plus" → "Pro+", "free_trial" → "Free trial", "ultra" → "Ultra".
@@ -1949,6 +1959,14 @@ fn antigravity_call(port: u16, csrf: &str, method: &str) -> Option<Value> {
         .body_mut()
         .read_json::<Value>()
         .ok()
+}
+
+/// What the user can do so a connected agent's usage shows, when the fix is
+/// theirs and no sign-in covers it: Antigravity's quota comes from the running
+/// app. The agent rows show it beside the agent, onboarding included.
+pub fn usage_hint(agent_id: &str) -> Option<&'static str> {
+    (agent_id == "antigravity" && cfg!(unix) && antigravity_server().is_none())
+        .then_some("Usage shows while the Antigravity app is open.")
 }
 
 /// Antigravity quota summary + plan from the running IDE.

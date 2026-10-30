@@ -6,6 +6,7 @@ import {
   CopyIcon,
   DownloadIcon,
   Loader2Icon,
+  LogInIcon,
   RefreshCwIcon,
   Trash2Icon,
 } from 'lucide-react';
@@ -24,6 +25,14 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -35,6 +44,7 @@ import { permissionKey } from '@/lib/legal';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import { manualCommand, signInCommand } from '@/lib/agent-errors';
+import { signInTerminal } from '@/lib/terminals';
 import {
   AGENT_HEALTH_EVENT,
   AGENT_INSTALL_EVENT,
@@ -43,6 +53,7 @@ import {
   cachedAgentStatus,
   connectAgent,
   installAgent,
+  openEditor,
   uninstallAgent,
   refreshAgent,
   permissionStatus,
@@ -230,6 +241,8 @@ export function AgentSetup({
   }, []);
   /** The row whose Uninstall is waiting on confirmation. */
   const [removing, setRemoving] = React.useState<AgentRow | null>(null);
+  /** The row whose CLI sign-in is open in a terminal. */
+  const [signingIn, setSigningIn] = React.useState<AgentRow | null>(null);
 
   React.useEffect(() => {
     permissionStatus()
@@ -260,14 +273,17 @@ export function AgentSetup({
   }, []);
 
   /**
-   * Settings shows the headline; onboarding only a quiet note on the row, since
-   * a first-run screen full of errors reads as a broken app. `what` names the
-   * step that failed, for that note.
+   * Settings shows the headline; onboarding a quiet note on the row, since a
+   * first-run screen full of errors reads as a broken app. The note is the
+   * backend's first line ("Codex needs an update to connect."), which is plain
+   * words and says what the row's button is now for - "try again later in
+   * Settings" sent people to the same failure there.
    */
-  const fail = (e: unknown, id?: string, what = 'connect') => {
+  const fail = (e: unknown, id?: string) => {
     console.error(e);
-    if (!mounted.current) toast.error(String(e).split('\n\n')[0]);
-    else if (compact && id) setNote({ id, text: `Couldn't ${what} · try again later in Settings` });
+    const headline = String(e).split('\n\n')[0];
+    if (!mounted.current) toast.error(headline);
+    else if (compact && id) setNote({ id, text: headline });
     else setError(String(e));
   };
 
@@ -352,8 +368,10 @@ export function AgentSetup({
     try {
       const next = await connectAgent(id);
       apply(next);
-      const label = next.agents.find(a => a.id === id)?.label ?? id;
-      toast(`${label} connected`);
+      const row = next.agents.find(a => a.id === id);
+      // Nobody signed in to it yet: that is the next step, so go straight there.
+      if (row?.binding?.authError) setSigningIn(row);
+      else toast(`${row?.label ?? id} connected`);
     } catch (e) {
       fail(e, id);
       // Refresh so "not installed" / path details stay accurate after a failed try.
@@ -418,7 +436,7 @@ export function AgentSetup({
    * and connect back. Permission was granted when it was first connected, so
    * this does not ask a second time.
    */
-  const refresh = async (id: string) => {
+  const refresh = async (id: string, done = 'refreshed') => {
     setBusy(id);
     setError('');
     setNote(null);
@@ -429,13 +447,15 @@ export function AgentSetup({
       const label = row?.label ?? id;
       if (row?.binding?.authError) {
         toast.error(`${label} still isn't signed in`, {
-          description: `Run ${signInCommand(id, row.cli)} in a terminal, then try again.`,
+          description: `Press Sign in, or run ${signInCommand(id, row.cli)} in a terminal.`,
         });
-      } else {
-        toast(`${label} refreshed`);
+        return false;
       }
+      toast(`${label} ${done}`);
+      return true;
     } catch (e) {
-      fail(e, id, 'refresh');
+      fail(e, id);
+      return false;
     } finally {
       setBusy('');
     }
@@ -474,14 +494,15 @@ export function AgentSetup({
             Installed something? Re-scan to pick it up.
           </p>
           <Button
-            variant="outline"
-            size="sm"
-            className="h-8 shrink-0 gap-1.5 text-sm font-normal"
+            variant="ghost"
+            size="icon-sm"
+            className="shrink-0 text-muted-foreground"
             disabled={scanning}
+            title={scanning ? 'Checking…' : 'Refresh'}
+            aria-label={scanning ? 'Checking…' : 'Refresh'}
             onClick={() => void rescan()}
           >
             <RefreshCwIcon className={cn('size-3.5', scanning && 'animate-spin')} />
-            {scanning ? 'Checking…' : 'Refresh'}
           </Button>
         </div>
       )}
@@ -508,6 +529,7 @@ export function AgentSetup({
               onUninstall={() => setRemoving(a)}
               onConnect={() => requestConnect(a.id, a.label)}
               onRefresh={() => void refresh(a.id)}
+              onSignIn={() => setSigningIn(a)}
               onDisconnect={() => void disconnect(a.id)}
               onModel={m => void pickModel(a.id, m)}
             />
@@ -552,6 +574,20 @@ export function AgentSetup({
             setAsking(null);
             setGranted(g => ({ ...g, [permissionKey('cli', id)]: { grantedAt: Date.now() } }));
             void connect(id);
+          }}
+        />
+      )}
+
+      {signingIn && (
+        <SignInDialog
+          agent={signingIn}
+          // The CLI's sign-in ended: done if it took, else it stays up to retry.
+          onExit={() =>
+            void refresh(signingIn.id, 'signed in').then(ok => ok && setSigningIn(null))
+          }
+          onClose={() => {
+            setSigningIn(null);
+            void refresh(signingIn.id, 'signed in');
           }}
         />
       )}
@@ -661,6 +697,52 @@ export function SwitchToggle({
   );
 }
 
+/**
+ * The CLI's own sign-in, in a terminal. It opens the vendor's page, which
+ * creates an account too, so there is no sign-up step of ours. When it ends,
+ * or the dialog closes, the CLI is asked again and the row turns green by itself.
+ */
+function SignInDialog({
+  agent,
+  onExit,
+  onClose,
+}: {
+  agent: AgentRow;
+  onExit: () => void;
+  onClose: () => void;
+}) {
+  // The newest handler, without restarting the terminal on every render.
+  const exit = React.useRef(onExit);
+  React.useEffect(() => {
+    exit.current = onExit;
+  });
+  const host = React.useCallback(
+    (el: HTMLDivElement | null) =>
+      el ? signInTerminal(agent.id, agent.label, el, () => exit.current()) : undefined,
+    [agent.id, agent.label]
+  );
+  return (
+    <Dialog open onOpenChange={open => !open && onClose()}>
+      <DialogContent className="sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle>Sign in to {agent.label}</DialogTitle>
+          <DialogDescription>
+            Finish in the browser page that opens. No account yet? You can create one there.
+          </DialogDescription>
+        </DialogHeader>
+        <div ref={host} className="relative h-64 overflow-hidden rounded-lg border bg-background" />
+        <DialogFooter className="sm:items-center sm:justify-between">
+          <p className="text-xs text-muted-foreground">
+            Or run <code className="font-mono">{signInCommand(agent.id, agent.cli)}</code> in your
+            own terminal.
+          </p>
+          <Button onClick={onClose}>Done</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function AgentLine({
   agent,
   busy,
@@ -674,6 +756,7 @@ function AgentLine({
   onUninstall,
   onConnect,
   onRefresh,
+  onSignIn,
   onDisconnect,
   onModel,
 }: {
@@ -694,6 +777,8 @@ function AgentLine({
   onConnect: () => void;
   /** Re-run the handshake for a connected agent — after signing its CLI in. */
   onRefresh: () => void;
+  /** Open the CLI's own sign-in, for a row that is connected but signed out. */
+  onSignIn: () => void;
   onDisconnect: () => void;
   onModel: (model: string) => void;
 }) {
@@ -741,7 +826,7 @@ function AgentLine({
     <div className={cn('flex items-center gap-3 py-3', padded && 'px-3')}>
       {(needsSignIn || outdated) && !compact ? (
         <AlertTriangleIcon className="size-5 shrink-0 text-amber-600 dark:text-amber-500" />
-      ) : binding ? (
+      ) : binding && !needsSignIn ? (
         <CheckCircle2Icon className="size-5 shrink-0 text-emerald-600 dark:text-emerald-500" />
       ) : (
         <span className="size-5 shrink-0" />
@@ -801,8 +886,27 @@ function AgentLine({
             className="mt-1 rounded-md bg-amber-500/10 px-2 py-1 text-xs leading-relaxed text-amber-700 dark:text-amber-400"
             title={binding?.authError ?? undefined}
           >
-            Run <code className="font-mono">{signInCommand(agent.id, agent.cli)}</code> in a
-            terminal to sign in, then press Refresh.
+            Press Sign in, or run{' '}
+            <code className="font-mono">{signInCommand(agent.id, agent.cli)}</code> in a terminal
+            and press Refresh.
+          </p>
+        )}
+        {/* Connected, but its usage needs the user: Antigravity's is read from
+            the running app. Asked again once the app has had time to start. */}
+        {binding && !needsSignIn && agent.usageHint && (
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {agent.usageHint}{' '}
+            <button
+              type="button"
+              className="underline underline-offset-4 hover:text-foreground"
+              onClick={() =>
+                void openEditor(agent.id)
+                  .then(() => setTimeout(() => void agentStatus().catch(() => {}), 10_000))
+                  .catch(e => toast.error(String(e)))
+              }
+            >
+              Open {agent.label}
+            </button>
           </p>
         )}
       </div>
@@ -817,22 +921,20 @@ function AgentLine({
       )}
       {binding ? (
         <div className="flex shrink-0 gap-1.5">
-          {/* Settings only, except on a row that is signed out: there this is the
-              only way back to a working connection, so the clutter earns itself. */}
-          {(!compact || needsSignIn) && (
+          {/* Signed out: the one step left, so it is the row's main button. */}
+          {needsSignIn && (
             <Button
-              variant={needsSignIn && !compact ? 'default' : 'outline'}
               size="sm"
               disabled={!!busy || connectLocked}
-              title={
-                connectLocked
-                  ? LOCKED_BY_TEAM
-                  : 'Re-run the handshake — use this after signing the CLI in'
-              }
-              onClick={onRefresh}
+              title={connectLocked ? LOCKED_BY_TEAM : `Sign in to ${agent.label}, or sign up`}
+              onClick={onSignIn}
             >
-              <RefreshCwIcon className={cn('size-3.5', working && 'animate-spin')} />
-              {working ? 'Refreshing…' : 'Refresh'}
+              {working ? (
+                <Loader2Icon className="size-3.5 animate-spin" />
+              ) : (
+                <LogInIcon className="size-3.5" />
+              )}
+              Sign in
             </Button>
           )}
           <Button variant="ghost" size="sm" disabled={!!busy} onClick={onDisconnect}>
@@ -884,23 +986,46 @@ function AgentLine({
           </span>
         </Button>
       )}
-      {/* Settings only: onboarding is for adding agents, not removing them. */}
-      {!compact && agent.cliFound && (
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="shrink-0 text-muted-foreground hover:text-destructive"
-          disabled={!!busy}
-          title={`Uninstall ${agent.label} from this computer`}
-          aria-label={`Uninstall ${agent.label}`}
-          onClick={onUninstall}
-        >
-          {job === 'uninstall' ? (
-            <Loader2Icon className="size-3.5 animate-spin" />
-          ) : (
-            <Trash2Icon className="size-3.5" />
+      {/* Settings only: refresh sits with uninstall, after Connect / Disconnect. */}
+      {!compact && (binding || agent.cliFound) && (
+        <div className="flex shrink-0 items-center">
+          {binding && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="shrink-0 text-muted-foreground"
+              disabled={!!busy || connectLocked}
+              title={
+                connectLocked
+                  ? LOCKED_BY_TEAM
+                  : working
+                    ? 'Refreshing…'
+                    : 'Re-run the handshake — use this after signing the CLI in'
+              }
+              aria-label={working ? 'Refreshing…' : 'Refresh'}
+              onClick={onRefresh}
+            >
+              <RefreshCwIcon className={cn('size-3.5', working && 'animate-spin')} />
+            </Button>
           )}
-        </Button>
+          {agent.cliFound && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="shrink-0 text-muted-foreground hover:text-destructive"
+              disabled={!!busy}
+              title={`Uninstall ${agent.label} from this computer`}
+              aria-label={`Uninstall ${agent.label}`}
+              onClick={onUninstall}
+            >
+              {job === 'uninstall' ? (
+                <Loader2Icon className="size-3.5 animate-spin" />
+              ) : (
+                <Trash2Icon className="size-3.5" />
+              )}
+            </Button>
+          )}
+        </div>
       )}
     </div>
   );

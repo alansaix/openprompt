@@ -572,7 +572,8 @@ pub fn install(id: &str, update: bool) -> Result<(), String> {
     let mut ran: Vec<String> = Vec::new();
     while (update && ran.is_empty()) || command_for(a).is_none() {
         let cmd = if update && ran.is_empty() {
-            a.install.here().to_string()
+            // The adapter too: a broken one is as likely as a broken CLI.
+            manual_install_line(a, true, true)
         } else {
             install_hint(a)
         };
@@ -1266,6 +1267,8 @@ pub fn detect() -> Value {
                 "outdated": is_outdated(a.id),
                 // handshake metadata when this row is connected
                 "binding": binding,
+                // connected, but its usage needs something only the user can do
+                "usageHint": binding.is_some().then(|| crate::gateway::usage_hint(a.id)).flatten(),
             })
         })
         .collect();
@@ -1424,6 +1427,30 @@ pub fn refresh_probes() {
             crate::account::emit(HEALTH_EVENT, json!({}));
         }
     });
+}
+
+/// The CLI's own "is anyone signed in", where it has one. `Ok` is "can't tell".
+fn sign_in_status(a: &Agent, path: &str) -> Result<(), String> {
+    match a.id {
+        "codex" => codex_login_status(path),
+        "claude" => claude_auth_status(path),
+        _ => Ok(()),
+    }
+}
+
+/// `claude auth status` prints `{"loggedIn": false, …}` when nobody is. An
+/// older Claude Code without the command prints no JSON: that is "can't tell".
+fn claude_auth_status(path: &str) -> Result<(), String> {
+    let out = spawnable(path, &["auth".into(), "status".into()])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Couldn't start Claude Code: {e}"))?;
+    let status: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    if status["loggedIn"] == json!(false) {
+        Err("Not signed in. Run `claude auth login` in a terminal, then Refresh.".into())
+    } else {
+        Ok(())
+    }
 }
 
 /// `codex login status` exits non-zero and says "Not logged in" when it is.
@@ -1777,13 +1804,16 @@ fn explain(err: String) -> String {
         "EBADMACHO",
         "failed to launch",
         "not found. Reinstall",
+        "platform package found. Reinstall",
         "Missing optional dependency",
     ];
-    // `npm cache clean` does not touch ~/.npm/_npx, which is where the half-written
-    // tree actually lives, so removing that tree is the repair.
-    let hint = broken.iter().any(|m| err.contains(m)).then_some(
-        "The cached adapter download is incomplete. Clear it, then connect again:\nrm -rf ~/.npm/_npx",
-    );
+    // npm skips a failed optional dependency without failing the install, and
+    // these CLIs keep their real binary in one - so the install "worked" and the
+    // program then has nothing to run. Installing it again is the repair.
+    let hint = broken
+        .iter()
+        .any(|m| err.contains(m))
+        .then_some(BROKEN_INSTALL);
     // Adapters answer with a whole Node stack trace in one JSON-RPC message.
     // The first line is the part anyone can act on; the rest is a wall.
     let head: String = err
@@ -1799,6 +1829,10 @@ fn explain(err: String) -> String {
     }
 }
 
+/// [`explain`]'s note on an install that is missing its binary. Connect reads
+/// it as "needs an update", since Update installs it again.
+const BROKEN_INSTALL: &str = "Its install is incomplete. Press Update to install it again.";
+
 /// Spawn an agent and complete the ACP handshake. With `index`, the session
 /// gets OpenPrompt's MCP server: the index of every folder of the project
 /// `cwd` belongs to, not just `cwd`.
@@ -1806,7 +1840,7 @@ fn connect(command: &str, cwd: &Path, index: bool) -> Result<(Conn, i64, Value),
     let mut c = spawn(command)?;
     // Send both v1 and v2 handshake fields; each side ignores the other.
     let info =
-        json!({"name":"openprompt","title":"OpenPrompt","version":env!("CARGO_PKG_VERSION")});
+        json!({"name":"openprompt","title":"OpenPrompt","version":env!("APP_VERSION")});
     let init = c
         .call_within(
             "initialize",
@@ -1881,16 +1915,30 @@ pub fn check(agent_id: Option<&str>, command: Option<&str>) -> Result<Value, Str
     let cmd = setup_command(agent_id, command)?;
     let home = crate::paths::home_dir();
     let a = agent_id.and_then(agent);
-    let (_, _, mut meta) = connect(&cmd, &home, false).map_err(|e| explain_connect(a, &cmd, e))?;
+    // An adapter can refuse the session when nobody is signed in to its CLI.
+    // That is the row's next step (Sign in), not a failed connect: keep the
+    // binding, and the full handshake runs again once the sign-in has worked.
+    let (mut meta, refused) = match connect(&cmd, &home, false) {
+        Ok((_, _, meta)) => (meta, None),
+        Err(e) if is_auth_error(&e) => (
+            json!({ "command": cmd, "agent": a.map(|a| a.label) }),
+            Some(e),
+        ),
+        Err(e) => return Err(explain_connect(a, &cmd, e)),
+    };
     // `agent` is initialize's name; `agentId` is the AGENTS row.
     meta["agentId"] = json!(a.map(|a| a.id).unwrap_or("custom"));
     meta["label"] = json!(a.map(|a| a.label));
-    meta["cliVersion"] = json!(a.and_then(locate_cli).as_deref().and_then(version_of));
-    // An ACP agent has no equivalent of `--list-models` to probe with: the
-    // handshake opens a session whether or not an account is behind it. So this
-    // starts clear and is filled in by [`note_auth_error`] the first time a
-    // prompt comes back saying nobody is signed in.
-    meta["authError"] = Value::Null;
+    let path = a.and_then(locate_cli);
+    meta["cliVersion"] = json!(path.as_deref().and_then(version_of));
+    // The handshake opens a session whether or not an account is behind it.
+    // Claude and Codex can say up front; the rest start clear and are filled in
+    // by [`note_auth_error`] the first time a prompt says nobody is signed in.
+    let signed_out = a
+        .zip(path)
+        .and_then(|(a, path)| sign_in_status(a, &path).err())
+        .filter(|e| is_auth_error(e));
+    meta["authError"] = json!(signed_out.or(refused));
     meta["at"] = json!(crate::store::now_ms());
     Ok(meta)
 }
@@ -1903,6 +1951,12 @@ fn explain_connect(a: Option<&'static Agent>, cmd: &str, err: String) -> String 
     }
     let label = a.map_or("The agent", |a| a.label);
     let lower = err.to_lowercase();
+    if err.contains(BROKEN_INSTALL) {
+        if let Some(a) = a {
+            set_outdated(a.id, true);
+        }
+        return format!("{label} needs an update to connect.\n\n{err}");
+    }
     let summary = if [
         "unknown flag",
         "unknown option",
@@ -3030,3 +3084,36 @@ fn split_message(reply: &str) -> (String, String) {
     (summary, description)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A CLI npm installed without its platform binary reads as "needs an
+    /// update", so the row offers Update instead of a dead-end Connect.
+    #[test]
+    fn broken_install_needs_update() {
+        let codex = agent("codex").unwrap();
+        let copilot = agent("copilot").unwrap();
+        for (a, raw) in [
+            (
+                codex,
+                "Codex process has exited with code 1: Error: Missing optional dependency \
+                 @openai/codex-darwin-arm64. Reinstall Codex",
+            ),
+            (
+                copilot,
+                "GitHub Copilot CLI: no platform package found. Reinstall with \
+                 `npm install -g @github/copilot` to fetch the package for your platform.",
+            ),
+        ] {
+            let msg = explain_connect(Some(a), "x", explain(raw.into()));
+            assert!(
+                msg.starts_with(&format!("{} needs an update", a.label)),
+                "{msg}"
+            );
+            assert!(is_outdated(a.id));
+        }
+        // Anything else is still "didn't start".
+        assert!(explain_connect(Some(codex), "x", "boom".into()).starts_with("Codex didn't start"));
+    }
+}

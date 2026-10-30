@@ -142,6 +142,7 @@ pub fn run() {
             commands::git_compare,
             commands::reveal_path,
             commands::open_path,
+            commands::open_editor,
             commands::editors,
             commands::github_status,
             commands::github_connect,

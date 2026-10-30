@@ -1348,8 +1348,6 @@ export function ProjectWorkspace({
                       onQuery={onQuery}
                       favOnly={favOnly}
                       onFavOnly={onFavOnly}
-                      scanning={scanning}
-                      onRescan={onRescan}
                       usageOpen={agentShowUsage}
                       onToggleUsage={() => {
                         setAgentShowUsage(v => !v);
@@ -1357,6 +1355,22 @@ export function ProjectWorkspace({
                         showChatTab();
                       }}
                     />
+                    <button
+                      type="button"
+                      disabled={scanning}
+                      className={topBarCellClass}
+                      title="Refresh and bring back any missing files"
+                      onClick={onRescan}
+                    >
+                      <ToolbarSegment compact label="Recover files" className="pointer-events-none">
+                        <RefreshCwIcon
+                          className={cn('size-4 shrink-0 opacity-70', scanning && 'animate-spin')}
+                        />
+                        <span className="min-w-0 truncate">
+                          {scanning ? 'Checking…' : 'Recover files'}
+                        </span>
+                      </ToolbarSegment>
+                    </button>
                   </>
                 ) : (
                   <ConnectionsNav showIdes={false} onOpenSettings={onOpenAgentSettings} />
@@ -2399,7 +2413,7 @@ export function ProjectWorkspace({
 
 /**
  * One bar button for the capture tools that used to each take a cell:
- * source, sort, search, favourites, usage, and the file check.
+ * source, sort, search, favourites, and usage.
  */
 function CaptureViewMenu({
   sourceFilter,
@@ -2410,8 +2424,6 @@ function CaptureViewMenu({
   onQuery,
   favOnly,
   onFavOnly,
-  scanning,
-  onRescan,
   usageOpen,
   onToggleUsage,
 }: {
@@ -2423,8 +2435,6 @@ function CaptureViewMenu({
   onQuery: (q: string) => void;
   favOnly: boolean;
   onFavOnly: (v: boolean) => void;
-  scanning: boolean;
-  onRescan: () => void;
   usageOpen: boolean;
   onToggleUsage: () => void;
 }) {
@@ -2482,12 +2492,6 @@ function CaptureViewMenu({
           />
           <span className="min-w-0 flex-1 truncate">Favourites</span>
           {favOnly && <CheckIcon className="size-3.5 shrink-0" />}
-        </DropdownMenuItem>
-        <DropdownMenuItem disabled={scanning} onClick={onRescan}>
-          <RefreshCwIcon className={cn('size-4 opacity-70', scanning && 'animate-spin')} />
-          <span className="min-w-0 flex-1 truncate">
-            {scanning ? 'Checking…' : 'Check for file changes'}
-          </span>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuSub>

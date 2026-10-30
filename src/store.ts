@@ -193,6 +193,8 @@ export type AgentRow = {
   connected: boolean;
   /** Handshake metadata when this row is connected. */
   binding?: Partial<AgentBinding> | null;
+  /** Connected, but its usage needs something only the user can do (open the app). */
+  usageHint?: string | null;
 };
 export type Store = {
   projects: Project[];
@@ -668,6 +670,8 @@ export const revealPath = (path: string) => invoke('reveal_path', { path });
 /** Open in the OS default app, or in an installed editor (`editors()` ids). */
 export const openPath = (path: string, editor?: string) =>
   invoke('open_path', { path, editor: editor ?? null });
+/** Start an installed editor (`editors()` ids) with nothing open. */
+export const openEditor = (editor: string) => invoke('open_editor', { editor });
 export type EditorRow = { id: string; label: string };
 export const editors = () => invoke<EditorRow[]>('editors');
 

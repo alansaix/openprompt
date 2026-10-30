@@ -49,5 +49,9 @@ export function manualCommand(raw: string): string | null {
 
 /** What signs this agent's CLI in, typed in a terminal. */
 export function signInCommand(agentId: string, cli: string): string {
-  return { codex: 'codex login', cursor: 'cursor-agent login' }[agentId] ?? cli;
+  // Same commands the in-app sign-in runs (`login_args` in pty.rs).
+  return (
+    { claude: 'claude auth login', codex: 'codex login', cursor: 'cursor-agent login' }[agentId] ??
+    cli
+  );
 }

@@ -273,7 +273,19 @@ function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: 
           <div className="notch-used">{measuredSource(cell.measured)}</div>
         </div>
       ) : cell.windows.length === 0 ? (
-        <div className="notch-note">{cell.note || 'Waiting for the first reading…'}</div>
+        <div className="notch-note">
+          {cell.note || 'Waiting for the first reading…'}
+          {/* Its quota is read from the running app, so the fix is one click here. */}
+          {cell.id === 'antigravity' && (
+            <button
+              type="button"
+              className="notch-link"
+              onClick={() => void invoke('open_editor', { editor: 'antigravity' }).catch(() => {})}
+            >
+              Open Antigravity
+            </button>
+          )}
+        </div>
       ) : (
         <>
           {claudeKnown && <div className="notch-note">Last known usage — not current.</div>}

@@ -67,7 +67,8 @@ import {
   useWorkspaceSidebarWidth,
   useGitFilesWidth,
 } from '@/components/project-picker';
-import { CHAT_TAB, setActiveTab } from '@/lib/terminals';
+import type { GuideTab } from '@/lib/guide-steps';
+import { openChat } from '@/lib/terminals';
 import { useDraft } from '@/lib/use-draft';
 import { capturePromptIsWide } from '@/lib/prompt-format';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
@@ -214,6 +215,8 @@ type Props = {
   locked?: boolean;
   store: Store;
   onResumeOnboarding: () => void;
+  /** The tab the welcome guide is on, if it is on one. */
+  guideTab?: GuideTab;
 };
 
 /** GitHub Desktop–style workspace: branch bar, Prompts/Changes, and a full diff. */
@@ -250,6 +253,7 @@ export function ProjectWorkspace({
   locked = false,
   store,
   onResumeOnboarding,
+  guideTab,
 }: Props) {
   const folders = React.useMemo(() => projectFolders(project), [project]);
   const rules = useTeamRules();
@@ -396,8 +400,11 @@ export function ProjectWorkspace({
   // Passed to the Agent Mode pane, which keys effects off them. The 2s store
   // poll re-renders this component; an inline closure would re-run those effects
   // on every tick, reloading the open chat behind a spinner each time.
-  /** The sidebar and the chat's panels act on the chat: bring its tab to the front. */
-  const showChatTab = React.useCallback(() => setActiveTab(project.id, CHAT_TAB), [project.id]);
+  /**
+   * A saved chat picked in the sidebar, or the agent settings (which live in the
+   * chat), open the chat tab. Nothing else does: it is not open by default.
+   */
+  const showChatTab = React.useCallback(() => openChat(project.id), [project.id]);
   const selectAgentChat = React.useCallback(
     (id: string | null) => {
       setSelectedAgentChatId(id);
@@ -449,6 +456,12 @@ export function ProjectWorkspace({
     if (pane === 'prompt' && !selectedPrompt) setPane(promptFrom);
   }, [pane, selectedPrompt, promptFrom]);
   const capturesOpen = viewingCaptures && !gitOpen && !usageOpen;
+  // The welcome guide describes a tab with that tab open behind it.
+  React.useEffect(() => {
+    if (!guideTab) return;
+    setViewingCaptures(guideTab === 'captures');
+    setPane(guideTab === 'git' || guideTab === 'usage' ? guideTab : 'chat');
+  }, [guideTab]);
   const openPromptFromUsage = React.useCallback(
     (u: UsagePrompt, promptFolder: string | null) => {
       // The loaded prompt carries the whole text; the report only its opening.
@@ -1352,7 +1365,6 @@ export function ProjectWorkspace({
                       onToggleUsage={() => {
                         setAgentShowUsage(v => !v);
                         setAgentShowSettings(false);
-                        showChatTab();
                       }}
                     />
                     <button
@@ -1429,7 +1441,6 @@ export function ProjectWorkspace({
                   onOpen={() => {
                     setViewingCaptures(false);
                     setPane('chat');
-                    showChatTab();
                   }}
                   captureSelected={capturesOpen}
                   actions={
@@ -1455,7 +1466,6 @@ export function ProjectWorkspace({
                             setSelectedAgentChatId(null);
                             setPane('chat');
                           }
-                          showChatTab();
                         }}
                       >
                         <InboxIcon className="size-4 shrink-0 opacity-70" />
@@ -1739,8 +1749,8 @@ export function ProjectWorkspace({
                     pane === 'chat' ? 'flex' : 'hidden'
                   )}
                 >
-                  {/* The chat is the first tab; agent CLIs open as terminal tabs beside it.
-                      Captures shares this pane and does not show those terminals. */}
+                  {/* The Workbench: the chat and agent CLIs, each opened as a tab from the
+                      strip. Captures shares this pane and does not show those tabs. */}
                   <AgentTabs
                     projectId={project.id}
                     cwd={folder || folders[0] || ''}

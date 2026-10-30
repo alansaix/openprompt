@@ -67,7 +67,7 @@ export function SettingsSection({
   title: ReactNode;
   description?: ReactNode;
   action?: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   return (
     <section className="flex flex-col gap-3">

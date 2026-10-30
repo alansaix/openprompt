@@ -55,22 +55,22 @@ type Props = {
   onLiveCleared?: () => void;
   /** After a saved chat is removed, so the open pane can drop that transcript. */
   onDeleted?: (id: string) => void;
-  /** Pane switches (Captures, Git, Notes) listed above Agent CLIs. */
+  /** Pane switches (Captures, Git, Notes) listed above the Workbench. */
   actions?: React.ReactNode;
-  /** Rendered above the chat history. Used in the Agent CLIs window. */
+  /** Rendered above the chat history. Used in the Workbench. */
   beforeList?: React.ReactNode;
   /** Captures is selected in the sidebar — don't highlight the live chat. */
   captureSelected?: boolean;
   /**
    * Sidebar keeps the section switch only. Agents and recent chats render in
-   * the Agent CLIs window, where the conversation is.
+   * the Workbench, where the conversation is.
    */
   showHistory?: boolean;
-  /** History column inside the Agent CLIs window: no section switch of its own. */
+  /** History column inside the Workbench: no section switch of its own. */
   embedded?: boolean;
-  /** Opens the Agent CLIs window without starting a chat. */
+  /** Opens the Workbench without starting a chat. */
   onOpen?: () => void;
-  /** The Agent CLIs window is the one on screen. */
+  /** The Workbench is the one on screen. */
   entrySelected?: boolean;
   /** The rail draws "Recent chats". This pane is only the list. */
   headerless?: boolean;
@@ -435,7 +435,7 @@ export function AgentChatsPane({
           <button
             type="button"
             aria-pressed={entrySelected}
-            title="Connected CLI agents, your agents, and recent chats"
+            title="The OpenPrompt chat, agent CLIs in terminal tabs, and recent chats"
             className={cn(
               sidebarItemClass,
               entrySelected && 'bg-sidebar-accent hover:bg-sidebar-accent'
@@ -443,7 +443,7 @@ export function AgentChatsPane({
             onClick={onOpen ?? startNewChat}
           >
             <WaypointsIcon className="size-4 shrink-0 opacity-80" />
-            <span className="min-w-0 flex-1 truncate">Agent CLIs</span>
+            <span className="min-w-0 flex-1 truncate">Workbench</span>
           </button>
         </div>
       )}
@@ -630,7 +630,7 @@ function readRailOpen() {
   }
 }
 
-/** Agents and recent chats, both listed in the Agent CLIs sidebar. The sidebar can hide. */
+/** Agents and recent chats, both listed in the Workbench sidebar. The sidebar can hide. */
 export function AgentCliRail({
   projectId,
   folder,

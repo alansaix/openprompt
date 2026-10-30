@@ -19,7 +19,9 @@ import { LEGAL_UPDATED } from '@/lib/legal';
 import { ContextView } from '@/components/context-view';
 import { AgentLanding } from '@/components/agent-landing';
 import { ProjectWorkspace, type WorkspaceTab } from '@/components/project-workspace';
+import { GuideCard } from '@/components/welcome-guide';
 import { restoreSession, signOut as endSession, type AuthSession } from '@/lib/auth';
+import { GUIDE_TABS, useWelcomeGuide, type GuideProgress } from '@/lib/guide-steps';
 import { closeProjectTerminals } from '@/lib/terminals';
 import { forgetDrafts } from '@/lib/use-draft';
 import { shareIndexWithIdes } from '@/components/ide-index-card';
@@ -74,6 +76,8 @@ function App() {
   const [hasOlder, setHasOlder] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const guide = useWelcomeGuide();
+  const startGuide = guide.start;
 
   useEffect(() => {
     restoreSession()
@@ -93,6 +97,9 @@ function App() {
         const [s, legal] = await Promise.all([getStore(), legalAccepted(LEGAL_UPDATED)]);
         if (!alive) return;
         setOnboarding(!s.onboarded || !legal.accepted);
+        // From the store itself: the app's list is empty until its first poll
+        // lands, and someone with projects must never get the guide.
+        if (!s.projects?.length) startGuide();
       } catch {
         // Store unreadable: run onboarding rather than opening an unconfirmed app.
         if (alive) setOnboarding(true);
@@ -103,7 +110,7 @@ function App() {
     return () => {
       alive = false;
     };
-  }, [session]);
+  }, [session, startGuide]);
 
   useEffect(() => {
     setOlder([]);
@@ -281,6 +288,20 @@ function App() {
   // Locked: not monitored, index dropped — hide Git/Agent/settings, not stale data.
   const projectLocked = !!selectedProject && isLocked(selectedProject);
 
+  const hasProject = !!selectedProject;
+  const guideAt = guide.at;
+  const guideGo = guide.go;
+  // Creating the project ends step one, and an existing project passes over it.
+  useEffect(() => {
+    if (guideAt === 'project' && hasProject) guideGo('captures');
+  }, [guideAt, guideGo, hasProject]);
+  // Here rather than on the step's Next, so a restart lands on the same screen.
+  useEffect(() => {
+    if (guideAt !== 'connect' || !hasProject) return;
+    setSettingsSection('agents');
+    setView('settings');
+  }, [guideAt, hasProject]);
+
   const title =
     view === 'settings'
       ? 'Settings'
@@ -309,6 +330,10 @@ function App() {
         onDone={s => {
           setStore(prev => absorbStore(prev, s));
           setOnboarding(false);
+          // Onboarding done and nothing to work in yet: a first run, so the guide
+          // starts over. What this window stored about an earlier install's guide
+          // outlives that install's app data, and must not keep a new user out.
+          if (!s.projects?.length) guide.go('project');
         }}
       />
     );
@@ -317,6 +342,15 @@ function App() {
   const goPrompts = () => {
     setView('prompts');
   };
+
+  /** The guide's Back and Next. Every step but the last is on the workspace. */
+  const moveGuide = (next: GuideProgress) => {
+    guide.go(next);
+    if (next !== 'connect') goPrompts();
+  };
+  /** With no project the guide is back at step one, whatever step it was on. */
+  const guideStep =
+    guideAt === null || guideAt === 'done' ? null : hasProject ? guideAt : 'project';
 
   const appUser = {
     name: session.name,
@@ -444,6 +478,8 @@ function App() {
               initialSection={settingsSection}
               settings={store.settings}
               onSaved={next => setStore(prev => ({ ...prev, settings: next.settings }))}
+              // From step one: with a project, that moves on to Captures by itself.
+              onStartTour={() => moveGuide('project')}
             />
           </div>
         </>
@@ -524,6 +560,7 @@ function App() {
           locked={projectLocked}
           store={store}
           onResumeOnboarding={() => setOnboarding(true)}
+          guideTab={GUIDE_TABS.find(t => t === guideAt)}
         />
       ) : (
         <>
@@ -541,6 +578,20 @@ function App() {
             initialRoute={createRoute}
           />
         </>
+      )}
+      {guideStep && (
+        <GuideCard
+          at={guideStep}
+          onGo={moveGuide}
+          onSkip={() => guide.go('done')}
+          // The dialog lives on the welcome screen, which a guide opened from
+          // Settings has to go back to first.
+          onCreateProject={() => {
+            goPrompts();
+            setCreateRoute('');
+            setCreateOpen(true);
+          }}
+        />
       )}
     </div>
   );

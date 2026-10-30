@@ -169,6 +169,8 @@ export type AgentBinding = {
    * absent means no evidence of a problem, not proof of a good session.
    */
   authError?: string | null;
+  /** Why the last health probe got no answer from it (not a sign-in), if it didn't. */
+  problem?: string | null;
   /** When the handshake last succeeded. */
   at: number;
 };
@@ -745,6 +747,9 @@ let lastAgentStatus: AgentStatus | null = null;
 let agentStatusInFlight: Promise<AgentStatus> | null = null;
 /** The last status any screen received, so a screen can render it at once on return. */
 export const cachedAgentStatus = () => lastAgentStatus;
+/** Someone who can answer a prompt: connected, and signed in. */
+export const anyAgentReady = (status: AgentStatus) =>
+  status.agents.some(a => a.connected && !a.binding?.authError);
 /** Keep `status` as the last known one and tell every open screen. */
 export const rememberAgentStatus = (status: AgentStatus) => {
   lastAgentStatus = status;

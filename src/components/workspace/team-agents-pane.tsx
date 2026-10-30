@@ -43,7 +43,7 @@ export function TeamAgentsPane({
 }: {
   projectId: string;
   folder: string;
-  /** The Agent CLIs rail draws the section title. This pane is only the list. */
+  /** The Workbench rail draws the section title. This pane is only the list. */
   headerless?: boolean;
   /** The rail's + calls this to open the new-agent form. */
   bindCreate?: React.MutableRefObject<(() => void) | null>;

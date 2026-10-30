@@ -1,7 +1,7 @@
 # Git Mode - technology stack and how the code works
 
-Git Mode is the workspace's default view (the `Git / Agents` switcher in the
-top toolbar). It is everything around the user's own coding activity: OpenPrompt
+Git Mode is the workspace's Captures, Git and Usage views (items in the
+workspace sidebar, beside the Workbench). It is everything around the user's own coding activity: OpenPrompt
 **scans the IDE, the agent window, and the CLI** of Cursor, Antigravity,
 Claude, Codex and VS Code (Copilot Chat), captures every prompt typed there, **indexes** the prompts and the
 files they touched, **enhances** drafts with that context, and shows

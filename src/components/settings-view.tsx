@@ -91,10 +91,13 @@ const SETTINGS_NAV: { id: SettingsNavId; label: string; icon: LucideIcon }[] = [
 export function SettingsView({
   settings,
   onSaved,
+  onStartTour,
   initialSection = 'plan',
 }: {
   settings?: Settings;
   onSaved: (s: Store) => void;
+  /** Run the welcome guide again, whatever became of it the first time. */
+  onStartTour: () => void;
   /** Deep link target, e.g. the nav's "Connect to OpenPrompt". */
   initialSection?: SettingsNavId;
 }) {
@@ -186,31 +189,42 @@ export function SettingsView({
           {section === 'notch' && <NotchSettingsCard platform={platform} />}
 
           {section === 'appearance' && (
-            <SettingsSection title="Appearance" description="Light, dark, or match the system.">
-              <div className={cn(settingsChoiceRowClass, 'sm:grid-cols-3')}>
-                <SettingsChoiceTile
-                  active={mounted && theme === 'light'}
-                  icon={<SunIcon className="size-4 text-amber-500" />}
-                  title="Light"
-                  description="Bright."
-                  onClick={() => setTheme('light')}
-                />
-                <SettingsChoiceTile
-                  active={mounted && theme === 'dark'}
-                  icon={<MoonIcon className="size-4 text-sky-400" />}
-                  title="Dark"
-                  description="Dim."
-                  onClick={() => setTheme('dark')}
-                />
-                <SettingsChoiceTile
-                  active={mounted && theme === 'system'}
-                  icon={<MonitorIcon className="size-4 text-emerald-500" />}
-                  title="System"
-                  description="Follow the OS."
-                  onClick={() => setTheme('system')}
-                />
-              </div>
-            </SettingsSection>
+            <>
+              <SettingsSection title="Appearance" description="Light, dark, or match the system.">
+                <div className={cn(settingsChoiceRowClass, 'sm:grid-cols-3')}>
+                  <SettingsChoiceTile
+                    active={mounted && theme === 'light'}
+                    icon={<SunIcon className="size-4 text-amber-500" />}
+                    title="Light"
+                    description="Bright."
+                    onClick={() => setTheme('light')}
+                  />
+                  <SettingsChoiceTile
+                    active={mounted && theme === 'dark'}
+                    icon={<MoonIcon className="size-4 text-sky-400" />}
+                    title="Dark"
+                    description="Dim."
+                    onClick={() => setTheme('dark')}
+                  />
+                  <SettingsChoiceTile
+                    active={mounted && theme === 'system'}
+                    icon={<MonitorIcon className="size-4 text-emerald-500" />}
+                    title="System"
+                    description="Follow the OS."
+                    onClick={() => setTheme('system')}
+                  />
+                </div>
+              </SettingsSection>
+              <SettingsSection
+                title="Tour"
+                description="Walk through each tab, then connecting an agent."
+                action={
+                  <Button variant="outline" size="sm" onClick={onStartTour}>
+                    Start tour
+                  </Button>
+                }
+              />
+            </>
           )}
 
           {section === 'app' && (

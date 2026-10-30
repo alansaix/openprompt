@@ -16,7 +16,7 @@ import '@xterm/xterm/css/xterm.css';
 
 import { openUrl } from '@/store';
 
-/** The OpenPrompt chat is the first tab of every project, and never closes. */
+/** The OpenPrompt chat's tab. It opens on demand, like a terminal, and closes like one. */
 export const CHAT_TAB = 'chat';
 
 export type TerminalState = 'starting' | 'running' | 'exited' | 'failed';
@@ -34,11 +34,13 @@ export type TerminalTab = {
 
 type Snapshot = {
   tabs: readonly TerminalTab[];
-  /** Active tab per project; a project with none shows the chat. */
+  /** Active tab per project. Unset, or a tab that is gone: whatever is still open. */
   active: ReadonlyMap<string, string>;
+  /** Projects whose chat tab is open. None is, until it is asked for. */
+  chats: ReadonlySet<string>;
 };
 
-let snap: Snapshot = { tabs: [], active: new Map() };
+let snap: Snapshot = { tabs: [], active: new Map(), chats: new Set() };
 const listeners = new Set<() => void>();
 const terminals = new Map<string, AgentTerminal>();
 
@@ -65,6 +67,24 @@ function updateTab(id: string, patch: Partial<TerminalTab>) {
 export function setActiveTab(projectId: string, id: string) {
   if (snap.active.get(projectId) === id) return;
   commit({ active: new Map(snap.active).set(projectId, id) });
+}
+
+/** Open the project's chat tab, or bring it forward if it is open. */
+export function openChat(projectId: string) {
+  commit({
+    chats: new Set(snap.chats).add(projectId),
+    active: new Map(snap.active).set(projectId, CHAT_TAB),
+  });
+}
+
+/** Close the project's chat tab. A conversation in it is saved; nothing is lost. */
+export function closeChat(projectId: string) {
+  if (!snap.chats.has(projectId)) return;
+  const chats = new Set(snap.chats);
+  chats.delete(projectId);
+  const active = new Map(snap.active);
+  if (active.get(projectId) === CHAT_TAB) active.delete(projectId);
+  commit({ chats, active });
 }
 
 /** Start `agentId`'s CLI in `cwd` in a new tab of `projectId`, and show it. */
@@ -101,7 +121,8 @@ export function closeTerminal(id: string) {
 
 /**
  * Close tabs and stop their programs. When the tab on show goes, the nearest
- * one left standing to its right takes over, else to its left, else the chat.
+ * one left standing to its right takes over, else to its left, else the chat
+ * if it is open (the view decides, from what is open).
  */
 export function closeTerminals(ids: readonly string[]) {
   const gone = new Set(ids);

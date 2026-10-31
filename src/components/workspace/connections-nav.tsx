@@ -11,10 +11,9 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { SwitchToggle } from '@/components/agent-setup';
-import { Badge } from '@/components/ui/badge';
 import { buttonVariants } from '@/components/ui/button';
 import { ToolbarSegment, topBarCellClass } from '@/components/project-picker';
-import { sourceMeta } from '@/components/workspace/shared';
+import { sourceMeta, StatusBadge } from '@/components/workspace/shared';
 import { PermissionDialog } from '@/components/permission-dialog';
 import { permissionKey } from '@/lib/legal';
 import { useAgentStatus } from '@/lib/use-agent-status';
@@ -41,29 +40,6 @@ const Dot = ({ on, warn }: { on: boolean; warn?: boolean }) => (
       (warn ? 'bg-amber-500' : on ? 'bg-emerald-500' : 'bg-muted-foreground/40')
     }
   />
-);
-
-const BADGE_TONES = {
-  ok: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700! dark:text-emerald-400!',
-  warn: 'border-amber-500/30 bg-amber-500/10 text-amber-700! dark:text-amber-400!',
-  idle: 'text-muted-foreground!',
-  off: 'border-dashed text-muted-foreground!',
-};
-
-/**
- * An agent's state in the menu. The `!` holds each colour when the row is
- * hovered, which otherwise repaints everything inside it in one colour.
- */
-const StatusBadge = ({
-  tone,
-  children,
-}: {
-  tone: keyof typeof BADGE_TONES;
-  children: React.ReactNode;
-}) => (
-  <Badge variant="outline" className={cn('h-5 px-1.5 font-normal', BADGE_TONES[tone])}>
-    {children}
-  </Badge>
 );
 
 /** Why a connected agent would fail every prompt, in a few words; '' when nothing says so. */

@@ -410,8 +410,7 @@ holds is left out - one shared word is not the same subject. Enhance and the
 commit-message / role-brief asks use the same focused digest and line excerpts
 (without the tool hints: they have no tools to call).
 
-The same server is registered once per IDE (Settings → Agents → _Project index
-in your IDEs_, `settings.ideIndex`, on by default): Cursor and `cursor-agent`
+The same server is registered once per IDE (Settings → Agents → _Share projects with IDE agents_, `settings.ideIndex`, on by default): Cursor and `cursor-agent`
 (`~/.cursor/mcp.json`), Claude Code (`claude mcp add-json --scope user`), Codex
 (only our `[mcp_servers.openprompt]` table in `~/.codex/config.toml`), VS Code
 (`Code/User/mcp.json`), Antigravity and the `agy` CLI
@@ -507,7 +506,7 @@ Settings shows it under each IDE - _Last used 3m ago in Project-API_, _Not
 connected yet_, or _Last call found no project_ - because "added" is not
 "reached".
 
-Sharing can be off (Settings → Agents → _Project index in your IDEs_), and an
+Sharing can be off (Settings → Agents → _Share projects with IDE agents_), and an
 installed IDE can lack the entry. The project's settings page then says so
 above every section, with **Turn on** / **Add** (`IdeIndexNotice`), and
 creating a project while sharing is off raises the same warning as a toast -

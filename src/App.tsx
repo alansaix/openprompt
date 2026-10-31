@@ -278,7 +278,7 @@ function App() {
           found.changes && `${found.changes} file change${found.changes === 1 ? '' : 's'}`,
           found.usage && `usage for ${found.usage}`,
         ].filter(Boolean);
-        toast(parts.length ? `Recovered ${parts.join(', ')}` : 'Nothing was missing');
+        toast(parts.length ? `Added ${parts.join(', ')}` : 'Nothing was missed');
       })
       .catch(e => toast.error(String(e)))
       .finally(() => setScanning(false));

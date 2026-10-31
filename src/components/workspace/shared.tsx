@@ -2,6 +2,7 @@
 import type { ReactNode } from 'react';
 import { CheckIcon } from 'lucide-react';
 
+import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import type { GitFile } from '@/store';
 
@@ -26,6 +27,25 @@ export function AgentLogo({ id, className }: { id: string; className?: string })
     />
   );
 }
+
+const BADGE_TONES = {
+  ok: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700! dark:text-emerald-400!',
+  warn: 'border-amber-500/30 bg-amber-500/10 text-amber-700! dark:text-amber-400!',
+  idle: 'text-muted-foreground!',
+  off: 'border-dashed text-muted-foreground!',
+};
+
+export type BadgeTone = keyof typeof BADGE_TONES;
+
+/**
+ * A state in a list. The `!` holds each colour when a menu row is hovered,
+ * which otherwise repaints everything inside it in one colour.
+ */
+export const StatusBadge = ({ tone, children }: { tone: BadgeTone; children: ReactNode }) => (
+  <Badge variant="outline" className={cn('h-5 px-1.5 font-normal', BADGE_TONES[tone])}>
+    {children}
+  </Badge>
+);
 
 /** Sidebar empty state - same centered title + copy as the Git changes pane. */
 export function PaneEmpty({

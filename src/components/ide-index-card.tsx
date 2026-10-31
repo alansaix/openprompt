@@ -4,16 +4,9 @@ import { toast } from 'sonner';
 
 import { SwitchToggle } from '@/components/agent-setup';
 import { Button } from '@/components/ui/button';
-import { Label } from '@/components/ui/label';
-import { SettingsSection } from '@/components/workspace/shared';
+import { SettingsSection, StatusBadge, type BadgeTone } from '@/components/workspace/shared';
 import { fmtAgo } from '@/lib/usage';
-import {
-  ideIndexSet,
-  ideIndexStatus,
-  type IdeIndexRow,
-  type IdeIndexSeen,
-  type IdeIndexStatus,
-} from '@/store';
+import { ideIndexSet, ideIndexStatus, type IdeIndexRow, type IdeIndexStatus } from '@/store';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 
 /**
@@ -49,48 +42,47 @@ export function IdeIndexCard() {
   };
 
   const found = status?.ides.filter(i => i.found) ?? [];
+  const on = status?.on ?? true;
   return (
     <SettingsSection
-      title="Project index in your IDEs"
-      description="IDE agents can search this whole project. Agent Mode already can."
+      title="Share projects with IDE agents"
+      description="Lets agents in your IDEs search every folder of a project, not just the one they opened."
+      action={
+        <span title={!on && appsLocked ? LOCKED_BY_TEAM : undefined}>
+          <SwitchToggle
+            id="ide-index"
+            label="Share projects with IDE agents"
+            checked={on}
+            disabled={!status || busy || (!on && appsLocked)}
+            onCheckedChange={v => void toggle(v)}
+          />
+        </span>
+      }
     >
-      <div className="min-w-0 divide-y overflow-hidden rounded-lg border border-border/70">
-        <div className="flex items-center justify-between gap-4 px-3 py-3">
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <Label htmlFor="ide-index" className="font-normal">
-              Share the project index with IDE agents
-            </Label>
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              Adds an openprompt server to each IDE.
-            </p>
-          </div>
-          <span title={!status?.on && appsLocked ? LOCKED_BY_TEAM : undefined}>
-            <SwitchToggle
-              id="ide-index"
-              checked={status?.on ?? true}
-              disabled={!status || busy || (!status.on && appsLocked)}
-              onCheckedChange={v => void toggle(v)}
-            />
-          </span>
+      {status?.problem && (
+        <p className="text-sm text-amber-700 dark:text-amber-400">{status.problem}</p>
+      )}
+      {status && on && found.length === 0 && (
+        <p className="text-sm text-muted-foreground">No supported IDE found on this machine.</p>
+      )}
+      {on && found.length > 0 && (
+        <div className="min-w-0 divide-y overflow-hidden rounded-lg border border-border/70">
+          {found.map(ide => {
+            const state = ideState(ide);
+            return (
+              <div key={ide.id} className="px-3 py-2.5" title={state.detail}>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="min-w-0 truncate text-sm">{ide.label}</span>
+                  <StatusBadge tone={state.tone}>{state.label}</StatusBadge>
+                </div>
+                {state.tone === 'warn' && (
+                  <p className="pt-1 text-xs text-amber-700 dark:text-amber-400">{state.detail}</p>
+                )}
+              </div>
+            );
+          })}
         </div>
-        {status?.problem && (
-          <p className="px-3 py-3 text-sm text-amber-700 dark:text-amber-400">{status.problem}</p>
-        )}
-        {status && found.length === 0 && (
-          <p className="px-3 py-3 text-sm text-muted-foreground">
-            No supported IDE found on this machine.
-          </p>
-        )}
-        {found.map(ide => (
-          <div key={ide.id} className="space-y-1 px-3 py-3">
-            <div className="flex items-center justify-between gap-3">
-              <span className="min-w-0 truncate text-sm">{ide.label}</span>
-              <span className="shrink-0 text-sm text-muted-foreground">{stateLabel(ide)}</span>
-            </div>
-            {ide.registered && <SeenLine seen={ide.seen} />}
-          </div>
-        ))}
-      </div>
+      )}
     </SettingsSection>
   );
 }
@@ -193,42 +185,41 @@ export function IdeIndexNotice() {
 }
 
 /**
- * What the server saw of this IDE's agents: added is not the same as reached.
- * A chat opened before the server was added never starts it.
+ * One IDE in a word or two, with the rest for its tooltip. What the server saw
+ * of its agents counts: added is not the same as reached, because a chat opened
+ * before the server was added never starts it.
  */
-function SeenLine({ seen }: { seen?: IdeIndexSeen | null }) {
+function ideState(ide: IdeIndexRow): { label: string; tone: BadgeTone; detail?: string } {
+  if (!ide.registered) return { label: 'Not added', tone: 'idle' };
+  const seen = ide.seen;
   const now = Date.now();
-  if (!seen?.connectedAt) {
-    return (
-      <p className="text-xs text-muted-foreground">
-        Not connected yet. Start a new chat in it to load the server.
-      </p>
-    );
+  if (seen?.callAt && seen.error) {
+    return {
+      label: 'Problem',
+      tone: 'warn',
+      detail: `Last call ${fmtAgo(seen.callAt, now)} found no project: ${seen.error}`,
+    };
   }
-  if (seen.callAt && seen.error) {
-    return (
-      <p className="text-xs text-amber-700 dark:text-amber-400" title={seen.error}>
-        Last call {fmtAgo(seen.callAt, now)} found no project: {seen.error}
-      </p>
-    );
+  if (seen?.callAt) {
+    const where = seen.project ? ` in ${seen.project}` : '';
+    return {
+      label: 'In use',
+      tone: 'ok',
+      detail: `Last used ${fmtAgo(seen.callAt, now)}${where}`,
+    };
   }
-  if (seen.callAt) {
-    return (
-      <p className="truncate text-xs text-muted-foreground" title={seen.folder ?? undefined}>
-        Last used {fmtAgo(seen.callAt, now)}
-        {seen.project ? ` in ${seen.project}` : ''}
-        {seen.tool ? ` (${seen.tool})` : ''}
-      </p>
-    );
+  if (seen?.connectedAt) {
+    return {
+      label: 'Connected',
+      tone: 'ok',
+      detail: `Connected ${fmtAgo(seen.connectedAt, now)}. Its agent hasn't searched yet.`,
+    };
   }
-  return (
-    <p className="text-xs text-muted-foreground">
-      Connected {fmtAgo(seen.connectedAt, now)}; its agent hasn&apos;t called the index yet.
-    </p>
-  );
-}
-
-function stateLabel(ide: IdeIndexRow): string {
-  if (!ide.registered) return 'Not added';
-  return ide.elsewhere ? 'Added (another copy of OpenPrompt)' : 'Added';
+  return {
+    label: ide.elsewhere ? 'Added elsewhere' : 'Added',
+    tone: 'idle',
+    detail: ide.elsewhere
+      ? 'Added for another copy of OpenPrompt. It moves here next launch.'
+      : 'Start a new chat in it to load the server.',
+  };
 }

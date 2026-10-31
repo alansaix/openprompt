@@ -1371,15 +1371,15 @@ export function ProjectWorkspace({
                       type="button"
                       disabled={scanning}
                       className={topBarCellClass}
-                      title="Refresh and bring back any missing files"
+                      title="Read your IDE sessions again and add any prompts, file changes or usage that were missed"
                       onClick={onRescan}
                     >
-                      <ToolbarSegment compact label="Recover files" className="pointer-events-none">
+                      <ToolbarSegment compact label="Rescan" className="pointer-events-none">
                         <RefreshCwIcon
                           className={cn('size-4 shrink-0 opacity-70', scanning && 'animate-spin')}
                         />
                         <span className="min-w-0 truncate">
-                          {scanning ? 'Checking…' : 'Recover files'}
+                          {scanning ? 'Scanning…' : 'Rescan'}
                         </span>
                       </ToolbarSegment>
                     </button>

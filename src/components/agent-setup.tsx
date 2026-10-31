@@ -165,6 +165,9 @@ function placeholderRow(k: (typeof KNOWN_CLIS)[number]): AgentRow {
   };
 }
 
+/** The CLI is here, or at least something that starts it is. */
+const onThisMachine = (a: AgentRow) => a.connected || a.cliFound || !!a.command;
+
 type Job = 'install' | 'update' | 'uninstall';
 /**
  * The install / update / uninstall in flight. Module state, not component state:
@@ -486,6 +489,24 @@ export function AgentSetup({
     ? KNOWN_CLIS.map(k => status?.agents.find(a => a.id === k.id) ?? placeholderRow(k))
     : (status?.agents ?? KNOWN_CLIS.map(placeholderRow));
 
+  /**
+   * Onboarding sorts the list by what is already on this machine, so a new user
+   * sees what they have first. Until the scan lands nothing is known either way,
+   * and calling everything "not installed" would be wrong for a moment.
+   */
+  const groups: { title: string; rows: AgentRow[]; empty?: string }[] = !compact
+    ? [{ title: '', rows }]
+    : !status
+      ? [{ title: 'Checking this computer…', rows }]
+      : [
+          {
+            title: 'Installed on this computer',
+            rows: rows.filter(onThisMachine),
+            empty: 'None found yet. Install one below.',
+          },
+          { title: 'Available to install', rows: rows.filter(a => !onThisMachine(a)) },
+        ].filter(g => g.rows.length || g.empty);
+
   return (
     <div className={framed ? 'min-w-0 space-y-3' : 'contents'}>
       {showRoster && framed && (
@@ -506,36 +527,51 @@ export function AgentSetup({
           </Button>
         </div>
       )}
-      {showRoster && (
-        <div
-          className={
-            framed
-              ? 'min-w-0 divide-y overflow-hidden rounded-lg border border-border/70'
-              : 'contents'
-          }
-        >
-          {rows.map(a => (
-            <AgentLine
-              key={a.id}
-              agent={a}
-              busy={busy || job?.id || ''}
-              compact={compact}
-              padded={framed}
-              note={note?.id === a.id ? note.text : ''}
-              manual={manualFor(a)}
-              job={job?.id === a.id ? job.job : ''}
-              installLog={job?.id === a.id ? job.log : []}
-              onInstall={() => void install(a, !!a.outdated)}
-              onUninstall={() => setRemoving(a)}
-              onConnect={() => requestConnect(a.id, a.label)}
-              onRefresh={() => void refresh(a.id)}
-              onSignIn={() => setSigningIn(a)}
-              onDisconnect={() => void disconnect(a.id)}
-              onModel={m => void pickModel(a.id, m)}
-            />
-          ))}
-        </div>
-      )}
+      {showRoster &&
+        groups.map(g => (
+          <div key={g.title} className={framed ? 'min-w-0 space-y-1.5' : 'contents'}>
+            {g.title && (
+              <p className="text-xs font-medium text-muted-foreground">
+                {g.title}
+                {g.rows.length > 0 && status ? ` · ${g.rows.length}` : ''}
+              </p>
+            )}
+            {g.rows.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-border/70 px-3 py-2.5 text-sm text-muted-foreground">
+                {g.empty}
+              </p>
+            ) : (
+              <div
+                className={
+                  framed
+                    ? 'min-w-0 divide-y overflow-hidden rounded-lg border border-border/70'
+                    : 'contents'
+                }
+              >
+                {g.rows.map(a => (
+                  <AgentLine
+                    key={a.id}
+                    agent={a}
+                    busy={busy || job?.id || ''}
+                    compact={compact}
+                    padded={framed}
+                    note={note?.id === a.id ? note.text : ''}
+                    manual={manualFor(a)}
+                    job={job?.id === a.id ? job.job : ''}
+                    installLog={job?.id === a.id ? job.log : []}
+                    onInstall={() => void install(a, !!a.outdated)}
+                    onUninstall={() => setRemoving(a)}
+                    onConnect={() => requestConnect(a.id, a.label)}
+                    onRefresh={() => void refresh(a.id)}
+                    onSignIn={() => setSigningIn(a)}
+                    onDisconnect={() => void disconnect(a.id)}
+                    onModel={m => void pickModel(a.id, m)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
 
       {!compact && onFeature && status?.bound && (
         <div className="divide-y">
@@ -664,11 +700,14 @@ export function SwitchToggle({
   onCheckedChange,
   disabled = false,
   small = false,
+  label,
 }: {
   id: string;
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
   disabled?: boolean;
+  /** Its name for a screen reader, where no `<Label>` points at it. */
+  label?: string;
   /** For menu rows, where the settings-page size crowds the line. */
   small?: boolean;
 }) {
@@ -677,6 +716,7 @@ export function SwitchToggle({
       id={id}
       type="button"
       role="switch"
+      aria-label={label}
       aria-checked={checked}
       disabled={disabled}
       onClick={() => onCheckedChange(!checked)}

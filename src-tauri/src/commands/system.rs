@@ -200,6 +200,33 @@ fn mac_app_installed(app: &str) -> bool {
             .unwrap_or(false)
 }
 
+/// Start one of [`EDITORS`] with nothing open: the agent row's "Open
+/// Antigravity", since its usage is read from the running app.
+#[tauri::command(async)]
+pub fn open_editor(editor: String) -> Result<(), String> {
+    let (_, label, bin, app) = EDITORS
+        .iter()
+        .find(|(id, ..)| *id == editor)
+        .ok_or_else(|| format!("Unknown editor: {editor}"))?;
+    #[cfg(target_os = "macos")]
+    if mac_app_installed(app) {
+        crate::proc::command("open")
+            .args(["-a", app])
+            .status()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    let _ = app;
+    let cli = crate::acp::locate(bin).ok_or_else(|| format!("{label} is not installed"))?;
+    crate::proc::command(cli)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Couldn't start {label}: {e}"))?;
+    Ok(())
+}
+
 /// Open a file or folder in the OS default app, or in one of [`EDITORS`].
 #[tauri::command(async)]
 pub fn open_path(path: String, editor: Option<String>) -> Result<(), String> {

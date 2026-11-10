@@ -55,7 +55,7 @@ pub(crate) fn post(path: &str, body: &Value) -> Result<Value, String> {
         // Identify the client; ureq sends no User-Agent of its own.
         .header(
             "User-Agent",
-            concat!("OpenPrompt/", env!("CARGO_PKG_VERSION"), " (desktop)"),
+            concat!("OpenPrompt/", env!("APP_VERSION"), " (desktop)"),
         )
         .send_json(body)
         .map_err(|e| format!("Couldn't reach {url}: {e}"))?;
@@ -73,7 +73,7 @@ pub(crate) fn get(path: &str) -> Result<Value, String> {
         .header("Authorization", &format!("Bearer {token}"))
         .header(
             "User-Agent",
-            concat!("OpenPrompt/", env!("CARGO_PKG_VERSION"), " (desktop)"),
+            concat!("OpenPrompt/", env!("APP_VERSION"), " (desktop)"),
         )
         .call()
         .map_err(|e| format!("Couldn't reach {url}: {e}"))?;

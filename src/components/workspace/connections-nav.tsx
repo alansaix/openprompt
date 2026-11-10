@@ -11,18 +11,21 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { SwitchToggle } from '@/components/agent-setup';
+import { buttonVariants } from '@/components/ui/button';
 import { ToolbarSegment, topBarCellClass } from '@/components/project-picker';
-import { sourceMeta } from '@/components/workspace/shared';
+import { sourceMeta, StatusBadge } from '@/components/workspace/shared';
 import { PermissionDialog } from '@/components/permission-dialog';
 import { permissionKey } from '@/lib/legal';
 import { useAgentStatus } from '@/lib/use-agent-status';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
+import { cn } from '@/lib/utils';
 import {
   agentStatus,
   getStore,
   permissionStatus,
   revokePermission,
   saveSettings,
+  type AgentRow,
   type Settings,
 } from '@/store';
 
@@ -38,6 +41,10 @@ const Dot = ({ on, warn }: { on: boolean; warn?: boolean }) => (
     }
   />
 );
+
+/** Why a connected agent would fail every prompt, in a few words; '' when nothing says so. */
+const agentIssue = (a: AgentRow) =>
+  a.binding?.authError ? 'Needs sign-in' : a.binding?.problem ? 'Not answering' : '';
 
 /**
  * The switch shows the state; the menu row around it takes the click, so the two
@@ -62,7 +69,8 @@ export function ConnectionsNav({
   showAgents?: boolean;
   showIdes?: boolean;
 }) {
-  const agents = useAgentStatus()?.agents ?? [];
+  const status = useAgentStatus();
+  const agents = status?.agents ?? [];
   // A team can keep capture on: switches that are on stay on.
   const captureLocked = !useTeamRules().can('changeCapture');
   const [sources, setSources] = React.useState<Settings['sources']>(undefined);
@@ -84,6 +92,19 @@ export function ConnectionsNav({
   React.useEffect(() => load(), [load]);
 
   const connected = agents.filter(a => a.connected);
+  /**
+   * Like the IDEs' warning: the chat cannot run as things stand. Nothing is
+   * connected, or something connected would fail every prompt sent to it. Not
+   * for agents left unconnected - most people connect one or two of them.
+   */
+  const troubled = connected.filter(a => agentIssue(a));
+  const agentWarn = !status
+    ? ''
+    : connected.length === 0
+      ? 'No agent connected - the chat has nothing to run on'
+      : troubled.length > 0
+        ? `${troubled.map(a => a.label).join(', ')} can't run right now`
+        : '';
   const captureOn = CAPTURE_SOURCES.filter(k => sources?.[k] !== false);
 
   const toggleSource = async (key: string, on: boolean) => {
@@ -105,15 +126,12 @@ export function ConnectionsNav({
     }
   };
 
-  const cell = (label: string, count: number, total: number, warn = false) => (
+  /** `warn` is what is wrong, for the tooltip; '' when nothing is. */
+  const cell = (label: string, count: number, total: number, warn = '') => (
     <button
       type="button"
       className={topBarCellClass}
-      title={
-        warn
-          ? 'IDE monitoring is not allowed - nothing is being captured'
-          : `${count} of ${total} connected`
-      }
+      title={warn || `${count} of ${total} connected`}
     >
       <ToolbarSegment compact label={label} className="pointer-events-none">
         {warn ? (
@@ -133,26 +151,51 @@ export function ConnectionsNav({
     <div className="contents">
       {showAgents && (
         <DropdownMenu onOpenChange={o => o && load()}>
-          <DropdownMenuTrigger render={cell('Agents', connected.length, agents.length)} />
+          <DropdownMenuTrigger
+            render={cell('Agents', connected.length, agents.length, agentWarn)}
+          />
           <DropdownMenuContent align="start" className="w-64">
             <DropdownMenuGroup>
               <DropdownMenuLabel>Agent CLIs</DropdownMenuLabel>
               {agents.length === 0 ? (
                 <DropdownMenuItem disabled>No agent CLIs found</DropdownMenuItem>
               ) : (
-                agents.map(a => (
-                  <DropdownMenuItem key={a.id} onClick={onOpenSettings}>
-                    <Dot on={a.connected} />
-                    <span className="min-w-0 flex-1 truncate">{a.label}</span>
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {a.connected ? 'Connected' : a.cliFound ? 'Not connected' : 'Not installed'}
-                    </span>
-                  </DropdownMenuItem>
-                ))
+                agents.map(a => {
+                  const issue = a.connected ? agentIssue(a) : '';
+                  return (
+                    <DropdownMenuItem key={a.id} onClick={onOpenSettings}>
+                      <span className="min-w-0 flex-1 truncate">{a.label}</span>
+                      <StatusBadge
+                        tone={issue ? 'warn' : a.connected ? 'ok' : a.cliFound ? 'idle' : 'off'}
+                      >
+                        {issue ||
+                          (a.connected
+                            ? 'Connected'
+                            : a.cliFound
+                              ? 'Not connected'
+                              : 'Not installed')}
+                      </StatusBadge>
+                    </DropdownMenuItem>
+                  );
+                })
+              )}
+              {agentWarn && (
+                <p className="px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">
+                  {connected.length === 0
+                    ? 'The chat runs on the agents you connect. Connect one to start.'
+                    : `Prompts sent to ${troubled.length > 1 ? 'them' : 'it'} fail until this is fixed. Open Settings to sign in or refresh.`}
+                </p>
               )}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={onOpenSettings}>
+            {/* A menu item still, so arrow keys reach it; it only looks like a button. */}
+            <DropdownMenuItem
+              onClick={onOpenSettings}
+              className={cn(
+                buttonVariants({ size: 'sm' }),
+                'm-1 flex justify-center focus:bg-primary/80 focus:text-primary-foreground not-data-[variant=destructive]:focus:**:text-primary-foreground'
+              )}
+            >
               <TerminalIcon className="size-3.5 shrink-0" />
               Connect to OpenPrompt
             </DropdownMenuItem>
@@ -163,7 +206,12 @@ export function ConnectionsNav({
       {showIdes && (
         <DropdownMenu onOpenChange={o => o && load()}>
           <DropdownMenuTrigger
-            render={cell('IDEs', captureOn.length, CAPTURE_SOURCES.length, !ideGranted)}
+            render={cell(
+              'IDEs',
+              captureOn.length,
+              CAPTURE_SOURCES.length,
+              ideGranted ? '' : 'IDE monitoring is not allowed - nothing is being captured'
+            )}
           />
           <DropdownMenuContent align="start" className="w-64">
             <DropdownMenuGroup>

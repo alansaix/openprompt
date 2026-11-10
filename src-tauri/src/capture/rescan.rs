@@ -13,7 +13,7 @@ use std::path::Path;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
-use super::parse::{extract_edits, extract_folder, extract_prompt, source_for, user_turn};
+use super::parse::{extract_edits, extract_folder, source_for, user_turn};
 use super::watch;
 use crate::paths::log_line;
 
@@ -128,7 +128,8 @@ fn replay(ctx: &Ctx, upto: u64, found: &mut Found) -> Result<(), String> {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        if let Some(text) = extract_prompt(ctx.source, &v) {
+        let v = watch::full_line(ctx.source, ctx.path, v);
+        if let Some(text) = watch::user_prompt(ctx.source, ctx.path, &v) {
             let next = open_turn(ctx, &line, &v, &text, &mut proved, found);
             close(ctx, turn.take(), found);
             let bill = next.as_ref().and_then(|(t, bill)| bill.then_some(t.prompt));
@@ -253,9 +254,7 @@ fn open_turn(
 fn folder_for(ctx: &Ctx, v: &Value, proved: &mut Option<Option<String>>) -> Option<String> {
     let watched = crate::store::all_watched_folders(ctx.store);
     match extract_folder(ctx.source, ctx.path, v) {
-        Some(f) if !watch::holds_watched(&watched, &f) => {
-            Some(crate::store::watched_spelling(ctx.store, &f))
-        }
+        Some(f) if !watch::holds_watched(&watched, &f) => Some(watch::prompt_folder(ctx.store, f)),
         _ => proved
             .get_or_insert_with(|| first_mention(ctx.path, &watched))
             .clone(),

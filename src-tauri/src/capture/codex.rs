@@ -45,17 +45,28 @@ pub fn prompt(line: &Value) -> Option<String> {
     }
 }
 
-/// The workspace lives on the rollout's first line (`session_meta.cwd`), not
-pub fn folder(path: &std::path::Path) -> Option<String> {
+/// The rollout's first line, `session_meta`.
+fn session_meta(path: &std::path::Path) -> Option<Value> {
     use std::io::BufRead;
     let f = std::fs::File::open(path).ok()?;
     let mut first = String::new();
     std::io::BufReader::new(f).read_line(&mut first).ok()?;
     let v: Value = serde_json::from_str(&first).ok()?;
-    if v["type"].as_str() != Some("session_meta") {
-        return None;
-    }
-    v["payload"]["cwd"].as_str().map(str::to_string)
+    (v["type"].as_str() == Some("session_meta")).then_some(v)
+}
+
+/// The workspace lives on the rollout's first line (`session_meta.cwd`).
+pub fn folder(path: &std::path::Path) -> Option<String> {
+    session_meta(path)?["payload"]["cwd"]
+        .as_str()
+        .map(str::to_string)
+}
+
+/// A session Codex started for itself, like the `guardian` that reviews an
+/// action before it runs. Its "user" turns are Codex's own requests
+/// ("The following is the Codex agent history…"), not prompts.
+pub fn is_subagent(path: &std::path::Path) -> bool {
+    session_meta(path).is_some_and(|v| !v["payload"]["source"]["subagent"].is_null())
 }
 
 /// File edits: legacy CLI `patch_apply_end`, or Desktop `item_completed` /
@@ -132,4 +143,29 @@ fn patch_changes(changes: &Value) -> Vec<Edit> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codexs_own_subagent_sessions_are_not_the_users() {
+        let dir = std::env::temp_dir().join(format!("op-codex-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (sub, main) = (
+            dir.join("rollout-sub.jsonl"),
+            dir.join("rollout-main.jsonl"),
+        );
+        std::fs::write(&sub, "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/w\",\"source\":{\"subagent\":{\"other\":\"guardian\"}}}}\n").unwrap();
+        std::fs::write(
+            &main,
+            "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/w\",\"source\":\"vscode\"}}\n",
+        )
+        .unwrap();
+        assert!(is_subagent(&sub));
+        assert!(!is_subagent(&main));
+        assert_eq!(folder(&main).as_deref(), Some("/w"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

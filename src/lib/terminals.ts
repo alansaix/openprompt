@@ -16,7 +16,7 @@ import '@xterm/xterm/css/xterm.css';
 
 import { openUrl } from '@/store';
 
-/** The OpenPrompt chat is the first tab of every project, and never closes. */
+/** The OpenPrompt chat's tab. It opens on demand, like a terminal, and closes like one. */
 export const CHAT_TAB = 'chat';
 
 export type TerminalState = 'starting' | 'running' | 'exited' | 'failed';
@@ -34,11 +34,13 @@ export type TerminalTab = {
 
 type Snapshot = {
   tabs: readonly TerminalTab[];
-  /** Active tab per project; a project with none shows the chat. */
+  /** Active tab per project. Unset, or a tab that is gone: whatever is still open. */
   active: ReadonlyMap<string, string>;
+  /** Projects whose chat tab is open. None is, until it is asked for. */
+  chats: ReadonlySet<string>;
 };
 
-let snap: Snapshot = { tabs: [], active: new Map() };
+let snap: Snapshot = { tabs: [], active: new Map(), chats: new Set() };
 const listeners = new Set<() => void>();
 const terminals = new Map<string, AgentTerminal>();
 
@@ -57,12 +59,32 @@ export function subscribeTerminals(listener: () => void) {
 export const terminalSnapshot = () => snap;
 
 function updateTab(id: string, patch: Partial<TerminalTab>) {
+  // A sign-in terminal has no tab; the workspace need not hear about it.
+  if (!snap.tabs.some(t => t.id === id)) return;
   commit({ tabs: snap.tabs.map(t => (t.id === id ? { ...t, ...patch } : t)) });
 }
 
 export function setActiveTab(projectId: string, id: string) {
   if (snap.active.get(projectId) === id) return;
   commit({ active: new Map(snap.active).set(projectId, id) });
+}
+
+/** Open the project's chat tab, or bring it forward if it is open. */
+export function openChat(projectId: string) {
+  commit({
+    chats: new Set(snap.chats).add(projectId),
+    active: new Map(snap.active).set(projectId, CHAT_TAB),
+  });
+}
+
+/** Close the project's chat tab. A conversation in it is saved; nothing is lost. */
+export function closeChat(projectId: string) {
+  if (!snap.chats.has(projectId)) return;
+  const chats = new Set(snap.chats);
+  chats.delete(projectId);
+  const active = new Map(snap.active);
+  if (active.get(projectId) === CHAT_TAB) active.delete(projectId);
+  commit({ chats, active });
 }
 
 /** Start `agentId`'s CLI in `cwd` in a new tab of `projectId`, and show it. */
@@ -99,7 +121,8 @@ export function closeTerminal(id: string) {
 
 /**
  * Close tabs and stop their programs. When the tab on show goes, the nearest
- * one left standing to its right takes over, else to its left, else the chat.
+ * one left standing to its right takes over, else to its left, else the chat
+ * if it is open (the view decides, from what is open).
  */
 export function closeTerminals(ids: readonly string[]) {
   const gone = new Set(ids);
@@ -135,6 +158,22 @@ export function mountTerminal(id: string, container: HTMLElement) {
   if (!t) return () => {};
   t.mount(container);
   return () => t.unmount(container);
+}
+
+/**
+ * The CLI's own sign-in, in `container` and outside the tab row. `onExit` runs
+ * when it finishes (or gives up); the returned function stops it.
+ */
+export function signInTerminal(
+  agentId: string,
+  label: string,
+  container: HTMLElement,
+  onExit: () => void
+) {
+  const t = new AgentTerminal(crypto.randomUUID(), agentId, label, '', true, onExit);
+  t.mount(container);
+  t.setVisible(true);
+  return () => t.dispose();
 }
 
 /** The tab came into view (drawn with WebGL, given the keyboard) or left it. */
@@ -251,7 +290,10 @@ class AgentTerminal {
     private readonly id: string,
     private readonly agentId: string,
     private readonly name: string,
-    private readonly cwd: string
+    private readonly cwd: string,
+    /** Run the CLI's sign-in instead of its prompt. */
+    private readonly login = false,
+    private readonly onExit?: () => void
   ) {
     this.host.className = 'agent-terminal';
     watchTheme();
@@ -387,6 +429,7 @@ class AgentTerminal {
         cwd: this.cwd,
         cols,
         rows,
+        login: this.login,
         output,
       });
       if (this.disposed || run !== this.run) {
@@ -415,6 +458,7 @@ class AgentTerminal {
     const how = code ? ` with code ${code}` : '';
     this.term.write(`\r\n\x1b[2m[${this.name} exited${how}]\x1b[0m\r\n`);
     this.ended('exited');
+    this.onExit?.();
   }
 
   private ended(state: 'exited' | 'failed') {

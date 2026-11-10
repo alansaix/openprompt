@@ -86,7 +86,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
-import { useDraft } from '@/lib/use-draft';
+import { useDraft, writeDraft } from '@/lib/use-draft';
 import { fmtTokens, hasMeasured, measuredLines, measuredSource } from '@/lib/measured-usage';
 import { foldName, mentionAt, unknownMentions, withMentions } from '@/lib/agent-mentions';
 import {
@@ -410,6 +410,22 @@ type AgentModeViewProps = {
   onOpenAgentSettings?: () => void;
 };
 
+/** Composer rewrites in flight: draft key → run id. A Stop or a newer run drops the reply. */
+const enhanceRuns = new Map<string, number>();
+const enhanceRunListeners = new Set<() => void>();
+let lastEnhanceRun = 0;
+
+function setEnhanceRun(key: string, run: number | null) {
+  if (run === null) enhanceRuns.delete(key);
+  else enhanceRuns.set(key, run);
+  for (const listener of enhanceRunListeners) listener();
+}
+
+function onEnhanceRuns(listener: () => void) {
+  enhanceRunListeners.add(listener);
+  return () => void enhanceRunListeners.delete(listener);
+}
+
 /** Agent Mode: one task through the collaborative pipeline, rendered as a chat. */
 export function AgentModeView({
   projectId,
@@ -481,10 +497,11 @@ export function AgentModeView({
   const [rtkBusy, setRtkBusy] = React.useState(false);
   // controlled composer draft, so Smart Enhance can rewrite it in place
   // Kept across tab switches: leaving the pane must not eat what you typed.
-  const [draft, setDraft] = useDraft(`agent:${projectId}`);
-  const [enhancing, setEnhancing] = React.useState(false);
-  /** Bumped by each Enhance and by Stop; a reply for an older run is dropped. */
-  const enhanceRun = React.useRef(0);
+  const draftKey = `agent:${projectId}`;
+  const [draft, setDraft] = useDraft(draftKey);
+  // The rewrite running on this draft. It outlives the view: leaving the pane
+  // mid-Enhance came back to the old draft and no spinner, as if stopped.
+  const enhancing = React.useSyncExternalStore(onEnhanceRuns, () => enhanceRuns.has(draftKey));
   // named team agents for this project, and the open @ autocomplete
   const [team, setTeam] = React.useState<TeamAgent[]>([]);
   const [mention, setMention] = React.useState<{ start: number; query: string } | null>(null);
@@ -932,12 +949,15 @@ export function AgentModeView({
       return;
     }
     pendingQuick.current = quick;
-    const run = ++enhanceRun.current;
-    setEnhancing(true);
+    const target = draftKey;
+    const run = ++lastEnhanceRun;
+    setEnhanceRun(target, run);
+    const current = () => enhanceRuns.get(target) === run;
     try {
       const r = await enhanceAgentDraft(projectId, folder, text, quick);
-      if (run !== enhanceRun.current) return; // stopped
-      setDraft(
+      if (!current()) return; // stopped
+      writeDraft(
+        target,
         withMentions(
           text,
           r.text,
@@ -945,7 +965,7 @@ export function AgentModeView({
         )
       );
     } catch (e) {
-      if (run !== enhanceRun.current) return; // stopped: its "Cancelled" is expected
+      if (!current()) return; // stopped: its "Cancelled" is expected
       const key = permissionDeniedKey(e);
       if (key === permissionKey('project', projectId)) {
         pendingEnhance.current = true;
@@ -959,14 +979,13 @@ export function AgentModeView({
       }
       toast.error(String(e));
     } finally {
-      if (run === enhanceRun.current) setEnhancing(false);
+      if (current()) setEnhanceRun(target, null);
     }
   };
 
   // The draft stays as it was typed.
   const stopEnhance = () => {
-    enhanceRun.current++;
-    setEnhancing(false);
+    setEnhanceRun(draftKey, null);
     void cancelEnhanceAgentDraft().catch(() => {});
   };
 

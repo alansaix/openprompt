@@ -273,7 +273,7 @@ pub fn capture_prompt_deduped(
             Some(id) => id,
             None => return Ok("dropped (folder not watched)"),
         },
-        // No folder in the transcript (Antigravity never reports one).
+        // No folder yet: a Claude started in `~`, a multi-root Cursor window.
         None => UNASSIGNED.to_string(),
     };
 

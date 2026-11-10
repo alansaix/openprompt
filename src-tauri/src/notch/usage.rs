@@ -13,8 +13,16 @@ use serde_json::Value;
 
 use crate::store::now_ms;
 
-/// Agents that can have a cell, top to bottom.
-pub const AGENT_IDS: [&str; 5] = ["claude", "codex", "cursor", "antigravity", "copilot"];
+/// Agents that can have a cell, top to bottom. `claude-desktop` is the
+/// Claude app's sign-in, which can be another account than Claude Code's.
+pub const AGENT_IDS: [&str; 6] = [
+    "claude",
+    "claude-desktop",
+    "codex",
+    "cursor",
+    "antigravity",
+    "copilot",
+];
 
 /// A reading this old is shown dimmed with its age. Fifteen minutes, not five:
 /// a healthy poll is a minute apart, and five made a live ring look stale.
@@ -74,8 +82,18 @@ fn tightest<'a>(ws: impl Iterator<Item = (usize, &'a Value)>) -> Option<usize> {
     .map(|(i, _)| i)
 }
 
+/// Both Claude sign-ins answer with the same windows.
+fn same_agent(agent: &str) -> &str {
+    if agent == "claude-desktop" {
+        "claude"
+    } else {
+        agent
+    }
+}
+
 /// The window an agent's ring shows.
 pub fn headline(agent: &str, windows: &[Value]) -> Option<usize> {
+    let agent = same_agent(agent);
     let find = |f: &dyn Fn(&Value) -> bool| windows.iter().position(f);
     match agent {
         // The session, by id. A missing session is a dash, not the weekly
@@ -110,6 +128,7 @@ pub fn headline(agent: &str, windows: &[Value]) -> Option<usize> {
 
 /// The weekly window, where the agent reports one apart from its headline.
 pub fn weekly(agent: &str, windows: &[Value]) -> Option<usize> {
+    let agent = same_agent(agent);
     let find = |f: &dyn Fn(&Value) -> bool| windows.iter().position(f);
     match agent {
         "claude" => {
@@ -131,9 +150,10 @@ fn empty_note(agent: &str) -> &'static str {
     match agent {
         "copilot" => "Run Copilot once to see usage.",
         "claude" => "Sign in to Claude Code to see usage.",
+        "claude-desktop" => "Open the Claude app to see its usage.",
         "codex" => "Run Codex once to see usage.",
-        "cursor" => "Sign in to Cursor (the editor) to see usage.",
-        "antigravity" => "Open Antigravity to read its quota.",
+        "cursor" => "Sign in to Cursor to see usage.",
+        "antigravity" => "Usage shows while the Antigravity app is open.",
         _ => "Waiting for the first reading…",
     }
 }
@@ -142,11 +162,15 @@ fn empty_note(agent: &str) -> &'static str {
 /// or what is installed when nothing is connected yet.
 pub fn roster() -> Vec<&'static str> {
     let connected = crate::acp::available_agent_ids();
-    let pool = if connected.is_empty() {
+    let mut pool = if connected.is_empty() {
         crate::acp::installed_agent_ids()
     } else {
         connected
     };
+    // Not an agent we run, but its sign-in has usage of its own.
+    if crate::claude_desktop::signed_in() {
+        pool.push("claude-desktop");
+    }
     roster_of(&pool)
 }
 
@@ -200,12 +224,32 @@ pub fn poll(refresh: bool) -> bool {
     changed
 }
 
+/// Two readings of one account: the same windows resetting at the same
+/// moments. Percentages are not compared, they move between two fetches.
+fn same_account(a: &[Value], b: &[Value]) -> bool {
+    !a.is_empty()
+        && a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x["id"] == y["id"] && x["resetsAt"] == y["resetsAt"])
+}
+
 /// The cells, in order, with their state from `sessions`.
 pub fn cells(pick: &[String], sessions: &[super::sessions::Session]) -> Vec<Cell> {
     let now = now_ms();
     let guard = READINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let windows_of = |id: &str| {
+        guard
+            .as_ref()
+            .and_then(|r| r.get(id))
+            .map(|r| r.windows.as_slice())
+            .unwrap_or(&[])
+    };
+    // One account signed in to both Claude Code and the app is one ring.
+    let desktop_dup = same_account(windows_of("claude"), windows_of("claude-desktop"));
     let all: Vec<Cell> = roster()
         .into_iter()
+        .filter(|id| !(desktop_dup && *id == "claude-desktop"))
         .map(|id| {
             let reading = guard.as_ref().and_then(|r| r.get(id));
             let windows = reading.map(|r| r.windows.clone()).unwrap_or_default();
@@ -250,6 +294,26 @@ pub fn cells(pick: &[String], sessions: &[super::sessions::Session]) -> Vec<Cell
         all
     } else {
         picked
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn claude_desktop_is_its_own_ring_unless_same_account() {
+        let w =
+            |id: &str, used: f64, at: u64| json!({"id": id, "usedPercent": used, "resetsAt": at});
+        let code = vec![w("session", 10.0, 1), w("weekly_all", 5.0, 2)];
+        let same = vec![w("session", 12.0, 1), w("weekly_all", 5.0, 2)];
+        let other = vec![w("session", 40.0, 7), w("weekly_all", 30.0, 8)];
+        assert!(same_account(&code, &same));
+        assert!(!same_account(&code, &other));
+        assert!(!same_account(&[], &[]));
+        assert_eq!(headline("claude-desktop", &other), Some(0));
+        assert_eq!(weekly("claude-desktop", &other), Some(1));
     }
 }
 

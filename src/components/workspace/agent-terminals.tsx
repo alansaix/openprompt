@@ -1,5 +1,5 @@
-// The chat and the project's agent CLIs as one row of tabs: the OpenPrompt
-// chat first, then a terminal per agent the user opened from the strip.
+// The chat and the project's agent CLIs as one row of tabs. Each is opened from
+// the strip when wanted - the OpenPrompt chat too - and nothing is open at first.
 
 import * as React from 'react';
 import { toast } from 'sonner';
@@ -28,10 +28,12 @@ import { AgentLogo } from '@/components/workspace/shared';
 import { useAgentStatus } from '@/lib/use-agent-status';
 import {
   CHAT_TAB,
+  closeChat,
   closeTerminal,
   closeTerminals,
   showTerminal,
   mountTerminal,
+  openChat,
   openTerminal,
   setActiveTab,
   subscribeTerminals,
@@ -67,7 +69,7 @@ export function AgentTabs({
    * agent view; sessions stay mounted so they are still there on the way back.
    */
   terminals?: boolean;
-  /** Agent settings panel, shown on the Agent CLIs tab. */
+  /** Agent settings panel, shown in the OpenPrompt chat on the Workbench. */
   showSettings?: boolean;
   onToggleSettings?: () => void;
 }) {
@@ -76,8 +78,11 @@ export function AgentTabs({
     () => snap.tabs.filter(t => t.projectId === projectId),
     [snap.tabs, projectId]
   );
-  const wanted = snap.active.get(projectId) ?? CHAT_TAB;
-  const active = tabs.some(t => t.id === wanted) ? wanted : CHAT_TAB;
+  const chatOpen = snap.chats.has(projectId);
+  const wanted = snap.active.get(projectId);
+  const isOpen = (id: string) => (id === CHAT_TAB ? chatOpen : tabs.some(t => t.id === id));
+  // '' is nothing open: the pane offers what can be.
+  const active = wanted && isOpen(wanted) ? wanted : chatOpen ? CHAT_TAB : (tabs[0]?.id ?? '');
   const showing = terminals ? active : CHAT_TAB;
 
   return (
@@ -87,11 +92,15 @@ export function AgentTabs({
           projectId={projectId}
           cwd={cwd}
           tabs={tabs}
+          chatOpen={chatOpen}
           active={active}
           onOpenAgentSettings={onOpenAgentSettings}
           showSettings={showSettings}
           onToggleSettings={onToggleSettings}
         />
+      )}
+      {terminals && !active && (
+        <AgentPicker projectId={projectId} cwd={cwd} onOpenAgentSettings={onOpenAgentSettings} />
       )}
       <div
         className={cn(
@@ -139,6 +148,7 @@ function TabStrip({
   projectId,
   cwd,
   tabs,
+  chatOpen,
   active,
   onOpenAgentSettings,
   showSettings = false,
@@ -147,6 +157,8 @@ function TabStrip({
   projectId: string;
   cwd: string;
   tabs: TerminalTab[];
+  chatOpen: boolean;
+  /** The tab on show; '' when nothing is open. */
   active: string;
   onOpenAgentSettings: () => void;
   showSettings?: boolean;
@@ -156,7 +168,8 @@ function TabStrip({
   const installed = agents.filter(a => a.cliFound);
   const listRef = React.useRef<HTMLDivElement>(null);
   const [menu, setMenu] = React.useState<{ at: MenuAt; entries: MenuEntry[] } | null>(null);
-  const edges = useOverflow(listRef, tabs.length, active);
+  const count = tabs.length + (chatOpen ? 1 : 0);
+  const edges = useOverflow(listRef, count, active);
   const overflowing = edges.overflowing;
 
   const launch = (a: AgentRow) => openTerminal({ projectId, agentId: a.id, label: a.label, cwd });
@@ -179,7 +192,7 @@ function TabStrip({
     const resizes = new ResizeObserver(reveal);
     resizes.observe(list);
     return () => resizes.disconnect();
-  }, [active, tabs.length]);
+  }, [active, count]);
 
   // Ctrl+Tab / Ctrl+Shift+Tab walk the row, the chat included, as in Windows
   // Terminal - while this pane is the one on screen.
@@ -188,15 +201,16 @@ function TabStrip({
       if (e.key !== 'Tab' || !e.ctrlKey || e.altKey || e.metaKey) return;
       if (!listRef.current?.offsetParent) return;
       e.preventDefault();
-      const order = [CHAT_TAB, ...tabs.map(t => t.id)];
+      const order = [...(chatOpen ? [CHAT_TAB] : []), ...tabs.map(t => t.id)];
+      if (!order.length) return;
       const at = Math.max(0, order.indexOf(active));
-      select(order[(at + (e.shiftKey ? -1 : 1) + order.length) % order.length]);
+      select(order[(at + (e.shiftKey ? -1 : 1) + order.length) % order.length]!);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [tabs, active, select]);
+  }, [tabs, chatOpen, active, select]);
 
-  /** Right-click on a tab, or on the chat for the one action that applies there. */
+  /** Right-click on a terminal tab, or on the chat (`null`), which has no neighbours to close. */
   const openMenu = (e: React.MouseEvent, id: string | null) => {
     e.preventDefault();
     const ids = tabs.map(t => t.id);
@@ -226,7 +240,16 @@ function TabStrip({
           sep,
           closeAll,
         ]
-      : [closeAll];
+      : [
+          {
+            label: 'Close',
+            icon: XIcon,
+            hint: 'Middle-click',
+            onSelect: () => closeChat(projectId),
+          },
+          sep,
+          closeAll,
+        ];
     setMenu({ at: { x: e.clientX, y: e.clientY }, entries });
   };
 
@@ -242,17 +265,6 @@ function TabStrip({
         aria-label="Agent tabs"
         className="relative flex min-w-0 flex-1 items-end gap-0.5"
       >
-        {/* Pinned: however many terminals are open, the chat stays one click away. */}
-        <Tab
-          selected={active === CHAT_TAB}
-          icon={<AgentLogo id="openprompt" />}
-          label="Agent CLIs"
-          // A narrow pane with terminals open keeps the room for them; the mark stays.
-          labelClassName={tabs.length ? 'hidden @xl:block' : undefined}
-          title="Connected CLI agents"
-          onSelect={() => select(CHAT_TAB)}
-          onContextMenu={e => openMenu(e, null)}
-        />
         {overflowing && (
           <RowButton
             data-overflow-control
@@ -271,6 +283,18 @@ function TabStrip({
           }}
           className="flex min-w-0 flex-1 items-end gap-0.5 overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
+          {/* Opened and closed like the terminals beside it, from the strip. */}
+          {chatOpen && (
+            <Tab
+              selected={active === CHAT_TAB}
+              icon={<AgentLogo id="openprompt" />}
+              label="OpenPrompt"
+              title="OpenPrompt chat - your connected agents, working together"
+              onSelect={() => select(CHAT_TAB)}
+              onClose={() => closeChat(projectId)}
+              onContextMenu={e => openMenu(e, null)}
+            />
+          )}
           {tabs.map(t => (
             <Tab
               key={t.id}
@@ -308,11 +332,13 @@ function TabStrip({
                 <DropdownMenuLabel>
                   {tabs.length === 1 ? '1 terminal' : `${tabs.length} terminals`}
                 </DropdownMenuLabel>
-                <DropdownMenuItem onClick={() => select(CHAT_TAB)}>
-                  <AgentLogo id="openprompt" />
-                  <span className="min-w-0 flex-1 truncate">Agent CLIs</span>
-                  {active === CHAT_TAB && <CheckIcon className="size-3.5" />}
-                </DropdownMenuItem>
+                {chatOpen && (
+                  <DropdownMenuItem onClick={() => select(CHAT_TAB)}>
+                    <AgentLogo id="openprompt" />
+                    <span className="min-w-0 flex-1 truncate">OpenPrompt</span>
+                    {active === CHAT_TAB && <CheckIcon className="size-3.5" />}
+                  </DropdownMenuItem>
+                )}
                 {tabs.map(t => (
                   <DropdownMenuItem key={t.id} title={tabTitle(t)} onClick={() => select(t.id)}>
                     <TabIcon tab={t} />
@@ -331,9 +357,20 @@ function TabStrip({
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-        {/* One click per installed agent. A narrow pane with tabs open folds them
-            into + below, which lists every agent anyway. */}
-        <div className={cn('items-center gap-0.5', tabs.length ? 'hidden @xl:flex' : 'flex')}>
+        {/* One click per installed agent, the OpenPrompt chat first - while nothing
+            is open. Once a tab is, the row is its tabs, settings and +, which lists
+            every one of these anyway. */}
+        <div className={cn('items-center gap-0.5', count ? 'hidden' : 'flex')}>
+          <button
+            type="button"
+            className="flex h-7 items-center gap-1.5 rounded-md px-1.5 text-sm text-muted-foreground outline-none transition-colors hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+            title="Open the OpenPrompt chat"
+            aria-label="Open the OpenPrompt chat"
+            onClick={() => openChat(projectId)}
+          >
+            <AgentLogo id="openprompt" />
+            <span className="hidden @2xl:inline">OpenPrompt</span>
+          </button>
           {installed.map(a => (
             <button
               key={a.id}
@@ -345,9 +382,7 @@ function TabStrip({
             >
               <AgentLogo id={a.id} />
               {/* Names while the row is empty; once tabs need the room, the marks alone. */}
-              <span className={cn('hidden', tabs.length ? '@5xl:inline' : '@2xl:inline')}>
-                {a.label}
-              </span>
+              <span className="hidden @2xl:inline">{a.label}</span>
             </button>
           ))}
         </div>
@@ -365,8 +400,8 @@ function TabStrip({
                 : 'text-muted-foreground hover:text-foreground'
             )}
             onClick={() => {
-              // Settings live on the Agent CLIs tab, not on a CLI terminal.
-              if (active !== CHAT_TAB) select(CHAT_TAB);
+              // Settings live in the OpenPrompt chat, not on a CLI terminal.
+              if (active !== CHAT_TAB) openChat(projectId);
               if (active !== CHAT_TAB && showSettings) return;
               onToggleSettings();
             }}
@@ -375,10 +410,18 @@ function TabStrip({
           </button>
         )}
         <DropdownMenu>
-          <DropdownMenuTrigger render={<RowButton label="New agent terminal" />}>
+          <DropdownMenuTrigger render={<RowButton label="Open the chat or an agent" />}>
             <PlusIcon className="size-4" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-64">
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Open</DropdownMenuLabel>
+              <DropdownMenuItem onClick={() => openChat(projectId)}>
+                <AgentLogo id="openprompt" />
+                <span className="min-w-0 flex-1 truncate">OpenPrompt chat</span>
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
             <DropdownMenuGroup>
               <DropdownMenuLabel>New terminal</DropdownMenuLabel>
               {agents.length === 0 ? (
@@ -409,6 +452,72 @@ function TabStrip({
       </div>
 
       {menu && <ActionMenu at={menu.at} entries={menu.entries} onClose={() => setMenu(null)} />}
+    </div>
+  );
+}
+
+/**
+ * Nothing open in the agent view: the same choices as the strip, with room to
+ * say what each one is. The chat is one of them, not a tab that is always there.
+ */
+function AgentPicker({
+  projectId,
+  cwd,
+  onOpenAgentSettings,
+}: {
+  projectId: string;
+  cwd: string;
+  onOpenAgentSettings: () => void;
+}) {
+  const status = useAgentStatus();
+  const installed = (status?.agents ?? []).filter(a => a.cli && !a.blocked && a.cliFound);
+  const rows: { id: string; label: string; hint: string; open: () => void }[] = [
+    {
+      id: 'openprompt',
+      label: 'OpenPrompt chat',
+      hint: 'Your connected agents, working together',
+      open: () => openChat(projectId),
+    },
+    ...installed.map(a => ({
+      id: a.id,
+      label: a.label,
+      hint: `${a.cli} in a terminal tab`,
+      open: () => openTerminal({ projectId, agentId: a.id, label: a.label, cwd }),
+    })),
+  ];
+  return (
+    <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6">
+      <div className="w-full max-w-sm">
+        <p className="text-sm font-medium">Open an agent</p>
+        <p className="pt-1 text-sm text-muted-foreground">
+          Chat with your agents in OpenPrompt, or run one on its own in a terminal.
+        </p>
+        <div className="mt-4 divide-y overflow-hidden rounded-lg border">
+          {rows.map(r => (
+            <button
+              key={r.id}
+              type="button"
+              className="flex w-full items-center gap-3 px-3 py-2.5 text-left outline-none transition-colors hover:bg-muted/60 focus-visible:bg-muted/60"
+              onClick={r.open}
+            >
+              <AgentLogo id={r.id} />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate text-sm">{r.label}</span>
+                <span className="truncate text-xs text-muted-foreground">{r.hint}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+        {status && installed.length === 0 && (
+          <button
+            type="button"
+            className="pt-3 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+            onClick={onOpenAgentSettings}
+          >
+            No agent CLI installed yet - install one in Settings
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -498,7 +607,6 @@ function Tab({
   selected,
   icon,
   label,
-  labelClassName,
   title,
   ended = false,
   onSelect,
@@ -508,7 +616,6 @@ function Tab({
   selected: boolean;
   icon: React.ReactNode;
   label: string;
-  labelClassName?: string;
   title: string;
   ended?: boolean;
   onSelect: () => void;
@@ -562,8 +669,7 @@ function Tab({
         className={cn(
           'min-w-0 flex-1 truncate',
           ended && 'opacity-60',
-          onClose && 'hidden @min-[4rem]/tab:block',
-          labelClassName
+          onClose && 'hidden @min-[4rem]/tab:block'
         )}
       >
         {label}

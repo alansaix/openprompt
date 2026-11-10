@@ -27,13 +27,13 @@ saved. File changes follow the same rule.
 
 ## Workspace
 
-| Mode    | What it is                                                                                                                         |
-| ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Git     | Captured prompts, prompt-based diffs, repo Changes / History, Enhance. See [Git Mode](docs/2-git-mode.md).                         |
-| Agents  | One task through the connected CLIs (plan, route, fail over). See [Agent Mode](docs/4-agent-mode.md).                              |
-| Prompts | The captured list and per-prompt diffs.                                                                                            |
-| Notes   | Per-project notes.                                                                                                                 |
-| Usage   | AI tool usage across the project: tokens, code and commits per tool, model and branch. See [Git Mode](docs/2-git-mode.md#7-usage). |
+| Mode      | What it is                                                                                                                                                    |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Captures  | Prompts captured from your IDEs and from Agent Mode, each with the file changes it made.                                                                      |
+| Git       | Prompt-based diffs, repo Changes / History, Enhance. See [Git Mode](docs/2-git-mode.md).                                                                      |
+| Usage     | AI tool usage across the project: tokens, code and commits per tool, model and branch. See [Git Mode](docs/2-git-mode.md#7-usage).                            |
+| Workbench | The OpenPrompt chat - one task through the connected CLIs (plan, route, fail over) - and agent CLIs in terminal tabs. See [Agent Mode](docs/4-agent-mode.md). |
+| Notes     | Per-project notes, in the project's settings beside its folders and instructions.                                                                             |
 
 Capture sources: Cursor, Claude Code, Codex, Antigravity and VS Code (Copilot
 Chat) (on-disk transcripts); Claude Desktop on macOS (Accessibility). Agent Mode

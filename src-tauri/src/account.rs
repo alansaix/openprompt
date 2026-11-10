@@ -92,7 +92,7 @@ fn fetch() -> Option<Value> {
         .header("Authorization", &format!("Bearer {token}"))
         .header(
             "User-Agent",
-            concat!("OpenPrompt/", env!("CARGO_PKG_VERSION"), " (desktop)"),
+            concat!("OpenPrompt/", env!("APP_VERSION"), " (desktop)"),
         )
         .call()
         .ok()?;
@@ -122,7 +122,7 @@ fn post(body: Value) {
         .header("Authorization", &format!("Bearer {token}"))
         .header(
             "User-Agent",
-            concat!("OpenPrompt/", env!("CARGO_PKG_VERSION"), " (desktop)"),
+            concat!("OpenPrompt/", env!("APP_VERSION"), " (desktop)"),
         )
         .send_json(body)
     else {

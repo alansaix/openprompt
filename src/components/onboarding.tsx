@@ -12,7 +12,14 @@ import {
   stepsCompleted,
   type SetupStep,
 } from '@/lib/setup-sections';
-import { grantPermission, legalAccepted, openUrl, PRIVACY_URL, TERMS_URL } from '@/store';
+import {
+  anyAgentReady,
+  grantPermission,
+  legalAccepted,
+  openUrl,
+  PRIVACY_URL,
+  TERMS_URL,
+} from '@/store';
 import { type Store } from '../store';
 
 const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[] = [
@@ -63,7 +70,7 @@ function AgentStep({
   onContinue,
 }: {
   agentConnected: boolean;
-  onConnected: () => void;
+  onConnected: (ready: boolean) => void;
   onContinue: () => void;
 }) {
   return (
@@ -79,7 +86,11 @@ function AgentStep({
       </div>
       <div className="min-w-0 text-left">
         {/* Same AgentSetup as Settings, so a connect here is the one used later. */}
-        <AgentSetup compact onConnected={onConnected} />
+        <AgentSetup
+          compact
+          // Connected and signed in: a signed-out agent can't answer a prompt yet.
+          onConnected={s => onConnected(anyAgentReady(s))}
+        />
       </div>
       <div className="flex flex-col items-center gap-3">
         {agentConnected ? (
@@ -309,7 +320,7 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
             {step === 'agent' && (
               <AgentStep
                 agentConnected={agentConnected}
-                onConnected={() => setAgentConnected(true)}
+                onConnected={setAgentConnected}
                 onContinue={() => setStep('github')}
               />
             )}

@@ -124,8 +124,19 @@ pub fn extract_folder(source: &str, path: &std::path::Path, line: &Value) -> Opt
         "cursor" => super::cursor::folder(path),
         "codex" => super::codex::folder(path),
         "vscode" => super::vscode::folder(path),
+        "antigravity" => super::antigravity::folder(path),
         _ => None,
     }
+}
+
+/// Of a multi-root workspace's roots, the one a prompt belongs to: the first a
+/// project watches, else the first.
+pub(super) fn watched_root(store: &Value, roots: Vec<String>) -> Option<String> {
+    let watched = roots
+        .iter()
+        .position(|r| crate::store::project_for_folder(store, r).is_some())
+        .unwrap_or(0);
+    roots.into_iter().nth(watched)
 }
 
 fn content_has_tool(content: &Value) -> bool {

@@ -368,6 +368,18 @@ html.notch-root #root {
   line-height: 1.5;
   margin-top: 6px;
 }
+.notch-link {
+  display: block;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: #fff;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
 .notch-sessions {
   margin-top: 12px;
   border-top: 1px solid #1e1e1e;

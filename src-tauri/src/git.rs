@@ -201,6 +201,27 @@ fn git_dir(folder: &Path) -> Option<PathBuf> {
     None
 }
 
+/// The main checkout of the linked worktree `folder` is in; `None` outside one.
+/// Codex and Cursor make their worktrees outside the repository
+/// (`~/.codex/worktrees/…`), where no watched folder holds them.
+pub(crate) fn main_worktree(folder: &Path) -> Option<PathBuf> {
+    let dir = git_dir(folder)?;
+    let common = std::fs::read_to_string(dir.join("commondir")).ok()?;
+    // `<main>/.git/worktrees/<name>/../..`, collapsed without the filesystem so
+    // the main folder keeps the spelling the project was added with.
+    let mut git = PathBuf::new();
+    for c in dir.join(common.trim()).components() {
+        match c {
+            std::path::Component::ParentDir => {
+                git.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => git.push(other),
+        }
+    }
+    git.parent().map(Path::to_path_buf)
+}
+
 /// HEAD from the files git keeps it in, inside git directory `dir`, so an
 /// unchanged tree costs no process. `Some(None)` is a branch with no commit
 /// yet; `None` a layout this can't read (ask git instead).
@@ -1489,5 +1510,26 @@ pub fn compare(folder: &str, base: &str, head: &str) -> Result<Value, String> {
         })
         .collect();
     Ok(json!({ "base": base, "head": head, "ahead": ahead, "behind": behind, "commits": commits }))
+}
+
+#[cfg(test)]
+mod worktree_tests {
+    use super::*;
+
+    #[test]
+    fn a_linked_worktree_leads_back_to_its_checkout() {
+        let root = std::env::temp_dir().join(format!("op-wt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let main = root.join("repo");
+        let link = main.join(".git/worktrees/feat");
+        std::fs::create_dir_all(&link).unwrap();
+        std::fs::write(link.join("commondir"), "../..\n").unwrap();
+        let wt = root.join("codex-worktrees/repo");
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", link.display())).unwrap();
+        assert_eq!(main_worktree(&wt.join("src")), Some(main.clone()));
+        assert_eq!(main_worktree(&main), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 

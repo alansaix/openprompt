@@ -72,10 +72,24 @@ fn is_cursor_system(t: &str) -> bool {
 }
 
 /// Workspace from the dash-encoded folder in `~/.cursor/projects/<folder>/`.
+/// A watched folder is known by its own spelling; anything else is walked
+/// from the root. An untitled multi-root workspace decodes to its
+/// `workspace.json`, whose roots it lists.
 pub fn folder(path: &std::path::Path) -> Option<String> {
     let s = crate::paths::path_slash(path);
-    let enc = s.split("/.cursor/projects/").nth(1)?.split('/').next()?;
-    decode_dashed_path(enc)
+    let enc = dashed(s.split("/.cursor/projects/").nth(1)?.split('/').next()?);
+    let store = crate::store::read_store();
+    if let Some((f, _)) = crate::store::all_watched_folders(&store)
+        .into_iter()
+        .find(|(f, _)| same_dashed(&dashed(f), &enc))
+    {
+        return Some(f);
+    }
+    let found = decode_dashed_path(&enc)?;
+    if std::path::Path::new(&found).is_file() {
+        return super::vscode::workspace_root(std::path::Path::new(&found), &store);
+    }
+    Some(found)
 }
 
 /// Tool calls on assistant messages; Cursor never logs prior file content.
@@ -260,45 +274,118 @@ fn strip_element_context(t: &str) -> String {
     kept.trim().to_string()
 }
 
-/// Cursor's project dir name is the workspace path with every separator (and
-fn decode_dashed_path(enc: &str) -> Option<String> {
-    if cfg!(windows) {
-        let (drive, rest) = enc.split_once('-')?;
-        if drive.len() == 1 && drive.chars().all(|c| c.is_ascii_alphabetic()) {
-            let root = format!("{}:\\", drive.to_uppercase());
-            return decode_dashed_path_from(std::path::Path::new(&root), rest);
+/// `path` as Cursor names its project dir: every run of characters other than
+/// ASCII letters and digits is one `-`, with none at either end.
+fn dashed(path: &str) -> String {
+    let mut out = String::new();
+    for c in path.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
         }
-        return None;
     }
-    decode_dashed_path_from(std::path::Path::new("/"), enc)
+    out.trim_end_matches('-').to_string()
 }
 
-fn decode_dashed_path_from(root: &std::path::Path, enc: &str) -> Option<String> {
-    fn go(base: std::path::PathBuf, toks: &[&str]) -> Option<std::path::PathBuf> {
-        if toks.is_empty() {
-            return Some(base);
+fn same_dashed(a: &str, b: &str) -> bool {
+    if crate::paths::case_insensitive_fs() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+/// Walks already done, by dir name: the filesystem is asked once per workspace.
+static DECODED: std::sync::Mutex<std::collections::BTreeMap<String, Option<String>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn decode_dashed_path(enc: &str) -> Option<String> {
+    let enc = dashed(enc);
+    if let Some(hit) = DECODED.lock().ok().and_then(|m| m.get(&enc).cloned()) {
+        return hit;
+    }
+    let hit = if cfg!(windows) {
+        enc.split_once('-')
+            .filter(|(drive, _)| drive.len() == 1)
+            .and_then(|(drive, rest)| {
+                walk(
+                    std::path::Path::new(&format!("{}:\\", drive.to_uppercase())),
+                    rest,
+                )
+            })
+    } else {
+        walk(std::path::Path::new("/"), &enc)
+    }
+    .map(|p| p.to_string_lossy().into_owned());
+    if let Ok(mut m) = DECODED.lock() {
+        m.insert(enc, hit.clone());
+    }
+    hit
+}
+
+/// The entry under `base` whose dashed path is `rest`. Each name is compared
+/// in Cursor's own spelling, so `my_app`, `site.io` and `workspace.json` read
+/// back; guessing `-` or ` ` between the parts found none of them. Longer names
+/// go first: `aipub-agent` before `aipub` and then `agent`.
+fn walk(base: &std::path::Path, rest: &str) -> Option<std::path::PathBuf> {
+    let mut names: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(base)
+        .ok()?
+        .flatten()
+        .map(|e| (dashed(&e.file_name().to_string_lossy()), e.path()))
+        .filter(|(n, _)| !n.is_empty())
+        .collect();
+    names.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
+    for (name, path) in names {
+        let Some(head) = rest.get(..name.len()).filter(|h| same_dashed(h, &name)) else {
+            continue;
+        };
+        let tail = &rest[head.len()..];
+        if tail.is_empty() {
+            return Some(path);
         }
-        for k in (1..=toks.len().min(5)).rev() {
-            for mask in 0u32..(1 << (k - 1)) {
-                let mut name = String::from(toks[0]);
-                for (i, t) in toks[1..k].iter().enumerate() {
-                    name.push(if mask >> i & 1 == 1 { ' ' } else { '-' });
-                    name.push_str(t);
-                }
-                let p = base.join(&name);
-                if p.is_dir() {
-                    if let Some(hit) = go(p, &toks[k..]) {
-                        return Some(hit);
-                    }
-                }
+        if let Some(tail) = tail.strip_prefix('-').filter(|_| path.is_dir()) {
+            if let Some(hit) = walk(&path, tail) {
+                return Some(hit);
             }
         }
-        None
     }
-    let toks: Vec<&str> = enc.split('-').filter(|t| !t.is_empty()).collect();
-    if toks.is_empty() {
-        return None;
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dashed_names_read_back_whatever_their_punctuation() {
+        let root = std::env::temp_dir().join(format!("op-cursor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in [
+            "my_app/src",
+            "site.io",
+            "aipub",
+            "aipub-agent",
+            "Application Support/Cursor/Workspaces/17",
+        ] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let ws = "Application Support/Cursor/Workspaces/17/workspace.json";
+        std::fs::write(root.join(ws), "{}").unwrap();
+        let at = |enc: &str| {
+            walk(&root, enc).map(|p| crate::paths::path_slash(p.strip_prefix(&root).unwrap()))
+        };
+        assert_eq!(dashed("/Users/x/my_app/.claude"), "Users-x-my-app-claude");
+        assert_eq!(at("my-app-src").as_deref(), Some("my_app/src"));
+        assert_eq!(at("site-io").as_deref(), Some("site.io"));
+        assert_eq!(at("aipub-agent").as_deref(), Some("aipub-agent"));
+        assert_eq!(at("aipub").as_deref(), Some("aipub"));
+        assert_eq!(
+            at("Application-Support-Cursor-Workspaces-17-workspace-json").as_deref(),
+            Some(ws)
+        );
+        assert_eq!(at("gone"), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
-    go(root.to_path_buf(), &toks).map(|p| p.to_string_lossy().into_owned())
 }
 

@@ -91,7 +91,7 @@ fn fetch_config() -> Result<AuthConfig, String> {
         .build()
         .header(
             "User-Agent",
-            concat!("OpenPrompt/", env!("CARGO_PKG_VERSION"), " (desktop)"),
+            concat!("OpenPrompt/", env!("APP_VERSION"), " (desktop)"),
         )
         .call()
         .map_err(|e| format!("Couldn't reach {url}: {e}"))?;

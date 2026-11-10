@@ -46,6 +46,7 @@ const SCALE = { small: 0.85, medium: 1, large: 1.2 } as const;
 /** Brand marks, drawn white by the stylesheet. */
 const GLYPHS: Record<string, string> = {
   claude: '/sources/claude.svg',
+  'claude-desktop': '/sources/claude.svg',
   codex: '/sources/codex.svg',
   cursor: '/sources/cursor.svg',
   antigravity: '/sources/antigravity.svg',
@@ -139,8 +140,13 @@ function Glyph({ id, small = false }: { id: string; small?: boolean }) {
   return small ? null : <span>{id.slice(0, 2)}</span>;
 }
 
+/** Claude Code's sign-in or the Claude app's: both are read the same way. */
+function isClaude(cell: NotchCell) {
+  return cell.id === 'claude' || cell.id === 'claude-desktop';
+}
+
 function windowCurrent(cell: NotchCell, w: NotchWindow | undefined, now: number) {
-  if (!w || cell.id !== 'claude') return !!w;
+  if (!w || !isClaude(cell)) return !!w;
   return claudeQuotaCurrent(cell.status, cell.fetchedAt, w.resetsAt, now);
 }
 
@@ -245,7 +251,7 @@ function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: 
   const stale =
     cell.status === 'stale' || (cell.fetchedAt > 0 && now - cell.fetchedAt > QUOTA_STALE_MS);
   const claudeKnown =
-    cell.id === 'claude' &&
+    isClaude(cell) &&
     cell.windows.length > 0 &&
     cell.windows.some(w => !claudeQuotaCurrent(cell.status, cell.fetchedAt, w.resetsAt, now));
   return (
@@ -267,7 +273,19 @@ function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: 
           <div className="notch-used">{measuredSource(cell.measured)}</div>
         </div>
       ) : cell.windows.length === 0 ? (
-        <div className="notch-note">{cell.note || 'Waiting for the first reading…'}</div>
+        <div className="notch-note">
+          {cell.note || 'Waiting for the first reading…'}
+          {/* Its quota is read from the running app, so the fix is one click here. */}
+          {cell.id === 'antigravity' && (
+            <button
+              type="button"
+              className="notch-link"
+              onClick={() => void invoke('open_editor', { editor: 'antigravity' }).catch(() => {})}
+            >
+              Open Antigravity
+            </button>
+          )}
+        </div>
       ) : (
         <>
           {claudeKnown && <div className="notch-note">Last known usage — not current.</div>}
@@ -277,8 +295,7 @@ function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: 
               w={w}
               now={now}
               current={
-                cell.id !== 'claude' ||
-                claudeQuotaCurrent(cell.status, cell.fetchedAt, w.resetsAt, now)
+                !isClaude(cell) || claudeQuotaCurrent(cell.status, cell.fetchedAt, w.resetsAt, now)
               }
             />
           ))}
@@ -516,25 +533,37 @@ export function NotchApp() {
     if (!pill) return;
     const card = cardRef.current;
     const tail = tailRef.current;
-    if (card && tail && hoverId) {
-      const ring = pill.querySelector<HTMLElement>(`[data-cell="${hoverId}"] .notch-ringwrap`);
-      const rr = (ring ?? pill).getBoundingClientRect();
-      // Viewport coordinates are scaled; the card is placed in page coordinates.
-      const cy = (rr.top + rr.height / 2) / scale;
-      const ch = card.offsetHeight;
-      const top = Math.max(8, Math.min(Math.round(cy - ch / 2), PAGE_H - ch - 8));
-      card.style.top = `${top}px`;
-      const th = tail.offsetHeight || 36;
-      const ty = Math.max(top + 16 + th / 2, Math.min(top + ch - 16 - th / 2, cy));
-      tail.style.top = `${Math.round(ty - th / 2)}px`;
-    }
-    const k = window.devicePixelRatio || 1;
-    const rect = (el: HTMLElement) => {
-      const r = el.getBoundingClientRect();
-      return [r.left * k, r.top * k, r.width * k, r.height * k];
+    const place = () => {
+      if (card && tail && hoverId) {
+        const ring = pill.querySelector<HTMLElement>(`[data-cell="${hoverId}"] .notch-ringwrap`);
+        const rr = (ring ?? pill).getBoundingClientRect();
+        // Viewport coordinates are scaled; the card is placed in page coordinates.
+        const cy = (rr.top + rr.height / 2) / scale;
+        const ch = card.offsetHeight;
+        const top = Math.max(8, Math.min(Math.round(cy - ch / 2), PAGE_H - ch - 8));
+        card.style.top = `${top}px`;
+        const th = tail.offsetHeight || 36;
+        const ty = Math.max(top + 16 + th / 2, Math.min(top + ch - 16 - th / 2, cy));
+        tail.style.top = `${Math.round(ty - th / 2)}px`;
+      }
+      const k = window.devicePixelRatio || 1;
+      const rect = (el: HTMLElement) => {
+        const r = el.getBoundingClientRect();
+        return [r.left * k, r.top * k, r.width * k, r.height * k];
+      };
+      const rects = [pill, ...(hoverId && card && tail ? [tail, card] : [])].map(rect);
+      void invoke('notch_set_hot', { rects, expanded: !!hoverId, provider: hoverId }).catch(
+        () => {}
+      );
     };
-    const rects = [pill, ...(hoverId && card && tail ? [tail, card] : [])].map(rect);
-    void invoke('notch_set_hot', { rects, expanded: !!hoverId, provider: hoverId }).catch(() => {});
+    place();
+    // The Enhance card refills its own draft and grows with no new snapshot.
+    // Unreported, its buttons sat outside the clickable area: the click went to
+    // the app behind, and resting there closed the card.
+    if (!card) return;
+    const resized = new ResizeObserver(place);
+    resized.observe(card);
+    return () => resized.disconnect();
   }, [snap, hoverId, scale]);
 
   // Hover by geometry: pill, card, and the gap between them. Element events
@@ -678,14 +707,14 @@ export function NotchApp() {
             <EnhanceCell phase={phase} />
             {cells.map(cell => {
               const head = cell.headline != null ? cell.windows[cell.headline] : undefined;
-              const live = !!head && (cell.id !== 'claude' || windowCurrent(cell, head, now));
+              const live = !!head && (!isClaude(cell) || windowCurrent(cell, head, now));
               const stale =
                 cell.status === 'stale' ||
                 (cell.fetchedAt > 0 && now - cell.fetchedAt > QUOTA_STALE_MS);
               return (
                 <div key={cell.id} className="notch-cell" data-cell={cell.id}>
                   <div
-                    className={`notch-ringwrap${stale || (cell.id === 'claude' && head && !live) ? ' notch-dim' : ''}`}
+                    className={`notch-ringwrap${stale || (isClaude(cell) && head && !live) ? ' notch-dim' : ''}`}
                   >
                     <Ring cell={cell} weeklyRing={snap.config.weeklyRing} now={now} />
                     <div

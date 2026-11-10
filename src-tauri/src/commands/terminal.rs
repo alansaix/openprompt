@@ -4,15 +4,17 @@ use serde_json::Value;
 use tauri::ipc::Channel;
 
 /// Start `agent`'s CLI in `cwd`; its output streams to `output`, then `{exit}`.
+/// With `login`, the CLI's own sign-in runs instead of its prompt.
 #[tauri::command(async)]
 pub fn terminal_open(
     agent: String,
     cwd: String,
     cols: u16,
     rows: u16,
+    login: Option<bool>,
     output: Channel,
 ) -> Result<Value, String> {
-    crate::pty::open(&agent, &cwd, cols, rows, output)
+    crate::pty::open(&agent, &cwd, cols, rows, login.unwrap_or(false), output)
 }
 
 #[tauri::command(async)]

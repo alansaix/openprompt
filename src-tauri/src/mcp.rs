@@ -383,7 +383,7 @@ impl Server {
                         "serverInfo": {
                             "name": NAME,
                             "title": "OpenPrompt project index",
-                            "version": env!("CARGO_PKG_VERSION"),
+                            "version": env!("APP_VERSION"),
                         },
                         "instructions": instructions,
                     }),

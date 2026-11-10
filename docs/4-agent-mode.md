@@ -1,7 +1,7 @@
 # Agent Mode - technology stack and how the code works
 
-Agent Mode is the workspace's second view (the `Git / Agents` switcher in the top
-toolbar). It runs one task through **the agents connected in Settings**
+Agent Mode is the OpenPrompt chat on the workspace's **Workbench** (the sidebar
+item of that name), beside agent CLIs opened in terminal tabs. It runs one task through **the agents connected in Settings**
 (Claude / Codex / Cursor / Antigravity / Copilot - any combination): the task is planned,
 split into sub-tasks, routed to the best model per kind, relayed agent-to-agent,
 failed over automatically on usage limits, and the outcome is persisted so future
@@ -21,7 +21,7 @@ messages sent meanwhile are queued and start as the next turn.
 
 ```
 ┌────────────────────────────── UI (React) ──────────────────────────────┐
-│ App.tsx (mode state) → project-workspace.tsx (Git/Agents switcher)     │
+│ App.tsx (mode state) → project-workspace.tsx (Workbench item)          │
 │   → detail-panes.tsx AgentModePane → agent-mode-view.tsx               │
 │       built on Vercel AI Elements (conversation / chain-of-thought /   │
 │       message / task / prompt-input / shimmer)                         │
@@ -54,7 +54,7 @@ messages sent meanwhile are queued and start as the next turn.
 | Usage gateway      | `src-tauri/src/gateway.rs` (inspired by [agentgateway.dev](https://agentgateway.dev)'s observability/resiliency ideas) | Per-agent plan + rate-limit windows + activity, limit cooldowns that steer routing                                                                      |
 | Token saver        | [rtk](https://github.com/rtk-ai/rtk) (`src-tauri/src/rtk.rs`)                                                          | One click installs rtk's rewrite hooks per connected agent - agents read 60–90% less bash output; savings (`rtk gain`) shown in the usage panel         |
 | Persistent context | **OpenViking file-system paradigm** ([docs.openviking.ai](https://docs.openviking.ai))                                 | `viking://` tree of plain files, L0/L1/L2 hierarchical loading                                                                                          |
-| Frontend           | React 19 + TypeScript (strict), Vite 7                                                                                 | The Agents view                                                                                                                                         |
+| Frontend           | React 19 + TypeScript (strict), Vite 7                                                                                 | The Workbench                                                                                                                                           |
 | UI kit             | shadcn/ui (base-nova style, `@base-ui/react`), Tailwind CSS 4, lucide-react                                            | Buttons, badges, layout                                                                                                                                 |
 | AI chat UI         | **Vercel AI Elements** (`src/components/ai-elements/`)                                                                 | Conversation, Message, ChainOfThought, Task, PromptInput, Shimmer                                                                                       |
 | Markdown           | `streamdown` (+ `@streamdown/code` for shiki syntax highlighting)                                                      | Rendering agent output (`MessageResponse`)                                                                                                              |
@@ -78,9 +78,9 @@ tokio), and each pipeline run lives on one `std::thread`.
 | `src-tauri/src/rtk.rs`                      | The token saver: detects the `rtk` binary, installs/removes its rewrite hooks per connected agent, reads `rtk gain` for the savings card.                                                                                                                                                                                                                                   |
 | `src-tauri/src/commands/agent.rs`           | Tauri commands: `agent_mode_status`, `agent_run_task`, `agent_cancel_task`, `agent_clear_context` (plus the older `acp_status`/`acp_bind`/`acp_unbind` used by Settings).                                                                                                                                                                                                   |
 | `src/store.ts`                              | Typed IPC surface: `AgentTask`, `AgentSubTask`, `AgentPipelineMessage`, `AgentModeStatus`, `runAgentTask()`, `cancelAgentTask()`, `agentModeStatus()`, `clearAgentContext()`.                                                                                                                                                                                               |
-| `src/components/agent-mode-view.tsx`        | The whole Agents view, a pure render of emitted backend state.                                                                                                                                                                                                                                                                                                              |
+| `src/components/agent-mode-view.tsx`        | The OpenPrompt chat on the Workbench, a pure render of emitted backend state.                                                                                                                                                                                                                                                                                               |
 | `src/components/workspace/detail-panes.tsx` | `AgentModePane` - mounts the view in the right-hand detail area.                                                                                                                                                                                                                                                                                                            |
-| `src/components/project-workspace.tsx`      | `ModeSwitcher` (the `Git / Agents` top button) and the right-pane swap. The left sidebar never moves.                                                                                                                                                                                                                                                                       |
+| `src/components/project-workspace.tsx`      | The workspace sidebar (Captures, Git, Usage, Workbench) and the right-pane swap.                                                                                                                                                                                                                                                                                            |
 | `src/App.tsx`                               | Holds `workspaceMode` so the choice survives project switches.                                                                                                                                                                                                                                                                                                              |
 | `src/components/agent-setup.tsx`            | Settings: connect/disconnect any combination of CLIs (independent per row); that list is the shared roster.                                                                                                                                                                                                                                                                 |
 
@@ -410,8 +410,7 @@ holds is left out - one shared word is not the same subject. Enhance and the
 commit-message / role-brief asks use the same focused digest and line excerpts
 (without the tool hints: they have no tools to call).
 
-The same server is registered once per IDE (Settings → Agents → _Project index
-in your IDEs_, `settings.ideIndex`, on by default): Cursor and `cursor-agent`
+The same server is registered once per IDE (Settings → Agents → _Share projects with IDE agents_, `settings.ideIndex`, on by default): Cursor and `cursor-agent`
 (`~/.cursor/mcp.json`), Claude Code (`claude mcp add-json --scope user`), Codex
 (only our `[mcp_servers.openprompt]` table in `~/.codex/config.toml`), VS Code
 (`Code/User/mcp.json`), Antigravity and the `agy` CLI
@@ -507,7 +506,7 @@ Settings shows it under each IDE - _Last used 3m ago in Project-API_, _Not
 connected yet_, or _Last call found no project_ - because "added" is not
 "reached".
 
-Sharing can be off (Settings → Agents → _Project index in your IDEs_), and an
+Sharing can be off (Settings → Agents → _Share projects with IDE agents_), and an
 installed IDE can lack the entry. The project's settings page then says so
 above every section, with **Turn on** / **Add** (`IdeIndexNotice`), and
 creating a project while sharing is off raises the same warning as a toast -

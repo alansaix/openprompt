@@ -275,7 +275,7 @@ fn run(st: &mut State) -> Result<(), String> {
         let plan = plan(st, &built, now_ms());
         let device = json!({
             "os": std::env::consts::OS,
-            "appVersion": env!("CARGO_PKG_VERSION"),
+            "appVersion": env!("APP_VERSION"),
             // the website refuses usage from before its account's last reset
             "resetAt": crate::usage::counted_from(),
         });

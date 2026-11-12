@@ -24,6 +24,7 @@ import {
   sourceMeta,
   STATUS_MARK,
 } from '@/components/workspace/shared';
+import { modelLabel } from '@/lib/usage';
 import { cn } from '@/lib/utils';
 import { type FileChange, type GitCommit, type Prompt } from '@/store';
 
@@ -256,7 +257,12 @@ export function PromptDiffPane({
                 className={source.invertDark ? 'size-4 shrink-0 dark:invert' : 'size-4 shrink-0'}
               />
             ) : null}
-            <span className="min-w-0 truncate text-sm">{source.label}</span>
+            <span className="min-w-0 truncate text-sm">
+              {source.label}
+              {prompt.model && (
+                <span className="text-muted-foreground"> · {modelLabel(prompt.model)}</span>
+              )}
+            </span>
           </>
         )}
       </div>
@@ -344,6 +350,15 @@ export function PromptDiffPane({
               <Badge variant="outline" className="font-normal">
                 {prompt.source}
               </Badge>
+              {prompt.model && (
+                <Badge
+                  variant="outline"
+                  className="font-normal"
+                  title="The model this prompt ran on"
+                >
+                  {modelLabel(prompt.model)}
+                </Badge>
+              )}
               <span>{new Date(prompt.at).toLocaleString()}</span>
               {prompt.branch ? (
                 <Badge variant="outline" className="gap-1.5 font-normal">

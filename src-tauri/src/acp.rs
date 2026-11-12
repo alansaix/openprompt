@@ -1,7 +1,7 @@
 //! Agent Client Protocol (JSON-RPC on stdio) for local CLI agents.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 #[cfg(any(unix, windows))]
@@ -77,37 +77,181 @@ impl Drop for Conn {
     }
 }
 
-/// Where Unix agent CLIs actually land. A Finder / GNOME app never has these
-/// on PATH; installers only append them in `~/.zshrc` / `~/.bashrc`.
-#[cfg(unix)]
-fn extra_unix_path_dirs() -> Vec<std::path::PathBuf> {
-    let home = crate::paths::home_dir();
-    let mut candidates = vec![
-        home.join(".local/bin"),
-        home.join("bin"),
-        std::path::PathBuf::from("/opt/homebrew/bin"),
-        std::path::PathBuf::from("/usr/local/bin"),
-        std::path::PathBuf::from("/snap/bin"),
-        home.join(".volta/bin"),
-        home.join(".asdf/shims"),
-        home.join(".fnm/aliases/default/bin"),
-        home.join(".local/share/fnm/aliases/default/bin"),
-        home.join(".bun/bin"),
-        std::path::PathBuf::from("/home/linuxbrew/.linuxbrew/bin"),
-        home.join(".linuxbrew/bin"),
-    ];
-    if let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node")) {
-        for e in entries.flatten() {
-            candidates.push(e.path().join("bin"));
+/// Directories found to hold a CLI only after it was installed (npm's global
+/// prefix, asked of npm itself). Kept beside the known ones for this run.
+static LEARNED_DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// npm's global prefix when `~/.npmrc` moves it off the default - the usual cure
+/// for `EACCES` on `npm install -g`, and a place no GUI PATH ever names.
+fn npmrc_prefix(text: &str, home: &Path) -> Option<PathBuf> {
+    let value = text.lines().find_map(|line| {
+        let line = line.trim();
+        if line.starts_with(';') || line.starts_with('#') {
+            return None;
         }
-    }
-    candidates.into_iter().filter(|d| d.is_dir()).collect()
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "prefix").then(|| value.trim().trim_matches(['"', '\'']).to_string())
+    })?;
+    let home_str = home.to_string_lossy();
+    let expanded = match value.strip_prefix('~') {
+        Some(rest) => format!("{home_str}{rest}"),
+        None => value
+            .replace("${HOME}", &home_str)
+            .replace("$HOME", &home_str)
+            .replace("${USERPROFILE}", &home_str),
+    };
+    let path = PathBuf::from(expanded);
+    path.is_absolute().then_some(path)
 }
 
-/// Merge the PATH a GUI process was launched with, the login shell's PATH if
-/// we could read it, and the directories Unix installers actually write to.
+/// Every `bin` under an nvm root: the default alias's version first, then
+/// newest first. `read_dir` order is arbitrary, and the first match on PATH is
+/// the one that runs - an old Node there runs an old CLI.
 #[cfg(unix)]
-fn compose_unix_login_path(inherited: &str, shell: Option<&str>) -> String {
+fn nvm_bin_dirs(root: &Path) -> Vec<PathBuf> {
+    let numbers = |s: &str| -> Vec<u64> {
+        s.trim()
+            .trim_start_matches('v')
+            .split('.')
+            .map_while(|p| p.parse().ok())
+            .collect()
+    };
+    let mut versions: Vec<(Vec<u64>, PathBuf)> = std::fs::read_dir(root.join("versions/node"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| {
+            (
+                numbers(&e.file_name().to_string_lossy()),
+                e.path().join("bin"),
+            )
+        })
+        .collect();
+    versions.sort_by(|a, b| b.0.cmp(&a.0));
+    // `alias/default` is "24", "v24.11.1", or a name (`lts/*`, `node`); a name
+    // has no numbers and leaves newest-first standing.
+    let default = std::fs::read_to_string(root.join("alias/default"))
+        .map(|s| numbers(&s))
+        .unwrap_or_default();
+    if !default.is_empty() {
+        versions.sort_by_key(|(v, _)| !v.starts_with(&default));
+    }
+    versions.into_iter().map(|(_, dir)| dir).collect()
+}
+
+/// Where Unix agent CLIs actually land, whether or not any PATH names it.
+///
+/// A Finder / GNOME app is started with `/usr/bin:/bin:/usr/sbin:/sbin`. Every
+/// directory below is one an installer or a Node version manager writes to and
+/// then adds to PATH in `~/.zshrc` / `~/.bashrc` - which that app never reads.
+/// This list is what made the same build find Claude on one Mac and not the
+/// next: the first had it under a directory named here, the second did not.
+#[cfg(unix)]
+fn unix_candidate_dirs(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let set = |key: &str| env(key).filter(|v| !v.trim().is_empty()).map(PathBuf::from);
+    let mut dirs = vec![
+        // Vendor installers: Claude's native one, cursor-agent, agy.
+        home.join(".local/bin"),
+        home.join("bin"),
+        // `claude migrate-installer` puts Claude here behind a shell *alias*,
+        // so it is on nobody's PATH, the user's own terminal included.
+        home.join(".claude/local"),
+        // Antigravity appends this to ~/.zshrc when the app is installed.
+        home.join(".antigravity/antigravity/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/opt/local/bin"),
+        PathBuf::from("/snap/bin"),
+        PathBuf::from("/home/linuxbrew/.linuxbrew/bin"),
+        home.join(".linuxbrew/bin"),
+    ];
+    // npm's global prefix, when it isn't Node's own directory.
+    let npmrc = std::fs::read_to_string(home.join(".npmrc"))
+        .ok()
+        .and_then(|text| npmrc_prefix(&text, home));
+    for prefix in set("NPM_CONFIG_PREFIX").into_iter().chain(npmrc) {
+        dirs.push(prefix.join("bin"));
+    }
+    dirs.push(home.join(".npm-global/bin"));
+    dirs.push(home.join(".npm-packages/bin"));
+    // Other package managers' global bins.
+    dirs.extend(set("PNPM_HOME"));
+    dirs.push(home.join("Library/pnpm"));
+    dirs.push(home.join(".local/share/pnpm"));
+    dirs.push(home.join(".yarn/bin"));
+    dirs.push(home.join(".config/yarn/global/node_modules/.bin"));
+    dirs.extend(set("BUN_INSTALL").map(|d| d.join("bin")));
+    dirs.push(home.join(".bun/bin"));
+    // Node version managers. Their shims are how `npm` and every npm-installed
+    // CLI are reached, and none of them is on a GUI PATH.
+    dirs.extend(set("VOLTA_HOME").map(|d| d.join("bin")));
+    dirs.push(home.join(".volta/bin"));
+    dirs.push(home.join(".asdf/shims"));
+    dirs.push(home.join(".local/share/mise/shims"));
+    dirs.push(home.join(".nodenv/shims"));
+    dirs.push(home.join(".fnm/aliases/default/bin"));
+    dirs.push(home.join(".local/share/fnm/aliases/default/bin"));
+    dirs.push(home.join("Library/Application Support/fnm/aliases/default/bin"));
+    dirs.extend(set("N_PREFIX").map(|d| d.join("bin")));
+    dirs.push(home.join("n/bin"));
+    let nvm_roots = set("NVM_DIR")
+        .into_iter()
+        .chain([home.join(".nvm"), home.join(".config/nvm")]);
+    for root in nvm_roots {
+        dirs.extend(nvm_bin_dirs(&root));
+    }
+    // Nix.
+    dirs.push(home.join(".nix-profile/bin"));
+    dirs.push(PathBuf::from("/nix/var/nix/profiles/default/bin"));
+    dirs.push(PathBuf::from("/run/current-system/sw/bin"));
+    dirs
+}
+
+#[cfg(unix)]
+fn extra_unix_path_dirs() -> Vec<PathBuf> {
+    let learned = LEARNED_DIRS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    unix_candidate_dirs(&crate::paths::home_dir(), &|key| std::env::var(key).ok())
+        .into_iter()
+        .chain(learned)
+        .filter(|d| d.is_dir())
+        .collect()
+}
+
+/// Where Windows agent CLIs land that the registry `PATH` may not name: npm's
+/// global shims, the vendor installers' folder, and the other package managers.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_candidate_dirs(home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let set = |key: &str| env(key).filter(|v| !v.trim().is_empty()).map(PathBuf::from);
+    let mut dirs = Vec::new();
+    // On Windows npm links global commands into the prefix itself, not `bin`.
+    let npmrc = std::fs::read_to_string(home.join(".npmrc"))
+        .ok()
+        .and_then(|text| npmrc_prefix(&text, home));
+    dirs.extend(set("NPM_CONFIG_PREFIX"));
+    dirs.extend(npmrc);
+    dirs.extend(set("APPDATA").map(|d| d.join("npm")));
+    dirs.push(home.join(".local").join("bin"));
+    dirs.push(home.join(".claude").join("local"));
+    dirs.extend(set("PNPM_HOME"));
+    if let Some(local) = set("LOCALAPPDATA") {
+        dirs.push(local.join("pnpm"));
+        dirs.push(local.join("Volta").join("bin"));
+        dirs.push(local.join("Microsoft").join("WinGet").join("Links"));
+    }
+    dirs.push(home.join(".bun").join("bin"));
+    dirs.push(home.join("scoop").join("shims"));
+    dirs.extend(set("NVM_SYMLINK"));
+    dirs.extend(set("ProgramFiles").map(|d| d.join("nodejs")));
+    dirs
+}
+
+/// Merge the PATH a GUI process was launched with, each PATH a shell reported,
+/// and the directories Unix installers actually write to.
+#[cfg(unix)]
+fn compose_unix_login_path(inherited: &str, shells: &[Option<String>]) -> String {
     let mut merged: Vec<String> = std::env::split_paths(inherited)
         .map(|p| p.to_string_lossy().into_owned())
         .filter(|d| !d.is_empty())
@@ -117,74 +261,162 @@ fn compose_unix_login_path(inherited: &str, shell: Option<&str>) -> String {
             merged.push(dir);
         }
     };
-    if let Some(shell) = shell {
+    for shell in shells.iter().flatten() {
         for dir in std::env::split_paths(shell) {
             push(&mut merged, dir.to_string_lossy().into_owned());
         }
     }
-    for dir in extra_unix_path_dirs() {
+    for dir in extra_unix_path_dirs().into_iter().chain(own_path_dirs()) {
         push(&mut merged, dir.to_string_lossy().into_owned());
     }
     merged.join(":")
 }
 
-/// Login-shell PATH, or `None` when the shell is missing, not POSIX, or hangs.
-///
-/// `-lc` only (not `-ilc`): interactive zsh sources oh-my-zsh / p10k and can
-/// block a GUI app forever. Installer dirs in `.zshrc` are recovered by
-/// [`extra_unix_path_dirs`] instead.
-#[cfg(unix)]
-fn ask_login_shell_path() -> Option<String> {
-    use std::io::Read;
+/// OpenPrompt's own Node.js and what its npm installed, for the end of the
+/// PATH. Last on purpose: they stand in on a machine with no Node, and a Node
+/// the user has - or installs later - is found first.
+fn own_path_dirs() -> Vec<PathBuf> {
+    let node = crate::node::installed().and_then(|node| node.parent().map(Path::to_path_buf));
+    std::iter::once(crate::node::npm_bin_dir())
+        .chain(node)
+        .filter(|d| d.is_dir())
+        .collect()
+}
 
-    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty())?;
-    let name = std::path::Path::new(&shell).file_name()?.to_str()?;
-    if !matches!(name, "zsh" | "bash" | "sh") {
-        return None;
+/// What a shell printed between our markers. Everything around them - a motd,
+/// a prompt theme, a `fortune` - is the rc file talking and is ignored.
+#[cfg(unix)]
+fn marked_path(output: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(output);
+    let start = text.rfind("<op>")? + 4;
+    let rest = &text[start..];
+    let path = rest[..rest.find("</op>")?].trim();
+    (!path.is_empty()).then(|| path.to_string())
+}
+
+/// The user's shell: `$SHELL`, else the platform default when it is there.
+#[cfg(unix)]
+fn user_shell() -> Option<String> {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            let default = if cfg!(target_os = "macos") {
+                "/bin/zsh"
+            } else {
+                "/bin/bash"
+            };
+            Path::new(default).is_file().then(|| default.to_string())
+        })
+}
+
+/// The PATH the user's shell ends up with, or `None` when the shell is one we
+/// can't ask, or it didn't answer within `budget`.
+///
+/// Asked twice by [`compute_login_path`]. A login shell (`-l`) reads
+/// `.zprofile` / `.bash_profile`. An interactive one (`-i`) also reads
+/// `.zshrc` / `.bashrc`, which is where nvm, bun, pnpm and most vendor
+/// installers put their `export PATH=` - and where most Linux `.bashrc` files
+/// return early unless the shell is interactive.
+///
+/// Three things keep an rc file from wedging the app, which is why interactive
+/// was dropped once before:
+/// - a hard `budget`, after which the shell's whole process group is killed;
+/// - the answer is read as it arrives, so a background job the rc file started
+///   that keeps stdout open, or one that fills the pipe, can't hold the wait;
+/// - `setsid`: with no controlling terminal an interactive shell can't stop
+///   itself waiting for the foreground, or take the terminal `tauri dev` runs in.
+#[cfg(unix)]
+fn ask_shell_path(shell: &str, interactive: bool, budget: Duration) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+
+    let name = Path::new(shell).file_name()?.to_str()?.to_string();
+    let script = match name.as_str() {
+        "zsh" | "bash" => "printf '<op>%s</op>' \"$PATH\"",
+        "sh" | "dash" | "ksh" if !interactive => "printf '<op>%s</op>' \"$PATH\"",
+        // fish keeps PATH as a list; installers add to it with `fish_add_path`.
+        "fish" => "printf '<op>%s</op>' (string join : $PATH)",
+        _ => return None,
+    };
+    let mut cmd = Command::new(shell);
+    cmd.arg("-l");
+    if interactive {
+        cmd.arg("-i");
     }
-    let mut child = Command::new(&shell)
-        .arg("-lc")
-        .arg("printf '<op>%s</op>' \"$PATH\"")
+    cmd.arg("-c")
+        .arg(script)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .env("TERM", "dumb")
-        .spawn()
-        .ok()?;
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(_) => return None,
-        }
+        // For an rc file that wants to stay quiet for a tool: the same idea as
+        // VS Code's VSCODE_RESOLVING_ENVIRONMENT.
+        .env("OPENPROMPT_RESOLVING_ENVIRONMENT", "1")
+        // oh-my-zsh: don't stop to offer an update; don't start tmux.
+        .env("DISABLE_AUTO_UPDATE", "true")
+        .env("ZSH_TMUX_AUTOSTART", "false");
+    // SAFETY: `setsid` is async-signal-safe and touches nothing of ours.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
     }
-    let mut buf = Vec::new();
-    child.stdout.take()?.read_to_end(&mut buf).ok()?;
-    let s = String::from_utf8_lossy(&buf);
-    let start = s.find("<op>")? + 4;
-    let rest = &s[start..];
-    let p = rest[..rest.find("</op>")?].trim().to_string();
-    (!p.is_empty()).then_some(p)
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = stdout.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + budget;
+    let mut seen: Vec<u8> = Vec::new();
+    let found = loop {
+        if let Some(path) = marked_path(&seen) {
+            break Some(path);
+        }
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(chunk) => seen.extend(chunk),
+            // Out of time, or the shell closed stdout without answering.
+            Err(_) => break None,
+        }
+    };
+    // The session leader's pid is its process group: this takes whatever the
+    // rc file left running with it.
+    // SAFETY: plain syscall on a pid we own.
+    unsafe {
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    found
 }
 
 /// The `PATH` a GUI process doesn't inherit.
 ///
-/// Windows reads the registry. Unix used to spawn an interactive login shell
-/// (`zsh -ilc`) and trust only that. Finder / GNOME / KDE never source
-/// `~/.zshrc`, so cursor-agent / agy / nvm vanished and Connect stayed off;
-/// an interactive shell can also hang on oh-my-zsh. Same merge as Windows:
-/// keep what we were launched with, add the login shell if it answers, and
-/// always append the directories the installers actually use.
+/// Finder / GNOME / KDE start an app with the system PATH and never source a
+/// shell rc file, so cursor-agent / agy / everything under nvm is invisible to
+/// it. Same merge as Windows: keep what we were launched with, add what the
+/// user's shell reports (login and interactive, asked side by side), and always
+/// append the directories the installers actually use - so a shell that is
+/// slow, exotic or broken still leaves the known places covered.
 #[cfg(unix)]
 fn compute_login_path() -> Option<String> {
     let inherited = std::env::var("PATH").unwrap_or_default();
-    let merged = compose_unix_login_path(&inherited, ask_login_shell_path().as_deref());
+    let (login, interactive) = match user_shell() {
+        Some(shell) => std::thread::scope(|s| {
+            let interactive = s.spawn(|| ask_shell_path(&shell, true, Duration::from_secs(5)));
+            let login = ask_shell_path(&shell, false, Duration::from_secs(4));
+            (login, interactive.join().ok().flatten())
+        }),
+        None => (None, None),
+    };
+    let merged = compose_unix_login_path(&inherited, &[login, interactive]);
     (!merged.is_empty()).then_some(merged)
 }
 
@@ -217,15 +449,13 @@ fn compute_login_path() -> Option<String> {
     .filter_map(|(root, subkey)| registry_string(root, subkey, "Path"))
     .collect::<Vec<_>>()
     .join(";");
-    if persisted.is_empty() {
-        return None;
-    }
 
     // Keep what we were launched with and add only what is missing: the
     // inherited PATH can hold entries no registry value mentions, and losing
     // one of those would trade this bug for a worse one.
     let mut merged: Vec<String> = std::env::split_paths(&inherited)
         .map(|p| p.to_string_lossy().into_owned())
+        .filter(|d| !d.is_empty())
         .collect();
     let seen = |list: &[String], dir: &str| {
         list.iter().any(|d| {
@@ -233,13 +463,29 @@ fn compute_login_path() -> Option<String> {
                 .eq_ignore_ascii_case(dir.trim_end_matches(['\\', '/']))
         })
     };
-    for dir in std::env::split_paths(&persisted) {
-        let dir = dir.to_string_lossy().into_owned();
+    // Then the places installers write to, whether or not either PATH names
+    // them: an installer that failed to update PATH, or one that never tries.
+    let learned = LEARNED_DIRS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let known: Vec<String> =
+        windows_candidate_dirs(&crate::paths::home_dir(), &|key| std::env::var(key).ok())
+            .into_iter()
+            .chain(learned)
+            .filter(|d| d.is_dir())
+            .chain(own_path_dirs())
+            .map(|d| d.to_string_lossy().into_owned())
+            .collect();
+    let persisted: Vec<String> = std::env::split_paths(&persisted)
+        .map(|d| d.to_string_lossy().into_owned())
+        .collect();
+    for dir in persisted.into_iter().chain(known) {
         if !dir.is_empty() && !seen(&merged, &dir) {
             merged.push(dir);
         }
     }
-    Some(merged.join(";"))
+    (!merged.is_empty()).then(|| merged.join(";"))
 }
 
 /// One string value out of the registry (a `PATH`, say), with `%VAR%`
@@ -324,6 +570,10 @@ pub(crate) fn reload_login_path() {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
+    NODE_MAJORS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
 }
 
 /// A coding agent OpenPrompt can drive over ACP or print mode.
@@ -337,6 +587,10 @@ pub struct Agent {
     pub bin_args: &'static [&'static str],
     /// npm package that provides the same thing through `npx`.
     pub npx: Option<(&'static str, &'static [&'static str])>,
+    /// Environment variable that points this agent's adapter at a CLI already
+    /// on the machine. With it the adapter needs no copy of its own - the
+    /// ~300MB that made installing one slow.
+    pub cli_env: Option<&'static str>,
     /// Print-mode args for CLIs that don't speak ACP.
     pub print: Option<&'static [&'static str]>,
     /// Print-mode args for Agent Mode sub-tasks (edits and commands allowed).
@@ -403,6 +657,7 @@ pub const AGENTS: &[Agent] = &[
         bin: "claude-agent-acp",
         bin_args: &[],
         npx: Some(("@agentclientprotocol/claude-agent-acp", &[])),
+        cli_env: Some("CLAUDE_CODE_EXECUTABLE"),
         print: None,
         print_task: None,
         list_models: None,
@@ -416,6 +671,7 @@ pub const AGENTS: &[Agent] = &[
         bin: "codex-acp",
         bin_args: &[],
         npx: Some(("@agentclientprotocol/codex-acp", &[])),
+        cli_env: Some("CODEX_PATH"),
         print: None,
         print_task: None,
         list_models: None,
@@ -429,6 +685,7 @@ pub const AGENTS: &[Agent] = &[
         bin: "cursor-agent",
         bin_args: &[],
         npx: None,
+        cli_env: None,
         // --trust: print mode otherwise stops at an unanswerable Workspace Trust prompt.
         // stream-json + partial output: NDJSON events as the agent works - text
         // deltas, tool calls with file paths - so the chat shows the work live.
@@ -463,6 +720,7 @@ pub const AGENTS: &[Agent] = &[
         bin: "agy",
         bin_args: &[],
         npx: None,
+        cli_env: None,
         // --dangerously-skip-permissions: otherwise headless print mode prompts.
         print: Some(&["--dangerously-skip-permissions", "--print"]),
         print_task: None, // the answer flags already skip approvals
@@ -483,6 +741,7 @@ pub const AGENTS: &[Agent] = &[
         bin: "copilot",
         bin_args: &["--acp", "--stdio"],
         npx: None,
+        cli_env: None,
         print: None,
         print_task: None,
         list_models: None,
@@ -501,14 +760,235 @@ fn install_hint(a: &Agent) -> String {
         return a.install.here().to_string();
     }
     match a.npx {
-        Some((pkg, _)) if adapter_missing(a) => format!("npm install -g {pkg}"),
+        Some((pkg, _)) if adapter_missing(a) => adapter_install(a, pkg),
         _ => a.install.here().to_string(),
     }
 }
 
-/// The ACP adapter this agent needs is neither installed nor in npx's cache.
+/// OpenPrompt's own npm prefix for the ACP adapters it installs.
+///
+/// Claude and Codex are driven through an adapter package, not their CLI. It
+/// used to go in with `npm install -g`, and that is what made Connect work on
+/// the machine it was built on and nowhere else:
+/// - a global install is refused (`EACCES`) wherever Node came from a system
+///   installer, which is most machines that didn't use a version manager;
+/// - under nvm / fnm / volta "global" belongs to one Node version, so the
+///   adapter vanished the day the default version changed;
+/// - and finding it again depended on that directory being on a PATH we see.
+///
+/// A folder of our own has none of those problems: always writable, always in
+/// the same place, and looked up by path instead of by PATH.
+fn adapters_dir() -> PathBuf {
+    crate::paths::app_data_dir().join("agents")
+}
+
+/// A program npm linked at `path`, as something this platform can start.
+fn npm_bin(path: PathBuf) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    // The extensionless file is a script; Windows has to start the `.cmd`
+    // npm writes next to it.
+    #[cfg(windows)]
+    {
+        Some(
+            crate::proc::runnable(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        Some(path.to_string_lossy().into_owned())
+    }
+}
+
+/// The entry script of the adapter in [`adapters_dir`], if OpenPrompt
+/// installed it there - read from the package's own manifest.
+fn owned_adapter_script(a: &Agent) -> Option<PathBuf> {
+    let (pkg, _) = a.npx?;
+    let package = adapters_dir().join("node_modules").join(pkg);
+    let manifest = std::fs::read_to_string(package.join("package.json")).ok()?;
+    let manifest: Value = serde_json::from_str(&manifest).ok()?;
+    let script = match &manifest["bin"] {
+        Value::String(only) => only.as_str(),
+        bins => bins[a.bin].as_str()?,
+    };
+    let script = package.join(script);
+    script.is_file().then_some(script)
+}
+
+/// How to start that adapter: a Node new enough for it, on the script itself.
+///
+/// Not npm's `.bin` link. That is `#!/usr/bin/env node`, so it runs whichever
+/// Node is first on PATH - the old one, on a machine that has an old one - and
+/// on Windows it is a `.cmd` that has to go through cmd.exe.
+fn owned_adapter(a: &Agent) -> Option<Vec<String>> {
+    let script = owned_adapter_script(a)?;
+    Some(vec![adapter_node()?, script.to_string_lossy().into_owned()])
+}
+
+/// `node --version` per path, asked once. Cleared with the PATH.
+static NODE_MAJORS: Mutex<Vec<(String, Option<u32>)>> = Mutex::new(Vec::new());
+
+/// The major version of the Node at `path`; `None` if it won't say.
+fn node_major(path: &str) -> Option<u32> {
+    let known = NODE_MAJORS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(p, _)| p == path)
+        .map(|(_, major)| *major);
+    if let Some(major) = known {
+        return major;
+    }
+    let major = version_of(path)
+        .and_then(|v| crate::node::version_of(&v))
+        .map(|v| v.0);
+    NODE_MAJORS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((path.to_string(), major));
+    major
+}
+
+/// The Node that runs the adapters: the first on PATH that is new enough.
+/// OpenPrompt's own sits last there, so the user's wins whenever it will do.
+fn adapter_node() -> Option<String> {
+    locate_all("node")
+        .into_iter()
+        .find(|path| node_major(path).is_some_and(|major| major >= crate::node::MIN_MAJOR))
+}
+
+/// This agent's installed CLI, as a path its adapter can start by itself.
+///
+/// With one, the adapter is installed without the copy of the CLI it would
+/// otherwise bring along, and told to use this one: the same program the user
+/// already signed in to, and ~300MB that never has to download.
+fn adapter_cli(a: &Agent) -> Option<String> {
+    a.cli_env?;
+    let path = locate_cli(a)?;
+    if cfg!(windows) {
+        windows_adapter_cli(a, Path::new(&path))
+    } else {
+        Some(path)
+    }
+}
+
+/// Windows: Codex's adapter starts an npm `.cmd` shim as readily as an exe.
+/// Claude's starts exactly the file it is given, so that has to be the exe:
+/// the native installer's, or the one inside npm's package beside its shim.
+/// Any other layout is `None`, and the adapter is installed whole, as before.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_adapter_cli(a: &Agent, path: &Path) -> Option<String> {
+    let exe = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    if exe || a.id != "claude" {
+        return Some(path.to_string_lossy().into_owned());
+    }
+    let inner = path
+        .parent()?
+        .join("node_modules")
+        .join("@anthropic-ai")
+        .join("claude-code")
+        .join("bin")
+        .join("claude.exe");
+    inner
+        .is_file()
+        .then(|| inner.to_string_lossy().into_owned())
+}
+
+/// The variable that hands one of OpenPrompt's own adapters the installed
+/// CLI, for the process about to start as `argv`. Nothing for an adapter the
+/// user installed themselves (it has its own copy), or when they set the
+/// variable already.
+fn adapter_env(argv: &[String]) -> Option<(&'static str, String)> {
+    let ours = adapters_dir().join("node_modules");
+    let script = argv
+        .iter()
+        .take(2)
+        .map(Path::new)
+        .find(|p| p.starts_with(&ours))?;
+    let a = AGENTS.iter().find(|a| {
+        a.npx
+            .is_some_and(|(pkg, _)| script.starts_with(ours.join(pkg)))
+    })?;
+    let key = a.cli_env?;
+    if std::env::var_os(key).is_some() {
+        return None;
+    }
+    Some((key, adapter_cli(a)?))
+}
+
+/// One argument for the shell [`run_shell`] uses here - and for the user's
+/// own terminal, where the same line is pasted. Left bare when it needs no
+/// quoting, so the common case reads as a plain command.
+fn shell_arg(arg: &str) -> String {
+    let plain = !arg.is_empty()
+        && arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/\\:._-@~".contains(c));
+    if plain {
+        arg.to_string()
+    } else if cfg!(windows) {
+        // PowerShell: a quote inside single quotes is doubled.
+        format!("'{}'", arg.replace('\'', "''"))
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
+
+/// What installs (or reinstalls) an adapter package into [`adapters_dir`].
+fn adapter_install(a: &Agent, pkg: &str) -> String {
+    // The adapter's optional dependency is a whole second copy of the CLI
+    // (~300MB of a ~400MB install). Left out whenever the installed CLI can be
+    // handed to it instead - and when the CLI is not here yet, since the step
+    // before this one is what installs it. Kept only where a CLI is here in a
+    // form the adapter can't start (see `windows_adapter_cli`).
+    let light = a.cli_env.is_some() && (locate_cli(a).is_none() || adapter_cli(a).is_some());
+    // `@latest`: without it an adapter already here is "up to date" to npm, and
+    // Update would change nothing.
+    format!(
+        "npm install --prefix {} --no-audit --no-fund {}{pkg}@latest",
+        shell_arg(&adapters_dir().to_string_lossy()),
+        if light { "--omit=optional " } else { "" }
+    )
+}
+
+/// An npm line that names a folder of OpenPrompt's own (`--prefix`): the
+/// adapters', or the one its npm installs CLIs into - not the user's globals.
+/// What lives there runs on the Node [`adapter_node`] picks, so npm does too.
+fn is_adapter_step(cmd: &str) -> bool {
+    cmd.starts_with("npm ") && cmd.contains(" --prefix ")
+}
+
+/// The ACP adapter this agent needs is nowhere it can be started from: not
+/// ours (with a Node to run it), not on PATH, not in npx's cache.
 fn adapter_missing(a: &Agent) -> bool {
-    a.npx.is_some() && locate(a.bin).is_none() && npx_cached(a.bin).is_none()
+    a.npx.is_some()
+        && owned_adapter(a).is_none()
+        && locate(a.bin).is_none()
+        && npx_cached(a.bin).is_none()
+}
+
+/// Whether `cmd` can't run until [`crate::node::ensure`] has fetched a Node:
+/// an npm line with no npm to run it, or an adapter with no Node new enough.
+fn step_lacks_node(cmd: &str) -> bool {
+    if !cmd.starts_with("npm ") {
+        return false;
+    }
+    locate("npm").is_none() || (is_adapter_step(cmd) && adapter_node().is_none())
+}
+
+/// Whether anything still to install for this row is waiting on a Node.
+fn lacks_node(a: &Agent) -> bool {
+    let cli_missing = a.cli.is_empty() || locate_cli(a).is_none();
+    let adapter_missing = adapter_missing(a);
+    (cli_missing || adapter_missing)
+        && install_steps(a, cli_missing, adapter_missing)
+            .iter()
+            .any(|cmd| step_lacks_node(cmd))
 }
 
 /// One line for a terminal that installs everything this row still lacks.
@@ -522,19 +1002,52 @@ fn manual_install(a: &Agent) -> String {
     manual_install_line(a, cli_missing, adapter_missing(a))
 }
 
-/// [`manual_install`] from what is known to be missing. Two npm packages go
-/// in one `npm install -g`; a vendor script stays as it is, and its adapter
-/// (none today) would be the next step's line.
-fn manual_install_line(a: &Agent, cli_missing: bool, adapter_missing: bool) -> String {
-    let cli = a.install.here();
-    let adapter = a.npx.filter(|_| adapter_missing).map(|(pkg, _)| pkg);
+/// The commands that install what is known to be missing, in order: the CLI,
+/// then its adapter. With nothing missing it is the CLI's own line, which is
+/// also what updates it.
+fn install_steps(a: &Agent, cli_missing: bool, adapter_missing: bool) -> Vec<String> {
+    let cli = a.install.here().to_string();
+    let adapter = a
+        .npx
+        .filter(|_| adapter_missing)
+        .map(|(pkg, _)| adapter_install(a, pkg));
     match (cli_missing, adapter) {
-        (false, Some(pkg)) => format!("npm install -g {pkg}"),
-        (true, Some(pkg)) => match cli.strip_prefix("npm install -g ") {
-            Some(cli_pkg) => format!("npm install -g {cli_pkg} {pkg}"),
-            None => cli.to_string(),
-        },
-        _ => cli.to_string(),
+        (false, Some(adapter)) => vec![adapter],
+        (true, Some(adapter)) => vec![cli, adapter],
+        _ => vec![cli],
+    }
+}
+
+/// [`install_steps`] as one line. Windows PowerShell 5 has no `&&`.
+fn manual_install_line(a: &Agent, cli_missing: bool, adapter_missing: bool) -> String {
+    install_steps(a, cli_missing, adapter_missing).join(if cfg!(windows) { "; " } else { " && " })
+}
+
+/// Ask npm where `install -g` puts things, and look there from now on.
+///
+/// The last resort for "npm said it installed it and we can't find it": a
+/// global prefix moved by something we don't read (an env var set in an rc
+/// file the shell query missed, a system-wide npmrc).
+fn learn_npm_prefix() {
+    let Some(npm) = locate("npm") else { return };
+    let mut cmd = crate::proc::command(&npm);
+    cmd.args(["prefix", "-g"]).stdin(Stdio::null());
+    let Ok(out) = with_login_path(cmd).output() else {
+        return;
+    };
+    let prefix = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if prefix.is_empty() {
+        return;
+    }
+    let prefix = PathBuf::from(prefix);
+    let dir = if cfg!(windows) {
+        prefix
+    } else {
+        prefix.join("bin")
+    };
+    let mut learned = LEARNED_DIRS.lock().unwrap_or_else(|e| e.into_inner());
+    if dir.is_dir() && !learned.contains(&dir) {
+        learned.push(dir);
     }
 }
 
@@ -570,25 +1083,61 @@ fn is_outdated(id: &str) -> bool {
 pub fn install(id: &str, update: bool) -> Result<(), String> {
     let a = agent(id).ok_or_else(|| format!("Unknown agent: {id}"))?;
     let mut ran: Vec<String> = Vec::new();
-    while (update && ran.is_empty()) || command_for(a).is_none() {
-        let cmd = if update && ran.is_empty() {
-            // The adapter too: a broken one is as likely as a broken CLI.
-            manual_install_line(a, true, true)
-        } else {
+    // An update reinstalls both whatever is here - the adapter too: a broken
+    // one is as likely as a broken CLI.
+    let mut queued = if update {
+        install_steps(a, true, true)
+    } else {
+        Vec::new()
+    };
+    loop {
+        let cmd = if !queued.is_empty() {
+            queued.remove(0)
+        } else if command_for(a).is_none() {
             install_hint(a)
+        } else {
+            break;
         };
         if ran.contains(&cmd) {
             return Err(format!(
-                "{} installed. Restart OpenPrompt to connect it.\n\nInstalled with: {cmd}",
+                "{} installed, but OpenPrompt can't find it yet. Press Refresh, or restart \
+                 OpenPrompt.\n\nInstalled with: {cmd}",
                 a.label
             ));
         }
-        if cmd.starts_with("npm ") && locate("npm").is_none() {
-            return Err(format!(
-                "{} needs Node.js. Install it from nodejs.org first.",
-                a.label
-            ));
+        // What the row shows while this step runs: its output is npm's or an
+        // installer's, and says little about where the whole job has got to.
+        let stage = |line: String| {
+            crate::account::emit(
+                INSTALL_EVENT,
+                json!({ "agent": id, "line": line, "stage": true }),
+            )
+        };
+        // No Node to run this step with: fetch OpenPrompt's own, once, rather
+        // than send the user off to install one.
+        if step_lacks_node(&cmd) {
+            if !crate::node::available() {
+                return Err(needs_node(a));
+            }
+            crate::node::ensure(&stage).map_err(|e| {
+                format!(
+                    "Couldn't set up Node.js for {}.\n\n{e}\n\nInstalling Node.js yourself from \
+                     nodejs.org works too - then press Refresh.",
+                    a.label
+                )
+            })?;
+            reload_login_path();
+            if step_lacks_node(&cmd) {
+                return Err(needs_node(a));
+            }
         }
+        stage(if is_adapter_step(&cmd) {
+            format!("Downloading {}'s connector…", a.label)
+        } else if update {
+            format!("Updating {}…", a.label)
+        } else {
+            format!("Installing {}…", a.label)
+        });
         run_shell(id, &cmd).map_err(|e| {
             let why = if refused(&e) {
                 format!("Your system blocked installing {}.", a.label)
@@ -605,10 +1154,22 @@ pub fn install(id: &str, update: bool) -> Result<(), String> {
             )
         })?;
         reload_login_path();
+        if cmd.starts_with("npm install -g ") && locate_cli(a).is_none() {
+            learn_npm_prefix();
+            reload_login_path();
+        }
         ran.push(cmd);
     }
     set_outdated(a.id, false);
     Ok(())
+}
+
+/// Nothing npm-installed can go in, or run, without Node.js.
+fn needs_node(a: &Agent) -> String {
+    format!(
+        "{} needs Node.js. Install it from nodejs.org, then press Refresh.",
+        a.label
+    )
 }
 
 /// Remove the copy of this agent's CLI that OpenPrompt would run, and the npm
@@ -666,6 +1227,16 @@ pub fn uninstall(id: &str) -> Result<Option<String>, String> {
         if let Some(pkg) = locate(a.bin).and_then(|p| npm_package_of(Path::new(&p), &npm_pkgs)) {
             let _ = run_shell(id, &format!("npm uninstall -g {pkg}"));
         }
+        // And the copy OpenPrompt installed for itself.
+        if let (Some((pkg, _)), Some(_)) = (a.npx, owned_adapter_script(a)) {
+            let _ = run_shell(
+                id,
+                &format!(
+                    "npm uninstall --prefix {} {pkg}",
+                    shell_arg(&adapters_dir().to_string_lossy())
+                ),
+            );
+        }
     }
     reload_login_path();
     set_outdated(a.id, false);
@@ -682,7 +1253,18 @@ enum Removal {
 /// How the CLI at `path` was installed, judged from where it really lives.
 fn removal_for(a: &Agent, path: &Path, npm_pkgs: &[&str]) -> Removal {
     if let Some(pkg) = npm_package_of(path, npm_pkgs) {
-        return Removal::Run(format!("npm uninstall -g {pkg}"));
+        // Put there by OpenPrompt's own npm: name the folder, because the npm
+        // that runs this may by now be one the user installed, and its idea of
+        // "global" is somewhere else.
+        let ours = crate::node::npm_prefix();
+        return Removal::Run(if path.starts_with(&ours) {
+            format!(
+                "npm uninstall -g --prefix {} {pkg}",
+                shell_arg(&ours.to_string_lossy())
+            )
+        } else {
+            format!("npm uninstall -g {pkg}")
+        });
     }
     let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let parts = components(&real);
@@ -784,6 +1366,9 @@ fn run_shell(id: &str, cmd: &str) -> Result<(), String> {
     if let Some(p) = login_path() {
         c.env("PATH", p);
     }
+    for (key, value) in npm_env(cmd) {
+        c.env(key, value);
+    }
     let mut child = c
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -829,6 +1414,46 @@ fn run_shell(id: &str, cmd: &str) -> Result<(), String> {
     } else {
         Err(format!("{status}\n{}", tail.join("\n")))
     }
+}
+
+/// What an npm line needs in its environment beyond the user's PATH.
+fn npm_env(cmd: &str) -> Vec<(&'static str, std::ffi::OsString)> {
+    let mut env = Vec::new();
+    if !cmd.starts_with("npm ") {
+        return env;
+    }
+    let path = login_path()
+        .map(str::to_string)
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    let dir_of = |program: &str| Path::new(program).parent().map(Path::to_path_buf);
+    // An adapter is installed by the Node that will run it. Left to PATH, a
+    // machine with an old Node would use that one's npm, which may predate the
+    // flags the line passes.
+    if let Some(dir) = adapter_node()
+        .filter(|_| is_adapter_step(cmd))
+        .and_then(|node| dir_of(&node))
+    {
+        dirs.insert(0, dir);
+    }
+    let npm = programs_on(dirs.iter().cloned(), "npm").into_iter().next();
+    if let Some(npm) = npm.filter(|npm| Path::new(npm).starts_with(crate::node::root())) {
+        // OpenPrompt's own npm runs on OpenPrompt's own Node, whatever `node`
+        // comes first on PATH - a Node that shipped without npm may be far too
+        // old for this one.
+        if let Some(dir) = dir_of(&npm) {
+            dirs.insert(0, dir);
+        }
+        // And it installs `-g` packages into a folder beside the runtime, not
+        // inside it, so they outlive the Node release that put them there.
+        // (`--prefix` on the line still wins over this.)
+        env.push(("NPM_CONFIG_PREFIX", crate::node::npm_prefix().into()));
+    }
+    if let Ok(joined) = std::env::join_paths(&dirs) {
+        env.push(("PATH", joined));
+    }
+    env
 }
 
 /// The OS refused: a file in use, or not ours to change - not a broken command.
@@ -928,8 +1553,10 @@ fn command_for(a: &Agent) -> Option<(&'static str, String)> {
     // the account the CLI signs in to - so without the CLI there is nothing to
     // connect to, and Connect stays off.
     locate_cli(a)?;
-    let join = |first: &str, rest: &[&str]| {
-        std::iter::once(quoted(first))
+    let join = |program: &[String], rest: &[&str]| {
+        program
+            .iter()
+            .map(|part| quoted(part))
             .chain(rest.iter().map(|s| s.to_string()))
             .collect::<Vec<_>>()
             .join(" ")
@@ -938,44 +1565,46 @@ fn command_for(a: &Agent) -> Option<(&'static str, String)> {
     // looks only for `.exe`, so the npm shim that PATH resolves perfectly well
     // as `claude-agent-acp.cmd` fails to spawn by name with "program not found".
     // Copilot is its own adapter: the same name, so the same foreign-copy check.
-    let bin = if a.bin == a.cli {
-        locate_cli(a)
+    // An adapter OpenPrompt installed for itself goes before one on PATH: it is
+    // the copy Update rewrites, so an old global one can't keep winning.
+    let program = if a.bin == a.cli {
+        locate_cli(a).map(|cli| vec![cli])
     } else {
-        locate(a.bin)
+        owned_adapter(a).or_else(|| locate(a.bin).map(|bin| vec![bin]))
     };
-    if let Some(path) = bin {
-        return Some(("path", join(&path, a.bin_args)));
+    if let Some(program) = program {
+        return Some(("path", join(&program, a.bin_args)));
     }
     let (_, args) = a.npx?;
     // No `npx -y` fallback: these adapters carry ~300MB of native binaries, so a
     // cold fetch outlasts any sane Connect and two at once corrupt each other's
     // half-written tree. Install it once, deliberately - see `install_hint`.
-    npx_cached(a.bin).map(|bin| ("path", join(&bin, args)))
+    npx_cached(a.bin).map(|bin| ("path", join(&[bin], args)))
 }
 
 /// The adapter `npx` already downloaded, if it did - same program, no wait.
 fn npx_cached(bin: &str) -> Option<String> {
     let dirs = std::fs::read_dir(crate::paths::home_dir().join(".npm/_npx")).ok()?;
-    for entry in dirs.flatten() {
-        let p = entry.path().join("node_modules/.bin").join(bin);
-        if p.is_file() {
-            // Same layout as a global install: the extensionless file is a
-            // script, and Windows has to start the `.cmd` next to it.
-            #[cfg(windows)]
-            {
-                return Some(
-                    crate::proc::runnable(p.as_os_str())
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-            }
-            #[cfg(not(windows))]
-            {
-                return Some(p.to_string_lossy().into_owned());
-            }
+    dirs.flatten()
+        .find_map(|entry| npm_bin(entry.path().join("node_modules/.bin").join(bin)))
+}
+
+/// Whether the program a binding was connected with is still where it was. A
+/// Node version switch, an uninstall or a reinstall elsewhere moves a CLI out
+/// from under a stored path; the caller then resolves it afresh rather than
+/// fail every prompt with "couldn't start" until someone reconnects.
+fn still_there(command: &str) -> bool {
+    let argv = argv(command);
+    match argv.first() {
+        // A bare name is looked up at spawn; only a path can be checked here.
+        Some(program) if Path::new(program).is_absolute() => {
+            // `node <script>`: the script is the other half of the program.
+            let script = argv.get(1).map(Path::new).filter(|p| p.is_absolute());
+            Path::new(program).is_file() && script.map_or(true, Path::exists)
         }
+        Some(_) => true,
+        None => false,
     }
-    None
 }
 
 /// CLI bindings from Settings.
@@ -1120,6 +1749,11 @@ fn locate_all(bin: &str) -> Vec<String> {
     else {
         return Vec::new();
     };
+    programs_on(std::env::split_paths(&path), bin)
+}
+
+/// Every `bin` in `dirs`, in order.
+fn programs_on(dirs: impl Iterator<Item = PathBuf>, bin: &str) -> Vec<String> {
     // Windows: `.exe`, then `.cmd`. The extensionless file npm/nvm writes
     // beside the shim is a Unix script. CreateProcess rejects it with
     // os error 193 ("%1 is not a valid Win32 application").
@@ -1134,7 +1768,7 @@ fn locate_all(bin: &str) -> Vec<String> {
         vec![bin.to_string()]
     };
     let mut found: Vec<String> = Vec::new();
-    for dir in std::env::split_paths(&path) {
+    for dir in dirs {
         // Windows: the first name that exists in a dir is the one that runs there.
         if let Some(p) = names.iter().map(|n| dir.join(n)).find(|p| p.is_file()) {
             let p = p.to_string_lossy().into_owned();
@@ -1223,10 +1857,7 @@ fn version_of(path: &str) -> Option<String> {
     let mut cmd = crate::proc::command(path);
     cmd.arg("--version");
     // nvm/npm shims are `#!/usr/bin/env node`. A GUI PATH has no node.
-    if let Some(p) = login_path() {
-        cmd.env("PATH", p);
-    }
-    let out = cmd.output().ok()?;
+    let out = with_login_path(cmd).output().ok()?;
     let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!v.is_empty()).then_some(v)
 }
@@ -1238,6 +1869,7 @@ pub fn detect() -> Value {
         .iter()
         .filter_map(|b| b["agentId"].as_str())
         .collect();
+    let own_node = crate::node::available();
     let agents: Vec<Value> = AGENTS
         .iter()
         .map(|a| {
@@ -1247,6 +1879,17 @@ pub fn detect() -> Value {
                 .iter()
                 .find(|b| b["agentId"].as_str() == Some(a.id))
                 .cloned();
+            // What stands between this row and Connect, so every screen names
+            // the same next step: the CLI itself, or only the adapter that
+            // drives it (Claude, Codex) - which Connect can fetch on its own.
+            let setup = match (&cli, &run) {
+                (None, _) => Some("cli"),
+                (Some(_), None) => Some("adapter"),
+                _ => None,
+            };
+            // What is left to install can't run without a Node this machine
+            // doesn't have (none at all, or one too old for the adapter).
+            let lacks_node = setup.is_some() && lacks_node(a);
             json!({
                 "id": a.id,
                 "label": a.label,
@@ -1260,6 +1903,13 @@ pub fn detect() -> Value {
                 // "how would this start", or null when it can't
                 "command": run.as_ref().map(|(_, c)| c.clone()),
                 "via": run.as_ref().map(|(s, _)| *s),
+                "setup": setup,
+                // Install / Connect fetches OpenPrompt's own Node.js first, and
+                // the row says so before the button is pressed
+                "fetchesNode": lacks_node && own_node,
+                // no Node, and no build of it to fetch for this computer:
+                // Install would only fail, so the row sends them to nodejs.org
+                "needsNode": lacks_node && !own_node,
                 "connected": connected_ids.contains(&a.id),
                 // the team does not allow it: not connectable, and never run
                 "blocked": !crate::policy::agent_allowed(a.id),
@@ -1509,6 +2159,11 @@ fn try_spawn(argv: &[String]) -> Result<Conn, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut cmd = with_login_path(cmd);
+    // An adapter OpenPrompt installed carries no CLI of its own; hand it the
+    // one on this machine.
+    if let Some((key, cli)) = adapter_env(argv) {
+        cmd.env(key, cli);
+    }
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let stdin = child.stdin.take().ok_or("no stdin")?;
     let (tx, rx) = channel();
@@ -1839,8 +2494,7 @@ const BROKEN_INSTALL: &str = "Its install is incomplete. Press Update to install
 fn connect(command: &str, cwd: &Path, index: bool) -> Result<(Conn, i64, Value), String> {
     let mut c = spawn(command)?;
     // Send both v1 and v2 handshake fields; each side ignores the other.
-    let info =
-        json!({"name":"openprompt","title":"OpenPrompt","version":env!("APP_VERSION")});
+    let info = json!({"name":"openprompt","title":"OpenPrompt","version":env!("APP_VERSION")});
     let init = c
         .call_within(
             "initialize",
@@ -2367,6 +3021,7 @@ fn prompt_agent_on_model(
     if let Some(args) = print_args {
         let bin = b["command"]
             .as_str()
+            .filter(|c| still_there(c))
             .map(str::to_string)
             .or_else(|| locate_cli(a))
             .ok_or_else(|| format!("{} isn't connected - connect it in Settings.", a.label))?;
@@ -2388,7 +3043,7 @@ fn prompt_agent_on_model(
         .as_str()
         // A binding stored before the cache lookup existed holds an `npx` line;
         // re-resolve it rather than pay the registry round-trip on every prompt.
-        .filter(|c| !c.starts_with("npx "))
+        .filter(|c| !c.starts_with("npx ") && still_there(c))
         .map(str::to_string)
         .or_else(|| command_for(a).map(|(_, c)| c))
         .ok_or_else(|| format!("{} isn't connected - connect it in Settings.", a.label))?;
@@ -2680,10 +3335,34 @@ fn spawnable(bin: &str, argv: &[String]) -> Command {
     with_login_path(cmd)
 }
 
+/// Give a child the user's PATH.
+///
+/// Something OpenPrompt installed itself - an adapter in [`adapters_dir`], a
+/// CLI its own npm put under [`crate::node::npm_prefix`] - also gets a Node
+/// new enough for it at the front. Those are `#!/usr/bin/env node` scripts, or
+/// start ones, and "the first node on PATH" can be years older than they need.
+/// Nothing else is touched: the user's own programs run on the user's Node.
 fn with_login_path(mut cmd: Command) -> Command {
-    if let Some(path) = login_path() {
-        cmd.env("PATH", path);
-    }
+    let Some(path) = login_path() else {
+        return cmd;
+    };
+    let ours = [adapters_dir(), crate::node::npm_prefix()];
+    // The program, or the script a `node <script>` runs.
+    let own = std::iter::once(cmd.get_program())
+        .chain(cmd.get_args().take(1))
+        .map(Path::new)
+        .any(|p| ours.iter().any(|dir| p.starts_with(dir)));
+    let node_dir = own
+        .then(adapter_node)
+        .flatten()
+        .and_then(|node| Path::new(&node).parent().map(Path::to_path_buf));
+    let fronted = node_dir.and_then(|dir| {
+        std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(path))).ok()
+    });
+    match fronted {
+        Some(fronted) => cmd.env("PATH", fronted),
+        None => cmd.env("PATH", path),
+    };
     cmd
 }
 
@@ -3115,5 +3794,341 @@ mod tests {
         }
         // Anything else is still "didn't start".
         assert!(explain_connect(Some(codex), "x", "boom".into()).starts_with("Codex didn't start"));
+    }
+
+    /// A scratch directory under the system temp dir, removed on drop.
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "openprompt-test-{name}-{}-{}",
+                std::process::id(),
+                crate::store::now_ms()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A moved npm prefix is read out of `~/.npmrc` however it is spelled.
+    #[test]
+    fn npmrc_prefix_is_read() {
+        let home = Path::new("/Users/someone");
+        for (text, want) in [
+            ("prefix=~/.npm-global", "/Users/someone/.npm-global"),
+            (
+                "registry=https://r\nprefix = \"${HOME}/.npm\"\n",
+                "/Users/someone/.npm",
+            ),
+            ("prefix=$HOME/x", "/Users/someone/x"),
+            ("prefix=/opt/npm", "/opt/npm"),
+        ] {
+            assert_eq!(
+                npmrc_prefix(text, home),
+                Some(PathBuf::from(want)),
+                "{text}"
+            );
+        }
+        for text in [
+            "",
+            "; prefix=/commented",
+            "# prefix=/commented",
+            "cache=/c",
+            "prefix=relative",
+        ] {
+            assert_eq!(npmrc_prefix(text, home), None, "{text}");
+        }
+    }
+
+    /// The directories a GUI PATH never names are all looked in: the ones that
+    /// decided whether a machine "had" Claude or Antigravity.
+    #[cfg(unix)]
+    #[test]
+    fn unix_candidates_cover_installers() {
+        let home = Scratch::new("candidates");
+        std::fs::write(home.0.join(".npmrc"), "prefix=~/.my-npm\n").unwrap();
+        let env = |key: &str| (key == "PNPM_HOME").then(|| "/custom/pnpm".to_string());
+        let dirs = unix_candidate_dirs(&home.0, &env);
+        for rel in [
+            ".local/bin",
+            ".claude/local",
+            ".antigravity/antigravity/bin",
+            ".my-npm/bin",
+            ".npm-global/bin",
+            ".bun/bin",
+            ".volta/bin",
+            ".local/share/mise/shims",
+            "Library/Application Support/fnm/aliases/default/bin",
+        ] {
+            assert!(dirs.contains(&home.0.join(rel)), "missing ~/{rel}");
+        }
+        assert!(dirs.contains(&PathBuf::from("/custom/pnpm")));
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+    }
+
+    /// nvm's default version goes first, then newest first - never `read_dir`
+    /// order, which put an arbitrary Node (and its old CLIs) in front.
+    #[cfg(unix)]
+    #[test]
+    fn nvm_default_version_first() {
+        let root = Scratch::new("nvm");
+        for v in ["v18.20.4", "v20.11.0", "v22.3.0", "v9.11.2"] {
+            std::fs::create_dir_all(root.0.join("versions/node").join(v).join("bin")).unwrap();
+        }
+        let order = |root: &Path| -> Vec<String> {
+            nvm_bin_dirs(root)
+                .iter()
+                .map(|d| {
+                    d.parent()
+                        .unwrap()
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect()
+        };
+        // No alias, or a named one: newest first, compared as numbers (9 < 18).
+        assert_eq!(
+            order(&root.0),
+            ["v22.3.0", "v20.11.0", "v18.20.4", "v9.11.2"]
+        );
+        std::fs::create_dir_all(root.0.join("alias")).unwrap();
+        std::fs::write(root.0.join("alias/default"), "lts/*\n").unwrap();
+        assert_eq!(order(&root.0)[0], "v22.3.0");
+        std::fs::write(root.0.join("alias/default"), "20\n").unwrap();
+        assert_eq!(
+            order(&root.0),
+            ["v20.11.0", "v22.3.0", "v18.20.4", "v9.11.2"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_answer_is_read_between_markers() {
+        assert_eq!(
+            marked_path(b"Welcome!\n<op>/a:/b</op>\x1b[0m"),
+            Some("/a:/b".into())
+        );
+        assert_eq!(marked_path(b"<op>/a:/b"), None);
+        assert_eq!(marked_path(b"<op></op>"), None);
+        assert_eq!(marked_path(b"no markers"), None);
+    }
+
+    /// A stand-in shell: an executable named `name` running `body` under sh.
+    #[cfg(unix)]
+    fn fake_shell(dir: &Path, name: &str, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    /// The rc files that used to wedge the app: one that never returns, one
+    /// that leaves a job holding stdout, one that floods it. None may hold the
+    /// PATH lookup past its budget, and an answer already printed still counts.
+    #[cfg(unix)]
+    #[test]
+    fn shell_query_survives_bad_rc_files() {
+        let dir = Scratch::new("shell");
+        let budget = Duration::from_millis(1500);
+        let within = |shell: &str| {
+            let started = Instant::now();
+            let out = ask_shell_path(shell, true, budget);
+            assert!(
+                started.elapsed() < budget + Duration::from_secs(2),
+                "{shell} held the lookup for {:?}",
+                started.elapsed()
+            );
+            out
+        };
+
+        std::fs::create_dir_all(dir.0.join("hang")).unwrap();
+        let hang = fake_shell(&dir.0.join("hang"), "zsh", "sleep 60");
+        assert_eq!(within(&hang), None);
+
+        // Answers, then a background job keeps stdout open and the shell waits.
+        std::fs::create_dir_all(dir.0.join("job")).unwrap();
+        let job = fake_shell(
+            &dir.0.join("job"),
+            "zsh",
+            "echo motd; printf '<op>/x/bin:/usr/bin</op>'; sleep 60 & wait",
+        );
+        let started = Instant::now();
+        assert_eq!(within(&job), Some("/x/bin:/usr/bin".into()));
+        assert!(
+            started.elapsed() < Duration::from_millis(1400),
+            "waited for the job"
+        );
+
+        // More output than a pipe holds before the answer.
+        std::fs::create_dir_all(dir.0.join("flood")).unwrap();
+        let flood = fake_shell(
+            &dir.0.join("flood"),
+            "bash",
+            "i=0; while [ $i -lt 4000 ]; do echo 'a long line of rc file chatter, repeated'; \
+             i=$((i+1)); done; printf '<op>/y/bin</op>'",
+        );
+        assert_eq!(within(&flood), Some("/y/bin".into()));
+
+        // A shell we can't ask is skipped, not run.
+        std::fs::create_dir_all(dir.0.join("other")).unwrap();
+        let other = fake_shell(&dir.0.join("other"), "nu", "printf '<op>/z</op>'");
+        assert_eq!(ask_shell_path(&other, false, budget), None);
+    }
+
+    /// The real shell on this machine answers both ways, and the interactive
+    /// answer is never shorter than the login one it extends.
+    #[cfg(unix)]
+    #[test]
+    fn real_shell_reports_a_path() {
+        let Some(shell) = user_shell() else { return };
+        let name = Path::new(&shell)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        if !matches!(name.as_str(), "zsh" | "bash" | "fish") {
+            return;
+        }
+        let login = ask_shell_path(&shell, false, Duration::from_secs(10));
+        assert!(
+            login.as_deref().is_some_and(|p| p.contains("/bin")),
+            "{login:?}"
+        );
+    }
+
+    /// An adapter goes into OpenPrompt's own folder, never `-g`; the CLI keeps
+    /// its vendor's line; and the by-hand line is every step that is missing.
+    #[test]
+    fn adapter_installs_into_own_prefix() {
+        let claude = agent("claude").unwrap();
+        let adapter = install_steps(claude, false, true);
+        assert_eq!(adapter.len(), 1);
+        assert!(
+            adapter[0].starts_with("npm install --prefix "),
+            "{adapter:?}"
+        );
+        assert!(adapter[0].ends_with("@agentclientprotocol/claude-agent-acp@latest"));
+        assert!(!adapter[0].contains(" -g "));
+        assert!(is_adapter_step(&adapter[0]));
+        assert!(!is_adapter_step("npm install -g @anthropic-ai/claude-code"));
+        // Without the second copy of the CLI the package would bring along:
+        // on macOS and Linux the installed one can always be handed to it.
+        #[cfg(unix)]
+        assert!(adapter[0].contains(" --omit=optional "), "{adapter:?}");
+
+        let both = install_steps(claude, true, true);
+        assert_eq!(both[0], "npm install -g @anthropic-ai/claude-code");
+        assert_eq!(both[1], adapter[0]);
+        let line = manual_install_line(claude, true, true);
+        assert!(
+            line.contains(if cfg!(windows) { "; npm" } else { " && npm" }),
+            "{line}"
+        );
+
+        // No adapter to install: just the CLI's own line.
+        let cursor = agent("cursor").unwrap();
+        assert_eq!(install_steps(cursor, true, true), [cursor.install.here()]);
+    }
+
+    #[test]
+    fn shell_args_are_quoted_only_when_needed() {
+        assert_eq!(
+            shell_arg("/Users/shan/.openprompt/agents"),
+            "/Users/shan/.openprompt/agents"
+        );
+        assert_eq!(
+            shell_arg(r"C:\Users\me\.openprompt\agents"),
+            r"C:\Users\me\.openprompt\agents"
+        );
+        let spaced = shell_arg("/Users/John Smith/.openprompt/agents");
+        assert_eq!(spaced, "'/Users/John Smith/.openprompt/agents'");
+        let quote = shell_arg("/Users/o'brien/x y");
+        assert!(quote.starts_with('\'') && quote.ends_with('\'') && quote.len() > 20);
+    }
+
+    /// A stored command whose program is gone is not used again.
+    #[test]
+    fn stale_stored_command_is_noticed() {
+        let dir = Scratch::new("stale");
+        let here = dir.0.join("agent bin");
+        std::fs::write(&here, "").unwrap();
+        assert!(still_there(&format!(
+            "{} --acp",
+            quoted(&here.to_string_lossy())
+        )));
+        assert!(!still_there(&format!(
+            "{} --acp",
+            quoted(&dir.0.join("gone").to_string_lossy())
+        )));
+        // A bare name is the spawn's to resolve.
+        assert!(still_there("claude-agent-acp"));
+        assert!(!still_there(""));
+        // `node <script>`: both halves have to be there.
+        let script = dir.0.join("index.js");
+        let command = format!(
+            "{} {}",
+            quoted(&here.to_string_lossy()),
+            quoted(&script.to_string_lossy())
+        );
+        assert!(!still_there(&command));
+        std::fs::write(&script, "").unwrap();
+        assert!(still_there(&command));
+    }
+
+    /// What Claude's adapter is handed on Windows has to be an exe it can
+    /// start; Codex's takes npm's shim as it is.
+    #[test]
+    fn windows_adapter_is_given_something_it_can_start() {
+        let dir = Scratch::new("wincli");
+        let (claude, codex) = (agent("claude").unwrap(), agent("codex").unwrap());
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+
+        // The native installer's exe.
+        let exe = dir.0.join("claude.exe");
+        assert_eq!(windows_adapter_cli(claude, &exe), Some(text(&exe)));
+
+        // npm's shim: no use by itself, the exe in the package beside it is.
+        let shim = dir.0.join("claude.cmd");
+        assert_eq!(windows_adapter_cli(claude, &shim), None);
+        let inner = dir
+            .0
+            .join("node_modules/@anthropic-ai/claude-code/bin/claude.exe");
+        std::fs::create_dir_all(inner.parent().unwrap()).unwrap();
+        std::fs::write(&inner, "").unwrap();
+        assert_eq!(
+            windows_adapter_cli(claude, &shim).map(PathBuf::from),
+            Some(inner)
+        );
+
+        let shim = dir.0.join("codex.cmd");
+        assert_eq!(windows_adapter_cli(codex, &shim), Some(text(&shim)));
+    }
+
+    /// Only an adapter OpenPrompt installed is pointed at the installed CLI.
+    #[test]
+    fn someone_elses_adapter_is_left_alone() {
+        let global =
+            "/usr/local/lib/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js";
+        assert_eq!(
+            adapter_env(&["/usr/local/bin/node".to_string(), global.to_string()]),
+            None
+        );
+        assert_eq!(adapter_env(&["claude-agent-acp".to_string()]), None);
+        // Ours, for an agent that has no such variable: nothing to set either.
+        let ours = adapters_dir()
+            .join("node_modules")
+            .join("left-pad/index.js");
+        assert_eq!(
+            adapter_env(&["node".to_string(), ours.to_string_lossy().into_owned()]),
+            None
+        );
     }
 }

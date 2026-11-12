@@ -20,7 +20,7 @@ import {
   PRIVACY_URL,
   TERMS_URL,
 } from '@/store';
-import { type Store } from '../store';
+import { type AgentStatus, type Store } from '../store';
 
 const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[] = [
   { key: 'claude', label: 'Claude', logo: '/sources/claude.svg' },
@@ -64,13 +64,23 @@ function GithubMark({ className }: { className?: string }) {
   );
 }
 
+/**
+ * Where the agent step stands, from the status the list reports:
+ * `ready` - someone connected can answer a prompt; `signin` - connected, but
+ * every one of them still needs its sign-in; `none` - nothing connected.
+ */
+type AgentProgress = 'none' | 'signin' | 'ready';
+
+const agentProgress = (status: AgentStatus): AgentProgress =>
+  anyAgentReady(status) ? 'ready' : status.agents.some(a => a.connected) ? 'signin' : 'none';
+
 function AgentStep({
-  agentConnected,
-  onConnected,
+  progress,
+  onProgress,
   onContinue,
 }: {
-  agentConnected: boolean;
-  onConnected: (ready: boolean) => void;
+  progress: AgentProgress;
+  onProgress: (progress: AgentProgress) => void;
   onContinue: () => void;
 }) {
   return (
@@ -80,36 +90,34 @@ function AgentStep({
           Connect your coding agents to OpenPrompt
         </h1>
         <p className="text-sm text-muted-foreground text-balance">
-          Optional. Use a coding CLI in the OpenPrompt chat - install one here if you don't have it
-          yet.
+          Optional. Connect the coding CLIs you already use to run them in the OpenPrompt chat, or
+          install one here.
         </p>
       </div>
       <div className="min-w-0 text-left">
         {/* Same AgentSetup as Settings, so a connect here is the one used later. */}
         <AgentSetup
           compact
-          // Connected and signed in: a signed-out agent can't answer a prompt yet.
-          onConnected={s => onConnected(anyAgentReady(s))}
+          // Every status, the first one included: someone who arrives with
+          // agents already connected is not asked to skip what they have done.
+          onStatus={s => onProgress(agentProgress(s))}
         />
       </div>
       <div className="flex flex-col items-center gap-3">
-        {agentConnected ? (
-          <Button className="w-full max-w-xs sm:w-auto sm:min-w-40" onClick={onContinue}>
-            Continue
-          </Button>
-        ) : (
-          <Button
-            variant="outline"
-            className="w-full max-w-xs sm:w-auto sm:min-w-40"
-            onClick={onContinue}
-          >
-            Skip for now
-          </Button>
-        )}
+        {/* Skip is only offered while there is something to skip. */}
+        <Button
+          variant={progress === 'none' ? 'outline' : 'default'}
+          className="w-full max-w-xs sm:w-auto sm:min-w-40"
+          onClick={onContinue}
+        >
+          {progress === 'none' ? 'Skip for now' : 'Continue'}
+        </Button>
         <p className="text-center text-xs text-muted-foreground text-balance">
-          {agentConnected
-            ? 'Change this anytime in Settings → Coding agent.'
-            : 'Skip if you prefer - connect one anytime in Settings → Coding agent.'}
+          {progress === 'ready'
+            ? 'Change this anytime in Settings → Agents.'
+            : progress === 'signin'
+              ? 'Connected. Press Sign in above to finish, or do it later in Settings → Agents.'
+              : 'Skip if you prefer - connect one anytime in Settings → Agents.'}
         </p>
       </div>
     </div>
@@ -128,7 +136,7 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
   const gh = useGithubConnect();
   const [detected, setDetected] = useState<Record<string, boolean> | null>(null);
   const [chosen, setChosen] = useState<Record<string, boolean>>({});
-  const [agentConnected, setAgentConnected] = useState(false);
+  const [agents, setAgents] = useState<AgentProgress>('none');
   const finished = useRef(false);
   /**
    * Sources already captured from. A resumed setup starts from these and falls
@@ -185,7 +193,9 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
       // What the user left unset here - the home page nags about exactly these.
       const left: Record<string, boolean> = {
         ides: !Object.values(chosen).some(Boolean),
-        agent: !agentConnected,
+        // Connected counts, signed in or not: the home page's reminder is for
+        // a step that was skipped, and the row itself asks for the sign-in.
+        agent: agents === 'none',
         github: gh.status?.connected !== true,
       };
       const skipped = SETUP_SECTIONS.map(s => s.key).filter(k => left[k]);
@@ -319,8 +329,8 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
 
             {step === 'agent' && (
               <AgentStep
-                agentConnected={agentConnected}
-                onConnected={setAgentConnected}
+                progress={agents}
+                onProgress={setAgents}
                 onContinue={() => setStep('github')}
               />
             )}

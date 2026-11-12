@@ -1,6 +1,6 @@
 [package]
 name = "openprompt"
-version = "1.0.6"
+version = "1.0.7"
 description = "Capture prompts from your AI IDEs into local projects"
 authors = ["you"]
 edition = "2021"
@@ -59,6 +59,19 @@ portable-pty = "0.9"
 # present). Mac and Linux still use the older CBC form.
 aes = "0.8"
 cbc = "0.1"
+# Unpacking the Node.js that `node.rs` fetches for a machine without one:
+# `.tar.gz` on macOS and Linux, `.zip` on Windows. All three are already in the
+# tree through tauri-plugin-updater; `zip` is named for every platform so the
+# Windows path compiles, and is tested, on the machine the app is built on.
+flate2 = "1"
+tar = "0.4"
+zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(unix)'.dependencies]
+# `setsid` / `kill` for the shell that is asked for the user's PATH: it must
+# have no controlling terminal, and go down with whatever its rc file started.
+# Already in the tree through nearly everything.
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"

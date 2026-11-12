@@ -353,7 +353,7 @@ function EnhanceCell({ phase }: { phase: EnhancePhase }) {
       data-cell={ENHANCE_ID}
       title={
         phase === 'ready'
-          ? 'Click for Smart Enhance'
+          ? 'Click for Quick Enhance'
           : phase === 'busy'
             ? 'Click to stop'
             : undefined
@@ -375,7 +375,7 @@ function EnhanceCell({ phase }: { phase: EnhancePhase }) {
   );
 }
 
-/** The Enhance card: the draft, and Smart / Quick Enhance. */
+/** The Enhance card: the draft, Quick Enhance first, then Smart Enhance. */
 function EnhanceCard({ initial }: { initial: EnhanceStatus }) {
   const [status, setStatus] = React.useState(initial);
   // The draft changes as the user types; follow it while the card is open.
@@ -432,20 +432,20 @@ function EnhanceCard({ initial }: { initial: EnhanceStatus }) {
               <button
                 type="button"
                 className="notch-btn primary"
-                title="Rewrite with project context"
-                onClick={() => run('full')}
-              >
-                <PencilIcon className="notch-btn-icon" strokeWidth={2.25} />
-                Smart Enhance
-              </button>
-              <button
-                type="button"
-                className="notch-btn"
                 title="Fix the wording of the draft alone - no project context"
                 onClick={() => run('wording')}
               >
                 <PenLineIcon className="notch-btn-icon" />
                 Quick Enhance
+              </button>
+              <button
+                type="button"
+                className="notch-btn"
+                title="Rewrite with project context"
+                onClick={() => run('full')}
+              >
+                <PencilIcon className="notch-btn-icon" strokeWidth={2.25} />
+                Smart Enhance
               </button>
             </>
           )}
@@ -640,7 +640,7 @@ export function NotchApp() {
         // The cell's click is the popup's first button.
         const status = snapRef.current?.enhance;
         if (status?.busy) void enhanceCancel().catch(() => {});
-        else if (status?.available) void enhanceTrigger('full').catch(() => {});
+        else if (status?.available) void enhanceTrigger('wording').catch(() => {});
       }
       press.current = null;
     };

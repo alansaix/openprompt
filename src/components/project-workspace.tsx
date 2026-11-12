@@ -70,6 +70,7 @@ import {
 import type { GuideTab } from '@/lib/guide-steps';
 import { openChat } from '@/lib/terminals';
 import { useDraft } from '@/lib/use-draft';
+import { modelLabel } from '@/lib/usage';
 import { capturePromptIsWide } from '@/lib/prompt-format';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { cn } from '@/lib/utils';
@@ -471,6 +472,7 @@ export function ProjectWorkspace({
           id: u.id,
           text: u.text,
           source: u.source,
+          model: u.model,
           at: u.at,
           changes: u.files.length,
           revertedChanges: u.files.filter(f => f[4]).length,
@@ -955,6 +957,11 @@ export function ProjectWorkspace({
                       <span className="font-medium text-foreground">
                         {sourceMeta(p.source).label}
                       </span>
+                      {p.model && (
+                        <span className="max-w-48 shrink-0 truncate" title={p.model}>
+                          {modelLabel(p.model)}
+                        </span>
+                      )}
                       <span className="truncate">{new Date(p.at).toLocaleString()}</span>
                     </span>
                     <button

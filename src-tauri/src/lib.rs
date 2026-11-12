@@ -20,6 +20,7 @@ mod identity;
 mod licenses;
 mod live;
 mod mcp;
+mod node;
 mod notch;
 mod paths;
 mod permissions;

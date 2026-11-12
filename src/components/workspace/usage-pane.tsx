@@ -37,13 +37,11 @@ import {
   RANGES,
   RANGE_LABELS,
   TOKEN_TOOLS,
-  TOOL_ORDER,
   branchCommits,
   branchKey,
   branchMenuGroups,
   branchParts,
   byBranch,
-  byModel,
   byTool,
   filterPrompts,
   fmtAgo,
@@ -55,7 +53,10 @@ import {
   fmtMoment,
   metricOf,
   modelLabel,
+  modelSeries,
   niceTicks,
+  seriesByModel,
+  shadedModels,
   span,
   timeline,
   toolColor,
@@ -68,6 +69,7 @@ import {
   type Metric,
   type Range,
   type Tool,
+  type ToolRow,
   type Totals,
   type Unit,
 } from '@/lib/usage';
@@ -119,12 +121,42 @@ export function ToolMark({ tool, className }: { tool: Tool; className?: string }
   return <img src={meta.logo} alt="" className={cn(size, meta.invertDark && 'dark:invert')} />;
 }
 
-/** The color key beside a tool's name: a rect, because the marks it keys are bars. */
-function Swatch({ tool }: { tool: Tool }) {
+/** One stacked series of the activity chart: a tool, or one model of a tool. */
+type Seg = { key: string; label: string; color: string };
+
+const toolSegs = (tools: Tool[]): Seg[] =>
+  tools.map(t => ({ key: t, label: toolLabel(t), color: toolColor(t) }));
+
+/** A tool's hue, lighter for each model down its list. */
+const SHADES = [100, 70, 45, 26];
+const shade = (t: Tool, i: number) =>
+  `color-mix(in srgb, ${toolColor(t)} ${SHADES[Math.min(i, SHADES.length - 1)]}%, transparent)`;
+
+/** Each tool's leading models as shades of its color, then the rest of that tool as one. */
+function modelSegs(tools: ToolRow[]): Seg[] {
+  return tools.flatMap(t => {
+    const named = shadedModels(t);
+    const segs = named.map((m, i) => ({
+      key: modelSeries(t.tool, m),
+      label: `${toolLabel(t.tool)} · ${modelLabel(m)}`,
+      color: shade(t.tool, i),
+    }));
+    if (t.models.length > named.length)
+      segs.push({
+        key: t.tool,
+        label: named.length ? `${toolLabel(t.tool)} · other` : toolLabel(t.tool),
+        color: shade(t.tool, named.length ? SHADES.length - 1 : 0),
+      });
+    return segs;
+  });
+}
+
+/** The color key beside a series' name: a rect, because the marks it keys are bars. */
+function Swatch({ color }: { color: string }) {
   return (
     <span
       className="inline-block size-2.5 shrink-0 rounded-[3px]"
-      style={{ background: toolColor(tool) }}
+      style={{ background: color }}
       aria-hidden
     />
   );
@@ -144,7 +176,13 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
   const [loading, setLoading] = React.useState(() => !usageCache.has(projectId));
   const [range, setRange] = React.useState<Range>(() => stored(RANGE_KEY, RANGES, 'all'));
   const [metric, setMetric] = React.useState<Metric>(() => stored(METRIC_KEY, METRICS, 'prompts'));
-  const [tool, setTool] = React.useState<Tool | 'all'>('all');
+  const [tool, setToolOnly] = React.useState<Tool | 'all'>('all');
+  /** One model of `tool`, or all of them. */
+  const [model, setModel] = React.useState<string | 'all'>('all');
+  const setTool = (t: Tool | 'all', m: string | 'all' = 'all') => {
+    setToolOnly(t);
+    setModel(m);
+  };
   const [branch, setBranch] = React.useState<string | 'all'>('all');
   const scroller = React.useRef<HTMLDivElement>(null);
 
@@ -182,15 +220,16 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
   const now = report?.generatedAt ?? Date.now();
   const all = report?.prompts ?? [];
   const shown = React.useMemo(
-    () => filterPrompts(all, { range, tool, branch }, now),
-    [all, range, tool, branch, now]
+    () => filterPrompts(all, { range, tool, model, branch }, now),
+    [all, range, tool, model, branch, now]
   );
   // The branch menu lists what the range and tool leave, whatever branch is picked.
   const branchChoices = React.useMemo(
-    () => byBranch(filterPrompts(all, { range, tool, branch: 'all' }, now), report?.repos ?? []),
-    [all, range, tool, now, report?.repos]
+    () =>
+      byBranch(filterPrompts(all, { range, tool, model, branch: 'all' }, now), report?.repos ?? []),
+    [all, range, tool, model, now, report?.repos]
   );
-  const toolChoices = React.useMemo(() => byTool(all).map(t => t.tool), [all]);
+  const toolChoices = React.useMemo(() => byTool(all), [all]);
 
   const pickBranch = (key: string | 'all') => {
     setBranch(key);
@@ -229,7 +268,7 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
             remember(RANGE_KEY, r);
           }}
         />
-        <ToolFilter value={tool} options={toolChoices} onChange={setTool} />
+        <ToolFilter value={tool} model={model} options={toolChoices} onChange={setTool} />
         <BranchFilter
           value={branch}
           rows={branchChoices}
@@ -288,7 +327,7 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
           ) : shown.length === 0 ? (
             <PaneEmpty
               title="Nothing in this slice"
-              description="No prompts match this time range, tool and branch."
+              description="No prompts match this time range, tool, model and branch."
             >
               <Button
                 variant="outline"
@@ -312,7 +351,9 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
               branch={branch}
               branchRow={branchChoices.find(b => b.key === branch) ?? null}
               onBranch={pickBranch}
-              onTool={t => setTool(cur => (cur === t ? 'all' : t))}
+              onTool={(t, m = 'all') =>
+                tool === t && model === m ? setTool('all') : setTool(t, m)
+              }
               onOpenPrompt={onOpenPrompt}
             />
           )}
@@ -342,19 +383,23 @@ function Dashboard({
   branch: string | 'all';
   branchRow: BranchRow | null;
   onBranch: (key: string | 'all') => void;
-  onTool: (t: Tool) => void;
+  onTool: (t: Tool, model?: string) => void;
   onOpenPrompt: Props['onOpenPrompt'];
 }) {
+  const [split, setSplit] = React.useState<Split>('tool');
   const t = React.useMemo(() => totals(prompts), [prompts]);
   const tools = React.useMemo(() => byTool(prompts), [prompts]);
-  const models = React.useMemo(() => byModel(prompts), [prompts]);
   const branches = React.useMemo(() => byBranch(prompts, report.repos), [prompts, report.repos]);
-  const series = React.useMemo(() => timeline(prompts, range, now), [prompts, range, now]);
+  const series = React.useMemo(
+    () => timeline(prompts, range, now, split === 'model' ? seriesByModel(tools) : undefined),
+    [prompts, range, now, split, tools]
+  );
   const fileGroups = React.useMemo(() => {
     const rows = topFiles(prompts, report, Number.MAX_SAFE_INTEGER);
     return groupFileChanges(rows).map(g => ({ ...g, items: g.items.slice(0, 12) }));
   }, [prompts, report]);
   const present = tools.map(x => x.tool);
+  const segs = split === 'model' ? modelSegs(tools) : toolSegs(present);
   const untracked = present.filter(x => !TOKEN_TOOLS.has(x));
 
   return (
@@ -425,13 +470,15 @@ function Dashboard({
 
       <Section
         title="Activity"
-        description={`${METRIC_LABELS[metric]} per ${series.unit}, by tool`}
+        description={`${METRIC_LABELS[metric]} per ${series.unit}, by ${split}`}
       >
         <ActivityChart
           buckets={series.buckets}
           unit={series.unit}
           metric={metric}
-          tools={present}
+          segs={segs}
+          split={split}
+          onSplit={setSplit}
           now={now}
         />
         {metric === 'tokens' && untracked.length > 0 && (
@@ -442,28 +489,15 @@ function Dashboard({
         )}
       </Section>
 
-      <div className="grid gap-4 @5xl:grid-cols-5">
-        <Section
-          className="@5xl:col-span-3"
-          title="By tool"
-          description="Click a tool to see only its work"
-        >
-          <ToolTable rows={tools} total={t} metric={metric} onTool={onTool} />
-        </Section>
-        <Section
-          className="@5xl:col-span-2"
-          title="Models"
-          description="Tokens by the model that spent them"
-        >
-          <ModelList rows={models} />
-        </Section>
-      </div>
+      <Section title="By tool and model" description="Click a tool or a model to see only its work">
+        <ToolTable rows={tools} total={t} metric={metric} onTool={onTool} />
+      </Section>
 
       {branch === 'all' ? (
         <Section
           title="By branch"
           description="Each branch is a feature: the AI work that went into it, and the commits that carried it"
-          action={<Legend tools={present} />}
+          action={<Legend segs={toolSegs(present)} />}
         >
           <BranchTable
             rows={branches}
@@ -599,12 +633,14 @@ const filterTrigger =
 
 function ToolFilter({
   value,
+  model,
   options,
   onChange,
 }: {
   value: Tool | 'all';
-  options: Tool[];
-  onChange: (t: Tool | 'all') => void;
+  model: string | 'all';
+  options: ToolRow[];
+  onChange: (t: Tool | 'all', model?: string) => void;
 }) {
   return (
     <DropdownMenu>
@@ -612,27 +648,47 @@ function ToolFilter({
         render={
           <button
             type="button"
-            className={cn(filterTrigger, value !== 'all' && 'bg-row-selected')}
+            className={cn(filterTrigger, 'max-w-72', value !== 'all' && 'bg-row-selected')}
           />
         }
       >
         {value !== 'all' && <ToolMark tool={value} />}
-        <span className="truncate">{value === 'all' ? 'All tools' : toolLabel(value)}</span>
+        <span className="truncate">
+          {value === 'all'
+            ? 'All tools'
+            : model === 'all'
+              ? toolLabel(value)
+              : `${toolLabel(value)} · ${modelLabel(model)}`}
+        </span>
         <ChevronDownIcon className="size-3.5 opacity-50" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-52">
+      <DropdownMenuContent align="start" className="max-h-96 w-64 overflow-y-auto">
         <DropdownMenuItem onClick={() => onChange('all')}>
           <span className="size-4" />
           All tools
           {value === 'all' && <CheckIcon className="ml-auto" />}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        {options.map(t => (
-          <DropdownMenuItem key={t} onClick={() => onChange(t)}>
-            <ToolMark tool={t} />
-            {toolLabel(t)}
-            {value === t && <CheckIcon className="ml-auto" />}
-          </DropdownMenuItem>
+        {options.map(({ tool: t, models }) => (
+          <React.Fragment key={t}>
+            <DropdownMenuItem onClick={() => onChange(t)}>
+              <ToolMark tool={t} />
+              {toolLabel(t)}
+              {value === t && model === 'all' && <CheckIcon className="ml-auto" />}
+            </DropdownMenuItem>
+            {models.map(
+              m =>
+                m.model && (
+                  <DropdownMenuItem key={m.model} onClick={() => onChange(t, m.model!)}>
+                    <span className="size-4" />
+                    <span className="truncate text-muted-foreground" title={m.model}>
+                      {modelLabel(m.model)}
+                    </span>
+                    {value === t && model === m.model && <CheckIcon className="ml-auto" />}
+                  </DropdownMenuItem>
+                )
+            )}
+          </React.Fragment>
         ))}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -731,13 +787,13 @@ function BranchFilter({
   );
 }
 
-function Legend({ tools }: { tools: Tool[] }) {
+function Legend({ segs }: { segs: Seg[] }) {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-      {tools.map(t => (
-        <span key={t} className="flex items-center gap-1.5">
-          <Swatch tool={t} />
-          {toolLabel(t)}
+      {segs.map(s => (
+        <span key={s.key} className="flex items-center gap-1.5">
+          <Swatch color={s.color} />
+          {s.label}
         </span>
       ))}
     </div>
@@ -787,19 +843,25 @@ const GUTTER = 44;
 /** The surface gap between stacked segments. */
 const GAP = 2;
 
-const STACK: Tool[] = [...TOOL_ORDER, 'other'];
+/** What the activity chart stacks its bars by. */
+type Split = 'tool' | 'model';
 
 function ActivityChart({
   buckets,
   unit,
   metric,
-  tools,
+  segs,
+  split,
+  onSplit,
   now,
 }: {
   buckets: Bucket[];
   unit: Unit;
   metric: Metric;
-  tools: Tool[];
+  /** The series, bottom of the stack first. */
+  segs: Seg[];
+  split: Split;
+  onSplit: (s: Split) => void;
   now: number;
 }) {
   const [asTable, setAsTable] = React.useState(false);
@@ -821,18 +883,27 @@ function ActivityChart({
 
   return (
     <div className="relative px-4 pb-3">
-      <div className="mb-2 flex items-center justify-between gap-3">
-        <Legend tools={tools} />
-        <Segmented
-          label="Activity view"
-          value={asTable ? 'table' : 'chart'}
-          options={['chart', 'table']}
-          labels={{ chart: 'Chart', table: 'Table' }}
-          onChange={v => setAsTable(v === 'table')}
-        />
+      <div className="mb-2 flex items-start justify-between gap-3">
+        <Legend segs={segs} />
+        <div className="flex shrink-0 items-center gap-2">
+          <Segmented
+            label="Split activity by"
+            value={split}
+            options={['tool', 'model']}
+            labels={{ tool: 'Tool', model: 'Model' }}
+            onChange={onSplit}
+          />
+          <Segmented
+            label="Activity view"
+            value={asTable ? 'table' : 'chart'}
+            options={['chart', 'table']}
+            labels={{ chart: 'Chart', table: 'Table' }}
+            onChange={v => setAsTable(v === 'table')}
+          />
+        </div>
       </div>
       {asTable ? (
-        <BucketTable buckets={buckets} unit={unit} metric={metric} tools={tools} now={now} />
+        <BucketTable buckets={buckets} unit={unit} metric={metric} segs={segs} now={now} />
       ) : (
         <div ref={ref} className="relative w-full">
           {width > 0 && (
@@ -876,10 +947,12 @@ function ActivityChart({
               ))}
               {buckets.map((b, i) => {
                 const x = GUTTER + i * band + (band - barW) / 2;
-                const parts = STACK.map(t => ({
-                  t,
-                  v: b.tools[t] ? metricOf(b.tools[t]!, metric) : 0,
-                })).filter(p => p.v > 0);
+                const parts = segs
+                  .map(s => ({
+                    s,
+                    v: b.parts[s.key] ? metricOf(b.parts[s.key]!, metric) : 0,
+                  }))
+                  .filter(p => p.v > 0);
                 let acc = 0;
                 return (
                   <g
@@ -896,16 +969,9 @@ function ActivityChart({
                       const h = y1 - y0;
                       if (h < 0.5) return null;
                       return j === parts.length - 1 ? (
-                        <path key={p.t} d={topRounded(x, y0, barW, h, 4)} fill={toolColor(p.t)} />
+                        <path key={p.s.key} d={topRounded(x, y0, barW, h, 4)} fill={p.s.color} />
                       ) : (
-                        <rect
-                          key={p.t}
-                          x={x}
-                          y={y0}
-                          width={barW}
-                          height={h}
-                          fill={toolColor(p.t)}
-                        />
+                        <rect key={p.s.key} x={x} y={y0} width={barW} height={h} fill={p.s.color} />
                       );
                     })}
                     {/* The whole column band is the hit target, not the painted bar. */}
@@ -935,6 +1001,7 @@ function ActivityChart({
           {hovered && hover != null && (
             <ChartTooltip
               bucket={hovered}
+              segs={segs}
               unit={unit}
               metric={metric}
               now={now}
@@ -951,6 +1018,7 @@ function ActivityChart({
 
 function ChartTooltip({
   bucket,
+  segs,
   unit,
   metric,
   now,
@@ -959,6 +1027,7 @@ function ChartTooltip({
   width,
 }: {
   bucket: Bucket;
+  segs: Seg[];
   unit: Unit;
   metric: Metric;
   now: number;
@@ -967,13 +1036,13 @@ function ChartTooltip({
   clear: number;
   width: number;
 }) {
-  const TIP_W = 200;
+  const TIP_W = 240;
   // Beside the column, never over it: right of it while there is room.
   const left = x + clear + TIP_W <= width ? x + clear : Math.max(0, x - clear - TIP_W);
   // top of the stack first, as it is drawn
-  const rows = [...STACK]
+  const rows = [...segs]
     .reverse()
-    .map(t => ({ t, v: bucket.tools[t] ? metricOf(bucket.tools[t]!, metric) : 0 }))
+    .map(s => ({ s, v: bucket.parts[s.key] ? metricOf(bucket.parts[s.key]!, metric) : 0 }))
     .filter(r => r.v > 0);
   return (
     <div
@@ -991,13 +1060,10 @@ function ChartTooltip({
       {rows.length > 0 && (
         <div className="mt-1.5 space-y-0.5">
           {rows.map(r => (
-            <div key={r.t} className="flex items-center gap-2">
-              <span
-                className="h-0.5 w-3 shrink-0 rounded-full"
-                style={{ background: toolColor(r.t) }}
-              />
+            <div key={r.s.key} className="flex items-center gap-2">
+              <span className="h-0.5 w-3 shrink-0 rounded-full" style={{ background: r.s.color }} />
               <span className="font-medium tabular-nums">{fmtMetric(r.v, metric)}</span>
-              <span className="truncate text-muted-foreground">{toolLabel(r.t)}</span>
+              <span className="truncate text-muted-foreground">{r.s.label}</span>
             </div>
           ))}
         </div>
@@ -1018,13 +1084,13 @@ function BucketTable({
   buckets,
   unit,
   metric,
-  tools,
+  segs,
   now,
 }: {
   buckets: Bucket[];
   unit: Unit;
   metric: Metric;
-  tools: Tool[];
+  segs: Seg[];
   now: number;
 }) {
   const rows = buckets.filter(b => b.total.prompts > 0).reverse();
@@ -1034,9 +1100,9 @@ function BucketTable({
         <thead className="sticky top-0 bg-card">
           <tr className="border-b">
             <th className={th}>{unit === 'day' ? 'Day' : unit === 'week' ? 'Week' : 'Month'}</th>
-            {tools.map(t => (
-              <th key={t} className={thNum}>
-                {toolLabel(t)}
+            {segs.map(s => (
+              <th key={s.key} className={thNum}>
+                {s.label}
               </th>
             ))}
             <th className={thNum}>Total</th>
@@ -1046,15 +1112,15 @@ function BucketTable({
           {rows.map(b => (
             <tr key={b.start} className="border-b last:border-0">
               <td className={cn(td, 'whitespace-nowrap')}>{bucketTitle(b, unit, now)}</td>
-              {tools.map(t => (
-                <td key={t} className={tdNum}>
-                  {!b.tools[t] ? (
+              {segs.map(({ key }) => (
+                <td key={key} className={tdNum}>
+                  {!b.parts[key] ? (
                     ''
-                  ) : metric === 'tokens' && !b.tools[t]!.tallied ? (
+                  ) : metric === 'tokens' && !b.parts[key]!.tallied ? (
                     // a tool that logs no tokens used some; "0" would say it used none
                     <span className="text-muted-foreground">-</span>
                   ) : (
-                    fmtMetric(metricOf(b.tools[t]!, metric), metric)
+                    fmtMetric(metricOf(b.parts[key]!, metric), metric)
                   )}
                 </td>
               ))}
@@ -1102,18 +1168,53 @@ function ToolTable({
   metric,
   onTool,
 }: {
-  rows: { tool: Tool; totals: Totals }[];
+  rows: ToolRow[];
   total: Totals;
   metric: Metric;
-  onTool: (t: Tool) => void;
+  onTool: (t: Tool, model?: string) => void;
 }) {
   const whole = metricOf(total, metric) || 1;
+  /** The figures of a tool's row, and of each model's row under it. */
+  const cells = (tool: Tool, t: Totals, color: string) => {
+    const share = metricOf(t, metric) / whole;
+    return (
+      <>
+        <td className={tdNum}>{fmtInt(t.prompts)}</td>
+        <td className={tdNum}>
+          <Tokens t={t} tool={tool} />
+        </td>
+        <td className={tdNum}>
+          <Lines added={t.added} removed={t.removed} />
+        </td>
+        <td className={cn(tdNum, NARROW_HIDE)}>{t.files ? fmtInt(t.files) : '-'}</td>
+        <td className={cn(tdNum, NARROW_HIDE)}>
+          {t.changed ? `${fmtInt(t.committed)}/${fmtInt(t.changed)}` : '-'}
+        </td>
+        <td className={cn(td, 'pr-4')}>
+          <span className="flex items-center gap-2">
+            <span className="h-2 min-w-0 flex-1">
+              <span
+                className="block h-full rounded-r-[3px]"
+                style={{
+                  width: `${Math.max(share * 100, share > 0 ? 2 : 0)}%`,
+                  background: color,
+                }}
+              />
+            </span>
+            <span className="w-9 shrink-0 text-right text-xs text-muted-foreground tabular-nums">
+              {Math.round(share * 100)}%
+            </span>
+          </span>
+        </td>
+      </>
+    );
+  };
   return (
     <div className="overflow-x-auto pb-2">
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b">
-            <th className={cn(th, 'pl-4')}>Tool</th>
+            <th className={cn(th, 'pl-4')}>Tool / model</th>
             <th className={thNum}>Prompts</th>
             <th className={thNum}>Tokens</th>
             <th className={thNum}>Lines</th>
@@ -1127,13 +1228,11 @@ function ToolTable({
             <th className={cn(th, 'w-32 pr-4')}>Share of {METRIC_LABELS[metric].toLowerCase()}</th>
           </tr>
         </thead>
-        <tbody>
-          {rows.map(({ tool, totals: t }) => {
-            const share = metricOf(t, metric) / whole;
-            return (
+        <tbody className="[&>tr:last-child]:border-0">
+          {rows.map(({ tool, totals: t, models }) => (
+            <React.Fragment key={tool}>
               <tr
-                key={tool}
-                className="cursor-pointer border-b last:border-0 hover:bg-muted/50"
+                className="cursor-pointer border-b hover:bg-muted/50"
                 onClick={() => onTool(tool)}
               >
                 <td className={cn(td, 'pl-4')}>
@@ -1142,78 +1241,30 @@ function ToolTable({
                     {toolLabel(tool)}
                   </span>
                 </td>
-                <td className={tdNum}>{fmtInt(t.prompts)}</td>
-                <td className={tdNum}>
-                  <Tokens t={t} tool={tool} />
-                </td>
-                <td className={tdNum}>
-                  <Lines added={t.added} removed={t.removed} />
-                </td>
-                <td className={cn(tdNum, NARROW_HIDE)}>{t.files ? fmtInt(t.files) : '-'}</td>
-                <td className={cn(tdNum, NARROW_HIDE)}>
-                  {t.changed ? `${fmtInt(t.committed)}/${fmtInt(t.changed)}` : '-'}
-                </td>
-                <td className={cn(td, 'pr-4')}>
-                  <span className="flex items-center gap-2">
-                    <span className="h-2 min-w-0 flex-1">
-                      <span
-                        className="block h-full rounded-r-[3px]"
-                        style={{
-                          width: `${Math.max(share * 100, share > 0 ? 2 : 0)}%`,
-                          background: toolColor(tool),
-                        }}
-                      />
-                    </span>
-                    <span className="w-9 shrink-0 text-right text-xs text-muted-foreground tabular-nums">
-                      {Math.round(share * 100)}%
-                    </span>
-                  </span>
-                </td>
+                {cells(tool, t, toolColor(tool))}
               </tr>
-            );
-          })}
+              {/* A tool that names no model is its own row and nothing more. */}
+              {models.some(m => m.model) &&
+                models.map((m, i) => (
+                  <tr
+                    key={m.model ?? ''}
+                    className={cn(
+                      'border-b text-muted-foreground',
+                      m.model && 'cursor-pointer hover:bg-muted/50'
+                    )}
+                    onClick={m.model ? () => onTool(tool, m.model!) : undefined}
+                  >
+                    <td className={cn(td, 'max-w-64 truncate pl-10')} title={m.model ?? undefined}>
+                      {m.model ? modelLabel(m.model) : 'Model not reported'}
+                    </td>
+                    {cells(tool, m.totals, shade(tool, m.model ? i : SHADES.length - 1))}
+                  </tr>
+                ))}
+            </React.Fragment>
+          ))}
         </tbody>
       </table>
     </div>
-  );
-}
-
-function ModelList({ rows }: { rows: ReturnType<typeof byModel> }) {
-  if (rows.length === 0)
-    return (
-      <p className="px-4 pb-4 text-sm text-muted-foreground">
-        No model names reported in this slice. Claude, Codex, VS Code and Agent Mode name theirs.
-      </p>
-    );
-  const top = rows[0].tokens || 1;
-  return (
-    <ul className="space-y-2.5 px-4 pb-4">
-      {rows.slice(0, 8).map(r => (
-        <li key={`${r.tool}:${r.model}`} className="space-y-1">
-          <div className="flex items-center gap-2 text-sm">
-            <ToolMark tool={r.tool} className="size-3.5" />
-            <span className="min-w-0 flex-1 truncate" title={r.model}>
-              {modelLabel(r.model)}
-            </span>
-            <span className="shrink-0 tabular-nums">{fmtCompact(r.tokens)}</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="h-1.5 min-w-0 flex-1">
-              <span
-                className="block h-full rounded-r-[3px]"
-                style={{
-                  width: `${Math.max(2, (r.tokens / top) * 100)}%`,
-                  background: toolColor(r.tool),
-                }}
-              />
-            </span>
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-              {fmtInt(r.requests)} {r.requests === 1 ? 'call' : 'calls'}
-            </span>
-          </div>
-        </li>
-      ))}
-    </ul>
   );
 }
 
@@ -1425,6 +1476,14 @@ function PromptRow({
       >
         <ToolMark tool={tool} className="size-3.5" />
         <span className="min-w-0 flex-1 truncate">{p.text}</span>
+        {p.model && (
+          <span
+            className="hidden max-w-40 shrink-0 truncate text-xs text-muted-foreground @2xl:inline"
+            title={p.model}
+          >
+            {modelLabel(p.model)}
+          </span>
+        )}
         {p.tallied && tokens > 0 && (
           <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
             {fmtCompact(tokens)} tok

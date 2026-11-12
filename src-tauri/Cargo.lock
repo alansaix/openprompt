@@ -2944,7 +2944,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openprompt"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "a2a-lf",
  "a2a-server-lf",
@@ -2957,8 +2957,10 @@ dependencies = [
  "chrono",
  "core-foundation 0.10.1",
  "enigo",
+ "flate2",
  "futures",
  "getrandom 0.2.17",
+ "libc",
  "notify",
  "portable-pty",
  "ring",
@@ -2967,6 +2969,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-nspanel",
@@ -2978,6 +2981,7 @@ dependencies = [
  "uiautomation",
  "ureq",
  "windows",
+ "zip",
 ]
 
 [[package]]
@@ -6605,6 +6609,7 @@ checksum = "caa8cd6af31c3b31c6631b8f483848b91589021b28fffe50adada48d4f4d2ed1"
 dependencies = [
  "arbitrary",
  "crc32fast",
+ "flate2",
  "indexmap 2.14.0",
  "memchr",
 ]

@@ -61,7 +61,13 @@ export function branchParts(key: string): { folder: number | null; name: string 
   };
 }
 
-export type Filter = { range: Range; tool: Tool | 'all'; branch: string | 'all' };
+export type Filter = {
+  range: Range;
+  tool: Tool | 'all';
+  branch: string | 'all';
+  /** One model of `tool`; absent or 'all' for every model. */
+  model?: string | 'all';
+};
 
 const DAY = 86_400_000;
 
@@ -94,6 +100,7 @@ export function filterPrompts(prompts: UsagePrompt[], f: Filter, now: number) {
     p =>
       p.at >= since &&
       (f.tool === 'all' || toolOf(p.source) === f.tool) &&
+      (f.model == null || f.model === 'all' || p.model === f.model) &&
       (f.branch === 'all' || branchKey(p) === f.branch)
   );
 }
@@ -192,52 +199,67 @@ export function metricOf(t: Totals, m: Metric) {
   return m === 'prompts' ? t.prompts : m === 'tokens' ? t.tokens : t.added + t.removed;
 }
 
-/** Totals per tool present, in tool order. */
-export function byTool(prompts: UsagePrompt[]): { tool: Tool; totals: Totals }[] {
-  const groups = new Map<Tool, Acc>();
-  for (const p of prompts) {
-    const tool = toolOf(p.source);
-    (groups.get(tool) ?? groups.set(tool, new Acc()).get(tool)!).add(p);
-  }
-  return [...TOOL_ORDER, 'other' as const]
-    .filter(t => groups.has(t))
-    .map(tool => ({ tool, totals: groups.get(tool)!.done() }));
-}
-
 /** `claude:opus` (Agent Mode's CLI and model) reads as `claude · opus`. */
 export const modelLabel = (model: string) => model.replace(':', ' · ');
 
-export type ModelRow = {
-  model: string;
-  tool: Tool;
-  tokens: number;
-  output: number;
-  requests: number;
-  prompts: number;
-};
+/** A tool's work on one model; `model` is null for prompts whose tool named none. */
+export type ModelRow = { model: string | null; totals: Totals };
+export type ToolRow = { tool: Tool; totals: Totals; models: ModelRow[] };
 
-/** Token use per model and tool, heaviest first. Prompts with no model are left out. */
-export function byModel(prompts: UsagePrompt[]): ModelRow[] {
-  const rows = new Map<string, ModelRow>();
+/**
+ * Totals per tool present, in tool order, each split by the model its prompts
+ * ran on - heaviest first, the unnamed rest last.
+ */
+export function byTool(prompts: UsagePrompt[]): ToolRow[] {
+  const groups = new Map<Tool, { all: Acc; models: Map<string | null, Acc> }>();
   for (const p of prompts) {
-    if (!p.model) continue;
     const tool = toolOf(p.source);
-    const key = `${tool}\0${p.model}`;
-    const r = rows.get(key) ?? {
-      model: p.model,
-      tool,
-      tokens: 0,
-      output: 0,
-      requests: 0,
-      prompts: 0,
-    };
-    r.tokens += p.input + p.output + p.cacheRead + p.cacheWrite;
-    r.output += p.output;
-    r.requests += p.requests;
-    r.prompts += 1;
-    rows.set(key, r);
+    const g =
+      groups.get(tool) ?? groups.set(tool, { all: new Acc(), models: new Map() }).get(tool)!;
+    g.all.add(p);
+    const model = p.model || null;
+    (g.models.get(model) ?? g.models.set(model, new Acc()).get(model)!).add(p);
   }
-  return [...rows.values()].sort((a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model));
+  return [...TOOL_ORDER, 'other' as const]
+    .filter(t => groups.has(t))
+    .map(tool => {
+      const g = groups.get(tool)!;
+      return {
+        tool,
+        totals: g.all.done(),
+        models: [...g.models]
+          .map(([model, a]) => ({ model, totals: a.done() }))
+          .sort(
+            (a, b) =>
+              Number(!a.model) - Number(!b.model) ||
+              b.totals.tokens - a.totals.tokens ||
+              b.totals.prompts - a.totals.prompts ||
+              (a.model ?? '').localeCompare(b.model ?? '')
+          ),
+      };
+    });
+}
+
+/** Models per tool the activity chart gives a shade of their own; the rest stack as one. */
+export const MODEL_SHADES = 3;
+
+/** A tool's models that get their own chart series. */
+export const shadedModels = (t: ToolRow) =>
+  t.models.flatMap(m => (m.model ? [m.model] : [])).slice(0, MODEL_SHADES);
+
+/** The series a model of a tool stacks as. */
+export const modelSeries = (tool: Tool, model: string) => `${tool}\0${model}`;
+
+/**
+ * Chart series of a prompt when the chart splits by model: its tool's shaded
+ * model, else the tool itself (minor models, and tools that name none).
+ */
+export function seriesByModel(tools: ToolRow[]): (p: UsagePrompt) => string {
+  const shaded = new Map(tools.map(t => [t.tool, shadedModels(t)]));
+  return p => {
+    const tool = toolOf(p.source);
+    return p.model && shaded.get(tool)?.includes(p.model) ? modelSeries(tool, p.model) : tool;
+  };
 }
 
 export type BranchStatus = {
@@ -375,7 +397,8 @@ export type Bucket = {
   start: number;
   end: number;
   total: Totals;
-  tools: Partial<Record<Tool, Totals>>;
+  /** Totals per series: a tool, or a tool's model (see `seriesByModel`). */
+  parts: Partial<Record<string, Totals>>;
 };
 
 function bucketStart(ms: number, unit: Unit) {
@@ -403,14 +426,15 @@ export function unitFor(from: number, to: number): Unit {
 export function timeline(
   prompts: UsagePrompt[],
   range: Range,
-  now: number
+  now: number,
+  seriesOf: (p: UsagePrompt) => string = p => toolOf(p.source)
 ): { unit: Unit; buckets: Bucket[] } {
   const first = prompts.length ? span(prompts).first : now;
   const from = rangeStart(range, now, first);
   const unit = unitFor(from, now);
   const starts: number[] = [];
   for (let s = bucketStart(from, unit); s <= now; s = nextStart(s, unit)) starts.push(s);
-  const accs = starts.map(() => new Map<Tool, Acc>());
+  const accs = starts.map(() => new Map<string, Acc>());
   const all = starts.map(() => new Acc());
   for (const p of prompts) {
     // the last bucket whose start is not after the prompt
@@ -422,9 +446,9 @@ export function timeline(
       if (starts[mid] <= p.at) lo = mid;
       else hi = mid - 1;
     }
-    const tool = toolOf(p.source);
+    const key = seriesOf(p);
     const m = accs[lo];
-    (m.get(tool) ?? m.set(tool, new Acc()).get(tool)!).add(p);
+    (m.get(key) ?? m.set(key, new Acc()).get(key)!).add(p);
     all[lo].add(p);
   }
   return {
@@ -433,7 +457,7 @@ export function timeline(
       start,
       end: nextStart(start, unit),
       total: all[i].done(),
-      tools: Object.fromEntries([...accs[i]].map(([t, a]) => [t, a.done()])),
+      parts: Object.fromEntries([...accs[i]].map(([k, a]) => [k, a.done()])),
     })),
   };
 }

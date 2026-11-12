@@ -7,6 +7,8 @@ export type Prompt = {
   id: string;
   text: string;
   source: string;
+  /** The model its turn ran on, once the tool's log names one (Cursor and Antigravity never do). */
+  model?: string | null;
   at: number;
   favorite?: boolean;
   // file-change tracking (projects with a linked folder)
@@ -188,6 +190,21 @@ export type AgentRow = {
   /** How it would start here, or null when there is no way to. */
   command: string | null;
   via: 'path' | 'npx' | null;
+  /**
+   * What is missing before it can connect: the CLI itself, or only the adapter
+   * that drives it (Claude, Codex), which Connect downloads on its own.
+   */
+  setup?: 'cli' | 'adapter' | null;
+  /**
+   * That next step needs Node.js, there is none here, and OpenPrompt has no
+   * build of it to fetch for this kind of computer. Rare: the user installs it.
+   */
+  needsNode?: boolean;
+  /**
+   * Install / Connect will first download OpenPrompt's own Node.js (about 50 MB,
+   * once): this machine has none, or one too old. Nothing for the user to do.
+   */
+  fetchesNode?: boolean;
   /** The team does not allow this agent: it cannot be connected, and never runs. */
   blocked?: boolean;
   /** Its CLI refused Connect's flags (too old, or another program by that name). */
@@ -771,6 +788,12 @@ export const agentStatus = (refresh = false) => {
   if (!refresh) agentStatusInFlight = request;
   return request;
 };
+/**
+ * Look for the CLIs again without starting any: for a list that was left for a
+ * terminal or a browser and is now back, so what was installed there shows up.
+ */
+export const rescanAgents = () =>
+  invoke<AgentStatus>('acp_status', { refresh: false, rescan: true }).then(rememberAgentStatus);
 
 // Agent Mode: CLIs on one task (agents.rs). Plan, route, fail over, persist.
 

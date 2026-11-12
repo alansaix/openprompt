@@ -172,7 +172,7 @@ export function SettingsView({
             <>
               <SettingsSection
                 title="Agent CLIs"
-                description="Connect a CLI to OpenPrompt to use it in the chat. Nothing is downloaded."
+                description="Connect a CLI to OpenPrompt to use it in the chat. Each one runs under your own account with its vendor."
               >
                 <AgentSetup />
               </SettingsSection>

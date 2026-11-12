@@ -533,7 +533,8 @@ pub fn recent_prompts(conn: &Connection, project_id: &str, limit: usize) -> Vec<
                     (SELECT COUNT(*) FROM changes c WHERE c.prompt_id = prompts.id),
                     (SELECT COUNT(*) FROM changes c
                       WHERE c.prompt_id = prompts.id AND c.reverted = 1),
-                    folder, branch, commit_sha, COALESCE(sealed, 0)
+                    folder, branch, commit_sha, COALESCE(sealed, 0),
+                    (SELECT u.model FROM prompt_usage u WHERE u.prompt_id = prompts.id)
              FROM prompts
              WHERE project_id = ?1 ORDER BY at DESC, id DESC LIMIT ?2",
         )
@@ -551,6 +552,7 @@ pub fn recent_prompts(conn: &Connection, project_id: &str, limit: usize) -> Vec<
                     "branch": r.get::<_, Option<String>>(8)?,
                     "commit": r.get::<_, Option<String>>(9)?,
                     "sealed": r.get::<_, i64>(10)? != 0,
+                    "model": r.get::<_, Option<String>>(11)?,
                 }))
             })?;
             rows.collect()
@@ -573,7 +575,8 @@ pub fn prompts_page(
                 (SELECT COUNT(*) FROM changes c WHERE c.prompt_id = prompts.id),
                 (SELECT COUNT(*) FROM changes c
                   WHERE c.prompt_id = prompts.id AND c.reverted = 1),
-                folder, branch, commit_sha, COALESCE(sealed, 0)
+                folder, branch, commit_sha, COALESCE(sealed, 0),
+                (SELECT u.model FROM prompt_usage u WHERE u.prompt_id = prompts.id)
          FROM prompts
          WHERE (?1 IS NULL OR project_id = ?1)
            AND (at < ?2 OR (at = ?2 AND id < ?3))
@@ -596,6 +599,7 @@ pub fn prompts_page(
                     "branch": r.get::<_, Option<String>>(9)?,
                     "commit": r.get::<_, Option<String>>(10)?,
                     "sealed": r.get::<_, i64>(11)? != 0,
+                    "model": r.get::<_, Option<String>>(12)?,
                 }))
             },
         )?;

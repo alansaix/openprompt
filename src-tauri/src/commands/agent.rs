@@ -5,12 +5,20 @@ use serde_json::{json, Value};
 use crate::policy::Rule;
 
 /// Installed, bound, and how each CLI would start.
+///
+/// `refresh` is the Refresh button: look for the CLIs again and start each
+/// connected one to recheck its version and sign-in. `rescan` only looks again
+/// - what the list asks for when the window comes back from a terminal or a
+/// browser where something was just installed - and starts nothing.
 #[tauri::command(async)]
-pub fn acp_status(refresh: Option<bool>) -> Value {
+pub fn acp_status(refresh: Option<bool>, rescan: Option<bool>) -> Value {
     if refresh == Some(true) {
         // Refresh after a manual install: re-read PATH so a new dir counts.
         crate::acp::reload_login_path();
         crate::acp::detect_probed()
+    } else if rescan == Some(true) {
+        crate::acp::reload_login_path();
+        crate::acp::detect_fresh()
     } else {
         crate::acp::detect_fresh()
     }

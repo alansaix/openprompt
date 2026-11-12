@@ -1,10 +1,9 @@
 import * as React from 'react';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import {
-  AlertTriangleIcon,
-  CheckCircle2Icon,
   CopyIcon,
   DownloadIcon,
+  ExternalLinkIcon,
   Loader2Icon,
   LogInIcon,
   RefreshCwIcon,
@@ -40,6 +39,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { PermissionDialog } from '@/components/permission-dialog';
+import { AgentLogo, StatusBadge, type BadgeTone } from '@/components/workspace/shared';
 import { permissionKey } from '@/lib/legal';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
@@ -54,6 +54,8 @@ import {
   connectAgent,
   installAgent,
   openEditor,
+  openUrl,
+  rescanAgents,
   uninstallAgent,
   refreshAgent,
   permissionStatus,
@@ -62,6 +64,9 @@ import {
   type AgentRow,
   type AgentStatus,
 } from '@/store';
+
+/** Where "Get Node.js" goes: the adapters and most of these CLIs are npm packages. */
+const NODE_DOWNLOAD_URL = 'https://nodejs.org/en/download';
 
 const DEFAULT_MODEL = '__default';
 
@@ -168,13 +173,25 @@ function placeholderRow(k: (typeof KNOWN_CLIS)[number]): AgentRow {
 /** The CLI is here, or at least something that starts it is. */
 const onThisMachine = (a: AgentRow) => a.connected || a.cliFound || !!a.command;
 
+/**
+ * The CLI is here and only the adapter that drives it is not (Claude, Codex).
+ * Connect fetches that itself, so the row offers Connect, not a second Install.
+ */
+const adapterOnly = (a: AgentRow) => !a.connected && a.setup === 'adapter';
+
 type Job = 'install' | 'update' | 'uninstall';
 /**
  * The install / update / uninstall in flight. Module state, not component state:
  * leaving the page unmounts this list while the backend keeps going, and the
  * list that mounts next (here or in Settings) picks the progress back up.
  */
-let running: { id: string; job: Job; log: string[] } | null = null;
+let running: {
+  id: string;
+  job: Job;
+  log: string[];
+  /** Where the job has got to, in the backend's words ("Downloading Node.js… 40% of 51 MB"). */
+  stage: string;
+} | null = null;
 const jobSubscribers = new Set<() => void>();
 const setRunning = (next: typeof running) => {
   running = next;
@@ -187,12 +204,19 @@ const subscribeJob = (f: () => void) => {
 let jobLogListener: Promise<unknown> | null = null;
 /** Mark a job started. Its output is collected whether or not a list is on screen. */
 function startJob(id: string, job: Job) {
-  jobLogListener ??= listen<{ agent: string; line: string }>(AGENT_INSTALL_EVENT, e => {
-    if (running?.id === e.payload.agent) {
-      setRunning({ ...running, log: [...running.log.slice(-2), e.payload.line] });
+  jobLogListener ??= listen<{ agent: string; line: string; stage?: boolean }>(
+    AGENT_INSTALL_EVENT,
+    e => {
+      if (running?.id === e.payload.agent) {
+        setRunning({
+          ...running,
+          log: [...running.log.slice(-2), e.payload.line],
+          stage: e.payload.stage ? e.payload.line : running.stage,
+        });
+      }
     }
-  });
-  setRunning({ id, job, log: [] });
+  );
+  setRunning({ id, job, log: [], stage: '' });
 }
 
 /** Detect coding-agent CLIs here, connect any combination, show what's connected. */
@@ -200,7 +224,7 @@ export function AgentSetup({
   compact = false,
   showRoster = true,
   framed = true,
-  onConnected,
+  onStatus,
   onLoaded,
   onFeature,
 }: {
@@ -209,7 +233,13 @@ export function AgentSetup({
   showRoster?: boolean;
   /** False when this list is already inside a shared bordered roster. */
   framed?: boolean;
-  onConnected?: (status: AgentStatus) => void;
+  /**
+   * Every status this list comes to know: the one it opened with, a connect
+   * here or on another screen, a background probe. A caller that only heard
+   * about connects made on this screen showed "nothing connected" to someone
+   * who arrived with everything connected already.
+   */
+  onStatus?: (status: AgentStatus) => void;
   /** Fires once the CLI scan finishes (success or empty result). */
   onLoaded?: (status: AgentStatus | null) => void;
   /** Settings only: which jobs the connected agents should do. */
@@ -275,6 +305,33 @@ export function AgentSetup({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // The newest handler, so reporting a status never re-runs on a new closure.
+  const reportStatus = React.useRef(onStatus);
+  React.useEffect(() => {
+    reportStatus.current = onStatus;
+  });
+  React.useEffect(() => {
+    if (status) reportStatus.current?.(status);
+  }, [status]);
+
+  /**
+   * Back from a terminal or a browser with something still missing here: look
+   * again, so a CLI (or Node.js) installed over there is on the list without
+   * anyone finding the Refresh button. It only looks - no CLI is started.
+   */
+  const missing = !!status?.agents.some(a => !a.connected && a.setup);
+  React.useEffect(() => {
+    if (!showRoster || !missing) return;
+    let last = Date.now();
+    const onFocus = () => {
+      if (running || Date.now() - last < 10_000) return;
+      last = Date.now();
+      void rescanAgents().catch(() => {});
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [showRoster, missing]);
+
   /**
    * Settings shows the headline; onboarding a quiet note on the row, since a
    * first-run screen full of errors reads as a broken app. The note is the
@@ -321,11 +378,6 @@ export function AgentSetup({
   const manualFor = (a: AgentRow) =>
     manual?.id === a.id && !manualDone(manual, [a]) ? manual.cmd : '';
 
-  const apply = (next: AgentStatus) => {
-    setStatus(next);
-    onConnected?.(next);
-  };
-
   const [scanning, setScanning] = React.useState(false);
   /** Re-scan the machine: what the install block means by "press Refresh". */
   const rescan = async () => {
@@ -364,13 +416,24 @@ export function AgentSetup({
     setAsking({ id, label });
   };
 
+  /**
+   * Connect one agent, fetching its adapter first when that is all it lacks.
+   *
+   * Claude and Codex are driven through an adapter package. On a machine that
+   * already had it, Connect was one click; on every other machine the row said
+   * "Installed" next to an Install button, and connecting took finding out that
+   * a second install was meant. It is one step now, whichever machine it is.
+   */
   const connect = async (id: string) => {
+    // The newest answer, not this render's: Install hands over to here.
+    const row = (cachedAgentStatus() ?? status)?.agents.find(a => a.id === id);
+    if (row && adapterOnly(row) && !(await install(row, false, true))) return;
     setBusy(id);
     setError('');
     setNote(null);
     try {
       const next = await connectAgent(id);
-      apply(next);
+      setStatus(next);
       const row = next.agents.find(a => a.id === id);
       // Nobody signed in to it yet: that is the next step, so go straight there.
       if (row?.binding?.authError) setSigningIn(row);
@@ -379,7 +442,7 @@ export function AgentSetup({
       fail(e, id);
       // Refresh so "not installed" / path details stay accurate after a failed try.
       try {
-        apply(await agentStatus());
+        setStatus(await agentStatus());
       } catch {
         /* keep prior */
       }
@@ -388,24 +451,40 @@ export function AgentSetup({
     }
   };
 
-  /** Run the row's install command here (again, for `update`); the row then offers Connect. */
-  const install = async (agent: AgentRow, update = false) => {
-    if (running) return;
+  /**
+   * Run the row's install command here (again, for `update`). True when it
+   * worked. `quiet` is the adapter fetched on the way to a connect: one action
+   * to the user, so it ends in one toast - the connect's.
+   */
+  const install = async (agent: AgentRow, update = false, quiet = false) => {
+    if (running) return false;
     const job: Job = update ? 'update' : 'install';
     startJob(agent.id, job);
     setError('');
     setNote(null);
     setManual(null);
     try {
-      // Not `apply`: onboarding reads onConnected as "something is connected".
       const next = await installAgent(agent.id, update);
       setStatus(next);
-      toast(`${agent.label} ${update ? 'updated' : 'installed'}`);
+      if (!quiet) toast(`${agent.label} ${update ? 'updated' : 'installed'}`);
+      return true;
     } catch (e) {
       failJob(e, agent, job);
+      return false;
     } finally {
       setRunning(null);
     }
+  };
+
+  /**
+   * Install (or update), then carry straight on to connecting it - which is
+   * what pressing Install on a "connect your agents" list is for. Only while
+   * this list is still on screen: a job that outlived it ends in its toast.
+   */
+  const installThenConnect = async (agent: AgentRow, update = false) => {
+    if (!(await install(agent, update)) || !mounted.current) return;
+    const row = cachedAgentStatus()?.agents.find(a => a.id === agent.id);
+    if (row?.command && !row.connected && !row.blocked) requestConnect(agent.id, agent.label);
   };
 
   /** Remove the CLI from this machine (Settings only, after confirming). */
@@ -445,7 +524,7 @@ export function AgentSetup({
     setNote(null);
     try {
       const next = await refreshAgent(id);
-      apply(next);
+      setStatus(next);
       const row = next.agents.find(a => a.id === id);
       const label = row?.label ?? id;
       if (row?.binding?.authError) {
@@ -466,7 +545,7 @@ export function AgentSetup({
 
   const pickModel = async (id: string, model: string) => {
     try {
-      apply(await setAgentModel(id, model));
+      setStatus(await setAgentModel(id, model));
     } catch (e) {
       toast.error(String(e));
     }
@@ -475,7 +554,7 @@ export function AgentSetup({
   const disconnect = async (id: string) => {
     setError('');
     try {
-      apply(await disconnectAgent(id));
+      setStatus(await disconnectAgent(id));
       toast('Agent disconnected');
     } catch (e) {
       toast.error(String(e));
@@ -512,18 +591,19 @@ export function AgentSetup({
       {showRoster && framed && (
         <div className="flex items-center gap-2">
           <p className="min-w-0 flex-1 text-sm text-muted-foreground">
-            Installed something? Re-scan to pick it up.
+            Installed one in a terminal? Refresh finds it.
           </p>
+          {/* Labelled: every "…then press Refresh" on this list points here. */}
           <Button
             variant="ghost"
-            size="icon-sm"
+            size="sm"
             className="shrink-0 text-muted-foreground"
             disabled={scanning}
-            title={scanning ? 'Checking…' : 'Refresh'}
-            aria-label={scanning ? 'Checking…' : 'Refresh'}
+            title="Look for the CLIs on this computer again"
             onClick={() => void rescan()}
           >
             <RefreshCwIcon className={cn('size-3.5', scanning && 'animate-spin')} />
+            {scanning ? 'Checking…' : 'Refresh'}
           </Button>
         </div>
       )}
@@ -552,6 +632,7 @@ export function AgentSetup({
                   <AgentLine
                     key={a.id}
                     agent={a}
+                    pending={!status}
                     busy={busy || job?.id || ''}
                     compact={compact}
                     padded={framed}
@@ -559,7 +640,8 @@ export function AgentSetup({
                     manual={manualFor(a)}
                     job={job?.id === a.id ? job.job : ''}
                     installLog={job?.id === a.id ? job.log : []}
-                    onInstall={() => void install(a, !!a.outdated)}
+                    jobStage={job?.id === a.id ? job.stage : ''}
+                    onInstall={() => void installThenConnect(a, !!a.outdated)}
                     onUninstall={() => setRemoving(a)}
                     onConnect={() => requestConnect(a.id, a.label)}
                     onRefresh={() => void refresh(a.id)}
@@ -785,6 +867,7 @@ function SignInDialog({
 
 function AgentLine({
   agent,
+  pending,
   busy,
   compact,
   padded,
@@ -792,6 +875,7 @@ function AgentLine({
   manual,
   job,
   installLog,
+  jobStage,
   onInstall,
   onUninstall,
   onConnect,
@@ -801,6 +885,8 @@ function AgentLine({
   onModel,
 }: {
   agent: AgentRow;
+  /** The first scan has not answered: nothing is known about this row yet. */
+  pending: boolean;
   busy: string;
   compact: boolean;
   padded: boolean;
@@ -812,6 +898,8 @@ function AgentLine({
   job: '' | 'install' | 'update' | 'uninstall';
   /** Output of that job while it runs. */
   installLog: string[];
+  /** Where that job has got to, when the backend has said. */
+  jobStage: string;
   onInstall: () => void;
   onUninstall: () => void;
   onConnect: () => void;
@@ -837,43 +925,133 @@ function AgentLine({
   const needsSignIn = !!binding?.authError;
   /** It's here, but refused to connect - an old version, or another program by that name. */
   const outdated = !binding && !!agent.outdated && !!agent.command;
-  const jobText = job === 'uninstall' ? 'Removing…' : 'Downloading and setting up…';
-  // Onboarding keeps to plain status lines: no installer output, no CLI errors.
-  const detail =
-    job && compact
-      ? jobText
-      : note
-        ? note
-        : blocked
-          ? 'Not allowed by your team'
-          : needsSignIn
-            ? 'Connected · needs sign-in'
-            : binding
-              ? `Connected · ${[binding.agent, binding.agentVersion].filter(Boolean).join(' ')}`
-              : outdated
-                ? 'Needs an update'
-                : agent.command || agent.cliFound
-                  ? (agent.cliVersion ?? 'Installed')
-                  : 'Not installed';
-
+  /** The CLI is here; Connect fetches the adapter that drives it, then connects. */
+  const needsAdapter = adapterOnly(agent);
+  /** The next step needs Node.js and OpenPrompt can't fetch one for this computer. */
+  const needsNode = !binding && !!agent.needsNode;
   /** Not on this machine yet, and the scan knows what installs it. */
-  const installable = !binding && !agent.command && !!agent.install;
+  const installable = !binding && !agent.command && !needsAdapter && !!agent.install;
+
+  /** Install / Connect will first fetch OpenPrompt's own Node.js: this machine has none new enough. */
+  const fetchesNode = !binding && !!agent.fetchesNode;
+
+  const jobText =
+    job === 'uninstall'
+      ? 'Removing…'
+      : // Onboarding has one line for a running job, so it carries the step the
+        // backend is on. Settings shows the output itself, just below.
+        (compact && jobStage) ||
+        (job === 'update'
+          ? 'Updating…'
+          : needsAdapter
+            ? `Downloading ${agent.label}'s connector…`
+            : 'Downloading and installing…');
+
+  /**
+   * The row in one word and one line. The word is the same on every screen
+   * (and in the top bar's menu); the line says what the button will do, so
+   * "Installed" never sits unexplained next to a button that downloads.
+   */
+  const state = ((): { tone: BadgeTone; label: string; detail: string } => {
+    if (pending) return { tone: 'idle', label: '', detail: 'Checking…' };
+    if (blocked)
+      return { tone: 'off', label: 'Not allowed', detail: "Your team doesn't allow this agent." };
+    if (needsSignIn)
+      return {
+        tone: 'warn',
+        label: 'Needs sign-in',
+        detail: 'Connected, but nobody is signed in to it yet.',
+      };
+    if (binding?.problem)
+      return {
+        tone: 'warn',
+        label: 'Not answering',
+        detail: 'Connected, but it did not answer the last check.',
+      };
+    if (binding)
+      return {
+        tone: 'ok',
+        label: 'Connected',
+        detail:
+          [binding.agent, binding.agentVersion].filter(Boolean).join(' ') ||
+          agent.cliVersion ||
+          'Ready in the OpenPrompt chat',
+      };
+    if (outdated)
+      return {
+        tone: 'warn',
+        label: 'Needs update',
+        detail: "This version can't connect. Update it to continue.",
+      };
+    if (needsNode)
+      return {
+        tone: 'warn',
+        label: 'Needs Node.js',
+        detail: agent.cliFound
+          ? 'Installed. Connecting it needs Node.js - install that, then come back.'
+          : 'Installing it needs Node.js - install that, then come back.',
+      };
+    if (needsAdapter)
+      return {
+        tone: 'idle',
+        label: 'Installed',
+        detail: fetchesNode
+          ? 'Connecting downloads a small connector and Node.js for OpenPrompt, one time.'
+          : 'Connecting downloads a small connector, one time.',
+      };
+    if (agent.command || agent.cliFound)
+      return { tone: 'idle', label: 'Installed', detail: agent.cliVersion || 'Ready to connect' };
+    return {
+      tone: 'off',
+      label: 'Not installed',
+      detail: fetchesNode
+        ? `Installs the ${agent.cli} CLI, and Node.js for OpenPrompt to run it.`
+        : `Installs the ${agent.cli} CLI on this computer.`,
+    };
+  })();
+  // A running job, then this row's last failure, speak in place of the line.
+  const detail = job ? jobText : note || state.detail;
 
   // Models from connect-time; onboarding hides the picker (choice is in Settings).
   const models = compact ? [] : (binding?.models ?? []);
 
   return (
-    <div className={cn('flex items-center gap-3 py-3', padded && 'px-3')}>
-      {(needsSignIn || outdated) && !compact ? (
-        <AlertTriangleIcon className="size-5 shrink-0 text-amber-600 dark:text-amber-500" />
-      ) : binding && !needsSignIn ? (
-        <CheckCircle2Icon className="size-5 shrink-0 text-emerald-600 dark:text-emerald-500" />
-      ) : (
-        <span className="size-5 shrink-0" />
+    <div
+      className={cn(
+        'flex flex-wrap gap-x-3 gap-y-2 py-3',
+        // A row grown tall by the command box keeps its mark and button on the name's line.
+        manual && !job && !binding ? 'items-start' : 'items-center',
+        padded && 'px-3'
       )}
-      <div className="min-w-[7rem] flex-1">
-        <p className="text-sm font-normal leading-relaxed">{agent.label}</p>
-        <p className="truncate text-sm text-muted-foreground">{detail}</p>
+    >
+      <span
+        className={cn(
+          'grid size-8 shrink-0 place-items-center rounded-lg border bg-background',
+          // Not here yet: the mark recedes, so what is installed reads first.
+          !pending && !binding && !onThisMachine(agent) && 'opacity-60'
+        )}
+      >
+        <AgentLogo id={agent.id} className="size-[1.125rem]" />
+      </span>
+      <div className="min-w-[9rem] flex-1">
+        <div className="flex items-center gap-2">
+          <p className="truncate text-sm font-medium leading-relaxed">{agent.label}</p>
+          {/* Onboarding groups the rows under "Installed" / "Available to
+              install", so a badge saying the same again is only noise there. */}
+          {state.label && !(compact && state.tone !== 'ok' && state.tone !== 'warn') && (
+            <StatusBadge tone={state.tone}>{state.label}</StatusBadge>
+          )}
+        </div>
+        <p
+          className={cn(
+            'text-xs leading-relaxed text-pretty text-muted-foreground',
+            note && !job && 'text-amber-700 dark:text-amber-400'
+          )}
+          // The probe's own words, where it is why the row is in trouble.
+          title={binding?.problem ?? undefined}
+        >
+          {detail}
+        </p>
         {/* Live progress while a job runs: a bar in onboarding, the output in Settings. */}
         {job && compact ? (
           <div
@@ -981,12 +1159,26 @@ function AgentLine({
             Disconnect
           </Button>
         </div>
+      ) : needsNode && !outdated ? (
+        // Install or Connect would only fail here. The one useful step is
+        // getting Node.js; coming back to this window looks for it again.
+        <Button
+          variant="outline"
+          size="sm"
+          className="shrink-0"
+          title="Opens nodejs.org. Install Node.js, then come back - this list checks again."
+          onClick={() => void openUrl(NODE_DOWNLOAD_URL).catch(e => toast.error(String(e)))}
+        >
+          <ExternalLinkIcon className="size-3.5" />
+          Get Node.js
+        </Button>
       ) : installable || outdated ? (
         <Button
           size="sm"
+          variant={outdated ? 'default' : 'outline'}
           className="shrink-0"
           disabled={!!busy || connectLocked}
-          title={connectLocked ? LOCKED_BY_TEAM : `Runs ${agent.install}`}
+          title={connectLocked ? LOCKED_BY_TEAM : `Runs ${agent.install}, then connects it`}
           onClick={onInstall}
         >
           {job === 'install' || job === 'update' ? (
@@ -1006,14 +1198,16 @@ function AgentLine({
         <Button
           className="relative shrink-0 overflow-hidden transition-colors"
           size="sm"
-          // The binary has to be on this machine.
-          disabled={!!busy || !agent.command || connectLocked}
+          // The CLI has to be on this machine; its adapter Connect can fetch.
+          disabled={!!busy || !(agent.command || needsAdapter) || connectLocked}
           title={
             connectLocked
               ? LOCKED_BY_TEAM
-              : agent.command
-                ? `Use ${agent.label} in the OpenPrompt chat. Nothing is downloaded.`
-                : 'Waiting for the scan'
+              : needsAdapter
+                ? `Use ${agent.label} in the OpenPrompt chat. Downloads what links it to OpenPrompt first - one time.`
+                : agent.command
+                  ? `Use ${agent.label} in the OpenPrompt chat. Nothing is downloaded.`
+                  : 'Waiting for the scan'
           }
           onClick={onConnect}
         >
@@ -1022,7 +1216,7 @@ function AgentLine({
             Connect to OpenPrompt
           </span>
           <span className="absolute inset-0 grid place-items-center">
-            {working ? 'Connecting…' : 'Connect to OpenPrompt'}
+            {job === 'install' ? 'Setting up…' : working ? 'Connecting…' : 'Connect to OpenPrompt'}
           </span>
         </Button>
       )}

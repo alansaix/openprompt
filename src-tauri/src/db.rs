@@ -207,43 +207,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
             text TEXT NOT NULL,
             updated_at INTEGER NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS notes_project_updated ON notes(project_id, updated_at DESC);
-        CREATE TABLE IF NOT EXISTS team_agents(
-            id INTEGER PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            name TEXT NOT NULL,
-            description TEXT NOT NULL,
-            -- set when the agent is a remote A2A agent we call rather than run
-            url TEXT NOT NULL DEFAULT '',
-            -- agent (or `agent:model`) this member runs on; empty = pipeline picks
-            model TEXT NOT NULL DEFAULT '',
-            created_at INTEGER NOT NULL
-        );
-        -- names are the @mention key, so they must be unique inside a project
-        CREATE UNIQUE INDEX IF NOT EXISTS team_agents_project_name
-            ON team_agents(project_id, name COLLATE NOCASE);
-        CREATE TABLE IF NOT EXISTS agent_sessions(
-            id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            folder TEXT NOT NULL,
-            title TEXT NOT NULL,
-            mode TEXT NOT NULL DEFAULT 'build',
-            cli TEXT NOT NULL DEFAULT '',
-            prompt_id TEXT,
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS agent_sessions_project
-            ON agent_sessions(project_id, updated_at DESC);
-        CREATE TABLE IF NOT EXISTS agent_messages(
-            id TEXT PRIMARY KEY,
-            session_id TEXT NOT NULL,
-            role TEXT NOT NULL,
-            parts TEXT NOT NULL,
-            created_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS agent_messages_session
-            ON agent_messages(session_id, created_at);",
+        CREATE INDEX IF NOT EXISTS notes_project_updated ON notes(project_id, updated_at DESC);",
     )
     .map_err(err)?;
     // Existing context_files rows get chunked so retrieval does not go dark.
@@ -273,8 +237,8 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         // Drop OpenPrompt's own asks that landed in the transcript as user turns.
         let like = |head: &str| format!("%{head}%");
         for pat in [
-            like(crate::acp::COMMIT_ASK_HEAD),
-            like(crate::enhance::ENHANCE_ASK_HEAD),
+            like(crate::capture::own_asks::COMMIT),
+            like(crate::capture::own_asks::ENHANCE),
             "[Request interrupted by user%".to_string(),
         ] {
             let _ = conn.execute(
@@ -291,11 +255,11 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         // Role-brief enhance (and any other local-op ask) that landed as a user turn.
         let like = |head: &str| format!("%{head}%");
         for pat in [
-            like(crate::acp::COMMIT_ASK_HEAD),
-            like(crate::enhance::ENHANCE_ASK_HEAD),
-            like(crate::enhance::ROLE_ASK_HEAD),
-            like(crate::agents::PLAN_ASK_HEAD),
-            like(crate::agents::SUBTASK_ASK_MARK),
+            like(crate::capture::own_asks::COMMIT),
+            like(crate::capture::own_asks::ENHANCE),
+            like(crate::capture::own_asks::ROLE),
+            like(crate::capture::own_asks::PLAN),
+            like(crate::capture::own_asks::SUBTASK),
             "[Request interrupted by user%".to_string(),
         ] {
             let _ = conn.execute(
@@ -310,7 +274,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
     if version < 5 {
         // The team coordinator's round review landed in Claude's transcript as a
         // user turn before it had a marker the capture knew.
-        let pat = format!("%{}%", crate::agents::COORDINATOR_ASK_HEAD);
+        let pat = format!("%{}%", crate::capture::own_asks::COORDINATOR);
         let _ = conn.execute(
             "DELETE FROM changes WHERE prompt_id IN
                  (SELECT id FROM prompts WHERE text LIKE ?1)",
@@ -322,7 +286,10 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
     if version < 6 {
         // Agent Mode chat and A2A member asks landed in the tool transcripts as
         // user turns before the capture knew their markers.
-        for head in [crate::agents::CHAT_ASK_MARK, crate::a2a::A2A_ASK_HEAD] {
+        for head in [
+            crate::capture::own_asks::CHAT,
+            crate::capture::own_asks::A2A,
+        ] {
             let pat = format!("%{head}%");
             let _ = conn.execute(
                 "DELETE FROM changes WHERE prompt_id IN
@@ -337,8 +304,8 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         // Agent Mode Plan/Build session asks landed in every IDE transcript as
         // user turns before capture knew their markers.
         for head in [
-            crate::session::SESSION_BUILD_ASK_HEAD,
-            crate::session::SESSION_PLAN_ASK_HEAD,
+            crate::capture::own_asks::SESSION_BUILD,
+            crate::capture::own_asks::SESSION_PLAN,
         ] {
             let pat = format!("%{head}%");
             let _ = conn.execute(
@@ -355,23 +322,11 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         "ALTER TABLE prompts ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0",
         [],
     );
-    let _ = conn.execute(
-        "ALTER TABLE team_agents ADD COLUMN url TEXT NOT NULL DEFAULT ''",
-        [],
-    );
-    // The agent (optionally `agent:model`) a team member runs on, the way an
-    // agent definition names its model in front matter. Empty = the pipeline
-    // picks, which is what every member did before this column existed.
-    let _ = conn.execute(
-        "ALTER TABLE team_agents ADD COLUMN model TEXT NOT NULL DEFAULT ''",
-        [],
-    );
     let _ = conn.execute("ALTER TABLE prompts ADD COLUMN folder TEXT", []);
     let _ = conn.execute("ALTER TABLE changes ADD COLUMN folder TEXT", []);
     // Branch/SHA the prompt was typed on; NULL for older rows and non-repos.
     let _ = conn.execute("ALTER TABLE prompts ADD COLUMN branch TEXT", []);
     let _ = conn.execute("ALTER TABLE prompts ADD COLUMN commit_sha TEXT", []);
-    let _ = conn.execute("ALTER TABLE agent_sessions ADD COLUMN prompt_id TEXT", []);
     let _ = conn.execute(
         "ALTER TABLE prompts ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0",
         [],
@@ -402,6 +357,20 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         // deleting the project did not take those out. Rebuild from the rows.
         let _ = conn.execute("INSERT INTO context_fts(context_fts) VALUES('rebuild')", []);
         conn.pragma_update(None, "user_version", 10).map_err(err)?;
+    }
+    if version < 11 {
+        // Project notes left the product. Drop their index rows; the delete
+        // triggers take the matching full-text entries with them. The notes
+        // table stays so a project wipe can still clear rows already stored.
+        let _ = conn.execute(
+            "DELETE FROM context_chunks WHERE path LIKE 'openprompt://note/%'",
+            [],
+        );
+        let _ = conn.execute(
+            "DELETE FROM context_files WHERE path LIKE 'openprompt://note/%'",
+            [],
+        );
+        conn.pragma_update(None, "user_version", 11).map_err(err)?;
     }
     Ok(())
 }
@@ -668,33 +637,6 @@ pub fn add_usage(
              cache_read = cache_read + excluded.cache_read,
              cache_write = cache_write + excluded.cache_write,
              requests = requests + excluded.requests",
-        params![
-            prompt_id,
-            model,
-            t.input as i64,
-            t.output as i64,
-            t.cache_read as i64,
-            t.cache_write as i64,
-            t.requests as i64
-        ],
-    )
-    .map_err(err)?;
-    crate::usage_sync::changed();
-    Ok(())
-}
-
-/// Replace a prompt's tally with a whole run's total - Agent Mode, which counts
-/// its own calls rather than reading them from a transcript.
-pub fn set_usage(
-    conn: &Connection,
-    prompt_id: i64,
-    t: &crate::usage::Tokens,
-    model: Option<&str>,
-) -> Result<(), String> {
-    conn.execute(
-        "INSERT OR REPLACE INTO prompt_usage(prompt_id, model, input, output, cache_read,
-             cache_write, requests)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             prompt_id,
             model,
@@ -1123,7 +1065,7 @@ pub fn rank_context_files(
 }
 
 // Every table that holds user data, children before the rows they hang off.
-const DATA_TABLES: [&str; 10] = [
+const DATA_TABLES: [&str; 7] = [
     "prompt_usage",
     "changes",
     "prompts",
@@ -1131,10 +1073,12 @@ const DATA_TABLES: [&str; 10] = [
     "context_chunks",
     "context_files",
     "notes",
-    "team_agents",
-    "agent_messages",
-    "agent_sessions",
 ];
+
+/// Tables only earlier versions wrote: Agent Mode chats and team agents. A new
+/// database has none of them. One that does keeps its rows until the project
+/// they belong to is deleted, so every statement on them may fail.
+const LEGACY_TABLES: [&str; 3] = ["team_agents", "agent_messages", "agent_sessions"];
 
 /// The FTS5 indexes. Their shadow tables keep terms of deleted rows until a
 /// merge, so a wipe has to empty them itself.
@@ -1156,8 +1100,8 @@ pub fn delete_project_data(conn: &Connection, project_id: &str, folders: &[Strin
         "DELETE FROM context_files WHERE project_id = ?1",
         "DELETE FROM context_chunks WHERE project_id = ?1",
         "DELETE FROM notes WHERE project_id = ?1",
+        // [`LEGACY_TABLES`]: messages first, they find theirs through the session
         "DELETE FROM team_agents WHERE project_id = ?1",
-        // Agent Mode chats: messages first, they find theirs through the session
         "DELETE FROM agent_messages WHERE session_id IN
              (SELECT id FROM agent_sessions WHERE project_id = ?1)",
         "DELETE FROM agent_sessions WHERE project_id = ?1",
@@ -1194,7 +1138,7 @@ pub fn has_leftovers(conn: &Connection) -> bool {
     let free: i64 = conn
         .query_row("PRAGMA freelist_count", [], |r| r.get(0))
         .unwrap_or(0);
-    DATA_TABLES.iter().any(|t| any_row(t)) || free > 0
+    DATA_TABLES.iter().chain(&LEGACY_TABLES).any(|t| any_row(t)) || free > 0
 }
 
 /// Empty every table and index and shrink the file - the last project is
@@ -1206,6 +1150,9 @@ pub fn wipe_all(conn: &Connection) -> Result<usize, String> {
     let done = (|| -> Result<(), String> {
         for t in DATA_TABLES {
             rows += conn.execute(&format!("DELETE FROM {t}"), []).map_err(err)?;
+        }
+        for t in LEGACY_TABLES {
+            rows += conn.execute(&format!("DELETE FROM {t}"), []).unwrap_or(0);
         }
         // Rows deleted above already left the indexes; what is left is terms
         // of rows removed without their trigger (`context_fts` collected
@@ -1229,205 +1176,6 @@ pub fn wipe_all(conn: &Connection) -> Result<usize, String> {
     Ok(rows)
 }
 
-const EMPTY_NOTE_DELTA: &str = r#"{"ops":[{"insert":"\n"}]}"#;
-
-fn note_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
-    Ok(json!({
-        "id": r.get::<_, i64>(0)?.to_string(),
-        "projectId": r.get::<_, String>(1)?,
-        "title": r.get::<_, String>(2)?,
-        "delta": r.get::<_, String>(3)?,
-        "text": r.get::<_, String>(4)?,
-        "updatedAt": r.get::<_, i64>(5)?,
-    }))
-}
-
-pub fn create_note(conn: &Connection, project_id: &str) -> Result<Value, String> {
-    let at = crate::store::now_ms() as i64;
-    conn.execute(
-        "INSERT INTO notes(project_id, title, delta, text, updated_at)
-         VALUES (?1, '', ?2, '', ?3)",
-        params![project_id, EMPTY_NOTE_DELTA, at],
-    )
-    .map_err(err)?;
-    get_note(conn, conn.last_insert_rowid())
-}
-
-pub fn list_notes(conn: &Connection, project_id: &str) -> Vec<Value> {
-    conn.prepare(
-        "SELECT id, title, updated_at FROM notes
-         WHERE project_id = ?1 ORDER BY id DESC",
-    )
-    .and_then(|mut st| {
-        let rows = st.query_map([project_id], |r| {
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?.to_string(),
-                "title": r.get::<_, String>(1)?,
-                "updatedAt": r.get::<_, i64>(2)?,
-            }))
-        })?;
-        rows.collect()
-    })
-    .unwrap_or_default()
-}
-
-pub fn get_note(conn: &Connection, id: i64) -> Result<Value, String> {
-    conn.query_row(
-        "SELECT id, project_id, title, delta, text, updated_at FROM notes WHERE id = ?1",
-        [id],
-        note_row,
-    )
-    .map_err(|_| "Note not found".into())
-}
-
-pub fn save_note(
-    conn: &Connection,
-    id: i64,
-    title: &str,
-    delta: &str,
-    text: &str,
-) -> Result<Value, String> {
-    let n = conn
-        .execute(
-            "UPDATE notes SET title = ?1, delta = ?2, text = ?3, updated_at = ?4 WHERE id = ?5",
-            params![title, delta, text, crate::store::now_ms() as i64, id],
-        )
-        .map_err(err)?;
-    if n == 0 {
-        return Err("Note not found".into());
-    }
-    get_note(conn, id)
-}
-
-pub fn rename_note(conn: &Connection, id: i64, title: &str) -> Result<Value, String> {
-    let n = conn
-        .execute(
-            "UPDATE notes SET title = ?1, updated_at = ?2 WHERE id = ?3",
-            params![title, crate::store::now_ms() as i64, id],
-        )
-        .map_err(err)?;
-    if n == 0 {
-        return Err("Note not found".into());
-    }
-    get_note(conn, id)
-}
-
-pub fn delete_note(conn: &Connection, id: i64) -> Result<(), String> {
-    let n = conn
-        .execute("DELETE FROM notes WHERE id = ?1", [id])
-        .map_err(err)?;
-    if n == 0 {
-        return Err("Note not found".into());
-    }
-    Ok(())
-}
-
-// -- Team agents: named roles ("Frontend Developer") a project's user can @mention --
-
-fn team_agent_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
-    Ok(json!({
-        "id": r.get::<_, i64>(0)?.to_string(),
-        "projectId": r.get::<_, String>(1)?,
-        "name": r.get::<_, String>(2)?,
-        "description": r.get::<_, String>(3)?,
-        "url": r.get::<_, String>(4)?,
-        "model": r.get::<_, String>(5)?,
-        "createdAt": r.get::<_, i64>(6)?,
-    }))
-}
-
-pub fn list_team_agents(conn: &Connection, project_id: &str) -> Vec<Value> {
-    conn.prepare(
-        "SELECT id, project_id, name, description, url, model, created_at FROM team_agents
-         WHERE project_id = ?1 ORDER BY name COLLATE NOCASE",
-    )
-    .and_then(|mut st| st.query_map([project_id], team_agent_row)?.collect())
-    .unwrap_or_default()
-}
-
-/// Create (`id` None) or rename one team agent. Names are unique per project.
-pub fn save_team_agent(
-    conn: &Connection,
-    id: Option<i64>,
-    project_id: &str,
-    name: &str,
-    description: &str,
-    url: &str,
-    // `agent` or `agent:model`, as an agent definition names its model in
-    // front matter. Empty leaves the choice to the pipeline.
-    model: &str,
-) -> Result<Value, String> {
-    let name = name.trim();
-    let description = description.trim();
-    let url = url.trim();
-    // A remote agent is reached over the network; anything else is a typo, not a host.
-    if !url.is_empty() && !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("A remote agent URL must start with http:// or https://.".into());
-    }
-    if name.is_empty() {
-        return Err("Give the agent a name.".into());
-    }
-    // Names are typed after `@`; spaces or `@` in a name cannot match back.
-    if name.contains('@') || name.contains('\n') {
-        return Err("Agent names can't contain @ or line breaks.".into());
-    }
-    let taken = |e: rusqlite::Error| match e {
-        rusqlite::Error::SqliteFailure(f, _)
-            if f.code == rusqlite::ErrorCode::ConstraintViolation =>
-        {
-            format!("\"{name}\" is already an agent in this project.")
-        }
-        e => err(e),
-    };
-    let id = match id {
-        Some(id) => {
-            let n = conn
-                .execute(
-                    "UPDATE team_agents SET name = ?1, description = ?2, url = ?3, model = ?4
-                     WHERE id = ?5",
-                    params![name, description, url, model, id],
-                )
-                .map_err(taken)?;
-            if n == 0 {
-                return Err("Agent not found".into());
-            }
-            id
-        }
-        None => {
-            conn.execute(
-                "INSERT INTO team_agents(project_id, name, description, url, model, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    project_id,
-                    name,
-                    description,
-                    url,
-                    model,
-                    crate::store::now_ms() as i64
-                ],
-            )
-            .map_err(taken)?;
-            conn.last_insert_rowid()
-        }
-    };
-    conn.query_row(
-        "SELECT id, project_id, name, description, url, model, created_at FROM team_agents WHERE id = ?1",
-        [id],
-        team_agent_row,
-    )
-    .map_err(|_| "Agent not found".into())
-}
-
-pub fn delete_team_agent(conn: &Connection, id: i64) -> Result<(), String> {
-    let n = conn
-        .execute("DELETE FROM team_agents WHERE id = ?1", [id])
-        .map_err(err)?;
-    if n == 0 {
-        return Err("Agent not found".into());
-    }
-    Ok(())
-}
-
 /// Drop baseline snapshots for folders no project owns any more.
 pub fn gc_baselines(conn: &Connection, owned: &[String]) -> usize {
     let all: Vec<String> = conn
@@ -1449,4 +1197,3 @@ pub fn gc_baselines(conn: &Connection, owned: &[String]) -> usize {
     }
     rows
 }
-

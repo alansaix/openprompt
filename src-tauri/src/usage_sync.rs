@@ -897,4 +897,3 @@ fn post(body: &Value) -> Result<Value, Halt> {
     }
     Ok(v)
 }
-

@@ -713,4 +713,3 @@ pub fn matches_for(name: &str, folders: &[String]) -> Value {
         .collect();
     json!({ "suggestions": found, "devices": reg.devices, "error": null })
 }
-

@@ -1,4 +1,4 @@
-// Right-hand detail: prompt diff, commit contents, or the agent pipeline.
+// Right-hand detail: a prompt's diff, or a commit's contents.
 
 import * as React from 'react';
 import { ChevronLeftIcon, CopyIcon, FolderGit2Icon, GitBranchIcon, Undo2Icon } from 'lucide-react';
@@ -14,7 +14,6 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { AgentModeView } from '@/components/agent-mode-view';
 import { FileDiff } from '@/components/diff-sheet';
 import { CapturePromptText } from '@/components/workspace/capture-prompt-text';
 import {
@@ -27,58 +26,6 @@ import {
 import { modelLabel } from '@/lib/usage';
 import { cn } from '@/lib/utils';
 import { type FileChange, type GitCommit, type Prompt } from '@/store';
-
-/** Agent Mode fills the right pane; the left sidebar lists saved chats. */
-export function AgentModePane({
-  projectId,
-  projectName,
-  folder,
-  selectedChatId,
-  onSelectChat,
-  onContextChanged,
-  liveClearKey,
-  forgetChatId,
-  showUsage,
-  showSettings,
-  toolbarRefreshKey,
-  idePrompts,
-  captureOnly,
-  onOpenAgentSettings,
-}: {
-  projectId: string;
-  projectName?: string;
-  folder: string;
-  selectedChatId: string | null;
-  onSelectChat: (id: string | null) => void;
-  onContextChanged?: () => void;
-  liveClearKey?: number;
-  forgetChatId?: string | null;
-  showUsage?: boolean;
-  showSettings?: boolean;
-  toolbarRefreshKey?: number;
-  idePrompts?: React.ReactNode;
-  captureOnly?: boolean;
-  onOpenAgentSettings?: () => void;
-}) {
-  return (
-    <AgentModeView
-      projectId={projectId}
-      projectName={projectName}
-      folder={folder}
-      selectedChatId={selectedChatId}
-      onSelectChat={onSelectChat}
-      onContextChanged={onContextChanged}
-      liveClearKey={liveClearKey}
-      forgetChatId={forgetChatId}
-      showUsage={showUsage}
-      showSettings={showSettings}
-      toolbarRefreshKey={toolbarRefreshKey}
-      idePrompts={idePrompts}
-      captureOnly={captureOnly}
-      onOpenAgentSettings={onOpenAgentSettings}
-    />
-  );
-}
 
 function lineDelta(change: FileChange) {
   const before = change.before == null ? [] : change.before.replace(/\r\n/g, '\n').split('\n');

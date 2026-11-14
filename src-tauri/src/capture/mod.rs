@@ -5,6 +5,7 @@ mod claude;
 mod codex;
 mod copilot;
 mod cursor;
+pub mod own_asks;
 pub mod parse;
 mod rescan;
 mod tokens;

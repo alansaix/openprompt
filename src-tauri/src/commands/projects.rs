@@ -38,7 +38,52 @@ pub fn get_store(for_project: Option<String>) -> Value {
             .is_some_and(|id| locked.iter().any(|l| l == id));
         p["locked"] = json!(over);
     }
+    store["repos"] = json!(crate::store::repo_list(&store));
     store
+}
+
+/// Add a repository to the list. It is a folder to work in with git; nothing
+/// in it is monitored until a project takes it.
+#[tauri::command(async)]
+pub fn add_repo(folder: String) -> Result<Value, String> {
+    let folder = clean_folders(&[folder])?.pop().ok_or("Choose a folder")?;
+    crate::store::update(|store| {
+        let mut list = crate::store::repo_list(store);
+        if !list.contains(&folder) {
+            list.push(folder);
+        }
+        store["repos"] = json!(list);
+        Ok(())
+    })?;
+    Ok(get_store(None))
+}
+
+/// Take a repository off the list. The folder on disk is not touched. One a
+/// project monitors stays until it is taken out of that project.
+#[tauri::command(async)]
+pub fn remove_repo(folder: String) -> Result<Value, String> {
+    crate::store::update(|store| {
+        let owner = store["projects"].as_array().and_then(|a| {
+            a.iter().find(|p| {
+                p["id"]
+                    .as_str()
+                    .is_some_and(|id| crate::store::project_folders(store, id).contains(&folder))
+            })
+        });
+        if let Some(p) = owner {
+            return Err(format!(
+                "\"{}\" monitors this repository. Remove it from the project first.",
+                p["name"].as_str().unwrap_or("A project")
+            ));
+        }
+        let list: Vec<String> = crate::store::repo_list(store)
+            .into_iter()
+            .filter(|f| f != &folder)
+            .collect();
+        store["repos"] = json!(list);
+        Ok(())
+    })?;
+    Ok(get_store(None))
 }
 
 /// A small stamp for the open project. The window calls `get_store` only when
@@ -264,6 +309,7 @@ pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, St
         if let Some(clash) = folder_owner(store, &folders, &id) {
             return Err(clash);
         }
+        crate::store::keep_repos(store);
         // Remove generated files from dropped folders before forgetting them.
         for gone in crate::store::project_folders(store, &id)
             .iter()
@@ -390,6 +436,8 @@ pub fn delete_project(id: String) -> Result<Value, String> {
     crate::permissions::forget_project(&id);
     let (folders, found, keep) = crate::store::update(|store| {
         let folders = crate::store::project_folders(store, &id);
+        // Its repositories stay on the list; only the monitoring ends.
+        crate::store::keep_repos(store);
         // take any file an earlier version generated back out of the user's repo
         for f in &folders {
             crate::context::remove_context_file(std::path::Path::new(f));
@@ -410,7 +458,7 @@ pub fn delete_project(id: String) -> Result<Value, String> {
     // Nothing may bring it back: no re-index queued, no open turn sealing.
     crate::commands::scan::forget(&id);
     crate::track::forget_project(&id);
-    crate::agents::drop_project(&id);
+    crate::legacy::drop_project(&id);
     if let Ok(conn) = crate::db::open() {
         let rows = crate::db::delete_project_data(&conn, &id, &folders);
         log_line(&format!(
@@ -424,11 +472,10 @@ pub fn delete_project(id: String) -> Result<Value, String> {
             }
         }
     }
-    // Mini-git repos and Agent Mode transcripts of projects that are gone,
-    // this one included - and any an earlier build left behind.
+    // Mini-git repos, and the chat transcripts earlier versions kept, of
+    // projects that are gone - this one included.
     if found {
-        let swept =
-            crate::prompt_git::drop_orphans(&keep) + crate::agents::drop_orphan_sessions(&keep);
+        let swept = crate::prompt_git::drop_orphans(&keep) + crate::legacy::drop_orphans(&keep);
         if swept > 0 {
             log_line(&format!(
                 "deleted project {id}: swept {swept} orphaned folders"
@@ -557,13 +604,12 @@ pub fn get_changes(prompt_id: String) -> Result<Vec<Value>, String> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .ok();
-    // Deleted (Captures' Delete): not "no files changed", which a chat would
-    // then state about a turn that did change files.
+    // Deleted (Captures' Delete): an error, not "no files changed".
     let Some((project_id, sealed)) = row else {
         return Err(PROMPT_GONE.into());
     };
-    // A sealed Agent Mode turn is frozen; scanning would dump later dirty
-    // files onto whichever prompt is still open.
+    // A sealed turn is frozen; scanning would dump later dirty files onto
+    // whichever prompt is still open.
     if sealed == 0 {
         let _ = crate::track::scan_project(&conn, &project_id);
     }
@@ -571,20 +617,6 @@ pub fn get_changes(prompt_id: String) -> Result<Vec<Value>, String> {
 }
 
 const PROMPT_GONE: &str = "That prompt was deleted.";
-
-/// A running Agent Mode turn's file changes so far, from its mini-git window.
-/// The chat polls this, so the list is right whenever the chat is looked at -
-/// after a tab switch too - and the Captures tab sees the same rows.
-#[tauri::command(async)]
-pub fn sync_changes(prompt_id: String) -> Result<Vec<Value>, String> {
-    let id: i64 = prompt_id.parse().map_err(|_| "Bad prompt id".to_string())?;
-    let conn = crate::db::open()?;
-    if !crate::track::prompt_exists(&conn, id) {
-        return Err(PROMPT_GONE.into());
-    }
-    crate::track::sync_open_prompt(&conn, id)?;
-    Ok(crate::track::changes_for_prompt(&conn, id))
-}
 
 /// Revert one prompt's changes. Skipped files were modified again since.
 #[tauri::command(async)]

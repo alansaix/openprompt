@@ -11,7 +11,7 @@
 <plist version="1.0">
 <dict>
     <key>NSDocumentsFolderUsageDescription</key>
-    <string>OpenPrompt reads and writes files in the project folders you add, so it can capture your prompts, track what changed, and let a coding agent you choose work on them.</string>
+    <string>OpenPrompt reads and writes files in the project folders you add, so it can capture your prompts, track what changed, and undo a change or run git when you ask.</string>
 
     <key>NSDesktopFolderUsageDescription</key>
     <string>OpenPrompt needs this to work on a project you keep on your Desktop. It only reads folders you add to a project.</string>

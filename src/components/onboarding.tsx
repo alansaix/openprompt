@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 
-import { AgentSetup } from '@/components/agent-setup';
 import { Button } from '@/components/ui/button';
+import { CAPTURE_SOURCES, sourceMeta } from '@/components/workspace/shared';
 import { useGithubConnect } from '@/lib/use-github';
-import { AGENT_LIMITATIONS, LEGAL_UPDATED, permissionKey } from '@/lib/legal';
+import { LEGAL_UPDATED, LIMITATIONS, permissionKey } from '@/lib/legal';
 import {
   onboardingSteps,
   SETUP_SECTIONS,
@@ -13,22 +13,16 @@ import {
   type SetupStep,
 } from '@/lib/setup-sections';
 import {
-  anyAgentReady,
   grantPermission,
   legalAccepted,
   openUrl,
   PRIVACY_URL,
   TERMS_URL,
+  type Store,
 } from '@/store';
-import { type AgentStatus, type Store } from '../store';
 
-const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[] = [
-  { key: 'claude', label: 'Claude', logo: '/sources/claude.svg' },
-  { key: 'cursor', label: 'Cursor', logo: '/sources/cursor.svg', invertDark: true },
-  { key: 'antigravity', label: 'Antigravity', logo: '/sources/antigravity.svg' },
-  { key: 'codex', label: 'Codex', logo: '/sources/codex.svg', invertDark: true },
-  { key: 'vscode', label: 'VS Code', logo: '/sources/vscode.svg' },
-];
+/** The tools capture can read, as the first screen offers them. */
+const TOOLS = CAPTURE_SOURCES.map(key => ({ key, ...sourceMeta(key) }));
 
 type Step = SetupStep | 'done';
 
@@ -64,67 +58,7 @@ function GithubMark({ className }: { className?: string }) {
   );
 }
 
-/**
- * Where the agent step stands, from the status the list reports:
- * `ready` - someone connected can answer a prompt; `signin` - connected, but
- * every one of them still needs its sign-in; `none` - nothing connected.
- */
-type AgentProgress = 'none' | 'signin' | 'ready';
-
-const agentProgress = (status: AgentStatus): AgentProgress =>
-  anyAgentReady(status) ? 'ready' : status.agents.some(a => a.connected) ? 'signin' : 'none';
-
-function AgentStep({
-  progress,
-  onProgress,
-  onContinue,
-}: {
-  progress: AgentProgress;
-  onProgress: (progress: AgentProgress) => void;
-  onContinue: () => void;
-}) {
-  return (
-    <div className="flex flex-col gap-4 sm:gap-6">
-      <div className="space-y-1.5 text-center">
-        <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
-          Connect your coding agents to OpenPrompt
-        </h1>
-        <p className="text-sm text-muted-foreground text-balance">
-          Optional. Connect the coding CLIs you already use to run them in the OpenPrompt chat, or
-          install one here.
-        </p>
-      </div>
-      <div className="min-w-0 text-left">
-        {/* Same AgentSetup as Settings, so a connect here is the one used later. */}
-        <AgentSetup
-          compact
-          // Every status, the first one included: someone who arrives with
-          // agents already connected is not asked to skip what they have done.
-          onStatus={s => onProgress(agentProgress(s))}
-        />
-      </div>
-      <div className="flex flex-col items-center gap-3">
-        {/* Skip is only offered while there is something to skip. */}
-        <Button
-          variant={progress === 'none' ? 'outline' : 'default'}
-          className="w-full max-w-xs sm:w-auto sm:min-w-40"
-          onClick={onContinue}
-        >
-          {progress === 'none' ? 'Skip for now' : 'Continue'}
-        </Button>
-        <p className="text-center text-xs text-muted-foreground text-balance">
-          {progress === 'ready'
-            ? 'Change this anytime in Settings → Agents.'
-            : progress === 'signin'
-              ? 'Connected. Press Sign in above to finish, or do it later in Settings → Agents.'
-              : 'Skip if you prefer - connect one anytime in Settings → Agents.'}
-        </p>
-      </div>
-    </div>
-  );
-}
-
-/** Post-signup setup: IDEs, agents, GitHub, then hand back to the app. */
+/** Post-signup setup: the tools to capture from, GitHub, then hand back to the app. */
 export function Onboarding({ store, onDone }: { store: Store; onDone: (store: Store) => void }) {
   // Always the first screen: a resumed setup replays the flow, it does not
   // drop the user into whatever they skipped last time.
@@ -136,17 +70,20 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
   const gh = useGithubConnect();
   const [detected, setDetected] = useState<Record<string, boolean> | null>(null);
   const [chosen, setChosen] = useState<Record<string, boolean>>({});
-  const [agents, setAgents] = useState<AgentProgress>('none');
   const finished = useRef(false);
   /**
    * Sources already captured from. A resumed setup starts from these and falls
-   * back to them on skip, so replaying the flow never disconnects an IDE.
+   * back to them on skip, so replaying the flow never disconnects a tool. One
+   * the app learned since the last setup has no switch stored yet, and counts
+   * as on - which is how capture itself reads a missing switch.
    */
-  const savedRef = useRef(
-    Object.fromEntries(
-      Object.entries(store.settings?.sources ?? {}).filter(([, v]) => v === true)
-    ) as Record<string, boolean>
-  );
+  const savedRef = useRef<Record<string, boolean>>(null);
+  if (savedRef.current === null) {
+    const stored = store.settings?.sources ?? {};
+    savedRef.current = Object.values(stored).some(v => v === true)
+      ? Object.fromEntries(CAPTURE_SOURCES.filter(k => stored[k] !== false).map(k => [k, true]))
+      : {};
+  }
   const saved = savedRef.current;
 
   useEffect(() => {
@@ -189,13 +126,10 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
     finished.current = true;
     setStep('done');
     try {
-      const sources = Object.fromEntries(IDES.map(i => [i.key, chosen[i.key] === true]));
+      const sources = Object.fromEntries(TOOLS.map(t => [t.key, chosen[t.key] === true]));
       // What the user left unset here - the home page nags about exactly these.
       const left: Record<string, boolean> = {
         ides: !Object.values(chosen).some(Boolean),
-        // Connected counts, signed in or not: the home page's reminder is for
-        // a step that was skipped, and the row itself asks for the sign-in.
-        agent: agents === 'none',
         github: gh.status?.connected !== true,
       };
       const skipped = SETUP_SECTIONS.map(s => s.key).filter(k => left[k]);
@@ -227,8 +161,8 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
   }, [step, connected, needsLegal]);
 
   const anyInstalled = detected !== null && Object.values(detected).some(Boolean);
-  // Show installed IDEs; if none were detected, show all dimmed.
-  const shown = IDES.filter(i => !detected || !anyInstalled || detected[i.key]);
+  // Show installed tools; if none were detected, show all dimmed.
+  const shown = TOOLS.filter(t => !detected || !anyInstalled || detected[t.key]);
 
   return (
     <div className="relative h-full w-full overflow-x-hidden overflow-y-auto bg-background">
@@ -241,13 +175,7 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
         className="pointer-events-none fixed inset-0 opacity-[0.35] dark:opacity-[0.2] [background-image:linear-gradient(to_right,oklch(0.5_0_0_/_0.06)_1px,transparent_1px),linear-gradient(to_bottom,oklch(0.5_0_0_/_0.06)_1px,transparent_1px)] [background-size:48px_48px] [mask-image:radial-gradient(ellipse_at_center,black_20%,transparent_70%)]"
       />
 
-      {/* Wider on the agent step: install commands are long, and wrapping them
-          into three lines of monospace is what made this screen look broken. */}
-      <div
-        className={`relative mx-auto flex min-h-full w-full flex-col px-4 py-8 sm:px-6 sm:py-10 ${
-          step === 'agent' ? 'max-w-2xl' : 'max-w-md'
-        }`}
-      >
+      <div className="relative mx-auto flex min-h-full w-full max-w-md flex-col px-4 py-8 sm:px-6 sm:py-10">
         <OnboardingProgress steps={steps} step={step} />
         <div className="flex min-h-0 flex-1 flex-col justify-center pt-8">
           <div className="w-full animate-in fade-in-0 zoom-in-95 duration-500">
@@ -259,8 +187,8 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
                   </h1>
                   <p className="text-sm text-muted-foreground text-balance">
                     {anyInstalled
-                      ? 'We found these IDEs on your machine. Pick the ones OpenPrompt should capture from.'
-                      : 'No supported IDE detected yet - pick the ones you plan to use.'}
+                      ? 'We found these AI tools on your machine. Pick the ones OpenPrompt should capture from.'
+                      : 'No supported AI tool detected yet - pick the ones you plan to use.'}
                   </p>
                 </div>
                 <div className="grid grid-cols-2 gap-2.5 sm:flex sm:flex-wrap sm:justify-center sm:gap-3">
@@ -303,7 +231,7 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
                       if (Object.values(chosen).some(Boolean)) {
                         void grantPermission(permissionKey('ide')).catch(() => {});
                       }
-                      setStep('agent');
+                      setStep('github');
                     }}
                   >
                     Continue
@@ -315,24 +243,16 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
                     onClick={() => {
                       // Skip means "leave it as it is", not "turn off what I connected".
                       setChosen(saved);
-                      setStep('agent');
+                      setStep('github');
                     }}
                   >
                     Skip for now
                   </Button>
                   <p className="text-center text-xs text-muted-foreground text-balance">
-                    You can change this anytime in Settings → Capture sources.
+                    You can change this anytime in Settings → Capture.
                   </p>
                 </div>
               </div>
-            )}
-
-            {step === 'agent' && (
-              <AgentStep
-                progress={agents}
-                onProgress={setAgents}
-                onContinue={() => setStep('github')}
-              />
             )}
 
             {step === 'github' && (
@@ -430,7 +350,7 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
                 </div>
 
                 <ul className="max-h-56 space-y-2 overflow-y-auto rounded-xl border bg-muted/30 p-3 text-left">
-                  {AGENT_LIMITATIONS.map(item => (
+                  {LIMITATIONS.map(item => (
                     <li key={item} className="text-xs leading-relaxed text-muted-foreground">
                       {item}
                     </li>

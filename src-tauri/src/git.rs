@@ -1532,4 +1532,3 @@ mod worktree_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
-

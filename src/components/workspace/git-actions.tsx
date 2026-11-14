@@ -344,7 +344,7 @@ export function folderEntries(dir: string, ctx: FileMenuCtx): MenuEntry[] {
 export function projectFolderEntries(
   folder: string,
   editorRows: EditorRow[],
-  extra: { isRepo: boolean; onInitRepo: () => void; onManage: () => void }
+  extra: { isRepo: boolean; onInitRepo: () => void; more: MenuEntry[] }
 ): MenuEntry[] {
   return [
     ...openEntries(folder, true, editorRows),
@@ -359,7 +359,7 @@ export function projectFolderEntries(
             onSelect: extra.onInitRepo,
           } satisfies MenuEntry,
         ]),
-    { label: 'Manage project folders…', icon: FolderOpenIcon, onSelect: extra.onManage },
+    ...extra.more,
   ];
 }
 

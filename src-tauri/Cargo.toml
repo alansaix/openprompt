@@ -41,31 +41,11 @@ sha2 = "0.10"
 getrandom = "0.2"
 tauri-plugin-updater = "2.10.1"
 tauri-plugin-process = "2.3.1"
-# Agent2Agent: team agents are served as real A2A agents (card + JSON-RPC), so
-# any A2A client can call them by URL.
-# The crates.io names are the `-lf` ones; upstream is a2aproject/a2a-rs.
-a2a = { package = "a2a-lf", version = "0.3" }
-# native-tls (Security.framework / SChannel) over the default rustls+aws-lc-rs:
-# the desktop already has a system trust store, and aws-lc-sys is a C build that
-# doubles a clean compile.
-a2a-server = { package = "a2a-server-lf", version = "0.4", default-features = false, features = ["native-tls"] }
-axum = "0.8"
-tokio = { version = "1", features = ["rt", "net", "sync"] }
-futures = "0.3"
 chrono = "0.4"
-async-trait = "0.1"
-portable-pty = "0.9"
 # Claude Desktop seals its sign-in with AES. Windows is GCM (ring, already
 # present). Mac and Linux still use the older CBC form.
 aes = "0.8"
 cbc = "0.1"
-# Unpacking the Node.js that `node.rs` fetches for a machine without one:
-# `.tar.gz` on macOS and Linux, `.zip` on Windows. All three are already in the
-# tree through tauri-plugin-updater; `zip` is named for every platform so the
-# Windows path compiles, and is tested, on the machine the app is built on.
-flate2 = "1"
-tar = "0.4"
-zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(unix)'.dependencies]
 # `setsid` / `kill` for the shell that is asked for the user's PATH: it must

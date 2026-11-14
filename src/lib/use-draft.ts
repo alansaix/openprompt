@@ -13,15 +13,7 @@ export function useDraft(key: string): [string, (value: string) => void] {
   const storageKey = `openprompt:draft:${key}`;
   const [value, setValue] = React.useState(() => read(storageKey));
 
-  React.useEffect(() => {
-    setValue(read(storageKey));
-    const onWrite = (e: Event) => {
-      const { detail } = e as CustomEvent<{ key: string; value: string }>;
-      if (detail.key === key) setValue(detail.value);
-    };
-    window.addEventListener(DRAFT_EVENT, onWrite);
-    return () => window.removeEventListener(DRAFT_EVENT, onWrite);
-  }, [key, storageKey]);
+  React.useEffect(() => setValue(read(storageKey)), [storageKey]);
 
   const set = React.useCallback(
     (next: string) => {
@@ -32,17 +24,6 @@ export function useDraft(key: string): [string, (value: string) => void] {
   );
 
   return [value, set];
-}
-
-const DRAFT_EVENT = 'openprompt:draft';
-
-/**
- * Set a draft from outside its editor: a rewrite that finishes after its pane
- * was left lands in storage, and in the editor if one is open again.
- */
-export function writeDraft(key: string, value: string) {
-  store(`openprompt:draft:${key}`, value);
-  window.dispatchEvent(new CustomEvent(DRAFT_EVENT, { detail: { key, value } }));
 }
 
 function store(storageKey: string, value: string) {

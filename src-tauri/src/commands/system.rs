@@ -178,7 +178,7 @@ const EDITORS: &[(&str, &str, &str, &str)] = &[
 pub fn editors() -> Value {
     let found: Vec<Value> = EDITORS
         .iter()
-        .filter(|(_, _, bin, app)| crate::acp::locate(bin).is_some() || mac_app_installed(app))
+        .filter(|(_, _, bin, app)| crate::tools::locate(bin).is_some() || mac_app_installed(app))
         .map(|(id, label, _, _)| serde_json::json!({ "id": id, "label": label }))
         .collect();
     Value::Array(found)
@@ -200,8 +200,8 @@ fn mac_app_installed(app: &str) -> bool {
             .unwrap_or(false)
 }
 
-/// Start one of [`EDITORS`] with nothing open: the agent row's "Open
-/// Antigravity", since its usage is read from the running app.
+/// Start one of [`EDITORS`] with nothing open: the notch's "Open Antigravity",
+/// since its usage is read from the running app.
 #[tauri::command(async)]
 pub fn open_editor(editor: String) -> Result<(), String> {
     let (_, label, bin, app) = EDITORS
@@ -217,7 +217,7 @@ pub fn open_editor(editor: String) -> Result<(), String> {
         return Ok(());
     }
     let _ = app;
-    let cli = crate::acp::locate(bin).ok_or_else(|| format!("{label} is not installed"))?;
+    let cli = crate::tools::locate(bin).ok_or_else(|| format!("{label} is not installed"))?;
     crate::proc::command(cli)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -239,7 +239,7 @@ pub fn open_path(path: String, editor: Option<String>) -> Result<(), String> {
             .iter()
             .find(|(eid, ..)| *eid == id)
             .ok_or_else(|| format!("Unknown editor: {id}"))?;
-        if let Some(cli) = crate::acp::locate(bin) {
+        if let Some(cli) = crate::tools::locate(bin) {
             // The CLIs all take a path; a folder becomes the workspace, a file a tab.
             crate::proc::command(cli)
                 .arg(&target)
@@ -304,7 +304,7 @@ fn windows_open_path(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
-// -- Claude CLI setup (see acp.rs) --
+// -- the app itself --
 
 /// "macos" / "windows" / "linux" - the frontend hides macOS-only UI elsewhere.
 #[tauri::command]

@@ -364,4 +364,3 @@ pub fn repoint() {
         let _ = backup_and_write(&path, &next);
     }
 }
-

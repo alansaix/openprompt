@@ -189,4 +189,3 @@ pub fn commit_message(diff: &str, place: &Value) -> Result<(String, String), Str
         v["description"].as_str().unwrap_or("").trim().to_string(),
     ))
 }
-

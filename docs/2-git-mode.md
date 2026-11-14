@@ -1,9 +1,14 @@
 # Git Mode - technology stack and how the code works
 
-Git Mode is the workspace's Captures, Git and Usage views (items in the
-workspace sidebar, beside the Workbench). It is everything around the user's own coding activity: OpenPrompt
+The workspace sidebar has two tabs. **Repos** lists every repository on the
+list and is where git happens (see [`3-git-operations.md`](./3-git-operations.md)).
+**Projects** is the monitoring side: the open project's Captures and Usage.
+A repository comes first and works with git on its own; a project is made from
+repositories afterwards, and monitoring is what adding one to a project turns on.
+
+Git Mode is the project side. It is everything around the user's own coding activity: OpenPrompt
 **scans the IDE, the agent window, and the CLI** of Cursor, Antigravity,
-Claude, Codex and VS Code (Copilot Chat), captures every prompt typed there, **indexes** the prompts and the
+Claude, Codex, VS Code (Copilot Chat) and the Copilot CLI, captures every prompt typed there, **indexes** the prompts and the
 files they touched, **enhances** drafts with that context, and shows
 **prompt-based file changes** next to the repository state. The git operations
 themselves (branch, commit, push, pull…) are documented separately in
@@ -11,7 +16,7 @@ themselves (branch, commit, push, pull…) are documented separately in
 
 ```
 IDE / agent window / CLI transcripts                           AX chat draft
- (Cursor · Claude · Antigravity · Codex · VS Code)             (macOS/Win/Linux)
+ (Cursor · Claude · Antigravity · Codex · VS Code · Copilot)   (macOS/Win/Linux)
         │  notify watcher + 750ms reconcile                           │ arm
         ▼                                                             ▼
   capture/watch.rs ──parse.rs──► store::capture_prompt_deduped  tray Enhance
@@ -19,11 +24,11 @@ IDE / agent window / CLI transcripts                           AX chat draft
         │                              ~/.openprompt/prompts.db           │
         │                                (SQLite, WAL)                    ▼
         │                                         │              enhance::run
-  15s scan loop ── track::scan ──► changes/baseline tables        (agent → API)
+  15s scan loop ── track::scan ──► changes/baseline tables        (hosted API)
         │                                         │                       ▲
         └── context autosync ──► context_files/chunks (FTS5) ─────────────┘
                     │
-                    └──► openprompt --openprompt-mcp  (MCP server: Agent Mode + IDEs)
+                    └──► openprompt --openprompt-mcp  (MCP server: IDEs + CLIs)
 ```
 
 ## Technology stack
@@ -37,12 +42,13 @@ IDE / agent window / CLI transcripts                           AX chat draft
 | Ranking        | BM25 (FTS5) + recency bonus                                                    | Picking the excerpts Enhance attaches            |
 | HTTP           | `ureq`                                                                         | Hosted enhance API (`openprompt.tech`)           |
 | Accessibility  | `core-foundation` (macOS AX), `uiautomation` (Windows), AT-SPI (Linux)         | Reading the live chat draft for tray Enhance     |
-| Agent protocol | ACP (see [`4-agent-mode.md`](./4-agent-mode.md))                               | Enhance via the connected CLI instead of the API |
 | Frontend       | React 19 + TypeScript, Vite 7, Tailwind 4, shadcn/ui (base-ui)                 | Prompts pane, context view, diff sheet           |
 
 ## 1. Scanning the IDEs, agent windows and CLIs (capture)
 
-Three engines, toggled in Settings (`settings.engines.{disk,ax}`):
+Two engines, toggled in Settings → Capture (`settings.engines.{disk,ax}`).
+OpenPrompt sends no prompt through these tools: one typed in a terminal CLI is
+captured the same way as one typed in an IDE, from the file the tool writes.
 
 ### Disk engine (primary, all OSes) - `src-tauri/src/capture/`
 
@@ -60,6 +66,7 @@ OpenPrompt watches those instead of the apps themselves. Watched roots
 | `~/.codex/sessions`                                              | Codex CLI + IDE extension + Desktop (shared rollout store)                                                                                                    |
 | `<Code user dir>/User/workspaceStorage/*/chatSessions`           | VS Code chat (Copilot Chat and other participants), `Code` and `Code - Insiders` - `capture/vscode.rs`; the workspace comes from the sibling `workspace.json` |
 | `~/Library/Application Support/Claude/local-agent-mode-sessions` | Claude Cowork sandboxes                                                                                                                                       |
+| `~/.copilot/session-state`                                       | Copilot SDK sessions - `capture/copilot.rs`. `workspace.yaml` names the client: VS Code's agent host is filed as `vscode`, the Copilot CLI as `copilot`       |
 
 `watch.rs` combines a `notify` watcher (2 s poll fallback) with a 750 ms
 reconcile walk over all `*.jsonl`. Per-file byte offsets (plus any incomplete
@@ -93,10 +100,31 @@ is never imported. Each new line is deduplicated by a hash of `(path, line)`
   file's first line; `patch_apply_end` events become typed edits (`add` →
   write, `delete` → delete, `update` → touch).
 
+- **Copilot CLI** - `user.message` events in `events.jsonl`; the folder is the
+  session's `workspace.yaml` `cwd`. `apply_patch` / `edit` / `create` tool
+  calls become edits. A session written by any other client (a git client
+  asking for a commit message) is not captured.
+
 Filtered out: subagent transcripts, slash-commands, interruption markers, and
-OpenPrompt's own agent asks (`COMMIT_ASK_HEAD` / `ENHANCE_ASK_HEAD` - the CLIs
-log everything we send as a `user` turn, and those must not come back as the
-user's prompts).
+the asks earlier versions of OpenPrompt sent through a CLI
+(`capture/own_asks.rs` - the CLIs logged them as `user` turns, and a rescan of
+those transcripts must not bring them back as the user's prompts).
+
+**Which tools are monitored.** Each source can be switched off
+(`settings.sources.<id>`, a missing key is on), and nothing is read until the
+"Monitor my AI tools" permission is granted (`permissions::granted("ide")`).
+`monitored_tools` (`commands/settings.rs`) reports, per tool: whether it is
+installed, whether it is being read, and how many prompts the open project has
+from it and when the last one came. The workspace shows that in its sidebar
+(**Monitoring**) and in the Captures bar's **Monitoring** menu, where each tool
+has a switch; Settings → Capture has the same switches with what each tool
+covers.
+
+Off means off. A prompt from a tool that is switched off is read and dropped.
+While the permission is not granted or the disk engine is off, `watch.rs` moves
+each transcript's offset to its end as it grows (`skip_while_off`), so turning
+monitoring back on resumes with the next prompt typed - nothing typed in
+between arrives late. **Rescan** is how the user asks for a gap to be filled.
 
 **Project routing:** `store::capture_prompt_deduped` files the prompt under
 the project whose watched folder is the longest prefix of the prompt's folder
@@ -121,7 +149,8 @@ polls `ax_trusted` and shows the red banner until granted.
 ## 2. Storage
 
 - **`~/.openprompt/store.json`** - projects (`id`, `name`, `folders`,
-  `active`, `instructions`, `contextOn`, `indexOn`, `indexPaths`) and settings.
+  `active`, `instructions`, `contextOn`, `indexOn`, `indexPaths`), `repos` (the
+  repository list, by folder) and settings.
 - **`~/.openprompt/auth.json`, `github.json`** - credentials, sealed at rest
   (`secrets.rs`: ChaCha20-Poly1305 under a per-install key kept in the macOS
   Keychain, a Windows DPAPI blob or libsecret on Linux; owner-only key file
@@ -143,11 +172,12 @@ Prompts also record the git `branch` and short `commit` at capture time
 (shown as badges in the prompt detail pane).
 
 **Deleting a project** (`delete_project`) removes every row it owns - prompts,
-usage, changes, baselines, index, notes, team agents, Agent Mode chats and
-their messages - with `secure_delete` on, so the freed pages are zeroed rather
-than left holding the text; plus its mini-git repo
-(`~/.openprompt/prompt-git/<id>`) and Agent Mode transcripts
-(`~/.openprompt/viking/.../sessions/<id>`). A re-index queued before the delete
+usage, changes, baselines, index, notes - with `secure_delete` on, so the
+freed pages are zeroed rather than left holding the text; plus its mini-git
+repo (`~/.openprompt/prompt-git/<id>`). What versions up to 1.0.7 saved for the
+project - Agent Mode chats, team agents and their transcript files under
+`~/.openprompt/viking/.../sessions/<id>` - goes with it (`legacy.rs`,
+`db::LEGACY_TABLES`). A re-index queued before the delete
 is dropped, not run against the dead id. Deleting the **last** project empties
 every table and FTS index (unassigned prompts and rows earlier builds orphaned
 included), then `VACUUM`s the file and truncates the WAL. Credentials, the
@@ -159,15 +189,11 @@ data, and the last is how the website learns the project's days are gone.
 `context/walk.rs::reindex` builds one **universal index** from, in order:
 
 1. every file the project's prompts changed (`changes` table) - prompts come
-   from every connected CLI and IDE,
+   from every monitored CLI and IDE,
 2. a walk of each project folder and each user-added `indexPaths` root
    (max 600 files per folder; hidden/build/vendor dirs, lockfiles, secrets,
    binaries and files > 256 KB are skipped - by name and size, before they
-   take a place under the cap),
-3. Agent Mode's OpenViking task transcripts (newest 20, stored under their
-   `viking://` URIs) - a finished pipeline run marks the project dirty so the
-   next autosync folds it in. The same index flows back the other way: the
-   agent pipeline reads the project digest, so both modes share one context.
+   take a place under the cap).
 
 Retrieval ranks BM25 over ~50-line chunks (path weighted 10× the body), then
 by how many of the request's words a chunk holds, with a recency bonus for
@@ -175,7 +201,7 @@ files the project's recent prompts changed - no model download, nothing to set
 up. Near-misses (a file sharing one word with the request) are cut, and what
 goes out is the lines around the match with their line numbers, not whole
 chunks (`context/focus.rs`; see
-[Agent Mode](4-agent-mode.md#8-the-project-index-for-every-agent-mcprs-contextsharers)). Background jobs stream progress on the
+[The MCP server](4-mcp-server.md#the-project-index-for-every-agent-mcprs-contextsharers)). Background jobs stream progress on the
 **`context-index`** Tauri event (`scanning → indexing → done|error`), which
 `context-view.tsx` renders as the progress bar. Commands:
 `add_context_files`, `remove_context_files`, `sync_context`.
@@ -190,7 +216,7 @@ was left out and why (secrets, generated, binary, over 256 KB, never-walked
 folders such as `node_modules`), languages, frameworks from its manifests, its
 top folders by file count, the prompts captured there by tool, and the files
 prompts changed most. Below that: the added paths, changed files outside every
-folder, and the saved prompts, notes and Agent Mode chats, each with its size.
+folder, and the saved prompts and notes, each with its size.
 
 **Preview** (`index_preview`) asks the index the way an agent would: type a
 task and see the `project_context` answer word for word, the words the task was
@@ -198,7 +224,7 @@ matched as (`delet*`), and the files and lines `search_project` would return,
 grouped by repository, with what each answer costs in tokens.
 
 IDE agents reach the index through OpenPrompt's MCP server (see
-[Agent Mode](4-agent-mode.md#8-the-project-index-for-every-agent-mcprs-contextsharers)),
+[The MCP server](4-mcp-server.md#the-project-index-for-every-agent-mcprs-contextsharers)),
 which reads it live - nothing is written into the repo. Earlier versions wrote
 `.openprompt/OpenPrompt.context.mdc` into each folder, with a Cursor rule and a
 fenced pointer in `AGENTS.md` / `CLAUDE.md`; Sync and autosync take those out
@@ -209,17 +235,14 @@ own text in those files as written.
 
 End to end (`enhance.rs`):
 
-1. The AX engine arms the current draft; the tray title flips to "Enhance".
-2. Left-clicking the tray opens the `enhance-popup` webview
-   (`src/enhance-popup.tsx`), which polls `enhance_status` every 350 ms and
-   offers **Full** (with context) or **Wording** (grammar only).
-3. `enhance_trigger` → `enhance::run` → `acp::oneshot`: every activated
-   provider in turn. With `settings.enhanceAgent` on, the connected CLIs and
-   the hosted API (`hosted.rs` → `POST https://openprompt.tech/api/desktop/enhance`,
-   base64 payload, 56 kB body cap) are ordered by "Prioritize OpenPrompt" (on
-   Pro and Team the hosted API goes first unless it just hit a limit), and a
-   provider that is out of quota hands over to the next while "Continue when
-   quota runs out" is on.
+1. The AX engine arms the current draft (`enhance::arm`); the notch shows that
+   a draft can be enhanced.
+2. The notch (`src/notch/notch-app.tsx`) reads `enhance_status` and offers
+   **Full** (with context) or **Wording** (grammar only).
+3. `enhance_trigger` → `enhance::run` → the hosted API (`hosted.rs` →
+   `POST https://openprompt.tech/api/desktop/enhance`, base64 payload, 56 kB
+   body cap). It is the only route: no local model, and no prompt sent through
+   a CLI. `account::check` refuses the call once the day's allowance is spent.
 4. Full mode attaches `enhance_context`: the part of the project's saved
    context the draft is about, built live (≤ 6 000 chars; no file in the folder
    needed), plus the matching lines of up to 4 ranked files when `indexOn`
@@ -227,11 +250,9 @@ End to end (`enhance.rs`):
    needs. Target length stays near the draft's (about
    1.5× its words + 20, at most 400). Wording mode is the draft alone: grammar
    and clarity at about its own length. Both write in the developer's own
-   voice, never asking them anything. Agent Mode drafts, team role briefs and
-   commit messages use `context::request_context`, the same focused
-   digest-plus-lines across every folder of the project.
-5. The result is written back into the IDE's chat box and the tray flashes
-   "Enhanced".
+   voice, never asking them anything.
+5. The result is written back into the IDE's chat box and the notch shows the
+   outcome for two seconds.
 
 ## 5. Prompt-based file changes
 
@@ -261,16 +282,19 @@ whole prompt. Reverted changes are flagged, and prompt rows show
 
 ## 6. Frontend surfaces
 
-| Surface                                     | Role                                                                                                                                                                     |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `src/App.tsx`                               | Polls `get_store` every 2 s (the live-update path - no frontend file watcher); merges "Load older" pages (200/page) from `get_prompts`; search/filter/sort in `useMemo`. |
-| `src/components/workspace/prompts-pane.tsx` | The Prompts tab: list, source filter, favorites, change counts, manual rescan.                                                                                           |
-| `src/components/workspace/detail-panes.tsx` | `PromptDiffPane` - the selected prompt's text, source/branch badges, per-file diffs, Copy and Revert.                                                                    |
-| `src/components/diff-sheet.tsx`             | `FileDiff` - unified GitHub-style diff (LCS line matching, collapsible context, side-by-side image diffs).                                                               |
-| `src/components/context-view.tsx`           | Per-project settings: instructions, context/index toggles, index paths (native file dialog), progress via `listen('context-index')`.                                     |
-| `src/components/index-details.tsx`          | The Index page's per-repository breakdown and the Preview of what an agent gets for a task.                                                                              |
-| `src/components/workspace/usage-pane.tsx`   | The Usage tab (see [section 7](#7-usage)).                                                                                                                               |
-| `src/store.ts`                              | All types (`Prompt`, `Project`, `FileChange`, `ProjectContext`, `IndexProgress`…) and `invoke` wrappers.                                                                 |
+| Surface                                     | Role                                                                                                                                                                                                                                        |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/App.tsx`                               | Polls `get_store` every 2 s (the live-update path - no frontend file watcher); merges "Load older" pages (200/page) from `get_prompts`; search/filter/sort in `useMemo`.                                                                    |
+| `src/components/workspace/prompts-pane.tsx` | The Prompts tab: list, source filter, favorites, change counts, manual rescan.                                                                                                                                                              |
+| `src/components/workspace/monitoring.tsx`   | Which AI tools are monitored for the open project: the sidebar's Monitoring list and the Captures bar's Monitoring menu, both from `monitored_tools`.                                                                                       |
+| `src/components/workspace/limits-panel.tsx` | Captures → View → _Plan & limits_: each tool's plan and limit windows (`tool_limits`, see [The MCP server and plan limits](4-mcp-server.md#plans-and-limits-limitsrs)).                                                                     |
+| `src/components/workspace/detail-panes.tsx` | `PromptDiffPane` - the selected prompt's text, source/branch badges, per-file diffs, Copy and Revert.                                                                                                                                       |
+| `src/components/diff-sheet.tsx`             | `FileDiff` - unified GitHub-style diff (LCS line matching, collapsible context, side-by-side image diffs).                                                                                                                                  |
+| `src/components/context-view.tsx`           | Per-project settings: instructions, context/index toggles, index paths (native file dialog), progress via `listen('context-index')`.                                                                                                        |
+| `src/components/index-details.tsx`          | The Index page's per-repository breakdown and the Preview of what an agent gets for a task.                                                                                                                                                 |
+| `src/components/workspace/usage-pane.tsx`   | The Usage tab (see [section 7](#7-usage)).                                                                                                                                                                                                  |
+| `src/components/project-workspace.tsx`      | The sidebar's **Repos** and **Projects** tabs. Repos is the repository list (`RepoList`) and the Git pane; Projects is the project picker, Captures, Usage and Monitoring. `side` lives in `App.tsx` and is remembered (`openprompt.side`). |
+| `src/store.ts`                              | All types (`Prompt`, `Project`, `FileChange`, `ProjectContext`, `IndexProgress`…) and `invoke` wrappers.                                                                                                                                    |
 
 ## 7. Usage
 
@@ -283,11 +307,12 @@ feature it built. It joins three things OpenPrompt already records:
   became (`prompt_usage`). Claude logs `message.usage` once per content block,
   so lines of one API message are folded by message id; Codex logs a running
   thread total (`token_count`), billed by how far it grew; VS Code (Copilot)
-  puts `promptTokens` / `completionTokens` on each finished request. Cursor and
+  puts `promptTokens` / `completionTokens` on each finished request; the
+  Copilot CLI logs one total when its session closes (`session.shutdown`), so a
+  run's tokens land on the session's last prompt. Cursor and
   Antigravity log no token counts - their prompts show as prompts and code only.
-  A user turn that is not kept (an OpenPrompt ask, a paused project) stops the
-  billing until the next prompt. Agent Mode records its own runs' tokens on the
-  goal's prompt (`session.rs`, `agents.rs::run_tokens`).
+  A user turn that is not kept (a paused project) stops the billing until the
+  next prompt.
 - **Code** - the prompt-attributed `changes` rows, counted into lines added and
   removed the first time the tab needs them and cached on the row (a trigger
   clears the counts when the row's `before`/`after` changes).

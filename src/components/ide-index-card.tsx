@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { AlertTriangleIcon } from 'lucide-react';
 import { toast } from 'sonner';
 
-import { SwitchToggle } from '@/components/agent-setup';
+import { SwitchToggle } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
 import { SettingsSection, StatusBadge, type BadgeTone } from '@/components/workspace/shared';
 import { fmtAgo } from '@/lib/usage';

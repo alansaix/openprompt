@@ -6,27 +6,13 @@ import type { TeamRuleKey } from '@/store';
 
 /** What each rule takes away, as the member reads it. Mirrors the website's list. */
 const LABELS: Record<TeamRuleKey, string> = {
-  deleteChats: 'Deleting chats',
   deletePrompts: 'Deleting captured prompts',
-  deleteNotes: 'Deleting notes',
   deleteProjects: 'Deleting projects',
-  createChats: 'Starting new chats',
-  createNotes: 'Creating notes',
-  manageTeamAgents: 'Changing team agents',
-  connectAgents: 'Connecting agents and changing their models',
   connectGitHub: 'Connecting a GitHub account',
-  connectApps: 'Connecting apps (IDE integration, remote agents)',
+  connectApps: 'Connecting the IDE integration',
   pauseProjects: 'Pausing monitoring',
   changeCapture: 'Turning capture or usage sync off',
   exportPrompts: 'Exporting prompts',
-};
-
-const AGENT_LABELS: Record<string, string> = {
-  claude: 'Claude',
-  codex: 'Codex',
-  cursor: 'Cursor',
-  antigravity: 'Antigravity',
-  copilot: 'GitHub Copilot',
 };
 
 /** Settings → Plan: the team's rules on this app, when a team manages it. */
@@ -59,16 +45,6 @@ export function TeamRulesCard() {
                 </li>
               ))}
             </ul>
-          </div>
-        )}
-        {rules.agents && (
-          <div className="space-y-1">
-            <p className="text-sm font-medium">Agents you can use</p>
-            <p className={settingsBodyTextClass}>
-              {rules.agents.length
-                ? rules.agents.map(a => AGENT_LABELS[a] ?? a).join(', ')
-                : 'None - no agent CLI runs on this app.'}
-            </p>
           </div>
         )}
         {rules.repos && (

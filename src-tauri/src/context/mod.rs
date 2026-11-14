@@ -19,7 +19,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-/// Drop index rows for deleted prompts/notes/chats. The scan loop still does a
+/// Drop index rows for deleted prompts. The scan loop still does a
 /// full rebuild.
 pub fn forget_indexed(conn: &rusqlite::Connection, project_id: &str, paths: &[String]) {
     let _ = drop_paths(conn, project_id, paths);
@@ -28,4 +28,3 @@ pub fn forget_indexed(conn: &rusqlite::Connection, project_id: &str, paths: &[St
 
 // ponytail: whole files as SQLite text, like track.rs; hash+blob if a monorepo is indexed.
 const MAX_FILE_BYTES: u64 = 256 * 1024;
-

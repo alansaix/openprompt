@@ -327,4 +327,3 @@ pub fn parse_atspi_line(line: &str) -> Option<(FrontApp, String, String)> {
     let text = parts.next()?.replace("\\n", "\n");
     Some((app, label, text))
 }
-

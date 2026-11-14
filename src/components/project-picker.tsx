@@ -34,12 +34,6 @@ export const GIT_FILES_WIDTH_DEFAULT = SIDEBAR_WIDTH_DEFAULT;
 export const GIT_FILES_WIDTH_MAX = 720;
 const GIT_FILES_WIDTH_STORAGE_KEY = 'openprompt.gitFilesWidth';
 
-/** Notes tab's note list (px). */
-export const NOTES_LIST_WIDTH_MIN = 220;
-export const NOTES_LIST_WIDTH_DEFAULT = SIDEBAR_WIDTH_DEFAULT;
-export const NOTES_LIST_WIDTH_MAX = 560;
-const NOTES_LIST_WIDTH_STORAGE_KEY = 'openprompt.notesListWidth';
-
 /** What a list pane leaves for the detail beside it, however wide it is dragged. */
 const PANE_DETAIL_MIN = 256;
 
@@ -62,12 +56,6 @@ const GIT_FILES_BOUNDS: WidthBounds = {
   initial: GIT_FILES_WIDTH_DEFAULT,
   max: GIT_FILES_WIDTH_MAX,
   storageKey: GIT_FILES_WIDTH_STORAGE_KEY,
-};
-const NOTES_LIST_BOUNDS: WidthBounds = {
-  min: NOTES_LIST_WIDTH_MIN,
-  initial: NOTES_LIST_WIDTH_DEFAULT,
-  max: NOTES_LIST_WIDTH_MAX,
-  storageKey: NOTES_LIST_WIDTH_STORAGE_KEY,
 };
 
 function clampWidth(px: number, b: WidthBounds) {
@@ -102,11 +90,6 @@ export function useCollapsedNavWidth() {
  */
 export function useGitFilesWidth(leftOf: number) {
   return useResizableWidth(GIT_FILES_BOUNDS, usePaneRoom(leftOf));
-}
-
-/** Width of the Notes tab's note list, dragged from its right edge or the toolbar cell above it. */
-export function useNotesListWidth(leftOf: number) {
-  return useResizableWidth(NOTES_LIST_BOUNDS, usePaneRoom(leftOf));
 }
 
 /** Widest a list pane may be now, so the detail beside it keeps its minimum. */
@@ -480,6 +463,8 @@ type ProjectPickerProps = {
   onOpenChange: (open: boolean) => void;
   onSelect: (id: string) => void;
   onCreate: (name: string, folders: string[], link?: string) => void;
+  /** Opens the app's own dialog, which offers the repositories on the list. */
+  onNew?: () => void;
   onOpenContext: (id: string) => void;
   sidebarWidthPx?: number;
 };
@@ -566,15 +551,6 @@ export function ProjectPickerTrigger({
             <ChevronDownIcon className="size-3.5 shrink-0 opacity-50" />
           )}
         </button>
-        <button
-          type="button"
-          title="Filter projects"
-          className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground"
-          onClick={() => onOpenChange(true)}
-        >
-          <SearchIcon className="size-4" />
-          <span className="sr-only">Filter projects</span>
-        </button>
         {current ? (
           <button
             type="button"
@@ -602,6 +578,7 @@ export function ProjectListPanel({
   onOpenChange,
   onSelect,
   onCreate,
+  onNew,
   onOpenContext,
 }: ProjectPickerProps) {
   const s = useProjectPickerState({
@@ -633,7 +610,7 @@ export function ProjectListPanel({
           <Button
             size="sm"
             className="h-9 shrink-0 gap-1.5 px-2.5 text-sm font-normal"
-            onClick={() => s.setCreateOpen(true)}
+            onClick={() => (onNew ? onNew() : s.setCreateOpen(true))}
           >
             <CirclePlusIcon className="size-4" />
             Add
@@ -646,7 +623,7 @@ export function ProjectListPanel({
               title={s.projects.length === 0 ? 'No projects yet' : 'No matching projects'}
               description={
                 s.projects.length === 0
-                  ? 'Create a project to start capturing prompts and running agents.'
+                  ? 'Create a project to start capturing prompts.'
                   : 'Try a different name or clear the filter.'
               }
             />

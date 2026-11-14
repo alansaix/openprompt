@@ -4,13 +4,11 @@ export type CaptureSession<T> = { id: string; at: number; label: string; items: 
 
 /**
  * The capture thread: one standing log, never split by time. Every prompt
- * captured from an IDE joins it, and so does every Agent Mode Build prompt,
- * marked with its own source - one place to see what was asked and what it
- * changed. It keeps going until the user deletes it; the next
- * capture after that starts a fresh one.
+ * captured from an IDE or a CLI tool joins it, marked with its source - one
+ * place to see what was asked and what it changed. It keeps going until the
+ * user deletes it; the next capture after that starts a fresh one.
  *
- * Returned as a list because the sidebar renders it as a top-level item next
- * to Notes. It holds one session, or none before the first capture.
+ * Returned as a list: it holds one session, or none before the first capture.
  */
 export const CAPTURES_PANE_NAME = 'Captures';
 

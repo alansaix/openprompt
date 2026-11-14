@@ -533,4 +533,3 @@ pub fn refresh_id_token() -> Option<String> {
         }
     }
 }
-

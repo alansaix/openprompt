@@ -2,11 +2,6 @@
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
 @import '@fontsource-variable/geist';
-@import 'streamdown/styles.css';
-
-/* Required so Streamdown / AI Elements code-block utilities are generated */
-@source '../node_modules/streamdown/dist/*.js';
-@source '../node_modules/@streamdown/code/dist/*.js';
 
 @custom-variant dark (&:is(.dark *));
 
@@ -69,6 +64,7 @@
   --tool-cursor: #eda100;
   --tool-antigravity: #e87ba4;
   --tool-agent: #008300;
+  --tool-copilot: #7c5cd6;
   --tool-other: #898781;
 }
 
@@ -190,6 +186,7 @@
   --tool-cursor: #c98500;
   --tool-antigravity: #d55181;
   --tool-agent: #008300;
+  --tool-copilot: #9a80ea;
   --tool-other: #898781;
 }
 
@@ -207,103 +204,5 @@
   }
   #root {
     @apply h-full overflow-hidden;
-  }
-}
-
-/*
- * Streamdown code blocks set content-visibility: auto inline. That wins over a
- * normal stylesheet rule, and WebKit drops those blocks when the window loses
- * focus — the running task looks empty until you come back. !important is what
- * actually overrides the inline style. Also drop the reserved 200px gap.
- */
-[data-streamdown='code-block'] {
-  content-visibility: visible !important;
-  contain-intrinsic-size: none !important;
-  max-width: 100%;
-  min-width: 0;
-}
-
-[data-streamdown='code-block-body'] {
-  max-width: 100%;
-  min-width: 0;
-}
-
-.note-editor .ql-toolbar.ql-snow,
-.note-editor .ql-container.ql-snow {
-  border-color: var(--border);
-}
-.note-editor .ql-toolbar.ql-snow {
-  flex-shrink: 0;
-  background: var(--card);
-}
-.note-editor .ql-container.ql-snow {
-  flex: 1;
-  min-height: 0;
-  font-family: inherit;
-  overflow: auto;
-  border-top: 0;
-}
-.note-editor .ql-editor {
-  color: var(--foreground);
-  font-size: 16px;
-  line-height: 1.6;
-}
-.note-editor .ql-editor.ql-blank::before {
-  color: var(--muted-foreground);
-  font-style: normal;
-}
-.note-editor .ql-stroke {
-  stroke: var(--muted-foreground);
-}
-.note-editor .ql-fill {
-  fill: var(--muted-foreground);
-}
-.note-editor .ql-picker {
-  color: var(--foreground);
-}
-.note-editor .ql-picker-options {
-  background: var(--popover);
-  color: var(--popover-foreground);
-  border-color: var(--border);
-}
-.note-editor .ql-snow.ql-toolbar button:hover,
-.note-editor .ql-snow .ql-toolbar button:hover,
-.note-editor .ql-snow.ql-toolbar button.ql-active,
-.note-editor .ql-snow .ql-toolbar button.ql-active {
-  color: var(--foreground);
-}
-.note-editor .ql-snow.ql-toolbar button:hover .ql-stroke,
-.note-editor .ql-snow .ql-toolbar button:hover .ql-stroke,
-.note-editor .ql-snow.ql-toolbar button.ql-active .ql-stroke,
-.note-editor .ql-snow .ql-toolbar button.ql-active .ql-stroke {
-  stroke: var(--foreground);
-}
-
-/* Agent CLI terminals (src/lib/terminals.ts). The host fills its tab pane; the
-   inset is padding on .xterm itself because FitAddon subtracts that, and only
-   that, when it sizes the grid. */
-.agent-terminal {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-}
-.agent-terminal .xterm {
-  height: 100%;
-  padding: 6px 0 0 10px;
-}
-/* xterm.css paints the viewport black across that padding; the theme colour
-   only reaches the grid. Let the pane's own background show instead (one class
-   more than xterm.css, which may load after this file). */
-.agent-terminal .xterm .xterm-viewport {
-  background-color: transparent;
-}
-
-/* Install progress in onboarding: a bar that slides across while the installer runs. */
-@keyframes indeterminate {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    transform: translateX(250%);
   }
 }

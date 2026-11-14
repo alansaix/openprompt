@@ -1,9 +1,7 @@
 //! Plan/quota cache from `GET /api/desktop/account`. Server re-checks.
 //!
 //! Commit messages, Smart Enhance and Quick Enhance each have a daily
-//! allowance that counts every call, whichever model wrote it: the hosted
-//! routes count their own, and [`record`] reports the ones a connected agent
-//! wrote.
+//! allowance, counted by the hosted routes that write them.
 
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -25,9 +23,6 @@ const ACCOUNT_EVENT: &str = "account";
 /// Free-plan allowances; an unreachable server must not hand out more.
 const FREE_DAILY_CALLS: u64 = 500;
 const FREE_PROJECT_LIMIT: u64 = 5;
-/// Named agents a free project may define. Mirrors FREE_TEAM_AGENTS on the site.
-const FREE_TEAM_AGENT_LIMIT: u64 = 3;
-
 static CACHE: Mutex<Option<(u64, Value)>> = Mutex::new(None);
 
 /// When the plan snapshot was last stored. The UI poll uses this so a plan
@@ -55,7 +50,6 @@ fn offline_default() -> Value {
         "limits": { "commit": FREE_DAILY_CALLS, "enhance": FREE_DAILY_CALLS, "wording": FREE_DAILY_CALLS },
         "remaining": { "commit": FREE_DAILY_CALLS, "enhance": FREE_DAILY_CALLS, "wording": FREE_DAILY_CALLS },
         "projects": { "count": 0, "limit": FREE_PROJECT_LIMIT },
-        "teamAgents": { "limit": FREE_TEAM_AGENT_LIMIT },
         "features": { "promptContext": true, "codebaseIndexing": true },
         "resetsAt": Value::Null,
         "resetSeconds": 86_400,
@@ -225,11 +219,6 @@ pub fn spawn_sync_loop(app: AppHandle) {
     });
 }
 
-/// Pro or Team, on whatever snapshot is to hand.
-fn is_paid(snap: &Value) -> bool {
-    matches!(snap["tier"].as_str(), Some("pro" | "team"))
-}
-
 /// Human-friendly "resets in …", from the snapshot's ISO reset time.
 fn resets_in(snap: &Value) -> String {
     let Some(iso) = snap["resetsAt"].as_str() else {
@@ -297,24 +286,9 @@ impl Op {
     }
 }
 
-/// `Ok(())` if one more `op` may run, on any model; `Err` once today's is spent.
+/// `Ok(())` if one more `op` may run; `Err` once today's allowance is spent.
 pub fn check(op: Op) -> Result<(), String> {
     verdict(&snapshot(false), op)
-}
-
-/// Count one `op` a connected agent wrote against the same allowance the
-/// hosted routes draw on. Off-thread: the user is not kept waiting on it.
-pub fn record(op: Op) {
-    std::thread::spawn(move || post(json!({ "spend": op.key() })));
-}
-
-/// Opening of every spent-allowance refusal, the website's and [`verdict`]'s.
-const SPENT: &str = "You've used all ";
-
-/// Is `err` a spent daily allowance? It covers every model, so trying the
-/// next provider would only spend past it.
-pub fn is_spent(err: &str) -> bool {
-    err.contains(SPENT)
 }
 
 /// The decision, split from [`snapshot`] so it can be tested without a network.
@@ -329,8 +303,7 @@ fn verdict(snap: &Value, op: Op) -> Result<(), String> {
     let tier = snap["tier"].as_str().unwrap_or("free");
     let limit = snap["limits"][op.key()].as_u64().unwrap_or(0);
     Err(format!(
-        "{SPENT}{limit} of today's {} - OpenPrompt's and your own agent's alike. \
-         They reset {}. {}",
+        "You've used all {limit} of today's {}. They reset {}. {}",
         op.label(),
         resets_in(snap),
         match tier {
@@ -348,28 +321,6 @@ pub fn lock_limit() -> Option<u64> {
         return None;
     }
     snap["projects"]["limit"].as_u64()
-}
-
-/// Whether this account is on Pro or Team, from what is already known - the
-/// last snapshot in memory, else on disk - without fetching one. It orders
-/// Enhance and commit messages ("Prioritize OpenPrompt"), it gates nothing, so
-/// the last known plan is good enough; signed out, it is Free.
-pub fn paid_plan_cached() -> bool {
-    let known = CACHE
-        .lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().map(|(_, v)| v.clone()));
-    is_paid(&known.or_else(load_disk).unwrap_or_else(offline_default))
-}
-
-/// Named agents a project may define, or `None` for unlimited. Stale allows.
-pub fn team_agent_limit() -> Option<u64> {
-    let snap = snapshot(false);
-    if snap["stale"].as_bool() == Some(true) {
-        return None;
-    }
-    // A number is the cap; null is unlimited (Pro, Team).
-    snap["teamAgents"]["limit"].as_u64()
 }
 
 /// How many projects this plan allows, or `None` for unlimited (a team seat
@@ -393,4 +344,3 @@ pub fn forget() {
     }
     let _ = std::fs::remove_file(cache_path());
 }
-

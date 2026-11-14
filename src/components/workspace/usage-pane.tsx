@@ -10,7 +10,6 @@ import {
   GitBranchIcon,
   GitCommitHorizontalIcon,
   RefreshCwIcon,
-  WaypointsIcon,
   XIcon,
 } from 'lucide-react';
 
@@ -105,10 +104,9 @@ const usageCache = new Map<string, UsageReport>();
 
 export const toolLabel = (t: Tool) => (t === 'other' ? 'Other' : sourceMeta(t).label);
 
-/** A tool's logo; Agent Mode is OpenPrompt's own run. */
+/** A tool's logo, or a dot of its colour when it has none. */
 export function ToolMark({ tool, className }: { tool: Tool; className?: string }) {
   const size = cn('size-4 shrink-0', className);
-  if (tool === 'agent') return <WaypointsIcon className={cn(size, 'opacity-70')} />;
   const meta = sourceMeta(tool);
   if (!meta.logo)
     return (
@@ -322,7 +320,7 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
           ) : all.length === 0 ? (
             <PaneEmpty
               title="No AI usage yet"
-              description="Prompts you send in Claude, Cursor, Codex, VS Code and Antigravity - and Agent Mode runs - show up here with the tokens they used, the code they changed and the branch it went into."
+              description="Prompts you send in Claude, Cursor, Codex, VS Code, Antigravity and Copilot CLI show up here with the tokens they used, the code they changed and the branch it went into."
             />
           ) : shown.length === 0 ? (
             <PaneEmpty
@@ -529,10 +527,9 @@ function Dashboard({
       </Section>
 
       <p className="px-1 pb-2 text-xs leading-relaxed text-muted-foreground">
-        Tokens come from each tool's own session logs (Claude, Codex, VS Code) and from Agent Mode's
-        runs; Cursor and Antigravity log none. Code is the prompt-attributed file changes, counted
-        in lines. A prompt's work counts as committed once a commit after it, on its branch, touches
-        its files.
+        Tokens come from each tool's own session logs (Claude, Codex, VS Code, Copilot CLI); Cursor
+        and Antigravity log none. Code is the prompt-attributed file changes, counted in lines. A
+        prompt's work counts as committed once a commit after it, on its branch, touches its files.
       </p>
     </>
   );

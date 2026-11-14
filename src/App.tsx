@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
@@ -18,16 +18,25 @@ import { SetupProgressRing } from '@/components/setup-progress';
 import { LEGAL_UPDATED } from '@/lib/legal';
 import { ContextView } from '@/components/context-view';
 import { AgentLanding } from '@/components/agent-landing';
-import { ProjectWorkspace, type WorkspaceTab } from '@/components/project-workspace';
+import {
+  ProjectWorkspace,
+  type WorkspaceSide,
+  type WorkspaceTab,
+} from '@/components/project-workspace';
+import type { DateSort, SourceFilter } from '@/components/workspace/shared';
 import { GuideCard } from '@/components/welcome-guide';
 import { restoreSession, signOut as endSession, type AuthSession } from '@/lib/auth';
 import { GUIDE_TABS, useWelcomeGuide, type GuideProgress } from '@/lib/guide-steps';
-import { closeProjectTerminals } from '@/lib/terminals';
 import { forgetDrafts } from '@/lib/use-draft';
 import { shareIndexWithIdes } from '@/components/ide-index-card';
 import {
+  addRepo,
   createProject,
+  projectFolders,
+  projectOfRepo,
+  removeRepo,
   setProjectActive,
+  setProjectFolders,
   getPrompts,
   absorbStore,
   getStore,
@@ -42,12 +51,13 @@ import {
   NOTCH_OPEN_EVENT,
   type NotchOpenRequest,
   type PagedPrompt,
+  type Project,
   type Store,
 } from './store';
 import './App.css';
 
-type SourceFilter = 'all' | 'claude' | 'cursor' | 'antigravity' | 'codex' | 'vscode' | 'agent';
-type DateSort = 'newest' | 'oldest';
+/** What the workspace is given while no project exists: repositories come first. */
+const NO_PROJECT: Project = { id: '', name: '', createdAt: 0, prompts: [] };
 
 function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
@@ -76,6 +86,26 @@ function App() {
   const [hasOlder, setHasOlder] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  /** What the create dialog makes: a project, or repositories on their own. */
+  const [createMode, setCreateMode] = useState<'project' | 'repo'>('repo');
+  /** The repositories the dialog opens with. */
+  const [createFolders, setCreateFolders] = useState<string[]>([]);
+  /** The sidebar's side: repositories, worked in with git, or projects, which monitor them. */
+  const [side, setSideState] = useState<WorkspaceSide>(() => {
+    try {
+      return localStorage.getItem('openprompt.side') === 'projects' ? 'projects' : 'repos';
+    } catch {
+      return 'repos';
+    }
+  });
+  const setSide = useCallback((next: WorkspaceSide) => {
+    setSideState(next);
+    try {
+      localStorage.setItem('openprompt.side', next);
+    } catch {
+      /* ignore */
+    }
+  }, []);
   const guide = useWelcomeGuide();
   const startGuide = guide.start;
 
@@ -127,10 +157,11 @@ function App() {
       } else if (projectId) {
         setSelected(projectId);
         setView('prompts');
+        setSide('projects');
       }
     });
     return () => void un.then(f => f());
-  }, []);
+  }, [setSide]);
   useEffect(() => {
     if (!session) return;
     let alive = true;
@@ -171,6 +202,7 @@ function App() {
   }, [session, selected]);
 
   const projects = store.projects ?? [];
+  const repos = store.repos ?? [];
   const projectIds = projects.map(p => p.id).join('\0');
 
   // Always have a concrete project selected (no "All projects" view).
@@ -207,7 +239,7 @@ function App() {
     return () => clearInterval(t);
   }, [platform, axEngineOn]);
 
-  /** Every captured prompt for this project - the chat history groups from this. */
+  /** Every captured prompt for this project. */
   const allPrompts = useMemo(() => {
     const names = new Map(projects.map(p => [p.id, p.name]));
     const base = projects
@@ -285,7 +317,7 @@ function App() {
   };
 
   const selectedProject = projects.find(p => p.id === selected);
-  // Locked: not monitored, index dropped — hide Git/Agent/settings, not stale data.
+  // Locked: not monitored, index dropped — hide Git and settings, not stale data.
   const projectLocked = !!selectedProject && isLocked(selectedProject);
 
   const hasProject = !!selectedProject;
@@ -295,12 +327,6 @@ function App() {
   useEffect(() => {
     if (guideAt === 'project' && hasProject) guideGo('captures');
   }, [guideAt, guideGo, hasProject]);
-  // Here rather than on the step's Next, so a restart lands on the same screen.
-  useEffect(() => {
-    if (guideAt !== 'connect' || !hasProject) return;
-    setSettingsSection('agents');
-    setView('settings');
-  }, [guideAt, hasProject]);
 
   const title =
     view === 'settings'
@@ -343,10 +369,10 @@ function App() {
     setView('prompts');
   };
 
-  /** The guide's Back and Next. Every step but the last is on the workspace. */
+  /** The guide's Back and Next. Every step is on the workspace. */
   const moveGuide = (next: GuideProgress) => {
     guide.go(next);
-    if (next !== 'connect') goPrompts();
+    goPrompts();
   };
   /** With no project the guide is back at step one, whatever step it was on. */
   const guideStep =
@@ -383,13 +409,14 @@ function App() {
       const created = (s.projects ?? []).find(p => p.name === name.trim());
       if (created) {
         setSelected(created.id);
+        setSide('projects');
         goPrompts();
         toast(
           link
             ? 'Project created - counted as one with your other device'
             : 'Project created - monitoring its folders'
         );
-        // Its agents reach the other folders only through the IDE index.
+        // IDE agents reach the project's other folders only through the IDE index.
         void ideIndexStatus()
           .then(st => {
             if (st.on || !st.ides.some(i => i.found)) return;
@@ -400,6 +427,61 @@ function App() {
           })
           .catch(() => {});
       }
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  const openCreate = (
+    mode: 'project' | 'repo',
+    folders: string[] = [],
+    route: '' | 'new' | 'existing' | 'clone' = ''
+  ) => {
+    setCreateMode(mode);
+    setCreateFolders(folders);
+    setCreateRoute(route);
+    setCreateOpen(true);
+  };
+
+  /** Repositories on the list, and no project: git works in them as it is. */
+  const handleAddRepos = async (folders: string[]) => {
+    try {
+      let next: Store | null = null;
+      for (const f of folders) next = await addRepo(f);
+      const s = next;
+      if (!s) return [];
+      setStore(prev => absorbStore(prev, s));
+      // Added from inside Create Project, the person stays where they are.
+      if (createMode === 'repo') setSide('repos');
+      toast(folders.length === 1 ? 'Repository added' : `${folders.length} repositories added`);
+      // What the list calls them (a path is canonicalised on the way in), free ones only.
+      return (s.repos ?? []).filter(
+        r => (!repos.includes(r) || folders.includes(r)) && !projectOfRepo(s.projects ?? [], r)
+      );
+    } catch (e) {
+      toast.error(String(e));
+      return [];
+    }
+  };
+
+  const removeRepoFromList = async (folder: string) => {
+    try {
+      const s = await removeRepo(folder);
+      setStore(prev => absorbStore(prev, s));
+      toast('Removed from the list');
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+
+  /** A project starts monitoring a repository. Git in it is not changed. */
+  const addRepoToProject = async (folder: string, projectId: string) => {
+    const p = projects.find(x => x.id === projectId);
+    if (!p) return;
+    try {
+      const s = await setProjectFolders(projectId, [...projectFolders(p), folder]);
+      setStore(prev => absorbStore(prev, s));
+      toast(`${p.name} now monitors this repository`);
     } catch (e) {
       toast.error(String(e));
     }
@@ -428,7 +510,6 @@ function App() {
   const deleteProject = async (id: string) => {
     try {
       const s = await invoke<Store>('delete_project', { id });
-      closeProjectTerminals(id);
       forgetDrafts(id);
       const next = s.projects ?? [];
       setStore(prev => absorbStore(prev, { ...s, projects: next }));
@@ -516,14 +597,21 @@ function App() {
             )}
           </div>
         </>
-      ) : selectedProject ? (
+      ) : selectedProject || repos.length > 0 ? (
         <ProjectWorkspace
-          project={selectedProject}
+          project={selectedProject ?? NO_PROJECT}
           projects={projects}
+          side={side}
+          onSide={setSide}
+          repos={repos}
+          onAddRepo={() => openCreate('repo')}
+          onRemoveRepo={removeRepoFromList}
+          onAddToProject={addRepoToProject}
+          onNewProject={folder => openCreate('project', folder ? [folder] : [])}
           user={appUser}
           onView={openView}
-          onOpenAgentSettings={() => {
-            setSettingsSection('agents');
+          onOpenCaptureSettings={() => {
+            setSettingsSection('capture');
             openView('settings');
           }}
           onSignOut={signOut}
@@ -565,31 +653,33 @@ function App() {
       ) : (
         <>
           <SiteHeader title="OpenPrompt" actions={headerActions} />
-          <AgentLanding
-            onStart={route => {
-              setCreateRoute(route ?? '');
-              setCreateOpen(true);
-            }}
-          />
-          <CreateProjectDialog
-            open={createOpen}
-            onOpenChange={setCreateOpen}
-            onCreate={handleCreate}
-            initialRoute={createRoute}
-          />
+          <AgentLanding onStart={route => openCreate('repo', [], route ?? '')} />
         </>
       )}
+      <CreateProjectDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        onCreate={handleCreate}
+        onAddRepos={handleAddRepos}
+        mode={createMode}
+        repos={repos}
+        watched={Object.fromEntries(
+          repos.flatMap(r => {
+            const owner = projectOfRepo(projects, r);
+            return owner ? [[r, owner.name]] : [];
+          })
+        )}
+        initialFolders={createFolders}
+        initialRoute={createRoute}
+      />
       {guideStep && (
         <GuideCard
           at={guideStep}
           onGo={moveGuide}
           onSkip={() => guide.go('done')}
-          // The dialog lives on the welcome screen, which a guide opened from
-          // Settings has to go back to first.
           onCreateProject={() => {
             goPrompts();
-            setCreateRoute('');
-            setCreateOpen(true);
+            openCreate('project');
           }}
         />
       )}

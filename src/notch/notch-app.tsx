@@ -18,14 +18,13 @@ import {
   notchState,
   setNotchConfig,
   type EnhanceStatus,
+  type LimitWindow,
   type NotchCell,
   type NotchSession,
   type NotchSnapshot,
-  type NotchWindow,
   type NotchWorkState,
 } from '@/store';
 
-import { fmtTokens, hasMeasured, measuredLines, measuredSource } from '@/lib/measured-usage';
 import { QUOTA_STALE_MS, claudeQuotaCurrent } from '@/lib/notch-quota';
 import './notch.css';
 
@@ -51,7 +50,6 @@ const GLYPHS: Record<string, string> = {
   cursor: '/sources/cursor.svg',
   antigravity: '/sources/antigravity.svg',
   copilot: '/sources/copilot.svg',
-  openprompt: '/logo-mark.png',
 };
 
 const DOT: Record<NotchWorkState, string> = {
@@ -132,10 +130,7 @@ function arc(r: number, frac: number, color: string, width: number, opacity?: nu
 function Glyph({ id, small = false }: { id: string; small?: boolean }) {
   const src = GLYPHS[id];
   if (src) {
-    const cls = ['notch-mark', small && 'small', id === 'openprompt' && 'brand']
-      .filter(Boolean)
-      .join(' ');
-    return <img className={cls} src={src} alt="" />;
+    return <img className={small ? 'notch-mark small' : 'notch-mark'} src={src} alt="" />;
   }
   return small ? null : <span>{id.slice(0, 2)}</span>;
 }
@@ -145,7 +140,7 @@ function isClaude(cell: NotchCell) {
   return cell.id === 'claude' || cell.id === 'claude-desktop';
 }
 
-function windowCurrent(cell: NotchCell, w: NotchWindow | undefined, now: number) {
+function windowCurrent(cell: NotchCell, w: LimitWindow | undefined, now: number) {
   if (!w || !isClaude(cell)) return !!w;
   return claudeQuotaCurrent(cell.status, cell.fetchedAt, w.resetsAt, now);
 }
@@ -191,7 +186,7 @@ function Ring({ cell, weeklyRing, now }: { cell: NotchCell; weeklyRing: string; 
   );
 }
 
-function WindowBlock({ w, now, current }: { w: NotchWindow; now: number; current: boolean }) {
+function WindowBlock({ w, now, current }: { w: LimitWindow; now: number; current: boolean }) {
   const f = w.usedPercent / 100;
   const reset =
     current || !w.resetsAt
@@ -244,10 +239,7 @@ function SessionRow({ s }: { s: NotchSession }) {
 }
 
 function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: number }) {
-  // Agent Mode runs show under OpenPrompt and under every agent they are using.
-  const sessions = snap.sessions.filter(
-    s => s.provider === cell.id || (s.state === 'running' && s.agents.includes(cell.id))
-  );
+  const sessions = snap.sessions.filter(s => s.provider === cell.id);
   const stale =
     cell.status === 'stale' || (cell.fetchedAt > 0 && now - cell.fetchedAt > QUOTA_STALE_MS);
   const claudeKnown =
@@ -263,16 +255,7 @@ function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: 
       {stale && cell.fetchedAt > 0 && (
         <div className="notch-sub">Updated {ago(cell.fetchedAt, now)}</div>
       )}
-      {cell.windows.length === 0 && hasMeasured(cell.measured) ? (
-        <div className="notch-win">
-          {measuredLines(cell.measured).map(line => (
-            <div key={line} className="notch-row">
-              <span className="notch-label">{line}</span>
-            </div>
-          ))}
-          <div className="notch-used">{measuredSource(cell.measured)}</div>
-        </div>
-      ) : cell.windows.length === 0 ? (
+      {cell.windows.length === 0 ? (
         <div className="notch-note">
           {cell.note || 'Waiting for the first reading…'}
           {/* Its quota is read from the running app, so the fix is one click here. */}
@@ -724,11 +707,7 @@ export function NotchApp() {
                     </div>
                   </div>
                   <div className="notch-pct">
-                    {live && head
-                      ? `${pctText(head.usedPercent)}%`
-                      : cell.windows.length === 0 && hasMeasured(cell.measured)
-                        ? fmtTokens(cell.measured.tokens5h)
-                        : '—'}
+                    {live && head ? `${pctText(head.usedPercent)}%` : '—'}
                   </div>
                 </div>
               );

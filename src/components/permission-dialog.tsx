@@ -16,9 +16,9 @@ import { grantPermission, openUrl, PRIVACY_URL } from '@/store';
 export function PermissionDialog({
   open,
   kind,
-  /** Project or agent id, for the per-project and per-CLI permissions. */
+  /** Project id, for the per-project permission. */
   id,
-  /** Names the thing being allowed: a project name, a CLI label. */
+  /** Names the thing being allowed: a project name. */
   subject,
   onOpenChange,
   onGranted,

@@ -107,7 +107,9 @@ the way around a locked-down org.
 
 - Claude Desktop AX capture is macOS-only (`lsappinfo` + Accessibility +
   listen-only CGEventTap).
-- Transcript capture (Cursor, Claude Code, Codex, Antigravity) works on every
-  platform from the IDE's on-disk project folder.
+- Transcript capture (Cursor, Claude Code, Codex, Antigravity, VS Code, Copilot
+  CLI) works on every platform from the files each tool writes, whether it is
+  used in an IDE or in a terminal. OpenPrompt sends no prompt through any of
+  them.
 - Claude's closed Electron UI can't host an in-app button; the menu-bar item is
   the equivalent.

@@ -3,12 +3,12 @@
 //! time it reads it, and a task rarely needs more than a slice of it - so what
 //! goes out is chosen against the request instead of cut at a length.
 //!
-//! - [`focused_digest`]: goal, instructions and stack always; then the notes,
-//!   hotspots and work-log entries the request names, plus the latest work.
+//! - [`focused_digest`]: stack always; then the hotspots and work-log entries
+//!   the request names, plus the latest work.
 //! - [`focused_files`]: the lines of the matching files around the request's
 //!   words, with their line numbers, instead of whole 50-line chunks.
-//! - [`read_indexed`]: one indexed file, prompt, note or chat, by lines - what
-//!   an agent opens once a search told it where to look.
+//! - [`read_indexed`]: one indexed file or prompt, by lines - what an agent
+//!   opens once a search told it where to look.
 
 use std::path::Path;
 
@@ -18,11 +18,11 @@ use crate::db::{covered_terms, fts_query, query_terms, Hit, Term};
 use crate::store::read_store;
 
 use super::bundle::{
-    evolution_for, note_rows, project_name, render_entries, tech_stack, work_log_entry,
-    WORK_LOG_BUDGET, WORK_LOG_HEAD,
+    evolution_for, project_name, render_entries, tech_stack, work_log_entry, WORK_LOG_BUDGET,
+    WORK_LOG_HEAD,
 };
 use super::file::trim_digest;
-use super::index::{note_path, prompt_count, read_text, settings};
+use super::index::{prompt_count, read_text};
 
 /// Work-log entries a focused digest always keeps: where the work is now.
 const LATEST_ENTRIES: usize = 3;
@@ -30,8 +30,6 @@ const LATEST_ENTRIES: usize = 3;
 const MATCHED_ENTRIES: usize = 6;
 /// Entries the overview - no request - shows.
 const OVERVIEW_ENTRIES: usize = 5;
-/// Room the notes get; the rest are listed by title.
-const NOTES_BUDGET: usize = 3_000;
 /// Lines kept either side of a line that matches.
 const AROUND: usize = 3;
 /// Lines one file contributes to a search answer at most.
@@ -47,11 +45,10 @@ const READ_MAX_LINES: usize = 400;
 /// …and its ceiling in chars, for files of very long lines.
 const READ_MAX_CHARS: usize = 16_000;
 
-/// The project's saved context trimmed to what `request` needs: goal,
-/// instructions and stack whole; the notes, hotspots and earlier prompts it
-/// names; the latest few prompts. An empty request is the overview. `tools`
-/// says the reader can call the MCP tools, so what is left out is named with
-/// the call that fetches it.
+/// The project's saved context trimmed to what `request` needs: stack whole;
+/// the hotspots and earlier prompts it names; the latest few prompts. An empty
+/// request is the overview. `tools` says the reader can call the MCP tools, so
+/// what is left out is named with the call that fetches it.
 pub fn focused_digest(
     project_id: &str,
     request: &str,
@@ -60,7 +57,6 @@ pub fn focused_digest(
 ) -> Result<String, String> {
     let store = read_store();
     let name = project_name(&store, project_id)?;
-    let (instructions, _) = settings(&store, project_id);
     let folders = crate::store::project_folders(&store, project_id);
     let conn = crate::db::open()?;
     Ok(digest_for(
@@ -68,7 +64,6 @@ pub fn focused_digest(
         &DigestOf {
             project_id,
             name: &name,
-            instructions: &instructions,
             folders: &folders,
         },
         request,
@@ -81,7 +76,6 @@ pub fn focused_digest(
 pub(super) struct DigestOf<'a> {
     pub project_id: &'a str,
     pub name: &'a str,
-    pub instructions: &'a str,
     pub folders: &'a [String],
 }
 
@@ -103,13 +97,6 @@ pub(super) fn digest_for(
             " Trimmed to what this request needs."
         }
     );
-    if !of.instructions.is_empty() {
-        out.push_str(&format!(
-            "\n## Goal & instructions\n\n{}\n",
-            of.instructions
-        ));
-    }
-    out.push_str(&focused_notes(conn, of.project_id, &terms, tools));
     out.push_str(&tech_stack(conn, of.project_id));
     out.push_str(&evolution_for(conn, of.project_id, of.folders, &terms));
     out.push_str(&focused_work_log(
@@ -120,58 +107,6 @@ pub(super) fn digest_for(
         tools,
     ));
     trim_digest(&out, budget)
-}
-
-/// Notes the request names, whole; the others by title. No request: every
-/// note, while they fit.
-fn focused_notes(conn: &Connection, project_id: &str, terms: &[Term], tools: bool) -> String {
-    let notes = note_rows(conn, project_id);
-    if notes.is_empty() {
-        return String::new();
-    }
-    let mut body = String::new();
-    let mut listed: Vec<String> = vec![];
-    for (id, heading, text) in notes {
-        let wanted = terms.is_empty() || covered_terms(&format!("{heading}\n{text}"), terms) > 0;
-        let block = format!("\n### {heading}\n{text}\n");
-        let fits = body.chars().count() + block.chars().count() <= NOTES_BUDGET;
-        if wanted && fits {
-            body.push_str(&block);
-        } else if wanted && body.is_empty() {
-            // one long note the request is about: its start, not just its title
-            let head: String = block.chars().take(NOTES_BUDGET).collect();
-            body.push_str(head.trim_end());
-            body.push_str(&format!(
-                "\n… (truncated{})\n",
-                if tools {
-                    format!("; `read_project` with {} opens all of it", note_path(id))
-                } else {
-                    String::new()
-                }
-            ));
-        } else if tools {
-            listed.push(format!("{heading} ({})", note_path(id)));
-        } else {
-            listed.push(heading);
-        }
-    }
-    if !listed.is_empty() {
-        body.push_str(&format!(
-            "\n{}: {}.{}\n",
-            if body.is_empty() {
-                "Notes"
-            } else {
-                "Other notes"
-            },
-            listed.join(", "),
-            if tools {
-                " `read_project` opens one."
-            } else {
-                ""
-            }
-        ));
-    }
-    format!("\n## Notes\n{body}")
 }
 
 /// The latest prompts, then the earlier ones the request is about.
@@ -485,25 +420,8 @@ pub fn read_indexed(
     Ok(out)
 }
 
-/// `openprompt://note/<id>` or `openprompt://prompt/<id>` of this project, as
-/// its table holds it now.
+/// `openprompt://prompt/<id>` of this project, as its table holds it now.
 fn live_record(conn: &Connection, project_id: &str, path: &str) -> Option<String> {
-    if let Some(id) = path.strip_prefix("openprompt://note/") {
-        let id: i64 = id.parse().ok()?;
-        let (title, text): (String, String) = conn
-            .query_row(
-                "SELECT title, text FROM notes WHERE id = ?1 AND project_id = ?2",
-                rusqlite::params![id, project_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok()?;
-        let title = if title.trim().is_empty() {
-            "Untitled"
-        } else {
-            title.trim()
-        };
-        return Some(format!("# {title}\n{}\n", text.trim()));
-    }
     let id: i64 = path.strip_prefix("openprompt://prompt/")?.parse().ok()?;
     conn.query_row(
         "SELECT text FROM prompts WHERE id = ?1 AND project_id = ?2",
@@ -566,4 +484,3 @@ fn resolve_indexed(
         )),
     }
 }
-

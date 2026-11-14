@@ -12,45 +12,40 @@ below are what the product enforces (`PLANS` in
 
 ## At a glance
 
-|                                                     | Free |       Pro | Team (per seat) |
-| --------------------------------------------------- | ---: | --------: | --------------: |
-| Smart Enhance a day                                 |  500 |     1,000 |           5,000 |
-| Quick Enhance a day                                 |  500 |     1,000 |           5,000 |
-| Commit messages a day                               |  500 |     1,000 |           5,000 |
-| Projects                                            |    5 |        10 |             100 |
-| Named agents per project                            |    3 | Unlimited |       Unlimited |
-| Agent Mode on the agents you connect                |  Yes |       Yes |             Yes |
-| Prompt capture, project index, MCP server, Git mode |  Yes |       Yes |             Yes |
+|                                                     | Free |   Pro | Team (per seat) |
+| --------------------------------------------------- | ---: | ----: | --------------: |
+| Smart Enhance a day                                 |  500 | 1,000 |           5,000 |
+| Quick Enhance a day                                 |  500 | 1,000 |           5,000 |
+| Commit messages a day                               |  500 | 1,000 |           5,000 |
+| Projects                                            |    5 |    10 |             100 |
+| Prompt capture, project index, MCP server, Git mode |  Yes |   Yes |             Yes |
 
 A team owner can raise, lower or uncap any of a seat's numbers on the website.
 
-Agent Mode has no allowance on any plan: it runs only on the coding agents the
-user connects (Claude, Codex, Cursor, Antigravity, Copilot), on their own
-accounts with those vendors, and never on OpenPrompt's hosted models.
+The desktop app runs no model and sends no prompt through an agent CLI:
+Enhance and commit messages are the only AI calls it makes, and they go to
+OpenPrompt's hosted API. (The website still lists "Named agents per project" and Agent Mode for
+desktop versions up to 1.0.7; the current app has neither.)
 
 ## What counts against the daily allowances
 
-Each of the three features has its own allowance, and **every call counts,
-whichever model wrote it** - OpenPrompt's hosted model or the user's own
-connected agent (Claude, Codex, Cursor…):
+Each of the three features has its own allowance, counted by the hosted route
+that answers it:
 
-| Operation       | Hosted call counted by                           | Connected-agent call counted by                    |
-| --------------- | ------------------------------------------------ | -------------------------------------------------- |
-| Smart Enhance   | `POST /api/desktop/enhance` (`mode` ≠ `wording`) | `POST /api/desktop/account` `{ spend: "enhance" }` |
-| Quick Enhance   | `POST /api/desktop/enhance` (`mode=wording`)     | `POST /api/desktop/account` `{ spend: "wording" }` |
-| Commit messages | `POST /api/desktop/commit`                       | `POST /api/desktop/account` `{ spend: "commit" }`  |
+| Operation       | Counted by                                       |
+| --------------- | ------------------------------------------------ |
+| Smart Enhance   | `POST /api/desktop/enhance` (`mode` ≠ `wording`) |
+| Quick Enhance   | `POST /api/desktop/enhance` (`mode=wording`)     |
+| Commit messages | `POST /api/desktop/commit`                       |
 
-The desktop checks the allowance once before it starts (`account::check`), so a
-spent allowance is one message rather than one per provider. A hosted call is
-counted by its route; a connected agent's is reported after it answers
-(`account::record`), so a failover from the CLI to the hosted route still counts
-once. Spent, a commit message falls back to the local prompt index.
+The desktop checks the allowance before it calls (`account::check`), so a spent
+allowance is a message rather than a failed request. Spent, a commit message
+falls back to the local prompt index.
 
 **Not counted on any plan**
 
 - Prompt capture and local SQLite storage
 - Project index / sync / the MCP server's answers
-- Agent Mode runs (they only ever use the agents the user connected)
 
 ## Quota window
 
@@ -81,7 +76,6 @@ Indexed sources:
 - Saved prompts and their change files
 - Project folders
 - Extra folders/files the user adds under Project index
-- Agent Mode task memory (when present)
 
 ## Sign-in and plan source of truth
 
@@ -97,11 +91,13 @@ Indexed sources:
 ## Team rules
 
 A team's root user can lock actions for seat holders on openprompt.tech
-(Team → Rules): deleting chats, prompts, notes or projects; creating chats
-and notes; managing team agents; connecting agents, GitHub or apps; pausing
-monitoring; turning capture or usage sync off; exporting. They can also limit
-which agents run, and which GitHub repositories may become projects. The full
-list and how it is delivered: `openprompt-web/docs/5-team-rules.md`.
+(Team → Rules): deleting prompts, notes or projects; creating notes;
+connecting GitHub or apps; pausing monitoring; turning capture or usage sync
+off; exporting. They can also limit which GitHub repositories may become
+projects. The full list and how it is delivered:
+`openprompt-web/docs/5-team-rules.md`. The website's rules about chats, team
+agents and connecting agents guard features this app no longer has;
+`policy.rs` drops them on arrival (`RETIRED`) and keeps every other rule.
 
 - The rules arrive as `rules` on `GET /api/desktop/account` (an ID-token claim
   the sign-in trigger adds) and land in `src-tauri/src/policy.rs`, which keeps
@@ -128,7 +124,6 @@ list and how it is delivered: `openprompt-web/docs/5-team-rules.md`.
 | Desktop team rules                  | `src-tauri/src/policy.rs`, `src/lib/use-team-rules.ts`      |
 | Web dashboard plan panel            | `openprompt-web/components/dashboard/plan-panel.tsx`        |
 | Metered enhance / commit            | `openprompt-web/app/api/desktop/{enhance,commit}/route.ts`  |
-| Connected-agent calls counted       | `openprompt-web/app/api/desktop/account/route.ts` (`spend`) |
 
 ## Changing the numbers
 

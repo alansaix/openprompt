@@ -14,9 +14,9 @@ pub fn source_for(path: &std::path::Path) -> Option<&'static str> {
     if s.contains("/subagents/") {
         return None;
     }
-    // VS Code's agent-host chats; the CLI's and OpenPrompt's own are not captured.
+    // Copilot SDK sessions: VS Code's chat or the Copilot CLI, by their client.
     if super::copilot::matches(&s) {
-        return super::copilot::from_vscode(path).then_some("vscode");
+        return super::copilot::source(path);
     }
     if super::cursor::matches(&s) {
         return Some("cursor");
@@ -124,6 +124,7 @@ pub fn extract_folder(source: &str, path: &std::path::Path, line: &Value) -> Opt
         "cursor" => super::cursor::folder(path),
         "codex" => super::codex::folder(path),
         "vscode" => super::vscode::folder(path),
+        "copilot" => super::copilot::folder(path),
         "antigravity" => super::antigravity::folder(path),
         _ => None,
     }
@@ -164,6 +165,7 @@ pub fn turn_ended(source: &str, line: &Value) -> bool {
                 || line["message"]["stop_reason"].as_str() == Some("end_turn")
         }
         "vscode" => super::copilot::turn_ended(line),
+        "copilot" => super::copilot::cli_turn_ended(line),
         _ => false,
     }
 }
@@ -209,32 +211,18 @@ pub fn extract_edits(source: &str, line: &Value) -> Vec<Edit> {
         "antigravity" => super::antigravity::edits(line),
         "codex" => super::codex::edits(line),
         "vscode" => super::vscode::edits(line),
+        "copilot" => super::copilot::edits(line),
         _ => vec![],
     }
 }
 
 /// Text that means "OpenPrompt itself wrote this, not the user".
-// ponytail: substring match on the first line of each ask.
 fn is_generated(t: &str) -> bool {
     // control markers the CLI writes as user turns when a turn is cut short
-    if t.starts_with("[Request interrupted by user") {
-        return true;
-    }
-    t.contains(crate::acp::COMMIT_ASK_HEAD)
-        || t.contains(crate::enhance::ENHANCE_ASK_HEAD)
-        || t.contains(crate::enhance::ROLE_ASK_HEAD)
-        // Agent Mode pipeline asks land in the CLI transcript as user turns.
-        || t.contains(crate::agents::PLAN_ASK_HEAD)
-        || t.contains(crate::agents::SUBTASK_ASK_MARK)
-        || t.contains(crate::agents::COORDINATOR_ASK_HEAD)
-        || t.contains(crate::agents::CHAT_ASK_MARK)
-        || t.contains(crate::a2a::A2A_ASK_HEAD)
-        || t.contains(crate::session::SESSION_BUILD_ASK_HEAD)
-        || t.contains(crate::session::SESSION_PLAN_ASK_HEAD)
+    t.starts_with("[Request interrupted by user") || super::own_asks::contains(t)
 }
 
-/// The user turn a parsed JSONL object carries, before any filtering - the
-/// notch needs to see OpenPrompt's own asks to know whose session it is.
+/// The user turn a parsed JSONL object carries, before any filtering.
 pub fn user_turn(source: &str, line: &Value) -> Option<String> {
     let raw = match source {
         "cursor" => super::cursor::prompt(line)?,
@@ -242,15 +230,11 @@ pub fn user_turn(source: &str, line: &Value) -> Option<String> {
         "antigravity" => super::antigravity::prompt(line)?,
         "codex" => super::codex::prompt(line)?,
         "vscode" => super::vscode::prompt(line)?,
+        "copilot" => super::copilot::prompt(line)?,
         _ => return None,
     };
     let t = raw.trim();
     (!t.is_empty()).then(|| t.to_string())
-}
-
-/// Whether a user turn is one of OpenPrompt's own asks rather than the user's.
-pub fn is_openprompt_ask(text: &str) -> bool {
-    is_generated(text.trim())
 }
 
 /// Pull the user-visible prompt out of a parsed JSONL object.
@@ -262,4 +246,3 @@ pub fn extract_prompt(source: &str, line: &Value) -> Option<String> {
         Some(t)
     }
 }
-

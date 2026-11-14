@@ -2,7 +2,7 @@ import { type ReactNode } from 'react';
 import { AlertTriangleIcon, FolderIcon, GitBranchIcon } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Spinner } from '@/components/ui/spinner';
-import { AgentLogo, SettingsSection } from '@/components/workspace/shared';
+import { SettingsSection, SourceLogo, sourceMeta } from '@/components/workspace/shared';
 import { fmtAgo, fmtCompact, fmtInt } from '@/lib/usage';
 import { cn } from '@/lib/utils';
 import { type GitInfo, type IndexDetails, type IndexRepo } from '@/store';
@@ -11,18 +11,6 @@ import { type GitInfo, type IndexDetails, type IndexRepo } from '@/store';
 const tokens = (chars: number) => `~${fmtCompact(Math.round(chars / 4))} tokens`;
 
 const files = (n: number) => `${fmtInt(n)} file${n === 1 ? '' : 's'}`;
-
-/** Prompt sources by the logo they show under. */
-const SOURCE_LOGO: Record<string, string> = { vscode: 'copilot', agent: 'openprompt' };
-
-const SOURCE_LABEL: Record<string, string> = {
-  claude: 'Claude',
-  cursor: 'Cursor',
-  codex: 'Codex',
-  antigravity: 'Antigravity',
-  vscode: 'VS Code',
-  agent: 'Agent Mode',
-};
 
 function Warning({ children }: { children: ReactNode }) {
   return (
@@ -192,9 +180,9 @@ function RepoCard({
                   <span
                     key={src.source}
                     className="flex items-center gap-1 whitespace-nowrap"
-                    title={SOURCE_LABEL[src.source] ?? src.source}
+                    title={sourceMeta(src.source).label}
                   >
-                    <AgentLogo id={SOURCE_LOGO[src.source] ?? src.source} className="size-3.5" />
+                    <SourceLogo source={src.source} className="size-3.5" />
                     <span className="tabular-nums text-muted-foreground">
                       {fmtInt(src.prompts)}
                     </span>
@@ -246,12 +234,7 @@ export function IndexRepos({ details: d, git }: { details: IndexDetails | null; 
     );
   }
   const now = Date.now();
-  const saved = [
-    { label: 'Prompts', size: d.saved.prompts },
-    { label: 'Notes', size: d.saved.notes },
-    { label: 'Agent Mode chats', size: d.saved.chats },
-    { label: 'Agent transcripts', size: d.saved.agentTasks },
-  ].filter(x => x.size.files > 0);
+  const saved = [{ label: 'Prompts', size: d.saved.prompts }].filter(x => x.size.files > 0);
 
   return (
     <>

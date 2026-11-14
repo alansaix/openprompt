@@ -7,6 +7,8 @@
 //!   how far the total grew. Repeated events add nothing.
 //! - **VS Code** (Copilot) puts `promptTokens` / `outputTokens` on each
 //!   finished request, when it is appended or when its `result` lands.
+//! - **Copilot CLI** logs one total for the whole run when the session
+//!   closes. It goes to the session's last prompt.
 //! - **Cursor** and **Antigravity** log no token counts at all.
 //!
 //! What a line bills goes to the prompt the transcript's last user turn became.
@@ -34,7 +36,7 @@ enum Reading {
     },
     /// The thread's running total (Codex), and the last call's own share.
     Total { total: Tokens, last: Tokens },
-    /// One finished request (VS Code).
+    /// One finished request (VS Code), or one finished run (Copilot CLI).
     Request {
         tokens: Tokens,
         model: Option<String>,
@@ -48,8 +50,17 @@ fn readings(source: &str, line: &Value) -> Vec<Reading> {
         "claude" => claude(line).into_iter().collect(),
         "codex" => codex(line).into_iter().collect(),
         "vscode" => vscode(line),
+        "copilot" => copilot_cli(line).into_iter().collect(),
         _ => vec![],
     }
+}
+
+fn copilot_cli(line: &Value) -> Option<Reading> {
+    use super::copilot::CliUsage;
+    Some(match super::copilot::cli_usage(line)? {
+        CliUsage::Model(m) => Reading::Model(m),
+        CliUsage::Run(tokens, model) => Reading::Request { tokens, model },
+    })
 }
 
 fn claude(line: &Value) -> Option<Reading> {
@@ -339,10 +350,9 @@ pub(super) fn flush(billed: Billed) {
 }
 
 /// Sources whose transcripts report tokens.
-const TOKEN_SOURCES: [&str; 3] = ["claude", "codex", "vscode"];
+const TOKEN_SOURCES: [&str; 4] = ["claude", "codex", "vscode", "copilot"];
 
 /// Whether `source`'s transcripts report tokens, so its prompts get a tally.
 pub(super) fn counts(source: &str) -> bool {
     TOKEN_SOURCES.contains(&source)
 }
-

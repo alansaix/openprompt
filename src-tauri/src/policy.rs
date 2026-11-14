@@ -6,7 +6,7 @@
 //! contract is openprompt-web `lib/shared/team-rules.ts`.
 //!
 //! Each rule is enforced in the command it guards - a delete refused, a
-//! connect refused, a folder that is not an allowed repository refused - so a
+//! GitHub connect refused, a folder that is not an allowed repository refused - so a
 //! UI that forgot to hide a button still cannot do it. The UI reads `status`
 //! to lock the controls first.
 //!
@@ -27,14 +27,8 @@ use crate::paths::app_data_dir;
 /// One switch the owner can turn off. Keys are the wire format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
-    DeleteChats,
     DeletePrompts,
-    DeleteNotes,
     DeleteProjects,
-    CreateChats,
-    CreateNotes,
-    ManageTeamAgents,
-    ConnectAgents,
     ConnectGitHub,
     ConnectApps,
     PauseProjects,
@@ -44,14 +38,8 @@ pub enum Rule {
 impl Rule {
     pub fn key(self) -> &'static str {
         match self {
-            Rule::DeleteChats => "deleteChats",
             Rule::DeletePrompts => "deletePrompts",
-            Rule::DeleteNotes => "deleteNotes",
             Rule::DeleteProjects => "deleteProjects",
-            Rule::CreateChats => "createChats",
-            Rule::CreateNotes => "createNotes",
-            Rule::ManageTeamAgents => "manageTeamAgents",
-            Rule::ConnectAgents => "connectAgents",
             Rule::ConnectGitHub => "connectGitHub",
             Rule::ConnectApps => "connectApps",
             Rule::PauseProjects => "pauseProjects",
@@ -62,28 +50,34 @@ impl Rule {
     /// What is off, as it reads after "Your team has turned off".
     fn doing(self) -> &'static str {
         match self {
-            Rule::DeleteChats => "deleting chats",
             Rule::DeletePrompts => "deleting captured prompts",
-            Rule::DeleteNotes => "deleting notes",
             Rule::DeleteProjects => "deleting projects",
-            Rule::CreateChats => "starting new chats",
-            Rule::CreateNotes => "creating notes",
-            Rule::ManageTeamAgents => "changing team agents",
-            Rule::ConnectAgents => "connecting agents and changing their models",
             Rule::ConnectGitHub => "connecting a GitHub account",
-            Rule::ConnectApps => "connecting apps (the IDE integration and remote agents)",
+            Rule::ConnectApps => "connecting the IDE integration",
             Rule::PauseProjects => "pausing monitoring",
             Rule::ChangeCapture => "turning capture and usage sync off",
         }
     }
 }
 
+/// Rules the website still sends about running agents inside the app: chats,
+/// team agents, which CLI may be connected. The app does none of that any more,
+/// so they are dropped on arrival rather than shown as restrictions. Every
+/// other key is kept, known here or not: some are enforced by the window
+/// (`exportPrompts`), which reads them from [`status`].
+const RETIRED: [&str; 6] = [
+    "deleteChats",
+    "createChats",
+    "manageTeamAgents",
+    "connectAgents",
+    "deleteNotes",
+    "createNotes",
+];
+
 /// A member's effective rules. Absent (`None` from [`current`]) is no rules at all.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rules {
     pub deny: Vec<String>,
-    /// Agent ids that may run; `None` is any.
-    pub agents: Option<Vec<String>>,
     /// `owner/repo` (lower-case) a project folder must be a clone of; `None` is any folder.
     pub repos: Option<Vec<String>>,
 }
@@ -103,22 +97,19 @@ impl Rules {
             })
         };
         let rules = Rules {
-            deny: strings(&v["deny"]).unwrap_or_default(),
-            agents: strings(&v["agents"]),
+            deny: strings(&v["deny"])
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|d| !RETIRED.contains(&d.as_str()))
+                .collect(),
             repos: strings(&v["repos"])
                 .map(|r| r.iter().filter_map(|x| normalize_repo(x)).collect()),
         };
-        (!rules.deny.is_empty() || rules.agents.is_some() || rules.repos.is_some()).then_some(rules)
+        (!rules.deny.is_empty() || rules.repos.is_some()).then_some(rules)
     }
 
     pub fn allows(&self, r: Rule) -> bool {
         !self.deny.iter().any(|d| d == r.key())
-    }
-
-    pub fn agent_allowed(&self, id: &str) -> bool {
-        self.agents
-            .as_ref()
-            .is_none_or(|a| a.iter().any(|x| x == id))
     }
 
     pub fn repo_allowed(&self, repo: &str) -> bool {
@@ -229,28 +220,6 @@ impl Rules {
         }
     }
 
-    fn refuse_agent(&self, id: &str) -> Result<(), String> {
-        if self.agent_allowed(id) {
-            return Ok(());
-        }
-        let allowed: Vec<&str> = self
-            .agents
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .map(|a| label_of(a))
-            .collect();
-        Err(if allowed.is_empty() {
-            format!("Your team doesn't allow any agent CLI. {ASK}")
-        } else {
-            format!(
-                "Your team doesn't allow {}. It allows {}.",
-                label_of(id),
-                allowed.join(", ")
-            )
-        })
-    }
-
     fn refuse_clone(&self, repo: &str) -> Result<(), String> {
         if self.repo_allowed(repo) {
             return Ok(());
@@ -309,27 +278,6 @@ impl Rules {
 /// Refuse `r` when the team has turned it off.
 pub fn check(r: Rule) -> Result<(), String> {
     current().map_or(Ok(()), |rules| rules.refuse(r))
-}
-
-/// May agent `id` run (and be connected)?
-pub fn agent_allowed(id: &str) -> bool {
-    current().is_none_or(|r| r.agent_allowed(id))
-}
-
-/// Refuse connecting an agent the team does not allow.
-pub fn check_agent(id: &str) -> Result<(), String> {
-    current().map_or(Ok(()), |rules| rules.refuse_agent(id))
-}
-
-fn label_of(id: &str) -> &str {
-    match id {
-        "copilot" => "GitHub Copilot",
-        _ => crate::acp::AGENTS
-            .iter()
-            .find(|a| a.id == id)
-            .map(|a| a.label)
-            .unwrap_or(id),
-    }
 }
 
 /// `owner/repo`, lower-case, from `owner/repo`, a github.com URL or an SSH remote.
@@ -398,15 +346,34 @@ pub fn status() -> Value {
     let h = held();
     match h.rules {
         None => {
-            json!({ "managed": false, "deny": [], "agents": null, "repos": null, "from": null })
+            json!({ "managed": false, "deny": [], "repos": null, "from": null })
         }
         Some(r) => json!({
             "managed": true,
             "deny": r.deny,
-            "agents": r.agents,
             "repos": r.repos,
             "from": (!h.email.is_empty()).then_some(h.email),
         }),
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_about_agents_are_dropped_and_the_rest_kept() {
+        let rules = Rules::from_json(&json!({
+            "deny": ["deleteChats", "exportPrompts", "connectAgents", "deleteNotes", "createNotes"],
+            "agents": ["claude"],
+        }))
+        .unwrap();
+        assert_eq!(rules.deny, ["exportPrompts"]);
+        assert!(rules.allows(Rule::DeletePrompts));
+        // Nothing left to enforce is no rules at all.
+        assert_eq!(
+            Rules::from_json(&json!({ "deny": ["createChats"], "agents": ["claude"] })),
+            None
+        );
+    }
+}

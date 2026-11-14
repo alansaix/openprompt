@@ -3,7 +3,6 @@ import type { Store } from '@/store';
 /** The onboarding steps a user can skip. `legal` is mandatory, so it is not here. */
 export const SETUP_SECTIONS = [
   { key: 'ides', label: 'Capture sources' },
-  { key: 'agent', label: 'Coding agent' },
   { key: 'github', label: 'GitHub' },
 ] as const;
 
@@ -18,21 +17,20 @@ export function incompleteSections(store: Store, githubConnected: boolean): Setu
   const s = store.settings;
   const done: Record<string, boolean> = {
     ides: Object.values(s?.sources ?? {}).some(Boolean),
-    agent: (s?.agents?.length ?? 0) > 0 || !!s?.agent,
     github: githubConnected,
   };
   return SETUP_SECTIONS.filter(sec => skipped.includes(sec.key) && !done[sec.key]);
 }
 
 /** Onboarding screens, in order. `done` is the closing checkmark, not a step. */
-export type SetupStep = 'ides' | 'agent' | 'github' | 'legal';
+export type SetupStep = 'ides' | 'github' | 'legal';
 
 /**
  * The screens this run shows. The agreement drops out once it has been
  * accepted for the current policy, so a resumed setup does not ask again.
  */
 export function onboardingSteps(legalAccepted: boolean): SetupStep[] {
-  const steps: SetupStep[] = ['ides', 'agent', 'github'];
+  const steps: SetupStep[] = ['ides', 'github'];
   if (!legalAccepted) steps.push('legal');
   return steps;
 }

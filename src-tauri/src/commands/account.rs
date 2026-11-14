@@ -59,7 +59,7 @@ pub async fn account_state(refresh: Option<bool>) -> Value {
     crate::account::snapshot(refresh)
 }
 
-/// Debounced plan check for UI events (switch project, Agent Mode, …).
+/// Debounced plan check for UI events (switch project, …).
 #[tauri::command(async)]
 pub fn account_sync() -> Value {
     crate::account::sync()

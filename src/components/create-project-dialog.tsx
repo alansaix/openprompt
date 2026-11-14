@@ -33,6 +33,11 @@ export function CreateProjectDialog({
   onOpenChange,
   onCreate,
   initialRoute = '',
+  mode = 'project',
+  repos = [],
+  watched = {},
+  initialFolders,
+  onAddRepos,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -43,7 +48,23 @@ export function CreateProjectDialog({
   onCreate: (name: string, folders: string[], link?: string) => void;
   /** Open straight onto one route's panel - the landing rows point at these. */
   initialRoute?: '' | 'new' | 'existing' | 'clone';
+  /**
+   * `repo` adds repositories to the list and makes no project: a repository
+   * comes first, and a project is made from repositories afterwards.
+   */
+  mode?: 'project' | 'repo';
+  /** Every repository on the OpenPrompt list, whether or not a project monitors it. */
+  repos?: string[];
+  /** Repository path → the project that already monitors it. */
+  watched?: Record<string, string>;
+  /** Repositories ticked when the dialog opens. */
+  initialFolders?: string[];
+  /** Puts them on the list, and answers with what the list calls them. */
+  onAddRepos?: (folders: string[]) => Promise<string[]>;
 }) {
+  // A project is a name and repositories already on the list. Adding a
+  // repository is the Repos tab's dialog, not a step of this one.
+  const repoMode = mode === 'repo';
   const [name, setName] = React.useState('');
   const [folders, setFolders] = React.useState<string[]>([]);
   /** Set by a Create attempt; the missing-field states clear themselves as fields fill. */
@@ -83,7 +104,8 @@ export function CreateProjectDialog({
 
   // The same project may already be on another of the user's devices: same
   // name, or a repository in common. Asked, never assumed from the name.
-  const found = useProjectMatches(name, folders);
+  // Only a project is matched against the account's other devices.
+  const found = useProjectMatches(name, repoMode ? [] : folders);
   /** The uid to join, or '' for a separate project. */
   const [choice, setChoice] = React.useState('');
   /** Set once the user picks; until then the choice follows what was found. */
@@ -100,6 +122,12 @@ export function CreateProjectDialog({
   React.useEffect(() => {
     if (dialogOpen) setTab(listed && initialRoute === 'new' ? 'clone' : initialRoute);
   }, [dialogOpen, initialRoute, listed]);
+
+  const startWith = (initialFolders ?? []).join('\n');
+  React.useEffect(() => {
+    if (!dialogOpen || !startWith) return;
+    setFolders(startWith.split('\n'));
+  }, [dialogOpen, startWith]);
 
   React.useEffect(() => {
     if (!dialogOpen) return;
@@ -201,6 +229,8 @@ export function CreateProjectDialog({
     setExistingPath('');
     setExistingError('');
     setSource('existing');
+    // On the Repos tab this is the add itself, not a draft for the footer button.
+    if (repoMode) void onAddRepos?.([path]);
   };
 
   /** Pick the folder the new repository is created *in*. */
@@ -231,6 +261,7 @@ export function CreateProjectDialog({
       setName(current => current.trim() || made.name.slice(0, MAX_PROJECT_NAME_LEN));
       setInitIdentity(made.identity ?? '');
       setSource('new');
+      if (repoMode) void onAddRepos?.([made.path]);
     } catch (e) {
       setInitError(String(e));
     } finally {
@@ -253,6 +284,7 @@ export function CreateProjectDialog({
       setName(n => n.trim() || cloned.name.slice(0, MAX_PROJECT_NAME_LEN));
       setRepo('');
       setSource('clone');
+      if (repoMode) void onAddRepos?.([cloned.path]);
     } catch (e) {
       setCloneError(String(e));
     } finally {
@@ -269,6 +301,13 @@ export function CreateProjectDialog({
   const create = () => {
     if (busy) return;
     setTried(true);
+    if (repoMode) {
+      if (folders.length === 0) return;
+      // Each route already saved its repository. This only closes.
+      reset();
+      onOpenChange(false);
+      return;
+    }
     if (!name.trim()) {
       document.getElementById('new-project-name')?.focus();
       return;
@@ -288,7 +327,9 @@ export function CreateProjectDialog({
     >
       <AlertDialogContent className="grid max-h-[calc(100dvh-2rem)] w-[calc(100vw-1.5rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-5 overflow-hidden sm:!max-w-lg">
         <AlertDialogHeader className="relative w-full place-items-start text-left">
-          <AlertDialogTitle className="pr-8 text-lg font-semibold">Create Project</AlertDialogTitle>
+          <AlertDialogTitle className="pr-8 text-lg font-semibold">
+            {repoMode ? 'Add Repository' : 'Create Project'}
+          </AlertDialogTitle>
           <button
             type="button"
             className="absolute top-0 right-0 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
@@ -303,7 +344,7 @@ export function CreateProjectDialog({
         {/* overflow-y-auto forces overflow-x too, so the invalid ring on a full-width
             input clips at the edges - the negative margin buys it room to draw. */}
         <div className="-mx-1 flex w-[calc(100%+0.5rem)] min-h-0 flex-col gap-4 overflow-y-auto px-1 text-left">
-          <div className="flex flex-col gap-4">
+          <div className={cn('flex flex-col gap-4', repoMode && 'hidden')}>
             <Label htmlFor="new-project-name" className="font-normal text-muted-foreground">
               Project Name
             </Label>
@@ -335,17 +376,17 @@ export function CreateProjectDialog({
 
           <div className="flex flex-col gap-4">
             <Label className="font-normal text-muted-foreground">
-              Select Folder(s){' '}
+              {repoMode ? 'Repositories' : 'Select Repositories'}{' '}
               <span className="tabular-nums">
                 ({folders.length}/{MAX_PROJECT_FOLDERS})
               </span>
             </Label>
             {foldersMissing && (
               <p role="alert" className="-mt-2 text-xs text-destructive">
-                Add a folder
+                {repoMode ? 'Add a folder' : 'Select a repository'}
               </p>
             )}
-            {source !== '' && (
+            {repoMode && source !== '' && (
               <p className="-mt-2 text-xs text-muted-foreground">
                 {source === 'new'
                   ? 'Started as a new repository.'
@@ -355,7 +396,48 @@ export function CreateProjectDialog({
                 Remove the folders below to start this project a different way.
               </p>
             )}
-            <div className="flex flex-col gap-2">
+            {!repoMode && repos.length === 0 && (
+              <p className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
+                Add a repository on the Repos tab first. A project only monitors repositories
+                already in OpenPrompt.
+              </p>
+            )}
+            {!repoMode && repos.length > 0 && (
+              <ul className="flex max-h-40 flex-col divide-y overflow-y-auto rounded-md border">
+                {repos.map(r => {
+                  const owner = watched[r];
+                  const on = folders.includes(r);
+                  return (
+                    <li key={r}>
+                      <label
+                        className={cn(
+                          'flex items-center gap-2 px-3 py-2 text-sm',
+                          owner ? 'text-muted-foreground' : 'cursor-pointer hover:bg-muted/60'
+                        )}
+                      >
+                        <input
+                          type="checkbox"
+                          className="size-4 shrink-0 accent-primary"
+                          checked={on}
+                          disabled={!!owner || (!on && folders.length >= MAX_PROJECT_FOLDERS)}
+                          onChange={() =>
+                            setFolders(on ? folders.filter(x => x !== r) : [...folders, r])
+                          }
+                        />
+                        <span className="min-w-0 flex-1 truncate" title={r}>
+                          {r.split(/[/\\]/).filter(Boolean).pop() ?? r}
+                        </span>
+                        {owner && (
+                          <span className="shrink-0 text-xs text-muted-foreground">In {owner}</span>
+                        )}
+                      </label>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {/* The routes make or find a repository, so only that dialog shows them. */}
+            <div className={cn('flex flex-col gap-2', !repoMode && 'hidden')}>
               <div className="grid min-w-0 grid-cols-3 gap-2">
                 {(
                   [
@@ -713,7 +795,7 @@ export function CreateProjectDialog({
             Cancel
           </AlertDialogCancel>
           <AlertDialogAction className="h-9" disabled={busy} onClick={create}>
-            Create
+            {repoMode ? 'Add' : 'Create'}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

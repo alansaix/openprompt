@@ -567,4 +567,3 @@ pub fn report_since(conn: &Connection, project_id: &str, from_ms: i64) -> Value 
         "commits": commits,
     })
 }
-

@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button';
 
 type Route = 'new' | 'existing' | 'clone';
 
-/** Agent-first landing: no project yet, so the only move is pointing at a folder. */
+/** The landing with no repository yet: the only move is adding one. A project comes later. */
 export function AgentLanding({ onStart }: { onStart: (route?: Route) => void }) {
   const tasks: [Route, string, string, typeof FolderIcon][] = [
     ['existing', 'Work in a folder I already have', 'Any folder - repository or not', FolderIcon],
@@ -23,8 +23,8 @@ export function AgentLanding({ onStart }: { onStart: (route?: Route) => void }) 
           Let's get something shipped
         </h1>
         <p className="pt-3 text-sm text-muted-foreground text-balance">
-          A project is a folder OpenPrompt watches. Point it at one and your agent, your prompts,
-          and the git history all land in the same place.
+          Add a repository and work in it with git. Put it in a project when you want the prompts
+          you send about it, in any AI tool, captured beside its history.
         </p>
 
         {/* The composer shape from the first run: one card, actions along its floor. */}
@@ -45,7 +45,7 @@ export function AgentLanding({ onStart }: { onStart: (route?: Route) => void }) 
               variant="ghost"
               size="icon"
               className="size-8 text-muted-foreground hover:text-foreground"
-              aria-label="Create a project"
+              aria-label="Add a repository"
               onClick={() => onStart()}
             >
               <PlusIcon className="size-4" />

@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { useTheme } from 'next-themes';
 import {
   AppWindowIcon,
-  BotIcon,
   CreditCardIcon,
   GitBranchIcon,
   MonitorIcon,
@@ -21,7 +20,6 @@ import { check } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { getVersion } from '@tauri-apps/api/app';
 
-import { AgentSetup } from '@/components/agent-setup';
 import { GithubCard } from '@/components/github-card';
 import { IdeIndexCard } from '@/components/ide-index-card';
 import { LegalView } from '@/components/legal-view';
@@ -46,39 +44,24 @@ import {
   SidebarProvider,
 } from '@/components/ui/sidebar';
 import {
+  CAPTURE_SOURCES,
   SettingsChoiceTile,
   SettingsSection,
+  SourceLogo,
   settingsBodyTextClass,
   settingsChoiceRowClass,
   settingsFieldLabelClass,
   settingsPageClass,
+  sourceMeta,
 } from '@/components/workspace/shared';
 import { cn } from '@/lib/utils';
 import { getStore, saveSettings, type Settings, type Store } from '@/store';
 
-/** The Settings page: appearance, Enhance/Commit, GitHub, capture, app behaviour. */
-const CAPTURE_SOURCES = [
-  ['claude', 'Claude Desktop'],
-  ['cursor', 'Cursor'],
-  ['antigravity', 'Antigravity'],
-  ['codex', 'Codex'],
-  ['vscode', 'VS Code'],
-] as const;
-
 export type SettingsNavId =
-  | 'plan'
-  | 'agents'
-  | 'capture'
-  | 'notch'
-  | 'appearance'
-  | 'app'
-  | 'github'
-  | 'permissions'
-  | 'privacy';
+  'plan' | 'capture' | 'notch' | 'appearance' | 'app' | 'github' | 'permissions' | 'privacy';
 
 const SETTINGS_NAV: { id: SettingsNavId; label: string; icon: LucideIcon }[] = [
   { id: 'plan', label: 'Plan', icon: CreditCardIcon },
-  { id: 'agents', label: 'Agents', icon: BotIcon },
   { id: 'capture', label: 'Capture', icon: ScanTextIcon },
   { id: 'notch', label: 'Notch', icon: PanelRightIcon },
   { id: 'appearance', label: 'Appearance', icon: SunIcon },
@@ -88,6 +71,7 @@ const SETTINGS_NAV: { id: SettingsNavId; label: string; icon: LucideIcon }[] = [
   { id: 'privacy', label: 'Privacy', icon: ScaleIcon },
 ];
 
+/** The Settings page: plan, capture, the notch, appearance, app behaviour, GitHub. */
 export function SettingsView({
   settings,
   onSaved,
@@ -98,7 +82,7 @@ export function SettingsView({
   onSaved: (s: Store) => void;
   /** Run the welcome guide again, whatever became of it the first time. */
   onStartTour: () => void;
-  /** Deep link target, e.g. the nav's "Connect to OpenPrompt". */
+  /** Deep link target, e.g. the workspace's way to the capture switches. */
   initialSection?: SettingsNavId;
 }) {
   const s: Settings = settings ?? { autostart: false, background: true };
@@ -114,10 +98,15 @@ export function SettingsView({
   // A team can keep capture on: a switch that is on cannot be turned off.
   const captureLocked = !useTeamRules().can('changeCapture');
   const [platform, setPlatform] = useState('');
+  /** Which tools are on this machine; a tool is assumed present until this says otherwise. */
+  const [found, setFound] = useState<Record<string, boolean>>({});
   useEffect(() => {
     setMounted(true);
     invoke<string>('platform')
       .then(setPlatform)
+      .catch(() => {});
+    invoke<Record<string, boolean>>('detect_ides')
+      .then(setFound)
       .catch(() => {});
   }, []);
   const save = async (patch: Partial<Settings>) => {
@@ -168,24 +157,6 @@ export function SettingsView({
             </>
           )}
 
-          {section === 'agents' && (
-            <>
-              <SettingsSection
-                title="Agent CLIs"
-                description="Connect a CLI to OpenPrompt to use it in the chat. Each one runs under your own account with its vendor."
-              >
-                <AgentSetup />
-              </SettingsSection>
-              <SettingsSection
-                title="Enhance & Commit"
-                description="Use a connected CLI, or the OpenPrompt API."
-              >
-                <AgentSetup showRoster={false} onFeature={patch => void save(patch)} />
-              </SettingsSection>
-              <IdeIndexCard />
-            </>
-          )}
-
           {section === 'notch' && <NotchSettingsCard platform={platform} />}
 
           {section === 'appearance' && (
@@ -217,7 +188,7 @@ export function SettingsView({
               </SettingsSection>
               <SettingsSection
                 title="Tour"
-                description="Walk through each tab, then connecting an agent."
+                description="Walk through each tab of a project."
                 action={
                   <Button variant="outline" size="sm" onClick={onStartTour}>
                     Start tour
@@ -270,8 +241,8 @@ export function SettingsView({
 
           {section === 'permissions' && (
             <PermissionsCard
-              kinds={['ide', 'cli']}
-              description="Connected CLIs and IDE monitoring. Revoke asks again next time."
+              kinds={['ide', 'project']}
+              description="Monitoring your AI tools, and each project's folders. Revoke asks again next time."
             />
           )}
 
@@ -279,7 +250,7 @@ export function SettingsView({
             <>
               <SettingsSection
                 title="Capture engines"
-                description="How prompts are saved from your IDEs."
+                description="How OpenPrompt reads what you type."
               >
                 <div className="space-y-4">
                   <div className="flex items-start gap-3">
@@ -292,9 +263,12 @@ export function SettingsView({
                     />
                     <div className="space-y-1">
                       <Label htmlFor="engine-disk" className={settingsFieldLabelClass}>
-                        IDE transcripts
+                        Session files
                       </Label>
-                      <p className={settingsBodyTextClass}>Watch on-disk chat logs.</p>
+                      <p className={settingsBodyTextClass}>
+                        Read the chat and session files your tools keep on this machine. Every
+                        captured prompt comes from here.
+                      </p>
                     </div>
                   </div>
                   <div className="flex items-start gap-3">
@@ -319,28 +293,41 @@ export function SettingsView({
                 </div>
               </SettingsSection>
               <SettingsSection
-                title="Capture sources"
-                description="Which apps save prompts to the active project."
+                title="Monitored tools"
+                description="The IDEs and CLI tools whose prompts are saved to your projects. A tool is captured wherever you use it, inside an editor or in your own terminal."
               >
                 <div className="space-y-3">
-                  {CAPTURE_SOURCES.map(([key, label]) => (
-                    <div key={key} className="flex items-center gap-3">
-                      <Checkbox
-                        id={`src-${key}`}
-                        checked={s.sources?.[key] !== false}
-                        disabled={captureLocked && s.sources?.[key] !== false}
-                        title={captureLocked ? LOCKED_BY_TEAM : undefined}
-                        onCheckedChange={v =>
-                          save({ sources: { ...s.sources, [key]: v === true } })
-                        }
-                      />
-                      <Label htmlFor={`src-${key}`} className={settingsFieldLabelClass}>
-                        {label}
-                      </Label>
-                    </div>
-                  ))}
+                  {CAPTURE_SOURCES.map(key => {
+                    const meta = sourceMeta(key);
+                    const on = s.sources?.[key] !== false;
+                    return (
+                      <div key={key} className="flex items-start gap-3">
+                        <Checkbox
+                          id={`src-${key}`}
+                          className="mt-0.5"
+                          checked={on}
+                          disabled={captureLocked && on}
+                          title={captureLocked ? LOCKED_BY_TEAM : undefined}
+                          onCheckedChange={v =>
+                            save({ sources: { ...s.sources, [key]: v === true } })
+                          }
+                        />
+                        <div className="min-w-0 space-y-1">
+                          <Label htmlFor={`src-${key}`} className={settingsFieldLabelClass}>
+                            <SourceLogo source={key} />
+                            {meta.label}
+                            {found[key] === false && (
+                              <span className="text-xs text-muted-foreground">Not installed</span>
+                            )}
+                          </Label>
+                          <p className={settingsBodyTextClass}>{meta.covers}</p>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </SettingsSection>
+              <IdeIndexCard />
             </>
           )}
 

@@ -1,4 +1,6 @@
-//! Per-agent usage, plans, and limit-aware routing for Agent Mode.
+//! Plans and limits of the AI tools on this machine, as each provider (or the
+//! files its own app keeps) reports them: the notch's rings and the limits
+//! panel. Read-only, under the sign-in the tool already has.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -8,27 +10,7 @@ use serde_json::{json, Value};
 
 use crate::store::now_ms;
 
-const DAY_MS: u64 = 24 * 60 * 60 * 1000;
-const WEEK_MS: u64 = 7 * DAY_MS;
-
-/// How long a limit error keeps an agent out of preferred routing.
-const COOLDOWN_MS: u64 = 30 * 60 * 1000;
-
-/// Consecutive failures before an agent is treated as down rather than unlucky.
-const ERROR_STREAK: usize = 2;
-
-/// How long a broken agent sits out. Shorter than a quota cooldown - it is a
-/// guess that something is wrong, not a provider telling us so.
-const ERROR_COOLDOWN_MS: u64 = 5 * 60 * 1000;
-
-// ---- pipeline call log (our own traffic through the agents) ----
-
-fn log_path() -> PathBuf {
-    crate::paths::app_data_dir().join("agent-usage.json")
-}
-
-/// In-memory copy of the log, written through on every record.
-static LOG: Mutex<Option<Value>> = Mutex::new(None);
+const WEEK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// A snapshot with the time it was taken, so a reader can judge staleness.
 type Cached<T> = (u64, Option<T>);
@@ -44,7 +26,7 @@ static LIVE_SNAPS: Mutex<Option<HashMap<&'static str, Cached<Value>>>> = Mutex::
 static CODEX_RL_SNAP: Mutex<Option<Cached<Value>>> = Mutex::new(None);
 static CLAUDE_MEASURED: Mutex<Option<HashMap<PathBuf, Measured>>> = Mutex::new(None);
 
-/// Drop cached provider snapshots so the next [`usage`] call re-reads quotas.
+/// Drop cached provider snapshots so the next read asks the providers again.
 ///
 /// Every cache lock here is taken poisoned-or-not: one panic in a provider
 /// fetch would otherwise wedge Refresh for the rest of the process.
@@ -54,170 +36,29 @@ pub fn invalidate_usage_cache() {
     *CLAUDE_MEASURED.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-fn with_log<R>(f: impl FnOnce(&mut Value) -> R) -> R {
-    let mut guard = LOG.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.is_none() {
-        *guard = Some(
-            std::fs::read_to_string(log_path())
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_else(|| json!({})),
-        );
-    }
-    f(guard.as_mut().unwrap())
+/// Why Claude Code's limits cannot be read, when the reason is its sign-in.
+/// Found again on every read, so it is kept only while the app runs.
+static CLAUDE_SIGN_IN_NOTE: Mutex<Option<&'static str>> = Mutex::new(None);
+
+fn note_claude_sign_in(problem: Option<&'static str>) {
+    *CLAUDE_SIGN_IN_NOTE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = problem;
 }
 
-fn save_log(log: &Value) {
-    let p = log_path();
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Ok(body) = serde_json::to_string(log) {
-        let _ = std::fs::write(p, body);
-    }
-}
-
-/// Record one pipeline call: `"ok"`, `"limit"`, or `"error"`.
-pub fn record(agent_id: &str, outcome: &str) {
-    let now = now_ms();
-    with_log(|log| {
-        let entry = &mut log[agent_id];
-        if !entry.is_object() {
-            *entry = json!({ "calls": [] });
-        }
-        if let Some(calls) = entry["calls"].as_array_mut() {
-            calls.push(json!([now, outcome]));
-            calls.retain(|c| c[0].as_u64().unwrap_or(0) > now.saturating_sub(WEEK_MS));
-        }
-        if outcome == "limit" {
-            entry["cooldownUntil"] = json!(now + COOLDOWN_MS);
-        } else if outcome == "error" && trailing_errors(entry) >= ERROR_STREAK {
-            // An agent that fails every time was still being picked first on every
-            // run, so each run opened by burning an attempt on it.
-            entry["cooldownUntil"] = json!(now + ERROR_COOLDOWN_MS);
-        }
-        save_log(log);
-    });
-}
-
-/// Agents whose provider reports no quota: their usage is what our own turns
-/// through the connected CLI spent, measured from this log.
-const RELAY_MEASURED: [&str; 1] = ["copilot"];
-
-/// Record the tokens one of our turns spent on an agent.
-pub fn record_tokens(agent_id: &str, tokens: u64) {
-    if tokens == 0 || !RELAY_MEASURED.contains(&agent_id) {
-        return;
-    }
-    with_log(|log| {
-        push_tokens(&mut log[agent_id], now_ms(), tokens);
-        save_log(log);
-    });
-}
-
-/// Append one turn's tokens to an agent's log entry, keeping a week.
-fn push_tokens(entry: &mut Value, now: u64, tokens: u64) {
-    if !entry.is_object() {
-        *entry = json!({ "calls": [] });
-    }
-    if !entry["tokens"].is_array() {
-        entry["tokens"] = json!([]);
-    }
-    if let Some(rows) = entry["tokens"].as_array_mut() {
-        rows.push(json!([now, tokens]));
-        rows.retain(|r| r[0].as_u64().unwrap_or(0) > now.saturating_sub(WEEK_MS));
-    }
-}
-
-/// Our turns through a relay-measured agent, in the Claude `measured` shape.
-/// `None` for every other agent, or before the first turn.
-pub fn relay_measured(agent_id: &str) -> Option<Value> {
-    if !RELAY_MEASURED.contains(&agent_id) {
+/// The sign-in a tool's limits are waiting on, in words for the user.
+pub fn sign_in_problem(tool: &str) -> Option<&'static str> {
+    if tool != "claude" {
         return None;
     }
-    let now = now_ms();
-    with_log(|log| measured_of(&log[agent_id]["tokens"], now))
+    *CLAUDE_SIGN_IN_NOTE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
-fn measured_of(rows: &Value, now: u64) -> Option<Value> {
-    let rows = rows.as_array()?;
-    let since = |ms: u64| {
-        rows.iter()
-            .filter(|r| r[0].as_u64().unwrap_or(0) > now.saturating_sub(ms))
-            .fold((0u64, 0u64), |(t, n), r| {
-                (t + r[1].as_u64().unwrap_or(0), n + 1)
-            })
-    };
-    let (t5, r5) = since(5 * 60 * 60 * 1000);
-    let (t7, r7) = since(WEEK_MS);
-    (r7 > 0).then(|| {
-        json!({
-            "tokens5h": t5, "requests5h": r5,
-            "tokens7d": t7, "requests7d": r7,
-            "source": "chats",
-        })
-    })
-}
-
-/// How many calls in a row this agent has failed. Any success resets it.
-fn trailing_errors(entry: &Value) -> usize {
-    entry["calls"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .rev()
-        .take_while(|c| c[1].as_str() == Some("error"))
-        .count()
-}
-
-/// Provider window this full counts as quota over for routing.
-const EXHAUSTED_PCT: f64 = 95.0;
-
-/// Agents the provider already says are out of budget.
-pub fn exhausted() -> Vec<String> {
-    crate::acp::AGENTS
-        .iter()
-        .filter(|a| windows_exhausted_until(&provider_windows(a.id)).is_some())
-        .map(|a| a.id.to_string())
-        .collect()
-}
-
-/// Agents to steer around (cooldown or quota over).
-pub fn cooling() -> Vec<String> {
-    let now = now_ms();
-    let mut out: Vec<String> = with_log(|log| {
-        log.as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(_, e)| e["cooldownUntil"].as_u64().is_some_and(|t| t > now))
-            .map(|(id, _)| id.clone())
-            .collect()
-    });
-    for id in exhausted() {
-        if !out.iter().any(|x| x == &id) {
-            out.push(id);
-        }
-    }
-    out
-}
-
-/// When provider windows say quota over, until the latest reset.
-fn windows_exhausted_until(windows: &[Value]) -> Option<u64> {
-    windows
-        .iter()
-        .filter(|w| w["soft"] != true)
-        .filter(|w| w["usedPercent"].as_f64().unwrap_or(0.0) >= EXHAUSTED_PCT)
-        .map(|w| {
-            w["resetsAt"]
-                .as_u64()
-                .unwrap_or_else(|| now_ms() + COOLDOWN_MS)
-        })
-        .max()
-}
-
-/// Provider-reported limit windows for one agent (cached) - the notch's rings.
-pub fn provider_windows(agent_id: &str) -> Vec<Value> {
-    match agent_id {
+/// Provider-reported limit windows for one tool (cached) - the notch's rings.
+pub fn provider_windows(tool: &str) -> Vec<Value> {
+    match tool {
         "codex" => codex_rate_limits_cached()
             .map(|rl| codex_windows(&rl))
             .unwrap_or_default(),
@@ -963,8 +804,11 @@ fn keychain_credentials() -> Result<Option<String>, ()> {
 /// What to tell the user when Claude Code has no usable sign-in. Claude Code
 /// itself says "OAuth session expired and could not be refreshed" at run time;
 /// this is found *before* the run, from the same token the usage screen uses.
-pub const CLAUDE_SIGN_IN: &str =
+const CLAUDE_SIGN_IN: &str =
     "Claude Code's sign-in has expired. Run `claude` in a terminal and `/login`, then Refresh.";
+
+const CLAUDE_SIGNED_OUT: &str =
+    "Claude Code isn't signed in. Run `claude` in a terminal and `/login`, then Refresh.";
 
 fn claude_usage(token: &str) -> (Option<u16>, Option<Value>) {
     http_get_status(
@@ -980,10 +824,10 @@ fn note_claude_usage(status: Option<u16>, body: Option<Value>) -> Option<Value> 
     match status {
         // 403 is access denied, not proof the sign-in is gone.
         Some(401) => {
-            crate::acp::note_auth_error("claude", Some(CLAUDE_SIGN_IN));
+            note_claude_sign_in(Some(CLAUDE_SIGN_IN));
         }
         Some(s) if s < 400 => {
-            crate::acp::note_auth_error("claude", None);
+            note_claude_sign_in(None);
         }
         _ => {}
     }
@@ -1047,7 +891,7 @@ fn fetch_claude_or_cli(dir: &std::path::Path) -> Option<Value> {
     // A known signed-out account, or a secondary profile, does not get a
     // `claude /usage` process. That command is the fallback when the endpoint
     // for the default account answered nothing.
-    if claude_profile_slug(dir).is_some() || crate::acp::auth_error_of("claude").is_some() {
+    if claude_profile_slug(dir).is_some() || sign_in_problem("claude").is_some() {
         return body;
     }
     claude_cli_body(dir).or(body)
@@ -1062,10 +906,7 @@ fn fetch_claude_dir(dir: &std::path::Path) -> Option<Value> {
         Ok(Some(loaded)) => loaded,
         Ok(None) => {
             if claude_profile_slug(dir).is_none() {
-                crate::acp::note_auth_error(
-                    "claude",
-                    Some("Claude Code isn't signed in. Run `claude` in a terminal and `/login`, then Refresh."),
-                );
+                note_claude_sign_in(Some(CLAUDE_SIGNED_OUT));
             }
             return None;
         }
@@ -1076,7 +917,7 @@ fn fetch_claude_dir(dir: &std::path::Path) -> Option<Value> {
         Ok(token) => token,
         Err(ClaudeRefresh::Dead) => {
             if claude_profile_slug(dir).is_none() {
-                crate::acp::note_auth_error("claude", Some(CLAUDE_SIGN_IN));
+                note_claude_sign_in(Some(CLAUDE_SIGN_IN));
             }
             return None;
         }
@@ -1097,7 +938,7 @@ fn fetch_claude_dir(dir: &std::path::Path) -> Option<Value> {
             }
             ClaudeRefresh::Dead => {
                 if claude_profile_slug(dir).is_none() {
-                    crate::acp::note_auth_error("claude", Some(CLAUDE_SIGN_IN));
+                    note_claude_sign_in(Some(CLAUDE_SIGN_IN));
                 }
                 return None;
             }
@@ -1961,14 +1802,6 @@ fn antigravity_call(port: u16, csrf: &str, method: &str) -> Option<Value> {
         .ok()
 }
 
-/// What the user can do so a connected agent's usage shows, when the fix is
-/// theirs and no sign-in covers it: Antigravity's quota comes from the running
-/// app. The agent rows show it beside the agent, onboarding included.
-pub fn usage_hint(agent_id: &str) -> Option<&'static str> {
-    (agent_id == "antigravity" && cfg!(unix) && antigravity_server().is_none())
-        .then_some("Usage shows while the Antigravity app is open.")
-}
-
 /// Antigravity quota summary + plan from the running IDE.
 fn antigravity_live_fetch() -> Option<Value> {
     let (csrf, ports) = antigravity_server()?;
@@ -2239,84 +2072,38 @@ fn claude_measured() -> Option<Value> {
     })
 }
 
-/// Captured prompts by this source in the last 24h / 7d.
-fn prompt_counts(conn: &rusqlite::Connection, source: &str) -> (u64, u64) {
-    let now = now_ms();
-    let count = |since: u64| -> u64 {
-        conn.query_row(
-            "SELECT COUNT(*) FROM prompts WHERE source = ?1 AND at > ?2",
-            rusqlite::params![source, since as i64],
-            |r| r.get::<_, i64>(0),
-        )
-        .unwrap_or(0) as u64
-    };
-    (count(now - DAY_MS), count(now - WEEK_MS))
-}
-
-/// What kind of limit each provider meters.
-fn limit_kinds(agent_id: &str) -> &'static str {
-    match agent_id {
-        "claude" => "5-hour + weekly windows",
-        "codex" => "5-hour + weekly windows",
-        "cursor" => "monthly included-usage quota",
-        "antigravity" => "5-hour + weekly model-pool quotas",
-        _ => "provider quota",
+/// What makes a tool's limits appear, for a tool that reports none yet.
+pub fn empty_note(tool: &str) -> &'static str {
+    match tool {
+        "copilot" => "Run Copilot once to see usage.",
+        "claude" => "Sign in to Claude Code to see usage.",
+        "claude-desktop" => "Open the Claude app to see its usage.",
+        "codex" => "Run Codex once to see usage.",
+        "cursor" => "Sign in to Cursor to see usage.",
+        "antigravity" => "Usage shows while the Antigravity app is open.",
+        _ => "Waiting for the first reading…",
     }
 }
 
-/// One row per **connected** agent: plan, provider windows, activity, cooldown.
-pub fn usage() -> Value {
-    // Only the Settings roster — disconnected CLIs stay out of the Usage panel.
-    let connected = crate::acp::available_agent_ids();
-    let installed = crate::acp::installed_agent_ids();
-    let conn = crate::db::open().ok();
-    let now = now_ms();
+/// One row per AI tool found on this machine: its plan and the limit windows
+/// its provider reports - the limits panel beside the captures.
+pub fn rows() -> Value {
     let codex_rl = codex_rate_limits_cached();
-
-    let rows: Vec<Value> = crate::acp::AGENTS
-        .iter()
-        .filter(|a| connected.contains(&a.id))
-        .map(|a| {
-            let (p24, p7) = conn
-                .as_ref()
-                .map(|c| prompt_counts(c, a.id))
-                .unwrap_or((0, 0));
-            let (calls24, calls7, limits7, cooldown) = with_log(|log| {
-                let calls = log[a.id]["calls"].as_array().cloned().unwrap_or_default();
-                let since = |ms: u64| {
-                    calls
-                        .iter()
-                        .filter(move |c| c[0].as_u64().unwrap_or(0) > now.saturating_sub(ms))
-                };
-                (
-                    since(DAY_MS).count(),
-                    since(WEEK_MS).count(),
-                    since(WEEK_MS).filter(|c| c[1] == "limit").count(),
-                    log[a.id]["cooldownUntil"].as_u64().filter(|t| *t > now),
-                )
-            });
-            let (plan, windows, measured) = match a.id {
+    let rows: Vec<Value> = crate::tools::present_ids()
+        .into_iter()
+        .filter_map(crate::tools::tool)
+        .map(|tool| {
+            let (plan, windows) = match tool.id {
                 "codex" => (
                     codex_plan(codex_rl.as_ref()),
                     codex_rl.as_ref().map(codex_windows).unwrap_or_default(),
-                    Value::Null,
                 ),
-                "claude" => {
-                    let windows = claude_cached_windows();
-                    // Unreachable endpoint → fall back to tokens from session logs.
-                    let measured = if windows.is_empty() {
-                        claude_measured().unwrap_or(Value::Null)
-                    } else {
-                        Value::Null
-                    };
-                    (claude_plan(), windows, measured)
-                }
+                "claude" => (claude_plan(), claude_cached_windows()),
                 "cursor" => {
                     let live = live_cached("cursor", cursor_live_fetch);
                     (
                         live.as_ref().and_then(cursor_plan),
                         live.as_ref().map(cursor_windows).unwrap_or_default(),
-                        Value::Null,
                     )
                 }
                 "antigravity" => {
@@ -2325,50 +2112,35 @@ pub fn usage() -> Value {
                         live.as_ref()
                             .and_then(|v| v["plan"].as_str().map(str::to_string)),
                         live.as_ref().map(antigravity_windows).unwrap_or_default(),
-                        Value::Null,
                     )
                 }
                 "copilot" => {
                     let user = copilot_user();
-                    let windows = user.as_ref().map(copilot_windows).unwrap_or_default();
-                    // No quota file yet: tokens from turns run through OpenPrompt.
-                    let measured = if windows.is_empty() {
-                        relay_measured(a.id).unwrap_or(Value::Null)
-                    } else {
-                        Value::Null
-                    };
-                    (user.as_ref().and_then(copilot_plan_name), windows, measured)
+                    (
+                        user.as_ref().and_then(copilot_plan_name),
+                        user.as_ref().map(copilot_windows).unwrap_or_default(),
+                    )
                 }
-                _ => (None, vec![], relay_measured(a.id).unwrap_or(Value::Null)),
+                _ => (None, vec![]),
             };
-            // provider-reported "quota over" - the proactive switch signal
-            let exhausted = windows_exhausted_until(&windows);
-            // What would make a run on this agent fail before it starts: a
-            // sign-in the agent itself reported as gone. Shown ahead of the
-            // run, not after it.
-            let problem = crate::acp::problem_of(a.id);
+            // Claude's endpoint unreachable: tokens counted from its session logs.
+            let measured = (tool.id == "claude" && windows.is_empty())
+                .then(claude_measured)
+                .flatten();
+            // Nothing to show: the sign-in to fix, else what makes it appear.
+            let note = windows
+                .is_empty()
+                .then(|| sign_in_problem(tool.id).unwrap_or_else(|| empty_note(tool.id)));
             json!({
-                "id": a.id,
-                "label": a.label,
-                "problem": problem,
-                "installed": installed.contains(&a.id),
+                "id": tool.id,
+                "label": tool.label,
                 // subscription tier as the provider (or its local files) names it
                 "plan": plan,
-                "limitKinds": limit_kinds(a.id),
-                // provider-reported gauges - every agent has a live source now
                 "windows": windows,
-                    // Claude session-log usage when the live endpoint is unreachable.
                 "measured": measured,
-                "prompts24h": p24,
-                "prompts7d": p7,
-                "pipelineCalls24h": calls24,
-                "pipelineCalls7d": calls7,
-                "limitHits7d": limits7,
-                "cooldownUntil": cooldown,
-                "exhaustedUntil": exhausted,
+                "note": note,
             })
         })
         .collect();
     Value::Array(rows)
 }
-

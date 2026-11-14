@@ -769,7 +769,8 @@ pub(crate) fn restore_appstarting_cursor() {
 const APPSTARTING_TAIL_MS: u64 = 2500;
 
 #[cfg(windows)]
-static APPSTARTING_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static APPSTARTING_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 #[cfg(windows)]
 static APPSTARTING_LAST_SPAWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// `true` while the arrow is standing in for the system app-starting cursor.
@@ -804,8 +805,8 @@ fn note_spawn() {
 #[cfg(windows)]
 fn set_appstarting_arrow(on: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        CopyIcon, LoadCursorW, SetSystemCursor, SystemParametersInfoW, HCURSOR, HICON,
-        IDC_ARROW, OCR_APPSTARTING, SPI_SETCURSORS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        CopyIcon, LoadCursorW, SetSystemCursor, SystemParametersInfoW, HCURSOR, HICON, IDC_ARROW,
+        OCR_APPSTARTING, SPI_SETCURSORS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     };
     let Ok(mut swapped) = APPSTARTING_SWAPPED.lock() else {
         return;
@@ -1145,20 +1146,18 @@ extern "system" {
 
 /// What [`command`] starts for a program: the executable, the arguments that go
 /// before the caller's, and the environment its launcher would have set.
-pub(crate) struct Launch {
-    pub program: OsString,
-    pub args: Vec<OsString>,
-    pub env: Vec<(&'static str, OsString)>,
+struct Launch {
+    program: OsString,
+    args: Vec<OsString>,
+    env: Vec<(&'static str, OsString)>,
 }
 
-/// [`command`]'s choice of what to run, for a spawner that is not a
-/// [`Command`] - the agent terminal's pseudo console.
-pub(crate) fn launch(program: impl AsRef<OsStr>) -> Launch {
+/// [`command`]'s choice of what to run.
+fn launch(program: impl AsRef<OsStr>) -> Launch {
     let program = launch_program(program.as_ref());
-    // A `.cmd` shim is cmd.exe. Connecting an agent runs several of them
-    // (`--version`, then the adapter), and each one paints a console for a
-    // frame even with CREATE_NO_WINDOW. The shim's only job is to run node
-    // on a script, so do that directly and cmd.exe never starts.
+    // A `.cmd` shim is cmd.exe, and it paints a console for a frame even with
+    // CREATE_NO_WINDOW. The shim's only job is to run node on a script, so do
+    // that directly and cmd.exe never starts.
     match direct(Path::new(&program)) {
         Some(d) => Launch {
             program: d.program,
@@ -1295,13 +1294,6 @@ fn direct(program: &Path) -> Option<Direct> {
         });
     }
     node_from_cursor_launcher(program)
-}
-
-/// True when [`command`] starts `program` without cmd.exe, so an argv with a
-/// newline in it reaches the CLI as it is.
-#[cfg(windows)]
-pub(crate) fn skips_shell(program: &OsStr) -> bool {
-    direct(Path::new(&launch_program(program))).is_some()
 }
 
 /// Cursor's CLI (`cursor-agent.cmd`, `agent.cmd`) is cmd.exe starting
@@ -1445,4 +1437,3 @@ fn collapse_seps(path: &str) -> String {
     }
     out
 }
-

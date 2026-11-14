@@ -220,6 +220,32 @@ pub fn all_project_folders(store: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Every repository on the app's list: the ones added on their own (`repos`,
+/// in the order they were added), then any project folder not among them. A
+/// repository is worked in with git whether or not a project monitors it.
+pub fn repo_list(store: &Value) -> Vec<String> {
+    let mut out: Vec<String> = store["repos"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|f| f.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    for f in all_project_folders(store) {
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// Write the list down before a folder leaves its project, so the repository
+/// stays on the list: leaving a project only stops the monitoring.
+pub fn keep_repos(store: &mut Value) {
+    store["repos"] = json!(repo_list(store));
+}
+
 /// Every (folder, project) pair currently being monitored.
 pub fn all_watched_folders(store: &Value) -> Vec<(String, String)> {
     // Resolve the lock set once; `is_active` would re-read the plan per project.

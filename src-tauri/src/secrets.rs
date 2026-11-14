@@ -301,4 +301,3 @@ mod os_store {
         child.wait().is_ok_and(|s| s.success()) && load().as_ref() == Some(k)
     }
 }
-

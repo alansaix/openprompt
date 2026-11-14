@@ -17,7 +17,9 @@ fn main() {
         &std::fs::read_to_string("tauri.conf.json").expect("read tauri.conf.json"),
     )
     .expect("parse tauri.conf.json");
-    let version = conf["version"].as_str().expect("tauri.conf.json has a version");
+    let version = conf["version"]
+        .as_str()
+        .expect("tauri.conf.json has a version");
     println!("cargo:rustc-env=APP_VERSION={version}");
     tauri_build::build()
 }

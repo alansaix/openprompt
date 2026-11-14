@@ -318,4 +318,3 @@ pub fn content(name: &str) -> Option<&'static str> {
         .find(|(n, _)| *n == name)
         .map(|(_, body)| *body)
 }
-

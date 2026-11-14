@@ -1,4 +1,4 @@
-//! Enhance a prompt typed in another app: hosted API or local agent CLI, then write it back.
+//! Enhance a prompt typed in another app: rewrite it through the hosted API, then write it back.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -165,25 +165,6 @@ pub fn quick_target_words(draft: &str) -> usize {
     (words + words / 5 + QUICK_EXTRA_WORDS).min(MAX_TARGET_WORDS)
 }
 
-/// The rewrite replaces the draft in the developer's input box, so it must
-/// read as their own message - never as a note about them.
-const USER_VOICE: &str = "- Write it as the developer's own message to the agent: the text \
-     they would have typed, only clearer. Use the imperative (\"Fix the login redirect\") or \
-     the first person where they speak of themselves (\"I want…\", \"my branch\"). Never \
-     describe them or the request from outside (\"The user wants…\", \"You want to…\", \"The \
-     developer is asking…\", \"This prompt…\"), and never open by giving the agent a role \
-     (\"You are a…\", \"Your task is…\").\n\
-     - Never ask the developer anything and never add a question of your own: no \"let me \
-     know if\", no menu of options. Resolve an ambiguity with the most reasonable reading, \
-     or leave it as vague as the draft left it.";
-
-/// Enhance through the connected agent CLI instead of the hosted API.
-pub const ENHANCE_ASK_HEAD: &str = "Rewrite the prompt below so a coding agent can act on it:";
-
-/// Team-agent role rewrite. Capture drops any transcript turn that contains this.
-pub const ROLE_ASK_HEAD: &str =
-    "Rewrite the role description below into the system prompt that agent is given";
-
 /// How a draft gets rewritten.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode {
@@ -201,259 +182,6 @@ impl Mode {
             Mode::Wording => crate::account::Op::Wording,
         }
     }
-}
-
-/// Enhance on the connected agent; counted against the day's allowance once it answers.
-fn call_agent(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
-    let out = if mode == Mode::Wording {
-        // no files and no workspace needed - the draft is the whole input
-        let cwd = crate::paths::home_dir().to_string_lossy().into_owned();
-        strip_fences(&crate::acp::prompt(&cwd, &quick_ask(prompt))?)
-    } else {
-        let found = crate::context::enhance_context(source, prompt, CONTEXT_BUDGET);
-        let (folder, context) = found.unwrap_or_default();
-        let cwd = if std::path::Path::new(&folder).is_dir() {
-            folder
-        } else {
-            crate::paths::home_dir().to_string_lossy().into_owned()
-        };
-        strip_fences(&crate::acp::prompt(&cwd, &full_ask(prompt, &context))?)
-    };
-    if out.is_empty() {
-        return Err("The agent returned an empty result.".into());
-    }
-    crate::account::record(mode.op());
-    Ok(out)
-}
-
-/// Quick Enhance ask: the draft alone - no project files, no instructions.
-/// A clean-up of the wording, about as long as what was typed.
-fn quick_ask(prompt: &str) -> String {
-    let target = quick_target_words(prompt);
-    format!(
-        "{ENHANCE_ASK_HEAD} same message, just clearer. You have no project context - work \
-         from the draft alone.\n\n\
-         - Fix grammar, spelling and punctuation, and say the same idea in simple, clear \
-         words.\n\
-         - Keep exactly what the draft asks: the same intent, the same scope, the same \
-         details. Keep every file name, symbol, @Name mention and quoted text exactly as \
-         typed.\n\
-         - Add nothing: no goals, steps, requirements, acceptance criteria, file names or \
-         explanations the draft does not already have.\n\
-         - Stay close to the draft's length - about {target} words, never much longer than \
-         what was typed. A one-line draft stays one line.\n\
-         {USER_VOICE}\n\
-         - Output ONLY the rewritten text: no preamble, no explanation, no quotes, no code \
-         fences, no Markdown.\n\n\
-         Prompt:\n---\n{prompt}\n---"
-    )
-}
-
-/// Smart Enhance ask, shared by the notch and Agent Mode.
-fn full_ask(prompt: &str, context: &str) -> String {
-    let target = target_words(prompt);
-    let rules = format!(
-        "{ENHANCE_ASK_HEAD} the same request, made specific enough that the agent can act \
-         without follow-up questions.\n\n\
-         - Keep exactly what the draft asks - the same task, the same scope. Preserve every \
-         concrete detail (file names, symbols, constraints, formats) and do NOT invent \
-         requirements it does not imply.\n\
-         - Keep every @Name mention from the draft, spelled the same way. Those names are \
-         the agents that will run the task.\n\
-         - Fix grammar, spelling and awkward phrasing, and say it simply.\n\
-         - Match the shape of the request. A one-line tweak (\"rename this\", \"fix the \
-         typo\") stays a one-line instruction - no goals, no acceptance criteria, no steps. \
-         Only a request that is genuinely a feature or an investigation earns more. \
-         Elaborating a small ask is the most common way to make it worse.\n\
-         - Say WHAT to achieve, never HOW to implement it: no step-by-step edit plans, no \
-         code, no \"change file X like this\". Deciding the edits is the agent's job.\n\
-         - Stay close to the draft's length - about {target} words. Never pad.\n\
-         {USER_VOICE}\n\
-         - Output ONLY the rewritten text: no preamble, no explanation, no code fences.\n\
-         - Write plain text - no Markdown headings, bullets or tables."
-    );
-    if context.trim().is_empty() {
-        format!("{rules}\n\nPrompt:\n---\n{prompt}\n---")
-    } else {
-        format!(
-            "{rules}\n- The project context below is a pool to draw from, not something to \
-             summarise. Take only what this request needs - usually the one to three files, \
-             functions or conventions it actually touches - and use them to replace vague \
-             references (\"the login thing\" becomes \"the login redirect in \
-             src/auth/login.ts\"). Leave everything else out, however true or interesting. If \
-             the draft and the context pull different ways, the draft wins: the context \
-             supplies names, never new direction.\n\n\
-             Project context:\n---\n{context}\n---\n\nPrompt:\n---\n{prompt}\n---"
-        )
-    }
-}
-
-/// Rewrite a team agent's role brief. Must not use the task-rewrite rules.
-fn role_ask(name: &str, brief: &str, context: &str) -> String {
-    let target = target_words(brief).min(120);
-    let rules = format!(
-        "{ROLE_ASK_HEAD} before it works. It describes a standing ROLE on a team of coding \
-         agents - a \
-         persona, NOT a task to do and NOT a request to build anything. Nothing here is \
-         being asked of you except the rewrite.\n\n\
-         - Write it in the SECOND PERSON, addressed to the agent that will be this role: \
-         start with \"You are\" and keep saying \"you\" throughout. Never \"the {name}\", \
-         never \"they\", never \"the role\".\n\
-         - Open by naming the role and its seniority and expertise, then say what you own, \
-         what you care about, and what you leave to the rest of the team.\n\
-         - Example of the voice: \"You are the Frontend Developer, a senior engineer with \
-         deep React and Tailwind experience. You own the components under src/components \
-         and the styling that goes with them. You leave API and database work to the rest \
-         of the team.\"\n\
-         - Aim for about {target} words. Two or three sentences is usually right.\n\
-         - Preserve the author's intent and every concrete detail (paths, frameworks, \
-         conventions). Do NOT invent responsibilities they did not imply.\n\
-         - Never write a task, a plan, steps, acceptance criteria, or code.\n\
-         - Output ONLY the rewritten description: no preamble, no explanation, no code \
-         fences, no headings or bullets.\n\
-         - NEVER address the developer reading this and NEVER ask a question. If the brief \
-         is vague or does not match the project, still return your best rewrite of it - a \
-         rewrite is always possible."
-    );
-    if context.trim().is_empty() {
-        format!("{rules}\n\nRole description:\n---\n{brief}\n---")
-    } else {
-        format!(
-            "{rules}\n- The project context below is BACKGROUND ONLY: use it to name real \
-             frameworks, directories and conventions this role would touch. It may describe \
-             work unrelated to the role - that is expected and is never a reason to stop or \
-             to change what the role is.\n\n\
-             Project context:\n---\n{context}\n---\n\n\
-             Role description:\n---\n{brief}\n---"
-        )
-    }
-}
-
-/// Rewrite one team agent's role brief with project context.
-pub fn enhance_role_brief(
-    project_id: &str,
-    folder: &str,
-    name: &str,
-    draft: &str,
-) -> Result<String, String> {
-    let draft = draft.trim();
-    if draft.is_empty() {
-        return Err("Describe the role first.".into());
-    }
-    let name = if name.trim().is_empty() {
-        "this agent"
-    } else {
-        name.trim()
-    };
-    // The hosted endpoint only knows the task-rewrite mode, so the purpose has to
-    // ride along inside the prompt for that path.
-    let hosted = format!(
-        "Rewrite this standing role description for \"{name}\", an agent on a team of \
-         coding agents, into the system prompt that agent is given. It is a persona, not a \
-         task. Write in the second person, starting with \"You are\" and saying \"you\" \
-         throughout: name the role, its seniority and expertise, what you own, and what you \
-         leave to the rest of the team. Two or three sentences. Do not turn it into work to \
-         do, and do not ask any questions.\n\n{draft}"
-    );
-    enhance_draft_with(
-        project_id,
-        folder,
-        draft,
-        &|ctx| role_ask(name, draft, ctx),
-        &hosted,
-    )
-}
-
-/// Enhance an Agent Mode composer draft.
-pub fn enhance_chat_draft(project_id: &str, folder: &str, draft: &str) -> Result<String, String> {
-    let draft = draft.trim();
-    if draft.is_empty() {
-        return Err("Type a task first.".into());
-    }
-    enhance_draft_with(
-        project_id,
-        folder,
-        draft,
-        &|ctx| full_ask(draft, ctx),
-        draft,
-    )
-}
-
-/// Quick Enhance for an Agent Mode draft: the draft alone, no project files -
-/// the notch's Quick Enhance, in-app. The project only says where it was made.
-pub fn enhance_chat_draft_quick(
-    project_id: &str,
-    folder: &str,
-    draft: &str,
-) -> Result<String, String> {
-    let draft = draft.trim();
-    if draft.is_empty() {
-        return Err("Type a task first.".into());
-    }
-    crate::account::check(crate::account::Op::Wording)?;
-    let api = || {
-        let place = crate::hosted::place(Some(project_id), folder);
-        crate::hosted::enhance(draft, "", quick_target_words(draft), "wording", &place)
-    };
-    let cwd = crate::paths::home_dir().to_string_lossy().into_owned();
-    let cli = || {
-        crate::acp::prompt(&cwd, &quick_ask(draft))
-            .inspect(|_| crate::account::record(crate::account::Op::Wording))
-    };
-    let out = strip_fences(&crate::acp::oneshot(crate::acp::enhance_on(), &cli, &api)?);
-    if out.is_empty() {
-        return Err("The rewrite came back empty.".into());
-    }
-    Ok(out)
-}
-
-/// Connected CLI first; hosted API as fallback. `hosted_prompt` is the API mode.
-/// Either way it is one Smart Enhance against the day's allowance.
-fn enhance_draft_with(
-    project_id: &str,
-    folder: &str,
-    draft: &str,
-    ask: &dyn Fn(&str) -> String,
-    hosted_prompt: &str,
-) -> Result<String, String> {
-    crate::account::check(crate::account::Op::Enhance)?;
-    // Digest across every folder of the project plus the indexed files that
-    // match the draft - the same context the notch Enhance gets.
-    let context = crate::context::request_context(project_id, draft, CONTEXT_BUDGET);
-    let api = || {
-        let place = crate::hosted::place(Some(project_id), folder);
-        crate::hosted::enhance(hosted_prompt, &context, target_words(draft), "full", &place)
-    };
-    let cwd = if std::path::Path::new(folder).is_dir() {
-        folder.to_string()
-    } else {
-        crate::paths::home_dir().to_string_lossy().into_owned()
-    };
-    let cli = || {
-        crate::acp::prompt(&cwd, &ask(&context))
-            .inspect(|_| crate::account::record(crate::account::Op::Enhance))
-    };
-    let out = crate::acp::oneshot(crate::acp::enhance_on(), &cli, &api)?;
-    let out = strip_fences(&out);
-    if out.is_empty() {
-        return Err("The rewrite came back empty.".into());
-    }
-    Ok(out)
-}
-
-/// Drop a wrapping code fence if the model added one.
-fn strip_fences(text: &str) -> String {
-    let t = text.trim();
-    let Some(rest) = t.strip_prefix("```") else {
-        return t.to_string();
-    };
-    // ```lang\n … \n```
-    let body = rest.split_once('\n').map(|(_, b)| b).unwrap_or("");
-    body.trim_end()
-        .strip_suffix("```")
-        .unwrap_or(body)
-        .trim()
-        .to_string()
 }
 
 /// Enhance through the hosted API, which counts the call itself.
@@ -490,13 +218,9 @@ pub fn cancel() {
     if !BUSY.swap(false, Ordering::AcqRel) {
         return;
     }
+    // The hosted request cannot be interrupted: it finishes and its result is
+    // dropped, because the run it belongs to is no longer the current one.
     RUN.fetch_add(1, Ordering::SeqCst);
-    // The stop signal is shared with Agent Mode: kill the CLI call only when no
-    // run would go down with it. Otherwise it finishes and is ignored. The
-    // hosted request cannot be interrupted either way.
-    if !crate::agents::running() {
-        crate::acp::abort_now();
-    }
     crate::paths::log_line("enhance: stopped");
     OUTCOME_GEN.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut current) = OUTCOME.lock() {
@@ -515,10 +239,6 @@ pub fn run(mode: Mode) {
         return;
     }
     let run = RUN.fetch_add(1, Ordering::SeqCst) + 1;
-    // A Stop pressed earlier must not cancel this one before it starts.
-    if !crate::agents::running() {
-        crate::acp::clear_abort();
-    }
     OUTCOME_GEN.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut current) = OUTCOME.lock() {
         current.clear();
@@ -531,16 +251,8 @@ pub fn run(mode: Mode) {
         let result = if pid == 0 || draft.len() < MIN_CHARS {
             Err("The draft is no longer available.".to_string())
         } else {
-            // One allowance for every provider: refused here once it is spent.
-            // Then every activated provider in turn - connected CLIs and the
-            // hosted route - continuing past the ones that are out of quota.
-            crate::account::check(mode.op()).and_then(|()| {
-                crate::acp::oneshot(
-                    crate::acp::enhance_on(),
-                    &|| call_agent(&draft, &source, mode),
-                    &|| call_api(&draft, &source, mode),
-                )
-            })
+            // Refused here once the day's allowance is spent.
+            crate::account::check(mode.op()).and_then(|()| call_api(&draft, &source, mode))
         };
         if RUN.load(Ordering::SeqCst) != run {
             return; // stopped - `cancel` already cleared BUSY

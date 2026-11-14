@@ -173,18 +173,12 @@ fn scan_folder(
     Ok(n)
 }
 
-/// Stop attributing later folder scans to this prompt. Agent Mode calls this
-/// after the turn's own scan, so the chat's file list stays that turn's edits.
+/// Stop attributing later folder scans to this prompt. A rescan calls this for
+/// a turn found long after it finished, so live edits are never filed under it.
 pub fn seal_prompt(conn: &Connection, prompt_id: i64) -> Result<(), String> {
     conn.execute("UPDATE prompts SET sealed = 1 WHERE id = ?1", [prompt_id])
         .map_err(err)?;
     Ok(())
-}
-
-/// Seal leftover open prompts without importing later hand edits. Call before
-/// inserting the next prompt — the previous turn should already have settled.
-pub fn close_open_prompts(conn: &Connection, project_id: &str) -> Result<(), String> {
-    close_open(conn, project_id, None)
 }
 
 /// Seal only this IDE's open prompts. Another IDE's turn is still writing files;
@@ -230,7 +224,7 @@ fn close_open(conn: &Connection, project_id: &str, source: Option<&str>) -> Resu
 }
 
 /// Close IDE captures that have been quiet past the attribution window so
-/// later hand edits stay on the Git tab. Agent Mode turns seal themselves.
+/// later hand edits stay on the Git tab.
 ///
 /// A turn the transcript is still writing is timed from its last line, not
 /// from when the prompt was sent. Claude often writes the first file many
@@ -471,62 +465,6 @@ pub fn snapshot_unstarted(conn: &Connection, project_id: &str, source: &str) -> 
     begin_prompts(conn, project_id, &ids, true, None)?;
     if let Some(id) = ids.last() {
         watch_turn_if_absent(project_id, source, *id);
-    }
-    Ok(())
-}
-
-/// Diff the mini-git window (begin → now), merge into `changes`, then seal.
-/// The tree between those two snapshots is this turn — call when it ends.
-pub fn settle_prompt(conn: &Connection, project_id: &str, prompt_id: i64) -> Result<(), String> {
-    finish_prompt(conn, project_id, prompt_id, true)
-}
-
-/// Agent Mode's end of turn, given the files its tools named. The mini-git
-/// window goes first: it holds the tree as the turn found it. Tool-named files
-/// come after, and add only what snapshots skip (node_modules, dotfiles, big
-/// files). The other way round, a baseline the background scan had already
-/// moved mid-turn became the file's `before`, and the diff lost the start of
-/// the turn.
-pub fn settle_prompt_with_paths(
-    conn: &Connection,
-    project_id: &str,
-    prompt_id: i64,
-    paths: &[String],
-) -> Result<(), String> {
-    // Deleted from Captures while the agent worked: nothing to record on.
-    if !prompt_exists(conn, prompt_id) {
-        return Ok(());
-    }
-    settle_prompt(conn, project_id, prompt_id)?;
-    if !paths.is_empty() {
-        record_paths(conn, project_id, prompt_id, paths)?;
-    }
-    Ok(())
-}
-
-pub fn prompt_exists(conn: &Connection, prompt_id: i64) -> bool {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM prompts WHERE id = ?1)",
-        [prompt_id],
-        |r| r.get::<_, i64>(0),
-    )
-    .is_ok_and(|n| n != 0)
-}
-
-/// Bring an open prompt's file list up to now from its mini-git window, the
-/// way an IDE turn refreshes while it works. A sealed prompt is left alone.
-pub fn sync_open_prompt(conn: &Connection, prompt_id: i64) -> Result<(), String> {
-    let _apply = APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let row: Option<(String, i64)> = conn
-        .query_row(
-            "SELECT project_id, COALESCE(sealed, 0) FROM prompts WHERE id = ?1",
-            [prompt_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(err)?;
-    if let Some((project_id, 0)) = row {
-        apply_minigit_locked(conn, &project_id, prompt_id, true);
     }
     Ok(())
 }
@@ -807,86 +745,6 @@ fn change_keys(conn: &Connection, prompt_id: i64) -> HashSet<(String, String)> {
                 .collect())
         })
         .unwrap_or_default()
-}
-
-/// Record tool-reported file paths on a prompt (Agent Mode live files).
-pub fn record_paths(
-    conn: &Connection,
-    project_id: &str,
-    prompt_id: i64,
-    paths: &[String],
-) -> Result<usize, String> {
-    if paths.is_empty() {
-        return Ok(0);
-    }
-    let store = crate::store::read_store();
-    let folders = folders_for_project(conn, project_id);
-    let mut n = 0;
-    for raw in paths {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            continue;
-        }
-        let Some((folder, rel)) = resolve_tracked_path(&store, &folders, raw) else {
-            continue;
-        };
-        let abs = Path::new(&folder).join(&rel);
-        let after = std::fs::read_to_string(&abs).ok();
-        let before: Option<String> = conn
-            .query_row(
-                "SELECT content FROM baseline WHERE folder = ?1 AND path = ?2",
-                params![folder, rel],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(err)?;
-        if before.as_deref() == after.as_deref() {
-            continue;
-        }
-        record(
-            conn,
-            prompt_id,
-            &folder,
-            &rel,
-            before.as_deref(),
-            after.as_deref(),
-        )?;
-        match &after {
-            Some(text) => {
-                conn.execute(
-                    "INSERT OR REPLACE INTO baseline(folder, path, content) VALUES (?1, ?2, ?3)",
-                    params![folder, rel, text],
-                )
-                .map_err(err)?;
-            }
-            None => {
-                conn.execute(
-                    "DELETE FROM baseline WHERE folder = ?1 AND path = ?2",
-                    params![folder, rel],
-                )
-                .map_err(err)?;
-            }
-        }
-        n += 1;
-    }
-    Ok(n)
-}
-
-fn resolve_tracked_path(store: &Value, folders: &[String], raw: &str) -> Option<(String, String)> {
-    if crate::paths::is_absolute(raw) {
-        let folder = folder_for_path(store, raw)?;
-        let rel = crate::paths::relative_to(&folder, raw)?;
-        return Some((folder, rel));
-    }
-    let rel = crate::paths::relative_to("", raw)?;
-    folders.iter().find_map(|folder| {
-        let abs = Path::new(folder).join(&rel);
-        if abs.exists() {
-            Some((folder.clone(), rel.clone()))
-        } else {
-            None
-        }
-    })
 }
 
 /// Watched folder containing `abs_path` (longest prefix), however either is spelt.
@@ -1455,4 +1313,3 @@ fn revert_rows(conn: &Connection, rows: Vec<ChangeRow>) -> Result<Value, String>
     }
     Ok(json!({ "reverted": reverted, "skipped": skipped }))
 }
-

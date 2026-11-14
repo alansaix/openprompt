@@ -212,10 +212,6 @@ html.notch-root #root {
   width: 28px;
   height: 28px;
 }
-.notch-mark.brand.small {
-  width: 18px;
-  height: 18px;
-}
 .notch-pct {
   font-size: 13px;
   font-weight: 600;

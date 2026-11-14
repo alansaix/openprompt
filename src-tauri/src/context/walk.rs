@@ -240,11 +240,7 @@ fn index_batch(
     on_progress: &mut Option<&mut dyn FnMut(Value)>,
     batch: Vec<(String, String)>,
     step: &str,
-    agent_count: &mut usize,
 ) -> Result<(), String> {
-    if step == "chats" || step == "agent" {
-        *agent_count += batch.len();
-    }
     let n = batch.len();
     for (i, (path, text)) in batch.iter().enumerate() {
         remember(conn, project_id, seen, added, last, path, text)?;
@@ -325,7 +321,6 @@ pub fn reindex(
     let mut seen = std::collections::HashSet::new();
     let mut added = 0usize;
     let mut last = String::new();
-    let mut agent_count = 0usize;
 
     conn.execute_batch("BEGIN").map_err(err)?;
     let done = (|| -> Result<(), String> {
@@ -351,40 +346,6 @@ pub fn reindex(
             &mut on_progress,
             super::index::prompt_files(conn, project_id),
             "saved",
-            &mut agent_count,
-        )?;
-        index_batch(
-            conn,
-            project_id,
-            &mut seen,
-            &mut added,
-            &mut last,
-            &mut on_progress,
-            super::index::note_files(conn, project_id),
-            "notes",
-            &mut agent_count,
-        )?;
-        index_batch(
-            conn,
-            project_id,
-            &mut seen,
-            &mut added,
-            &mut last,
-            &mut on_progress,
-            super::index::chat_files(conn, project_id),
-            "chats",
-            &mut agent_count,
-        )?;
-        index_batch(
-            conn,
-            project_id,
-            &mut seen,
-            &mut added,
-            &mut last,
-            &mut on_progress,
-            crate::agents::viking_task_files(project_id),
-            "agent",
-            &mut agent_count,
         )?;
         // Files that left the tree (or were never part of this index) go.
         // Unchanged rows were left in place above, so this is the only delete.
@@ -424,7 +385,6 @@ pub fn reindex(
         "prompts": prompts,
         "changeFiles": changes.len(),
         "paths": roots.len(),
-        "agentTasks": agent_count,
         "files": added,
         "added": added,
         "scanned": changes.len() + roots.len(),
@@ -437,7 +397,6 @@ pub fn reindex(
             "prompts": prompts,
             "changeFiles": changes.len(),
             "paths": roots.len(),
-            "agentTasks": agent_count,
         }));
     }
     Ok(result)

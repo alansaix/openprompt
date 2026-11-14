@@ -8,8 +8,19 @@ import type { UsagePrompt, UsageReport, UsageRepo } from '@/store';
  * The tools, in the order their colors are assigned and stacked. The order is
  * what keeps neighbouring hues apart for colour-blind readers (validated in
  * both themes), so a tool's color never depends on which tools are shown.
+ * `agent` is the Agent Mode the app once had: nothing new is filed under it,
+ * and it shows only where old prompts carry it. `copilot` joined after that
+ * validation and has not been through it.
  */
-export const TOOL_ORDER = ['vscode', 'claude', 'codex', 'cursor', 'antigravity', 'agent'] as const;
+export const TOOL_ORDER = [
+  'vscode',
+  'claude',
+  'codex',
+  'cursor',
+  'antigravity',
+  'agent',
+  'copilot',
+] as const;
 export type Tool = (typeof TOOL_ORDER)[number] | 'other';
 
 export const toolOf = (source: string): Tool => {
@@ -19,8 +30,14 @@ export const toolOf = (source: string): Tool => {
 
 export const toolColor = (t: Tool) => `var(--tool-${t})`;
 
-/** Tools whose logs (or runs) report token counts. Cursor and Antigravity log none. */
-export const TOKEN_TOOLS: ReadonlySet<Tool> = new Set<Tool>(['claude', 'codex', 'vscode', 'agent']);
+/** Tools whose logs report token counts. Cursor and Antigravity log none. */
+export const TOKEN_TOOLS: ReadonlySet<Tool> = new Set<Tool>([
+  'claude',
+  'codex',
+  'vscode',
+  'copilot',
+  'agent',
+]);
 
 export type Range = '7d' | '30d' | '90d' | 'all';
 export const RANGES: Range[] = ['7d', '30d', '90d', 'all'];
@@ -199,7 +216,7 @@ export function metricOf(t: Totals, m: Metric) {
   return m === 'prompts' ? t.prompts : m === 'tokens' ? t.tokens : t.added + t.removed;
 }
 
-/** `claude:opus` (Agent Mode's CLI and model) reads as `claude · opus`. */
+/** `claude:opus` (a tool and its model, as old Agent Mode prompts name it) reads as `claude · opus`. */
 export const modelLabel = (model: string) => model.replace(':', ' · ');
 
 /** A tool's work on one model; `model` is null for prompts whose tool named none. */

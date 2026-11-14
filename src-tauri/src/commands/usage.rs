@@ -50,3 +50,13 @@ pub fn usage_sync_now() -> Result<Value, String> {
     }
     crate::usage_sync::sync()
 }
+
+/// Plan and limit windows of each AI tool used on this machine, as its own
+/// provider reports them. `refresh` asks the providers again.
+#[tauri::command(async)]
+pub fn tool_limits(refresh: Option<bool>) -> Value {
+    if refresh == Some(true) {
+        crate::limits::invalidate_usage_cache();
+    }
+    crate::limits::rows()
+}

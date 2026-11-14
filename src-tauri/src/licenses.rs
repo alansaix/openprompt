@@ -170,4 +170,3 @@ pub fn fill(body: &str, f: &Fields) -> String {
     }
     out
 }
-

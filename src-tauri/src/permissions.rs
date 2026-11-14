@@ -1,4 +1,4 @@
-//! Permission grants stored in settings. Keys: `project:<id>`, `cli:<agentId>`, `ide`.
+//! Permission grants stored in settings. Keys: `project:<id>`, `ide`.
 
 use serde_json::{json, Value};
 
@@ -75,37 +75,6 @@ fn write(key: &str, at: Option<u64>) -> Result<Value, String> {
     Ok(list())
 }
 
-/// Backfill `cli:<id>` for CLIs connected before that grant existed. Runs once.
-pub fn backfill_cli_grants() {
-    const DONE: &str = "cliGrantsBackfilled";
-    let store = read_store();
-    if store["settings"][DONE].as_bool() == Some(true) {
-        return;
-    }
-    let bound: Vec<String> = store["settings"]["agents"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .chain([&store["settings"]["agent"], &store["settings"]["claude"]])
-        .filter_map(|b| b["agentId"].as_str())
-        .filter(|id| !id.is_empty())
-        .map(str::to_string)
-        .collect();
-    let _ = crate::store::update(|store| {
-        if !store["settings"][KEY].is_object() {
-            store["settings"][KEY] = json!({});
-        }
-        if let Some(map) = store["settings"][KEY].as_object_mut() {
-            for id in &bound {
-                map.entry(format!("cli:{id}"))
-                    .or_insert_with(|| json!({ "grantedAt": now_ms() }));
-            }
-        }
-        store["settings"][DONE] = json!(true);
-        Ok(())
-    });
-}
-
 /// Drop every grant belonging to a project.
 pub fn forget_project(project_id: &str) {
     let _ = revoke(&project_key(project_id));
@@ -124,4 +93,3 @@ pub fn list() -> Value {
     let granted = store["settings"][KEY].clone();
     json!({ "granted": if granted.is_object() { granted } else { json!({}) } })
 }
-

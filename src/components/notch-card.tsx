@@ -57,7 +57,7 @@ export function NotchCard() {
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium">Turn on the usage notch</p>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            Each agent's usage and finished runs, on the edge of your screen.
+            Each AI tool's usage and finished runs, on the edge of your screen.
           </p>
         </div>
         <Button

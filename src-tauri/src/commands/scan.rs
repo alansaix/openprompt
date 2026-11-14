@@ -31,7 +31,7 @@ fn wipe_without_projects() {
         Ok(rows) => log_line(&format!("no projects: wiped {rows} leftover rows")),
         Err(e) => log_line(&format!("no projects: wipe failed: {e}")),
     }
-    let swept = crate::prompt_git::drop_orphans(&[]) + crate::agents::drop_orphan_sessions(&[]);
+    let swept = crate::prompt_git::drop_orphans(&[]) + crate::legacy::drop_orphans(&[]);
     if swept > 0 {
         log_line(&format!("no projects: swept {swept} orphaned folders"));
     }

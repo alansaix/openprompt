@@ -135,7 +135,7 @@ export function PlanCard() {
                 detail={
                   account.resetsAt
                     ? `Resets ${resetsIn(account.resetsAt).toLowerCase()}.`
-                    : 'Today across OpenPrompt and connected agents.'
+                    : 'Enhance and commit messages written today.'
                 }
               />
               <div className="grid gap-3 sm:grid-cols-3">

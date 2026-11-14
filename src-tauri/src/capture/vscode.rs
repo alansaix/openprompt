@@ -235,4 +235,3 @@ fn response_parts(line: &Value) -> Vec<Value> {
         .flat_map(|r| r["response"].as_array().cloned().unwrap_or_default())
         .collect()
 }
-

@@ -60,7 +60,7 @@ pub struct Config {
     pub edge: String,
     /// Where the weekly limit's own ring goes: `off`, `inside` or `outside`.
     pub weekly_ring: String,
-    /// Agents that get a cell; empty means every connected one.
+    /// Tools that get a cell; empty means every installed one.
     pub agents: Vec<String>,
     /// "Hide for 1 hour" - epoch ms, 0 when not hidden.
     pub snoozed_until: u64,
@@ -124,11 +124,6 @@ static APP: OnceLock<AppHandle> = OnceLock::new();
 /// webview's default white fill never flashes on the screen edge.
 static READY: AtomicBool = AtomicBool::new(false);
 
-/// The app handle, once the notch is set up (it is at startup).
-pub fn app() -> Option<&'static AppHandle> {
-    APP.get()
-}
-
 pub fn config() -> Config {
     let mut guard = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
     guard
@@ -160,10 +155,10 @@ pub fn enabled() -> bool {
 
 pub fn agent_label(id: &str) -> &'static str {
     match id {
-        "copilot" => "Copilot",
         "claude-desktop" => "Claude Desktop",
-        "openprompt" => "OpenPrompt",
-        other => crate::acp::agent(other).map(|a| a.label).unwrap_or("Agent"),
+        other => crate::tools::tool(other)
+            .map(|t| t.label)
+            .unwrap_or("Agent"),
     }
 }
 
@@ -913,7 +908,7 @@ pub fn setup(app: &AppHandle) {
     hooks::spawn();
     std::thread::spawn(hooks::ensure_installed);
 
-    // Usage: every minute while on; the gateway caches provider reads for five.
+    // Usage: every minute while on; provider reads are cached for five.
     std::thread::spawn(|| loop {
         if enabled() && usage::poll(false) {
             broadcast();
@@ -947,4 +942,3 @@ pub fn setup(app: &AppHandle) {
 
     apply(app);
 }
-

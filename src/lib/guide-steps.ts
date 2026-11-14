@@ -1,9 +1,9 @@
 import { useCallback, useState } from 'react';
 
 /** The workspace tabs the tour opens, in order. */
-export const GUIDE_TABS = ['captures', 'git', 'usage', 'agents'] as const;
+export const GUIDE_TABS = ['captures', 'git', 'usage'] as const;
 export type GuideTab = (typeof GUIDE_TABS)[number];
-export type GuideStepId = 'project' | GuideTab | 'connect';
+export type GuideStepId = 'project' | GuideTab;
 export type GuideProgress = GuideStepId | 'done';
 
 export type GuideStep = {
@@ -19,14 +19,14 @@ export const GUIDE_STEPS: readonly GuideStep[] = [
   {
     id: 'project',
     title: 'Create a project',
-    see: 'A project is a folder OpenPrompt watches. Your agent chats, prompts and git history for it all land in one place.',
+    see: 'A project is a folder OpenPrompt watches. The prompts you send about it and its git history land in one place.',
     tip: 'Pick the folder you already code in. You can add more to the project later.',
   },
   {
     id: 'captures',
     title: 'Captures',
-    see: 'Prompts you send in Cursor, Claude, VS Code, Codex and Antigravity show up here. They stay on this machine.',
-    tip: 'Keep working in your IDE as usual. Only folders that belong to a project are captured.',
+    see: 'Prompts you send in Cursor, Claude, VS Code, Codex, Antigravity and Copilot CLI show up here. They stay on this machine.',
+    tip: 'Keep working in your IDE or terminal as usual. Only folders that belong to a project are captured.',
   },
   {
     id: 'git',
@@ -40,25 +40,16 @@ export const GUIDE_STEPS: readonly GuideStep[] = [
     see: 'AI tool usage across this project: tokens, code and commits by tool, model and branch.',
     tip: 'Only counts sync to your account, never prompts or code. Settings → App turns that off.',
   },
-  {
-    id: 'agents',
-    title: 'Workbench',
-    see: 'Open the OpenPrompt chat, or any agent CLI in a terminal tab. Past chats stay in the sidebar.',
-    tip: 'Connect two or more and the chat switches to the next one by itself when a model runs out of usage.',
-  },
-  {
-    id: 'connect',
-    title: 'Connect an agent',
-    see: 'Agents are connected here in Settings. They run on this machine, under your own account with each vendor.',
-    tip: 'No account yet? Sign in opens the vendor’s page, and you can create one there.',
-  },
 ];
 
 const KEY = 'openprompt.welcomeGuide';
+/** Steps the tour used to end on. Someone left on one has seen all that remains. */
+const RETIRED_STEPS = ['agents', 'connect'];
 
 function readGuide(): GuideProgress | null {
   try {
     const raw = localStorage.getItem(KEY);
+    if (raw && RETIRED_STEPS.includes(raw)) return 'done';
     return raw === 'done' || GUIDE_STEPS.some(s => s.id === raw) ? (raw as GuideProgress) : null;
   } catch {
     return null;

@@ -19,12 +19,7 @@ use super::walk::{survey, MAX_FOLDER_FILES};
 const TOP: usize = 8;
 
 /// Index rows that are not files on disk, by path prefix.
-const SAVED_KINDS: [(&str, &str); 4] = [
-    ("openprompt://prompt/", "prompts"),
-    ("openprompt://note/", "notes"),
-    ("openprompt://chat/", "chats"),
-    ("viking://", "agentTasks"),
-];
+const SAVED_KINDS: [(&str, &str); 1] = [("openprompt://prompt/", "prompts")];
 
 /// The deepest of `folders` that holds `path`, by index.
 pub(super) fn owner(folders: &[String], path: &str) -> Option<usize> {
@@ -87,7 +82,7 @@ fn top_dir(folder: &str, path: &str) -> String {
 }
 
 /// The detail view: one entry per project folder, then what else the index
-/// holds (added paths, files outside every folder, prompts, notes, chats).
+/// holds (added paths, files outside every folder, prompts).
 /// `walk` surveys each folder on disk for coverage; tests leave it off.
 pub fn details(conn: &Connection, store: &Value, project_id: &str, walk: bool) -> Value {
     let folders = crate::store::project_folders(store, project_id);
@@ -261,12 +256,8 @@ pub fn details(conn: &Connection, store: &Value, project_id: &str, walk: bool) -
         "outside": { "files": outside.0, "chars": outside.1, "sample": outside.2 },
         "saved": {
             "prompts": saved_of("prompts"),
-            "notes": saved_of("notes"),
-            "chats": saved_of("chats"),
-            "agentTasks": saved_of("agentTasks"),
         },
         "unplacedPrompts": unplaced,
         "total": { "files": total_files, "chars": total_chars, "chunks": total_chunks },
     })
 }
-

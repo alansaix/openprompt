@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { toast } from 'sonner';
+import { StickToBottom, useStickToBottomContext } from 'use-stick-to-bottom';
 import {
+  ArrowDownIcon,
   ArrowDownToLineIcon,
   BookOpenIcon,
   ChartColumnIcon,
@@ -14,8 +16,8 @@ import {
   FileText,
   FilterIcon,
   FolderIcon,
+  GaugeIcon,
   InboxIcon,
-  WaypointsIcon,
   LockIcon,
   MoreHorizontalIcon,
   PlusIcon,
@@ -68,24 +70,16 @@ import {
   useGitFilesWidth,
 } from '@/components/project-picker';
 import type { GuideTab } from '@/lib/guide-steps';
-import { openChat } from '@/lib/terminals';
 import { useDraft } from '@/lib/use-draft';
 import { modelLabel } from '@/lib/usage';
 import { capturePromptIsWide } from '@/lib/prompt-format';
 import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { cn } from '@/lib/utils';
 import type { View } from '@/components/app-sidebar';
-import { AgentChatsPane, AgentCliRail } from '@/components/workspace/agent-chats-pane';
-import { AgentTabs } from '@/components/workspace/agent-terminals';
-import { ConnectionsNav } from '@/components/workspace/connections-nav';
 import { CapturePromptPreview } from '@/components/workspace/capture-prompt-text';
 import { CAPTURES_PANE_NAME, groupCaptures } from '@/components/workspace/capture-sessions';
 import { ChangesPane } from '@/components/workspace/changes-pane';
-import {
-  AgentModePane,
-  CommitDetailPane,
-  PromptDiffPane,
-} from '@/components/workspace/detail-panes';
+import { CommitDetailPane, PromptDiffPane } from '@/components/workspace/detail-panes';
 import { HistoryPane } from '@/components/workspace/history-pane';
 import {
   ActionMenu,
@@ -97,8 +91,11 @@ import {
   projectFolderEntries,
   useEditors,
   type MenuAt,
+  sep,
   type MenuEntry,
 } from '@/components/workspace/git-actions';
+import { LimitsPanel } from '@/components/workspace/limits-panel';
+import { MonitoringList, MonitoringMenu, useMonitoring } from '@/components/workspace/monitoring';
 import { UsagePane } from '@/components/workspace/usage-pane';
 import {
   SORT_LABELS,
@@ -106,10 +103,9 @@ import {
   SOURCE_LABELS,
   SOURCE_OPTIONS,
 } from '@/components/workspace/prompts-pane';
-import { Message, MessageContent } from '@/components/ai-elements/message';
 import {
   PaneEmpty,
-  folderBasename,
+  SourceLogo,
   sidebarItemClass,
   sourceMeta,
   type DateSort,
@@ -125,11 +121,11 @@ import {
   gitInitExisting,
   gitInfo,
   gitLog,
-  gitProject,
   githubStatus,
   deletePrompts,
+  isActive,
   openUrl,
-  projectFolders,
+  projectOfRepo,
   revertPrompt,
   revertChange,
   suggestCommit,
@@ -148,22 +144,9 @@ import {
   type UsagePrompt,
 } from '@/store';
 
-/**
- * Popups that live in a body portal, so a click in one lands outside whatever
- * opened it. Dialogs and sheets come in on `role="dialog"`.
- */
-const PORTALED_POPUP = [
-  '[role="dialog"]',
-  '[role="menu"]',
-  '[role="listbox"]',
-  '[data-slot="select-content"]',
-  '[data-slot="dropdown-menu-content"]',
-  '[data-slot="dropdown-menu-sub-content"]',
-  '[data-slot="hover-card-content"]',
-  '[data-slot="tooltip-content"]',
-].join(',');
-
 export type WorkspaceTab = 'changes' | 'history';
+/** The sidebar's two sides: repositories, worked in with git, and projects, which monitor them. */
+export type WorkspaceSide = 'repos' | 'projects';
 
 /** File diffs kept for instant re-open. */
 const DIFF_CACHE_SIZE = 40;
@@ -181,19 +164,30 @@ type RepoMenuStatus = {
 };
 
 type Props = {
+  /** The open project. An empty id when there is none yet. */
   project: Project;
   projects: Project[];
+  side: WorkspaceSide;
+  onSide: (s: WorkspaceSide) => void;
+  /** Every repository on the list, by folder. Git works in any of them, in a project or not. */
+  repos: string[];
+  onAddRepo: () => void;
+  onRemoveRepo: (folder: string) => void;
+  /** Have a project monitor this repository. */
+  onAddToProject: (folder: string, projectId: string) => void;
+  /** Start a project, with this repository in it when one is given. */
+  onNewProject: (folder?: string) => void;
   user?: AppUser;
   onView: (v: View) => void;
-  /** Opens Settings on the section where agent CLIs are connected. */
-  onOpenAgentSettings: () => void;
+  /** Opens Settings on the section where capture is switched. */
+  onOpenCaptureSettings: () => void;
   onSignOut: () => void | Promise<void>;
   onSelectProject: (id: string) => void;
   onCreateProject: (name: string, folders: string[]) => void;
   onDeleteProject: (id: string) => void;
   onOpenContext: (id: string) => void;
   prompts: (Prompt & { project: string })[];
-  /** Unfiltered - the chat history must not shrink when the thread is filtered. */
+  /** Unfiltered - the thread's count and its delete cover every capture, whatever the filter. */
   allPrompts: (Prompt & { project: string })[];
   tab: WorkspaceTab;
   onTab: (t: WorkspaceTab) => void;
@@ -212,7 +206,7 @@ type Props = {
   scanning: boolean;
   onRescan: () => void;
   onPromptReverted: () => void;
-  /** Over the plan's project cap — Git, Agent, and settings are blocked. */
+  /** Over the plan's project cap — Git and settings are blocked. */
   locked?: boolean;
   store: Store;
   onResumeOnboarding: () => void;
@@ -224,9 +218,16 @@ type Props = {
 export function ProjectWorkspace({
   project,
   projects,
+  side,
+  onSide,
+  repos,
+  onAddRepo,
+  onRemoveRepo,
+  onAddToProject,
+  onNewProject,
   user,
   onView,
-  onOpenAgentSettings,
+  onOpenCaptureSettings,
   onSignOut,
   onSelectProject,
   onCreateProject,
@@ -256,13 +257,17 @@ export function ProjectWorkspace({
   onResumeOnboarding,
   guideTab,
 }: Props) {
-  const folders = React.useMemo(() => projectFolders(project), [project]);
+  // Git works on the repository list, not on a project's folders.
+  const folders = repos;
+  const reposSide = side === 'repos';
+  const hasProject = project.id !== '';
+  /** A plan lock is on the project. Git in a repository is never locked. */
+  const blocked = locked && !reposSide;
   const rules = useTeamRules();
   const [folder, setFolder] = React.useState(folders[0] ?? '');
   const [info, setInfo] = React.useState<GitInfo | null>(null);
   const [repoStatuses, setRepoStatuses] = React.useState<RepoMenuStatus[]>([]);
   const repoStatusGen = React.useRef(0);
-  const repoProject = React.useRef(project.id);
   const [branches, setBranches] = React.useState<GitBranches | null>(null);
   const [commits, setCommits] = React.useState<GitCommit[]>([]);
   const [unticked, setUnticked] = React.useState<ReadonlySet<string>>(new Set());
@@ -271,18 +276,13 @@ export function ProjectWorkspace({
   const [diffLoading, setDiffLoading] = React.useState(false);
   const [openCommit, setOpenCommit] = React.useState<GitCommit | null>(null);
   const [selectedPrompt, setSelectedPrompt] = React.useState<Prompt | null>(null);
-  const [selectedAgentChatId, setSelectedAgentChatId] = React.useState<string | null>(null);
-  const [viewingCaptures, setViewingCaptures] = React.useState(true);
-  const [agentChatsRefresh, setAgentChatsRefresh] = React.useState(0);
-  const [agentLiveClearKey, setAgentLiveClearKey] = React.useState(0);
-  const [agentForgetChatId, setAgentForgetChatId] = React.useState<string | null>(null);
-  const [agentShowUsage, setAgentShowUsage] = React.useState(false);
-  const [agentShowSettings, setAgentShowSettings] = React.useState(false);
+  /** The tools' own plan and limits, laid over Captures. */
+  const [showLimits, setShowLimits] = React.useState(false);
   const [promptChanges, setPromptChanges] = React.useState<FileChange[]>([]);
   const [promptBusy, setPromptBusy] = React.useState(false);
-  // Kept across tab switches, per project folder - same reason as the composer.
-  const [summary, setSummary] = useDraft(`commit-summary:${project.id}:${folder}`);
-  const [description, setDescription] = useDraft(`commit-body:${project.id}:${folder}`);
+  // Kept across tab switches, per project folder.
+  const [summary, setSummary] = useDraft(`commit-summary:repo:${folder}`);
+  const [description, setDescription] = useDraft(`commit-body:repo:${folder}`);
   const [busy, setBusy] = React.useState('');
   const [newBranch, setNewBranch] = React.useState<{
     prefix: string;
@@ -356,8 +356,7 @@ export function ProjectWorkspace({
   const onNavResize = navOpen ? onResizePointerDown : onCollapsedNavResize;
   const { width: gitFilesWidth, onResizePointerDown: onGitFilesResize } =
     useGitFilesWidth(navWidth);
-  const { branchWidth, fetchWidth, actionWidth, onBranchResize, onFetchResize, onActionResize } =
-    useToolbarGitSegmentWidths();
+  const { fetchWidth, actionWidth, onFetchResize, onActionResize } = useToolbarGitSegmentWidths();
 
   const projectPickerProps = {
     projects,
@@ -366,6 +365,7 @@ export function ProjectWorkspace({
     onOpenChange: setProjectPickerOpen,
     onSelect: onSelectProject,
     onCreate: onCreateProject,
+    onNew: () => onNewProject(),
     onOpenContext,
     sidebarWidthPx: sidebarWidth,
   };
@@ -381,62 +381,23 @@ export function ProjectWorkspace({
   }, []);
 
   React.useEffect(() => {
-    setViewingCaptures(true);
-  }, [project.id]);
-
-  React.useEffect(() => {
-    if (viewingCaptures) setAgentShowSettings(false);
-    else setAgentShowUsage(false);
-  }, [viewingCaptures]);
-
-  React.useEffect(() => {
     setSelectedPrompt(null);
-    setSelectedAgentChatId(null);
     setOpenPath('');
     setOpenCommit(null);
     setDiff(null);
     setUnticked(new Set());
   }, [project.id, folder]);
 
-  // Passed to the Agent Mode pane, which keys effects off them. The 2s store
-  // poll re-renders this component; an inline closure would re-run those effects
-  // on every tick, reloading the open chat behind a spinner each time.
-  /**
-   * A saved chat picked in the sidebar, or the agent settings (which live in the
-   * chat), open the chat tab. Nothing else does: it is not open by default.
-   */
-  const showChatTab = React.useCallback(() => openChat(project.id), [project.id]);
-  const selectAgentChat = React.useCallback(
-    (id: string | null) => {
-      setSelectedAgentChatId(id);
-      setViewingCaptures(false);
-      setPane('chat');
-      showChatTab();
-    },
-    [showChatTab]
-  );
-  const agentContextChanged = React.useCallback(() => setAgentChatsRefresh(n => n + 1), []);
-
-  /** Which pane fills the main column. The sidebar buttons switch between them. */
-  // The usage and agent-settings panels overlay the chat, so a click anywhere
-  // else dismisses them - they are panels, not a mode you have to exit.
+  // The limits panel overlays Captures, so a click anywhere else dismisses it:
+  // it is a panel, not a mode you have to exit.
   React.useEffect(() => {
-    if (!agentShowUsage && !agentShowSettings) return;
-    const close = () => {
-      setAgentShowUsage(false);
-      setAgentShowSettings(false);
-    };
+    if (!showLimits) return;
     const onDown = (e: PointerEvent) => {
       const el = e.target as Element | null;
-      if (el?.closest('[data-agent-panel],[data-agent-panel-toggle]')) return;
-      // A popup opened from inside the panel is not "outside": it is portaled to
-      // the body, so closing on it unmounts the control before it commits the
-      // pick - which is how choosing a pipeline model saved nothing.
-      if (el?.closest(PORTALED_POPUP)) return;
-      close();
+      if (!el?.closest('[data-limits-panel],[data-limits-toggle]')) setShowLimits(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
+      if (e.key === 'Escape') setShowLimits(false);
     };
     document.addEventListener('pointerdown', onDown, true);
     document.addEventListener('keydown', onKey);
@@ -444,24 +405,30 @@ export function ProjectWorkspace({
       document.removeEventListener('pointerdown', onDown, true);
       document.removeEventListener('keydown', onKey);
     };
-  }, [agentShowUsage, agentShowSettings]);
+  }, [showLimits]);
 
-  const [pane, setPane] = React.useState<'chat' | 'git' | 'usage' | 'prompt'>('chat');
-  const gitOpen = pane === 'git';
-  const togglePane = (next: 'git' | 'usage') => setPane(p => (p === next ? 'chat' : next));
-  const usageOpen = pane === 'usage';
-  /** Where the prompt pane's Back goes: the chat, or the Usage tab it was opened from. */
-  const [promptFrom, setPromptFrom] = React.useState<'chat' | 'usage'>('chat');
+  /** Which pane fills the main column. The sidebar buttons switch between them. */
+  const [pane, setPane] = React.useState<'captures' | 'usage' | 'prompt'>('captures');
+  // The Repos side is Git. The Projects side is what the open project monitors.
+  const gitOpen = reposSide;
+  const capturesOpen = !reposSide && pane === 'captures';
+  const usageOpen = !reposSide && pane === 'usage';
+  const promptOpen = !reposSide && pane === 'prompt';
+  /** Where the prompt pane's Back goes: Captures, or the Usage tab it was opened from. */
+  const [promptFrom, setPromptFrom] = React.useState<'captures' | 'usage'>('captures');
   // Switching project or folder drops the open prompt; go back rather than show nothing.
   React.useEffect(() => {
     if (pane === 'prompt' && !selectedPrompt) setPane(promptFrom);
   }, [pane, selectedPrompt, promptFrom]);
-  const capturesOpen = viewingCaptures && !gitOpen && !usageOpen;
+  React.useEffect(() => {
+    if (!capturesOpen) setShowLimits(false);
+  }, [capturesOpen]);
   // The welcome guide describes a tab with that tab open behind it.
   React.useEffect(() => {
     if (!guideTab) return;
-    setViewingCaptures(guideTab === 'captures');
-    setPane(guideTab === 'git' || guideTab === 'usage' ? guideTab : 'chat');
+    onSide(guideTab === 'git' ? 'repos' : 'projects');
+    if (guideTab !== 'git') setPane(guideTab);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the guide moves
   }, [guideTab]);
   const openPromptFromUsage = React.useCallback(
     (u: UsagePrompt, promptFolder: string | null) => {
@@ -499,22 +466,30 @@ export function ProjectWorkspace({
 
   const folderKey = folders.join('\0');
   const loadRepoStatuses = React.useCallback(() => {
-    if (folderKey.split('\0').filter(Boolean).length < 2) return;
+    const list = folderKey.split('\0').filter(Boolean);
+    if (list.length < 2) return;
     const ticket = ++repoStatusGen.current;
-    gitProject(project.id)
-      .then(g => {
+    // One status per repository on the list, whichever project it is in.
+    Promise.all(list.map(f => gitInfo(f).catch(() => null)))
+      .then(infos => {
         if (ticket !== repoStatusGen.current) return;
         setRepoStatuses(
-          (g.repos ?? []).map(r => ({
-            folder: r.folder,
-            changed: r.isRepo ? r.changed : 0,
-            conflicted: r.conflicted ?? 0,
-            missing: r.missing === true,
-          }))
+          infos.flatMap(r =>
+            r
+              ? [
+                  {
+                    folder: r.folder,
+                    changed: r.isRepo ? r.changed : 0,
+                    conflicted: r.conflicted ?? 0,
+                    missing: r.missing === true,
+                  },
+                ]
+              : []
+          )
         );
       })
       .catch(() => {});
-  }, [folderKey, project.id]);
+  }, [folderKey]);
 
   const refresh = React.useCallback(() => {
     if (!folder) {
@@ -535,20 +510,14 @@ export function ProjectWorkspace({
   }, [folder]);
 
   React.useEffect(() => {
-    // Git status is a handful of console programs. Running them on Captures,
-    // Notes, or Usage flashed those windows and turned the pointer into the
+    // Git status is a handful of console programs. Running them on Captures
+    // or Usage flashed those windows and turned the pointer into the
     // busy cursor. The Git tab is the one that shows this.
     if (!gitOpen) return;
     refresh();
     const t = setInterval(() => void windowOnScreen().then(on => on && refresh()), 5000);
     return () => clearInterval(t);
   }, [refresh, gitOpen]);
-
-  React.useEffect(() => {
-    if (repoProject.current === project.id) return;
-    repoProject.current = project.id;
-    setRepoStatuses([]);
-  }, [project.id]);
 
   // Other repositories' change counts. The open one follows `info` on the
   // faster git refresh; this fills the menu, and opening it asks again.
@@ -657,8 +626,10 @@ export function ProjectWorkspace({
   /** The one standing IDE capture thread (none before the first capture). */
   const captureSessions = React.useMemo(() => groupCaptures(allPrompts), [allPrompts]);
   const [confirmCaptureDelete, setConfirmCaptureDelete] = React.useState<string | null>(null);
-  /** Only while Captures is the open pane, so it does not sit on top of a chat. */
-  const activeSession = viewingCaptures ? (captureSessions[0] ?? null) : null;
+  const activeSession = captureSessions[0] ?? null;
+  const captureCount = activeSession?.items.length ?? 0;
+  // What is watching this project; the newest capture's time refreshes its counts.
+  const monitoring = useMonitoring(project.id, `${captureCount}:${activeSession?.at ?? 0}`);
 
   /** The session's captures, narrowed by the filter - the session list stays whole. */
   const shownIds = React.useMemo(() => new Set(prompts.map(p => p.id)), [prompts]);
@@ -826,13 +797,40 @@ export function ProjectWorkspace({
     onOpenDiff: (path: string) => setOpenPath(path),
   };
   const openFileMenu = (f: GitFile, at: MenuAt) => openMenu(at, fileEntries(f, fileCtx));
+  /** A repository's place among the projects: open the one monitoring it, or give it to one. */
+  const repoProjectEntries = (f: string): MenuEntry[] => {
+    const owner = projectOfRepo(projects, f);
+    if (owner) {
+      return [
+        {
+          label: `Open project ${owner.name}`,
+          icon: BookOpenIcon,
+          onSelect: () => {
+            onSelectProject(owner.id);
+            onSide('projects');
+          },
+        },
+      ];
+    }
+    return [
+      { type: 'label', label: 'Monitor in a project' },
+      ...projects.map((p): MenuEntry => ({
+        label: p.name,
+        icon: BookOpenIcon,
+        onSelect: () => onAddToProject(f, p.id),
+      })),
+      { label: 'New project…', icon: PlusIcon, onSelect: () => onNewProject(f) },
+      sep,
+      { label: 'Remove from list', destructive: true, onSelect: () => onRemoveRepo(f) },
+    ];
+  };
   const openFolderMenu = (f: string, at: MenuAt) =>
     openMenu(
       at,
       projectFolderEntries(f, editorRows, {
         isRepo: f === folder ? isRepo : true,
         onInitRepo: () => run('init', () => gitInitExisting(f), 'Repository initialized'),
-        onManage: () => onOpenContext(project.id),
+        more: repoProjectEntries(f),
       })
     );
   const branchCtx = (remote: boolean) => ({
@@ -910,10 +908,8 @@ export function ProjectWorkspace({
       })
     );
 
-  const captureCount = captureSessions[0]?.items.length ?? 0;
-
-  /** IDE captures as conversation turns - the same thread, never a second window. */
-  const idePromptTurns =
+  /** The capture thread: every prompt, with the tool it came from and what it changed. */
+  const captureTurns =
     locked || !activeSession ? null : (
       <>
         <div className="flex justify-end">
@@ -948,65 +944,68 @@ export function ProjectWorkspace({
         {ideTurnOrder.map(p => {
           const wide = capturePromptIsWide(p.text);
           return (
-            <React.Fragment key={p.id}>
-              <Message from="user" className="mr-auto ml-0 justify-start">
-                <MessageContent className={cn('group-[.is-user]:ml-0', wide && 'w-full')}>
-                  <span className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <SourceMark source={(p.source || '').trim().toLowerCase() as SourceFilter} />
-                      <span className="font-medium text-foreground">
-                        {sourceMeta(p.source).label}
-                      </span>
-                      {p.model && (
-                        <span className="max-w-48 shrink-0 truncate" title={p.model}>
-                          {modelLabel(p.model)}
-                        </span>
-                      )}
-                      <span className="truncate">{new Date(p.at).toLocaleString()}</span>
+            <div key={p.id} className="flex w-full max-w-[95%] flex-col gap-2">
+              <div
+                className={cn(
+                  'flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-lg bg-secondary px-4 py-3 text-sm leading-relaxed',
+                  wide ? 'w-full' : 'w-fit'
+                )}
+              >
+                <span className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <SourceLogo source={p.source} />
+                    <span className="font-medium text-foreground">
+                      {sourceMeta(p.source).label}
                     </span>
-                    <button
-                      type="button"
-                      aria-pressed={!!p.favorite}
-                      aria-label={p.favorite ? 'Unfavourite' : 'Favourite'}
-                      className={p.favorite ? 'text-foreground' : 'hover:text-foreground'}
-                      onClick={() => onToggleFavorite(p.id, !p.favorite)}
-                    >
-                      {p.favorite ? '★' : '☆'}
-                    </button>
+                    {p.model && (
+                      <span className="max-w-48 shrink-0 truncate" title={p.model}>
+                        {modelLabel(p.model)}
+                      </span>
+                    )}
+                    <span className="truncate">{new Date(p.at).toLocaleString()}</span>
                   </span>
-                  {/* Always stated, and above the prompt, so a long capture cannot hide it. */}
                   <button
                     type="button"
-                    title="Open the file changes"
-                    className={cn(
-                      'flex w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors',
-                      (p.changes ?? 0) > 0
-                        ? 'border-border bg-background text-foreground hover:bg-muted'
-                        : 'border-transparent text-muted-foreground hover:bg-background/80 hover:text-foreground'
-                    )}
-                    onClick={() => {
-                      setSelectedPrompt(p);
-                      setPromptFrom('chat');
-                      setPane('prompt');
-                    }}
+                    aria-pressed={!!p.favorite}
+                    aria-label={p.favorite ? 'Unfavourite' : 'Favourite'}
+                    className={p.favorite ? 'text-foreground' : 'hover:text-foreground'}
+                    onClick={() => onToggleFavorite(p.id, !p.favorite)}
                   >
-                    <FileText className="size-3.5 shrink-0" />
-                    <span className="min-w-0">
-                      <span className={(p.changes ?? 0) > 0 ? 'font-medium' : undefined}>
-                        {p.changes ?? 0} file{p.changes === 1 ? '' : 's'} changed
-                      </span>
-                      {p.revertedChanges ? (
-                        <span className="font-normal text-muted-foreground">
-                          {' '}
-                          · {p.revertedChanges} reverted
-                        </span>
-                      ) : null}
-                    </span>
+                    {p.favorite ? '★' : '☆'}
                   </button>
-                  <CapturePromptPreview text={p.text} />
-                </MessageContent>
-              </Message>
-            </React.Fragment>
+                </span>
+                {/* Always stated, and above the prompt, so a long capture cannot hide it. */}
+                <button
+                  type="button"
+                  title="Open the file changes"
+                  className={cn(
+                    'flex w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors',
+                    (p.changes ?? 0) > 0
+                      ? 'border-border bg-background text-foreground hover:bg-muted'
+                      : 'border-transparent text-muted-foreground hover:bg-background/80 hover:text-foreground'
+                  )}
+                  onClick={() => {
+                    setSelectedPrompt(p);
+                    setPromptFrom('captures');
+                    setPane('prompt');
+                  }}
+                >
+                  <FileText className="size-3.5 shrink-0" />
+                  <span className="min-w-0">
+                    <span className={(p.changes ?? 0) > 0 ? 'font-medium' : undefined}>
+                      {p.changes ?? 0} file{p.changes === 1 ? '' : 's'} changed
+                    </span>
+                    {p.revertedChanges ? (
+                      <span className="font-normal text-muted-foreground">
+                        {' '}
+                        · {p.revertedChanges} reverted
+                      </span>
+                    ) : null}
+                  </span>
+                </button>
+                <CapturePromptPreview text={p.text} />
+              </div>
+            </div>
           );
         })}
       </>
@@ -1038,21 +1037,57 @@ export function ProjectWorkspace({
         >
           <div className="flex min-w-0 shrink-0 items-stretch sm:shrink-0">
             <div className="z-10 flex w-full min-w-0 shrink-0 items-stretch border-r bg-sidebar sm:w-[var(--workspace-sidebar-width)] sm:min-w-[var(--workspace-sidebar-width)]">
-              <div className={cn('min-w-0 flex-1', !navOpen && 'sm:hidden')}>
-                <ProjectPickerTrigger {...projectPickerProps} />
+              {/* The two sides: a repository is worked in with git, a project monitors repositories. */}
+              <div
+                role="tablist"
+                aria-label="Repositories or projects"
+                className={cn(
+                  'flex h-10 min-w-0 flex-1 items-center gap-1 px-2',
+                  !navOpen && 'sm:hidden'
+                )}
+              >
+                {(
+                  [
+                    ['repos', 'Repos', repos.length],
+                    ['projects', 'Projects', projects.length],
+                  ] as const
+                ).map(([id, label, count]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={side === id}
+                    className={cn(
+                      'flex h-7 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-sm outline-none transition-colors',
+                      side === id
+                        ? 'bg-sidebar-accent font-medium text-sidebar-foreground'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                    onClick={() => {
+                      setProjectPickerOpen(false);
+                      onSide(id);
+                    }}
+                  >
+                    <span className="truncate">{label}</span>
+                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                      {count}
+                    </span>
+                  </button>
+                ))}
               </div>
               {!navOpen && (
                 <button
                   type="button"
-                  title={project.name}
-                  aria-label={project.name}
+                  title={reposSide ? 'Repositories' : 'Projects'}
+                  aria-label={reposSide ? 'Show repositories' : 'Show projects'}
                   className="mx-auto hidden size-8 items-center justify-center rounded-md text-sidebar-foreground hover:bg-sidebar-accent sm:flex"
-                  onClick={() => {
-                    setNavOpen(true);
-                    setProjectPickerOpen(true);
-                  }}
+                  onClick={() => setNavOpen(true)}
                 >
-                  <BookOpenIcon className="size-4 opacity-70" />
+                  {reposSide ? (
+                    <FolderIcon className="size-4 opacity-70" />
+                  ) : (
+                    <BookOpenIcon className="size-4 opacity-70" />
+                  )}
                 </button>
               )}
             </div>
@@ -1063,33 +1098,16 @@ export function ProjectWorkspace({
             <div
               className={
                 'min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ' +
-                (gitOpen && !locked ? 'flex' : 'hidden')
+                (gitOpen ? 'flex' : 'hidden')
               }
             >
-              {/* The first cell sits over the file list and shares its width. */}
-              {folders.length > 1 && (
-                <ResizableToolbarSegment
-                  segmentWidth={gitFilesWidth}
-                  onResizePointerDown={onGitFilesResize}
-                  className="hidden sm:block"
-                >
-                  <FolderPicker
-                    folders={folders}
-                    folder={folder}
-                    statuses={repoStatuses}
-                    current={info}
-                    onOpen={loadRepoStatuses}
-                    onFolder={setFolder}
-                    onMenu={openFolderMenu}
-                  />
-                </ResizableToolbarSegment>
-              )}
-
+              {/* The first cell sits over the file list and shares its width. The
+                  repository itself is picked in the sidebar's Repos tab. */}
               {folders.length > 0 && isRepo ? (
                 <>
                   <ResizableToolbarSegment
-                    segmentWidth={folders.length > 1 ? branchWidth : gitFilesWidth}
-                    onResizePointerDown={folders.length > 1 ? onBranchResize : onGitFilesResize}
+                    segmentWidth={gitFilesWidth}
+                    onResizePointerDown={onGitFilesResize}
                   >
                     <DropdownMenu modal={false}>
                       <DropdownMenuTrigger
@@ -1354,49 +1372,43 @@ export function ProjectWorkspace({
                 </ToolbarSegmentCell>
               ) : null}
             </div>
-            {pane === 'chat' && !locked && (
+            {capturesOpen && !locked && (
               <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                {viewingCaptures ? (
-                  <>
-                    <ConnectionsNav showAgents={false} onOpenSettings={onOpenAgentSettings} />
-                    <CaptureViewMenu
-                      sourceFilter={sourceFilter}
-                      onSourceFilter={onSourceFilter}
-                      dateSort={dateSort}
-                      onDateSort={onDateSort}
-                      query={query}
-                      onQuery={onQuery}
-                      favOnly={favOnly}
-                      onFavOnly={onFavOnly}
-                      usageOpen={agentShowUsage}
-                      onToggleUsage={() => {
-                        setAgentShowUsage(v => !v);
-                        setAgentShowSettings(false);
-                      }}
+                <MonitoringMenu
+                  monitoring={monitoring}
+                  paused={!isActive(project)}
+                  onOpenSettings={onOpenCaptureSettings}
+                  onOpenProject={() => onOpenContext(project.id)}
+                />
+                <CaptureViewMenu
+                  sourceFilter={sourceFilter}
+                  onSourceFilter={onSourceFilter}
+                  dateSort={dateSort}
+                  onDateSort={onDateSort}
+                  query={query}
+                  onQuery={onQuery}
+                  favOnly={favOnly}
+                  onFavOnly={onFavOnly}
+                  limitsOpen={showLimits}
+                  onToggleLimits={() => setShowLimits(v => !v)}
+                />
+                <button
+                  type="button"
+                  disabled={scanning}
+                  className={topBarCellClass}
+                  title="Read your tools' sessions again and add any prompts, file changes or usage that were missed"
+                  onClick={onRescan}
+                >
+                  <ToolbarSegment compact label="Rescan" className="pointer-events-none">
+                    <RefreshCwIcon
+                      className={cn('size-4 shrink-0 opacity-70', scanning && 'animate-spin')}
                     />
-                    <button
-                      type="button"
-                      disabled={scanning}
-                      className={topBarCellClass}
-                      title="Read your IDE sessions again and add any prompts, file changes or usage that were missed"
-                      onClick={onRescan}
-                    >
-                      <ToolbarSegment compact label="Rescan" className="pointer-events-none">
-                        <RefreshCwIcon
-                          className={cn('size-4 shrink-0 opacity-70', scanning && 'animate-spin')}
-                        />
-                        <span className="min-w-0 truncate">
-                          {scanning ? 'Scanning…' : 'Rescan'}
-                        </span>
-                      </ToolbarSegment>
-                    </button>
-                  </>
-                ) : (
-                  <ConnectionsNav showIdes={false} onOpenSettings={onOpenAgentSettings} />
-                )}
+                    <span className="min-w-0 truncate">{scanning ? 'Scanning…' : 'Rescan'}</span>
+                  </ToolbarSegment>
+                </button>
               </div>
             )}
-            {/* ml-auto: the roster and git chrome come and go, this cluster never moves. */}
+            {/* ml-auto: the capture and git chrome come and go, this cluster never moves. */}
             <div className="ml-auto flex shrink-0 items-center gap-2 px-2">
               <SetupProgressRing store={store} onResume={onResumeOnboarding} />
               <GetProButton />
@@ -1423,9 +1435,35 @@ export function ProjectWorkspace({
                   'sm:px-1 sm:[&_button]:justify-center sm:[&_button]:px-0 sm:[&_span]:hidden'
               )}
             >
-              {projectPickerOpen && navOpen ? (
+              {!reposSide && hasProject && (
+                <div className={cn('shrink-0 overflow-hidden border-b', !navOpen && 'sm:hidden')}>
+                  <ProjectPickerTrigger {...projectPickerProps} />
+                </div>
+              )}
+              {reposSide ? (
+                <RepoList
+                  repos={folders}
+                  folder={folder}
+                  statuses={repoStatuses}
+                  current={info}
+                  projects={projects}
+                  collapsed={!navOpen}
+                  onFolder={setFolder}
+                  onMenu={openFolderMenu}
+                  onAdd={onAddRepo}
+                />
+              ) : !hasProject ? (
+                <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+                  <p className="text-sm text-muted-foreground text-balance">
+                    A project monitors the repositories you add to it.
+                  </p>
+                  <Button size="sm" onClick={() => onNewProject()}>
+                    New project
+                  </Button>
+                </div>
+              ) : projectPickerOpen && navOpen ? (
                 <ProjectListPanel {...projectPickerProps} />
-              ) : locked ? (
+              ) : blocked ? (
                 <div className="flex min-h-0 flex-1 flex-col">
                   {/* Mobile: full locked message lives in the only visible column */}
                   <div className="min-h-0 flex-1 sm:hidden">
@@ -1442,99 +1480,55 @@ export function ProjectWorkspace({
                   </div>
                 </div>
               ) : (
-                <AgentChatsPane
-                  showHistory={false}
-                  entrySelected={!viewingCaptures && pane === 'chat'}
-                  onOpen={() => {
-                    setViewingCaptures(false);
-                    setPane('chat');
-                  }}
-                  captureSelected={capturesOpen}
-                  actions={
-                    <>
-                      <button
-                        type="button"
-                        aria-pressed={capturesOpen}
-                        className={cn(
-                          sidebarItemClass,
-                          capturesOpen && 'bg-sidebar-accent hover:bg-sidebar-accent'
-                        )}
-                        title={
-                          capturesOpen
-                            ? 'Hide captures'
-                            : 'Prompts from Agent Mode, Cursor, Claude, and other IDEs'
-                        }
-                        onClick={() => {
-                          if (capturesOpen) {
-                            setViewingCaptures(false);
-                            setPane('chat');
-                          } else {
-                            setViewingCaptures(true);
-                            setSelectedAgentChatId(null);
-                            setPane('chat');
-                          }
-                        }}
-                      >
-                        <InboxIcon className="size-4 shrink-0 opacity-70" />
-                        <span className="min-w-0 flex-1 truncate">{CAPTURES_PANE_NAME}</span>
-                        {captureCount > 0 ? (
-                          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                            {captureCount}
-                          </span>
-                        ) : null}
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={gitOpen}
-                        className={cn(
-                          sidebarItemClass,
-                          gitOpen && 'bg-sidebar-accent hover:bg-sidebar-accent'
-                        )}
-                        title={gitOpen ? 'Hide changes' : 'Changes and history'}
-                        onClick={() => togglePane('git')}
-                      >
-                        <GitBranchIcon className="size-4 shrink-0 opacity-70" />
-                        <span className="min-w-0 flex-1 truncate">Git</span>
-                        {isRepo && files.length > 0 ? (
-                          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                            {files.length}
-                          </span>
-                        ) : null}
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={usageOpen || (pane === 'prompt' && promptFrom === 'usage')}
-                        className={cn(
-                          sidebarItemClass,
-                          (usageOpen || (pane === 'prompt' && promptFrom === 'usage')) &&
-                            'bg-sidebar-accent hover:bg-sidebar-accent'
-                        )}
-                        title={
-                          usageOpen
-                            ? 'Hide usage'
-                            : 'AI tool usage across this project - by tool, branch and commit'
-                        }
-                        onClick={() => togglePane('usage')}
-                      >
-                        <ChartColumnIcon className="size-4 shrink-0 opacity-70" />
-                        <span className="min-w-0 flex-1 truncate">Usage</span>
-                      </button>
-                    </>
-                  }
-                  projectId={project.id}
-                  selectedId={selectedAgentChatId}
-                  onSelect={selectAgentChat}
-                  refreshKey={agentChatsRefresh}
-                  onLiveCleared={() => {
-                    setAgentForgetChatId(null);
-                    setAgentLiveClearKey(n => n + 1);
-                  }}
-                  onDeleted={id => {
-                    setSelectedAgentChatId(cur => (cur === id ? null : cur));
-                    setAgentForgetChatId(id);
-                    setAgentLiveClearKey(n => n + 1);
-                  }}
-                />
+                <div className="flex min-h-0 flex-1 flex-col px-2 pt-2">
+                  <div className="flex shrink-0 flex-col gap-1">
+                    <button
+                      type="button"
+                      aria-pressed={capturesOpen || (promptOpen && promptFrom === 'captures')}
+                      className={cn(
+                        sidebarItemClass,
+                        (capturesOpen || (promptOpen && promptFrom === 'captures')) &&
+                          'bg-sidebar-accent hover:bg-sidebar-accent'
+                      )}
+                      title="Prompts captured from your IDEs and CLI tools, and what each changed"
+                      onClick={() => setPane('captures')}
+                    >
+                      <InboxIcon className="size-4 shrink-0 opacity-70" />
+                      <span className="min-w-0 flex-1 truncate">{CAPTURES_PANE_NAME}</span>
+                      {captureCount > 0 ? (
+                        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                          {captureCount}
+                        </span>
+                      ) : null}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={usageOpen || (promptOpen && promptFrom === 'usage')}
+                      className={cn(
+                        sidebarItemClass,
+                        (usageOpen || (promptOpen && promptFrom === 'usage')) &&
+                          'bg-sidebar-accent hover:bg-sidebar-accent'
+                      )}
+                      title="AI tool usage across this project - by tool, branch and commit"
+                      onClick={() => setPane('usage')}
+                    >
+                      <ChartColumnIcon className="size-4 shrink-0 opacity-70" />
+                      <span className="min-w-0 flex-1 truncate">Usage</span>
+                    </button>
+                  </div>
+                  <MonitoringList
+                    monitoring={monitoring}
+                    paused={!isActive(project)}
+                    collapsed={!navOpen}
+                    active={capturesOpen ? sourceFilter : null}
+                    onPick={id => {
+                      onSourceFilter(id);
+                      setPane('captures');
+                    }}
+                    onOpenSettings={onOpenCaptureSettings}
+                    onOpenProject={() => onOpenContext(project.id)}
+                  />
+                </div>
               )}
             </div>
             {/* Footer cards stack instead of covering each other; empty when none show. */}
@@ -1577,13 +1571,21 @@ export function ProjectWorkspace({
             />
           </div>
 
-          {/* Right: locked notice, agent pipeline, prompts, or git detail */}
+          {/* Right: locked notice, captures, a prompt's changes, git detail, or usage */}
           <div className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex">
-            {locked ? (
+            {!reposSide && !hasProject ? (
+              <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-8 text-center">
+                <p className="text-sm font-medium">No project yet</p>
+                <p className="max-w-sm text-sm text-muted-foreground text-balance">
+                  Add repositories to a project and the prompts written in them are captured here,
+                  with their usage. Git keeps working in each repository as before.
+                </p>
+              </div>
+            ) : blocked ? (
               <LockedProject project={project} onDelete={onDeleteProject} />
             ) : (
               <>
-                {pane === 'prompt' && selectedPrompt ? (
+                {promptOpen && selectedPrompt ? (
                   <div className="flex min-h-0 flex-1 flex-col">
                     <PromptDiffPane
                       prompt={selectedPrompt}
@@ -1743,110 +1745,34 @@ export function ProjectWorkspace({
                   </div>
                 ) : null}
                 {/* Kept mounted behind a prompt opened from it, so Back finds its filters. */}
-                {(usageOpen || (pane === 'prompt' && promptFrom === 'usage')) && (
+                {(usageOpen || (promptOpen && promptFrom === 'usage')) && (
                   <div
                     className={cn('min-h-0 min-w-0 flex-1 flex-col', usageOpen ? 'flex' : 'hidden')}
                   >
                     <UsagePane projectId={project.id} onOpenPrompt={openPromptFromUsage} />
                   </div>
                 )}
+                {/* Kept mounted behind a prompt opened from it, so Back finds its place. */}
                 <div
                   className={cn(
-                    'min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
-                    pane === 'chat' ? 'flex' : 'hidden'
+                    'relative min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
+                    capturesOpen ? 'flex' : 'hidden'
                   )}
                 >
-                  {/* The Workbench: the chat and agent CLIs, each opened as a tab from the
-                      strip. Captures shares this pane and does not show those tabs. */}
-                  <AgentTabs
-                    projectId={project.id}
-                    cwd={folder || folders[0] || ''}
-                    terminals={!viewingCaptures}
-                    onOpenAgentSettings={onOpenAgentSettings}
-                    showSettings={!viewingCaptures && agentShowSettings}
-                    onToggleSettings={
-                      viewingCaptures
-                        ? undefined
-                        : () => {
-                            setAgentShowSettings(v => !v);
-                            setAgentShowUsage(false);
-                            showChatTab();
-                          }
-                    }
-                    chat={
-                      viewingCaptures && !activeSession && !agentShowUsage ? (
-                        <PaneEmpty
-                          title="No captures yet"
-                          description="Prompts you send in Cursor, Claude, VS Code, Codex, and Antigravity show up here."
-                        >
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={scanning}
-                            onClick={onRescan}
-                          >
-                            <RefreshCwIcon
-                              className={`size-3.5 ${scanning ? 'animate-spin' : ''}`}
-                            />
-                            {scanning ? 'Checking…' : 'Check for prompts'}
-                          </Button>
-                        </PaneEmpty>
-                      ) : viewingCaptures ? (
-                        <AgentModePane
-                          idePrompts={idePromptTurns}
-                          captureOnly
-                          onOpenAgentSettings={onOpenAgentSettings}
-                          projectId={project.id}
-                          projectName={project.name}
-                          folder={folder || folders[0] || ''}
-                          selectedChatId={selectedAgentChatId}
-                          onSelectChat={selectAgentChat}
-                          onContextChanged={agentContextChanged}
-                          liveClearKey={agentLiveClearKey}
-                          forgetChatId={agentForgetChatId}
-                          showUsage={agentShowUsage}
-                          showSettings={agentShowSettings}
-                        />
-                      ) : (
-                        <div className="@container/chat relative flex min-h-0 min-w-0 flex-1">
-                          {/* Narrow pane: the list overlays the chat so the composer keeps a full line. */}
-                          <div className="absolute inset-y-0 left-0 z-20 flex min-h-0 @min-[40rem]/chat:static @min-[40rem]/chat:z-auto">
-                            <AgentCliRail
-                              projectId={project.id}
-                              folder={folder || folders[0] || ''}
-                              selectedId={selectedAgentChatId}
-                              onSelect={selectAgentChat}
-                              refreshKey={agentChatsRefresh}
-                              onLiveCleared={() => {
-                                setAgentForgetChatId(null);
-                                setAgentLiveClearKey(n => n + 1);
-                              }}
-                              onDeleted={id => {
-                                setSelectedAgentChatId(cur => (cur === id ? null : cur));
-                                setAgentForgetChatId(id);
-                                setAgentLiveClearKey(n => n + 1);
-                              }}
-                            />
-                          </div>
-                          <div className="flex min-h-0 min-w-0 flex-1 flex-col pl-12 @min-[40rem]/chat:pl-0">
-                            <AgentModePane
-                              onOpenAgentSettings={onOpenAgentSettings}
-                              projectId={project.id}
-                              projectName={project.name}
-                              folder={folder || folders[0] || ''}
-                              selectedChatId={selectedAgentChatId}
-                              onSelectChat={selectAgentChat}
-                              onContextChanged={agentContextChanged}
-                              liveClearKey={agentLiveClearKey}
-                              forgetChatId={agentForgetChatId}
-                              showUsage={agentShowUsage}
-                              showSettings={agentShowSettings}
-                            />
-                          </div>
-                        </div>
-                      )
-                    }
-                  />
+                  {showLimits && <LimitsPanel />}
+                  {captureTurns ? (
+                    <CaptureThread>{captureTurns}</CaptureThread>
+                  ) : (
+                    <PaneEmpty
+                      title="No captures yet"
+                      description="Prompts you send in Cursor, Claude, VS Code, Codex, Antigravity and Copilot CLI show up here."
+                    >
+                      <Button variant="outline" size="sm" disabled={scanning} onClick={onRescan}>
+                        <RefreshCwIcon className={`size-3.5 ${scanning ? 'animate-spin' : ''}`} />
+                        {scanning ? 'Checking…' : 'Check for prompts'}
+                      </Button>
+                    </PaneEmpty>
+                  )}
                 </div>
               </>
             )}
@@ -1861,9 +1787,8 @@ export function ProjectWorkspace({
             <AlertDialogHeader>
               <AlertDialogTitle>Delete all captures?</AlertDialogTitle>
               <AlertDialogDescription>
-                Removes every captured prompt - from your IDEs and from Agent Mode - and the file
-                changes recorded against them. The files themselves are untouched, but you can no
-                longer revert those prompts. Agent Mode chats stay, without their file lists.
+                Removes every captured prompt and the file changes recorded against them. The files
+                themselves are untouched, but you can no longer revert those prompts.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -2430,7 +2355,7 @@ export function ProjectWorkspace({
 
 /**
  * One bar button for the capture tools that used to each take a cell:
- * source, sort, search, favourites, and usage.
+ * source, sort, search, favourites, and the tools' own limits.
  */
 function CaptureViewMenu({
   sourceFilter,
@@ -2441,8 +2366,8 @@ function CaptureViewMenu({
   onQuery,
   favOnly,
   onFavOnly,
-  usageOpen,
-  onToggleUsage,
+  limitsOpen,
+  onToggleLimits,
 }: {
   sourceFilter: SourceFilter;
   onSourceFilter: (s: SourceFilter) => void;
@@ -2452,8 +2377,8 @@ function CaptureViewMenu({
   onQuery: (q: string) => void;
   favOnly: boolean;
   onFavOnly: (v: boolean) => void;
-  usageOpen: boolean;
-  onToggleUsage: () => void;
+  limitsOpen: boolean;
+  onToggleLimits: () => void;
 }) {
   const narrowed =
     sourceFilter !== 'all' || dateSort !== 'newest' || query.trim() !== '' || favOnly;
@@ -2463,19 +2388,19 @@ function CaptureViewMenu({
         render={
           <button
             type="button"
-            data-agent-panel-toggle
+            data-limits-toggle
             className={cn(
               topBarCellClass,
-              (narrowed || usageOpen) && 'bg-row-selected hover:bg-row-selected'
+              (narrowed || limitsOpen) && 'bg-row-selected hover:bg-row-selected'
             )}
-            title="Source, sort, search, favourites, and usage"
+            title="Source, sort, search, favourites, and plan limits"
           />
         }
       >
         <ToolbarSegment
           compact
           label="View"
-          active={narrowed || usageOpen}
+          active={narrowed || limitsOpen}
           className="pointer-events-none"
         >
           <FilterIcon className="size-4 shrink-0 opacity-70" />
@@ -2495,10 +2420,10 @@ function CaptureViewMenu({
           />
         </div>
         <DropdownMenuSeparator />
-        <DropdownMenuItem data-agent-panel-toggle onClick={onToggleUsage}>
-          <ChartColumnIcon className="opacity-70" />
-          <span className="min-w-0 flex-1 truncate">Usage</span>
-          {usageOpen && <CheckIcon className="size-3.5 shrink-0" />}
+        <DropdownMenuItem data-limits-toggle onClick={onToggleLimits}>
+          <GaugeIcon className="opacity-70" />
+          <span className="min-w-0 flex-1 truncate">Plan &amp; limits</span>
+          {limitsOpen && <CheckIcon className="size-3.5 shrink-0" />}
         </DropdownMenuItem>
         <DropdownMenuItem onClick={() => onFavOnly(!favOnly)}>
           <StarIcon
@@ -2556,18 +2481,46 @@ function CaptureViewMenu({
   );
 }
 
-/** The IDE's own mark in menus - Agent Mode and "All" have no logo of their own. */
+/** A tool's own mark in menus; "All" has none of its own. */
 function SourceMark({ source }: { source: SourceFilter }) {
   if (source === 'all') return <FilterIcon className="size-4 shrink-0 opacity-70" />;
-  if (source === 'agent') return <WaypointsIcon className="size-4 shrink-0 opacity-70" />;
-  const meta = sourceMeta(source);
-  if (!meta.logo) return <span className="size-4 shrink-0" aria-hidden />;
+  return <SourceLogo source={source} />;
+}
+
+/**
+ * The capture thread as a log: it opens on the newest prompt and stays there as
+ * new ones arrive, unless the reader has scrolled up.
+ */
+function CaptureThread({ children }: { children: React.ReactNode }) {
   return (
-    <img
-      src={meta.logo}
-      alt=""
-      className={meta.invertDark ? 'size-4 shrink-0 dark:invert' : 'size-4 shrink-0'}
-    />
+    <StickToBottom
+      className="relative min-h-0 flex-1 overflow-y-hidden"
+      initial="smooth"
+      resize="smooth"
+      role="log"
+    >
+      <StickToBottom.Content className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pt-2 pb-12">
+        {children}
+      </StickToBottom.Content>
+      <ScrollToNewest />
+    </StickToBottom>
+  );
+}
+
+function ScrollToNewest() {
+  const { isAtBottom, scrollToBottom } = useStickToBottomContext();
+  if (isAtBottom) return null;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="icon"
+      aria-label="Scroll to the newest prompt"
+      className="absolute bottom-4 left-[50%] translate-x-[-50%] rounded-full dark:bg-background dark:hover:bg-muted"
+      onClick={() => void scrollToBottom()}
+    >
+      <ArrowDownIcon className="size-4" />
+    </Button>
   );
 }
 
@@ -2647,244 +2600,107 @@ function ChangeBadge({ count, conflicted }: { count: number; conflicted?: boolea
   );
 }
 
-function FolderPicker({
-  folders,
+/** The Repos tab: every repository on the list. Git works in whichever is picked. */
+function RepoList({
+  repos,
   folder,
   statuses,
   current,
-  onOpen,
+  projects,
+  collapsed,
   onFolder,
   onMenu,
+  onAdd,
 }: {
-  folders: string[];
+  repos: string[];
   folder: string;
   statuses: RepoMenuStatus[];
-  /** Live status of the open repository, ahead of the menu snapshot. */
+  /** Live status of the open repository, ahead of the list's snapshot. */
   current: GitInfo | null;
-  onOpen?: () => void;
+  projects: Project[];
+  collapsed: boolean;
   onFolder: (f: string) => void;
-  /** Right-click or "…" on a folder: reveal, open in an editor, copy path. */
-  onMenu?: (folder: string, at: MenuAt) => void;
+  /** Right-click or "…" on a repository: reveal, open in an editor, add to a project. */
+  onMenu: (folder: string, at: MenuAt) => void;
+  onAdd: () => void;
 }) {
-  const [query, setQuery] = React.useState('');
-  const nameRef = React.useRef<HTMLSpanElement>(null);
-  const [nameCut, setNameCut] = React.useState(false);
-  const repoName = folderBasename(folder);
-
-  const statusOf = React.useCallback(
-    (path: string): RepoMenuStatus | undefined => {
-      const key = pathKey(path);
-      if (current && pathKey(current.folder) === key) {
-        return {
-          folder: current.folder,
-          changed: current.isRepo ? current.changed : 0,
-          conflicted: current.conflicted ?? 0,
-          missing: current.missing === true,
-        };
-      }
-      return statuses.find(s => pathKey(s.folder) === key);
-    },
-    [current, statuses]
-  );
-
-  React.useLayoutEffect(() => {
-    const el = nameRef.current;
-    if (!el) return;
-    let live = true;
-    const measure = () => {
-      if (!live) return;
-      const cut = el.scrollWidth > el.clientWidth + 1;
-      setNameCut(prev => (prev === cut ? prev : cut));
-    };
-    measure();
-    const obs = new ResizeObserver(measure);
-    obs.observe(el);
-    document.fonts?.ready.then(measure).catch(() => {});
-    return () => {
-      live = false;
-      obs.disconnect();
-    };
-  }, [repoName]);
-
-  if (folders.length === 0) {
-    return (
-      <div className="flex h-full w-full items-center px-2 sm:px-3">
-        <ToolbarSegment compact label="Repository" className="pointer-events-none w-full min-w-0">
-          <span className="min-w-0 flex-1 truncate text-muted-foreground">No repositories</span>
-        </ToolbarSegment>
-      </div>
-    );
-  }
-
-  const currentStatus = statusOf(folder);
-  const currentChanges =
-    currentStatus && currentStatus.changed > 0
-      ? changeLabel(currentStatus.changed, currentStatus.conflicted > 0)
-      : null;
-  const triggerTitle =
-    [nameCut ? repoName : null, currentStatus?.missing ? 'Folder is missing' : null, currentChanges]
-      .filter(Boolean)
-      .join(' · ') || undefined;
-  const triggerLabel = [
-    'Repository',
-    repoName,
-    currentStatus?.missing ? 'folder is missing' : null,
-    currentChanges,
-  ]
-    .filter(Boolean)
-    .join(', ');
-
-  const labels = repoLabels(folders);
-  const q = query.trim().toLowerCase();
-  const shown = q
-    ? labels.filter(r => `${r.name} ${r.hint ?? ''}`.toLowerCase().includes(q))
-    : labels;
-  const dirty = labels.reduce((n, r) => n + ((statusOf(r.path)?.changed ?? 0) > 0 ? 1 : 0), 0);
+  const statusOf = (path: string): RepoMenuStatus | undefined => {
+    const key = pathKey(path);
+    if (current && pathKey(current.folder) === key) {
+      return {
+        folder: current.folder,
+        changed: current.isRepo ? current.changed : 0,
+        conflicted: current.conflicted ?? 0,
+        missing: current.missing === true,
+      };
+    }
+    return statuses.find(s => pathKey(s.folder) === key);
+  };
 
   return (
-    <DropdownMenu
-      onOpenChange={open => {
-        if (open) onOpen?.();
-        else setQuery('');
-      }}
-    >
-      <DropdownMenuTrigger
-        render={
-          <button
-            type="button"
-            title={triggerTitle}
-            aria-label={triggerLabel}
-            className="h-full w-full border-r-0 text-left outline-none transition-colors hover:bg-muted/80"
-          />
-        }
-      >
-        <ToolbarSegment compact label="Repository" className="pointer-events-none w-full min-w-0">
-          <FolderIcon className="size-4 shrink-0 opacity-70" />
-          <span ref={nameRef} className="min-w-0 flex-1 truncate">
-            {repoName}
-          </span>
-          {currentStatus?.missing ? (
-            <span className="shrink-0 text-[11px] font-medium text-destructive">Missing</span>
-          ) : (
-            <ChangeBadge
-              count={currentStatus?.changed ?? 0}
-              conflicted={(currentStatus?.conflicted ?? 0) > 0}
-            />
-          )}
-          <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
-        </ToolbarSegment>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="start"
-        className="max-h-96 overflow-y-auto"
-        style={{
-          width: 'max-content',
-          minWidth: 'max(18rem, min(var(--anchor-width, 18rem), 28rem))',
-          maxWidth: 'min(28rem, calc(100vw - 1rem))',
-        }}
-      >
-        {folders.length > 6 && (
-          <>
-            <div className="p-1">
-              <Input
-                className="h-8 text-sm"
-                placeholder="Filter repositories"
-                value={query}
-                autoFocus
-                onKeyDown={e => {
-                  if (e.key !== 'Escape') e.stopPropagation();
-                }}
-                onChange={e => setQuery(e.target.value)}
-              />
-            </div>
-            <DropdownMenuSeparator />
-          </>
-        )}
-        <DropdownMenuGroup>
-          <DropdownMenuLabel className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 truncate">Repositories</span>
-            {dirty > 0 ? (
-              <span className="shrink-0 font-normal text-gh-modified">
-                {dirty === 1 ? '1 with changes' : `${dirty} with changes`}
+    <div className="flex min-h-0 flex-1 flex-col gap-1 px-2 pt-2">
+      {repoLabels(repos).map(r => {
+        const selected = pathKey(r.path) === pathKey(folder);
+        const status = statusOf(r.path);
+        const owner = projectOfRepo(projects, r.path);
+        const changes =
+          status && status.changed > 0 ? changeLabel(status.changed, status.conflicted > 0) : null;
+        const title = [
+          r.name,
+          r.hint ? `in ${r.hint}` : null,
+          owner ? `monitored by ${owner.name}` : 'not in a project',
+          status?.missing ? 'Folder is missing' : null,
+          changes,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        return (
+          <div key={r.path} className="flex items-center">
+            <button
+              type="button"
+              title={title}
+              aria-pressed={selected}
+              className={cn(
+                sidebarItemClass,
+                'min-w-0 flex-1',
+                selected && 'bg-sidebar-accent hover:bg-sidebar-accent'
+              )}
+              onClick={() => onFolder(r.path)}
+              onContextMenu={e => {
+                e.preventDefault();
+                onMenu(r.path, { x: e.clientX, y: e.clientY });
+              }}
+            >
+              <FolderIcon className="size-4 shrink-0 opacity-70" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{r.name}</span>
+                <span className="block truncate text-xs text-muted-foreground">
+                  {owner ? owner.name : 'No project'}
+                  {r.hint ? ` · in ${r.hint}` : ''}
+                </span>
               </span>
-            ) : null}
-          </DropdownMenuLabel>
-          {shown.length === 0 ? (
-            <p className="px-2 py-3 text-center text-sm text-muted-foreground">
-              No matching repositories
-            </p>
-          ) : (
-            shown.map(r => {
-              const selected = pathKey(r.path) === pathKey(folder);
-              const status = statusOf(r.path);
-              const changes =
-                status && status.changed > 0
-                  ? changeLabel(status.changed, status.conflicted > 0)
-                  : null;
-              const rowTitle = [
-                r.name,
-                r.hint ? `in ${r.hint}` : null,
-                status?.missing ? 'Folder is missing' : null,
-                changes,
-              ]
-                .filter(Boolean)
-                .join(' · ');
-              const rowLabel = selected ? `${rowTitle}, current repository` : rowTitle;
-              return (
-                <DropdownMenuItem
-                  key={r.path}
-                  title={rowTitle}
-                  aria-label={rowLabel}
-                  className={cn('min-w-0 gap-2 py-2', selected && 'bg-row-selected')}
-                  onClick={() => !selected && onFolder(r.path)}
-                  onPointerDown={e => {
-                    if (e.button === 2) e.stopPropagation();
-                  }}
-                  onContextMenu={e => {
-                    if (!onMenu) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onMenu(r.path, { x: e.clientX, y: e.clientY });
-                  }}
-                >
-                  <span
-                    aria-hidden
-                    className="flex size-4 shrink-0 items-center justify-center self-center"
-                  >
-                    {selected ? <CheckIcon className="size-3.5" /> : null}
-                  </span>
-                  <FolderIcon className="size-4 shrink-0 self-center opacity-70" />
-                  <span className="min-w-0 flex-1 text-left">
-                    <span className="line-clamp-2 font-medium break-words leading-snug">
-                      {r.name}
-                    </span>
-                    {r.hint ? (
-                      <span className="mt-0.5 block truncate text-xs font-normal leading-tight text-muted-foreground">
-                        in {r.hint}
-                      </span>
-                    ) : null}
-                  </span>
-                  {status?.missing ? (
-                    <span className="shrink-0 self-center text-[11px] font-medium text-destructive">
-                      Missing
-                    </span>
-                  ) : (
-                    <ChangeBadge
-                      count={status?.changed ?? 0}
-                      conflicted={(status?.conflicted ?? 0) > 0}
-                    />
-                  )}
-                  {onMenu ? (
-                    <span className="self-center">
-                      <BranchRowMenuButton onOpen={at => onMenu(r.path, at)} />
-                    </span>
-                  ) : null}
-                </DropdownMenuItem>
-              );
-            })
-          )}
-        </DropdownMenuGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
+              {status?.missing ? (
+                <span className="shrink-0 text-[11px] font-medium text-destructive">Missing</span>
+              ) : (
+                <ChangeBadge
+                  count={status?.changed ?? 0}
+                  conflicted={(status?.conflicted ?? 0) > 0}
+                />
+              )}
+            </button>
+            {!collapsed && <BranchRowMenuButton onOpen={at => onMenu(r.path, at)} />}
+          </div>
+        );
+      })}
+      <button
+        type="button"
+        title="Add a repository"
+        className={cn(sidebarItemClass, 'text-muted-foreground')}
+        onClick={onAdd}
+      >
+        <PlusIcon className="size-4 shrink-0 opacity-70" />
+        <span className="min-w-0 flex-1 truncate">Add repository</span>
+      </button>
+    </div>
   );
 }

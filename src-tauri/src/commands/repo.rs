@@ -183,73 +183,23 @@ pub fn suggest_commit(folder: String, paths: Vec<String>) -> Result<Value, Strin
         Err(e) => return from_prompts(&folder, &paths, &e),
     };
 
-    // Project instructions, digest and the indexed files the diff touches - from
-    // every folder of the project, not just this repo.
-    let store = crate::store::read_store();
-    let project = crate::store::project_for_folder(&store, &folder);
-    let context = project
-        .as_deref()
-        .map(|p| {
-            let probe: String =
-                paths.join("\n") + "\n" + &diff.chars().take(2_000).collect::<String>();
-            crate::context::request_context(p, &probe, COMMIT_CONTEXT_BUDGET)
-        })
-        .unwrap_or_default();
-    let instructions = crate::context::instructions_for("", Some(&folder)).unwrap_or_default();
+    let project = crate::store::project_for_folder(&crate::store::read_store(), &folder);
 
-    // One allowance, whichever model writes it. Spent, the prompt index still answers.
+    // Spent for the day, the prompt index still answers.
     if let Err(why) = crate::account::check(crate::account::Op::Commit) {
         return from_prompts(&folder, &paths, &why);
     }
-    let cli = || {
-        let (summary, description) = crate::acp::commit_message(&folder, &diff, &context)?;
-        if summary.is_empty() {
-            return Err("The agent returned no summary.".to_string());
-        }
-        crate::account::record(crate::account::Op::Commit);
-        Ok(format!("{summary}\n\n{description}"))
-    };
     // The hosted route counts its own call.
-    let api = || {
-        let (summary, description) = crate::hosted::commit_message(
-            &crate::acp::diff_with_conventions(&diff, &instructions),
-            &crate::hosted::place(project.as_deref(), &folder),
-        )?;
-        Ok(format!("{summary}\n\n{description}"))
-    };
-    let mut via = "agent";
-    let api_tagged = || api().map(|m| format!("{API_TAG}{m}"));
-    match crate::acp::oneshot(crate::acp::commit_on(), &cli, &api_tagged) {
-        Ok(message) => {
-            let message = match message.strip_prefix(API_TAG) {
-                Some(rest) => {
-                    via = "api";
-                    rest.to_string()
-                }
-                None => message,
-            };
-            let (summary, description) = message
-                .split_once("\n\n")
-                .map(|(s, d)| (s.to_string(), d.trim().to_string()))
-                .unwrap_or((message.trim().to_string(), String::new()));
-            Ok(reply(summary, description, via, ""))
-        }
+    match crate::hosted::commit_message(&diff, &crate::hosted::place(project.as_deref(), &folder)) {
+        Ok((summary, description)) => Ok(reply(summary, description, "api", "")),
         Err(why) => {
-            log_line(&format!(
-                "commit: every provider failed ({why}), using the prompt index"
-            ));
+            log_line(&format!("commit: {why}, using the prompt index"));
             from_prompts(&folder, &paths, &why)
         }
     }
 }
 
-/// Marks a hosted answer inside [`crate::acp::oneshot`]'s single string result.
-const API_TAG: &str = "\u{1}api\u{1}";
-
-/// Room for project context in the commit ask; the diff comes on top.
-const COMMIT_CONTEXT_BUDGET: usize = 6_000;
-
-/// Last resort: the local prompt index, tagged with why the model paths didn't answer.
+/// Last resort: the local prompt index, tagged with why the hosted route didn't answer.
 fn from_prompts(folder: &str, paths: &[String], why: &str) -> Result<Value, String> {
     let mut out = suggest_from_prompts(folder, paths)?;
     out["source"] = json!("prompts");

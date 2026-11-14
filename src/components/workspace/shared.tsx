@@ -6,28 +6,6 @@ import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import type { GitFile } from '@/store';
 
-/** Brand marks per agent id; the dark ones are inverted on a dark background. */
-const AGENT_LOGOS: Record<string, { src: string; invertDark?: boolean }> = {
-  claude: { src: '/sources/claude.svg' },
-  codex: { src: '/sources/codex.svg', invertDark: true },
-  cursor: { src: '/sources/cursor.svg', invertDark: true },
-  antigravity: { src: '/sources/antigravity.svg' },
-  copilot: { src: '/sources/copilot.svg', invertDark: true },
-  openprompt: { src: '/logo-mark.png', invertDark: true },
-};
-
-export function AgentLogo({ id, className }: { id: string; className?: string }) {
-  const logo = AGENT_LOGOS[id];
-  if (!logo) return <span className={cn('size-4 shrink-0', className)} aria-hidden />;
-  return (
-    <img
-      src={logo.src}
-      alt=""
-      className={cn('size-4 shrink-0', logo.invertDark && 'dark:invert', className)}
-    />
-  );
-}
-
 const BADGE_TONES = {
   ok: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700! dark:text-emerald-400!',
   warn: 'border-amber-500/30 bg-amber-500/10 text-amber-700! dark:text-amber-400!',
@@ -66,8 +44,21 @@ export function PaneEmpty({
   );
 }
 
-export type SourceFilter =
-  'all' | 'claude' | 'cursor' | 'antigravity' | 'codex' | 'vscode' | 'agent';
+/**
+ * Every tool capture reads, by the source id its prompts carry, in the order
+ * the app lists them (`CAPTURE_TOOLS` in settings.rs). One id covers a tool's
+ * app and its CLI: `claude` is Claude Desktop and Claude Code.
+ */
+export const CAPTURE_SOURCES = [
+  'claude',
+  'cursor',
+  'antigravity',
+  'codex',
+  'vscode',
+  'copilot',
+] as const;
+export type CaptureSource = (typeof CAPTURE_SOURCES)[number];
+export type SourceFilter = 'all' | CaptureSource;
 export type DateSort = 'newest' | 'oldest';
 
 /** Horizontal toolbar row - matches Changes / Prompts filter bars. */
@@ -155,18 +146,69 @@ export function SettingsChoiceTile({
   );
 }
 
-export const SOURCE_META: Record<string, { label: string; logo: string; invertDark?: boolean }> = {
-  claude: { label: 'Claude', logo: '/sources/claude.svg' },
-  cursor: { label: 'Cursor', logo: '/sources/cursor.svg', invertDark: true },
-  antigravity: { label: 'Antigravity', logo: '/sources/antigravity.svg' },
-  codex: { label: 'Codex', logo: '/sources/codex.svg', invertDark: true },
-  vscode: { label: 'VS Code', logo: '/sources/vscode.svg' },
-  agent: { label: 'Agent Mode', logo: '' },
+export const SOURCE_META: Record<
+  string,
+  {
+    label: string;
+    logo: string;
+    invertDark?: boolean;
+    /** Where the tool is used and still captured: its app, its extension, its CLI. */
+    covers?: string;
+  }
+> = {
+  claude: {
+    label: 'Claude',
+    logo: '/sources/claude.svg',
+    covers: 'Claude Code in the terminal, an IDE or the desktop app, and Cowork',
+  },
+  cursor: {
+    label: 'Cursor',
+    logo: '/sources/cursor.svg',
+    invertDark: true,
+    covers: 'The editor’s agent, and cursor-agent in the terminal',
+  },
+  antigravity: {
+    label: 'Antigravity',
+    logo: '/sources/antigravity.svg',
+    covers: 'The editor, the agent manager and its CLI',
+  },
+  codex: {
+    label: 'Codex',
+    logo: '/sources/codex.svg',
+    invertDark: true,
+    covers: 'Codex in the terminal, the IDE extension and the app',
+  },
+  vscode: {
+    label: 'VS Code',
+    logo: '/sources/vscode.svg',
+    covers: 'Copilot Chat in VS Code and VS Code Insiders',
+  },
+  copilot: {
+    label: 'Copilot CLI',
+    logo: '/sources/copilot.svg',
+    invertDark: true,
+    covers: 'GitHub Copilot in the terminal',
+  },
+  // Not captured any more: prompts the app's own Agent Mode once recorded.
+  agent: { label: 'Agent Mode', logo: '/logo-mark.png', invertDark: true },
 };
 
-export function sourceMeta(source: string) {
+export function sourceMeta(source: string): (typeof SOURCE_META)[string] {
   const key = source.trim().toLowerCase();
   return SOURCE_META[key] ?? { label: source || 'Unknown', logo: '' };
+}
+
+/** A capture source's own mark; an empty box of the same size when it has none. */
+export function SourceLogo({ source, className }: { source: string; className?: string }) {
+  const meta = sourceMeta(source);
+  if (!meta.logo) return <span className={cn('size-4 shrink-0', className)} aria-hidden />;
+  return (
+    <img
+      src={meta.logo}
+      alt=""
+      className={cn('size-4 shrink-0', meta.invertDark && 'dark:invert', className)}
+    />
+  );
 }
 
 export function folderBasename(path: string) {
@@ -201,14 +243,6 @@ export function groupFileChanges<T extends { folder?: string | null }>(
  */
 export const sidebarItemClass =
   'flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-left text-sm hover:bg-sidebar-accent/60';
-
-/** Agents / Recent chats — same type size as Git, Notes, and Captures. */
-export const sidebarSectionLabelClass =
-  'flex min-w-0 items-center gap-1 text-sm text-muted-foreground hover:text-foreground';
-
-/** Rows under those sections — one step smaller than Git / Notes. */
-export const sidebarNestedItemClass =
-  'flex w-full items-center gap-2 rounded-md border border-transparent py-1.5 pr-2 pl-5 text-left text-[13px] font-normal hover:bg-sidebar-accent/60';
 
 export const STATUS_MARK: Record<
   GitFile['status'],

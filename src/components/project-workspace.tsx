@@ -4,6 +4,8 @@ import { StickToBottom, useStickToBottomContext } from 'use-stick-to-bottom';
 import {
   ArrowDownIcon,
   ArrowDownToLineIcon,
+  ArrowDownUpIcon,
+  ArrowUpIcon,
   BookOpenIcon,
   ChartColumnIcon,
   CheckIcon,
@@ -15,10 +17,10 @@ import {
   GitPullRequestIcon,
   FileText,
   FilterIcon,
+  FolderGit2Icon,
   FolderIcon,
-  GaugeIcon,
   InboxIcon,
-  LockIcon,
+  LayersIcon,
   MoreHorizontalIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -51,12 +53,10 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { FileDiff } from '@/components/diff-sheet';
-import { LockedProject } from '@/components/locked-project';
 import { NotchCard } from '@/components/notch-card';
 import { UpdateCard } from '@/components/update-card';
 import { SetupProgressRing } from '@/components/setup-progress';
-import { AppUserMenu, type AppUser } from '@/components/app-user-menu';
-import { GetProButton } from '@/components/get-pro-button';
+import { AppUserMenu } from '@/components/app-user-menu';
 import {
   ProjectListPanel,
   ProjectPickerTrigger,
@@ -64,8 +64,8 @@ import {
   ToolbarSegment,
   ToolbarSegmentCell,
   topBarCellClass,
+  COLLAPSED_NAV_WIDTH,
   useToolbarGitSegmentWidths,
-  useCollapsedNavWidth,
   useWorkspaceSidebarWidth,
   useGitFilesWidth,
 } from '@/components/project-picker';
@@ -73,7 +73,6 @@ import type { GuideTab } from '@/lib/guide-steps';
 import { useDraft } from '@/lib/use-draft';
 import { modelLabel } from '@/lib/usage';
 import { capturePromptIsWide } from '@/lib/prompt-format';
-import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { cn } from '@/lib/utils';
 import type { View } from '@/components/app-sidebar';
 import { CapturePromptPreview } from '@/components/workspace/capture-prompt-text';
@@ -94,9 +93,10 @@ import {
   sep,
   type MenuEntry,
 } from '@/components/workspace/git-actions';
-import { LimitsPanel } from '@/components/workspace/limits-panel';
 import { MonitoringList, MonitoringMenu, useMonitoring } from '@/components/workspace/monitoring';
+import { BatchesPane } from '@/components/workspace/batches-pane';
 import { UsagePane } from '@/components/workspace/usage-pane';
+import { useGithubConnect } from '@/lib/use-github';
 import {
   SORT_LABELS,
   SORT_OPTIONS,
@@ -121,10 +121,10 @@ import {
   gitInitExisting,
   gitInfo,
   gitLog,
-  githubStatus,
   deletePrompts,
   isActive,
   openUrl,
+  pitStatus,
   projectOfRepo,
   revertPrompt,
   revertChange,
@@ -136,11 +136,12 @@ import {
   type GitCompare,
   type GitFile,
   type GitFileDiffResult,
-  type GitHubStatus,
   type GitInfo,
   type Project,
   type Prompt,
   type Store,
+  type PitPrompt,
+  type PitStatus,
   type UsagePrompt,
 } from '@/store';
 
@@ -177,14 +178,11 @@ type Props = {
   onAddToProject: (folder: string, projectId: string) => void;
   /** Start a project, with this repository in it when one is given. */
   onNewProject: (folder?: string) => void;
-  user?: AppUser;
   onView: (v: View) => void;
   /** Opens Settings on the section where capture is switched. */
   onOpenCaptureSettings: () => void;
-  onSignOut: () => void | Promise<void>;
   onSelectProject: (id: string) => void;
   onCreateProject: (name: string, folders: string[]) => void;
-  onDeleteProject: (id: string) => void;
   onOpenContext: (id: string) => void;
   prompts: (Prompt & { project: string })[];
   /** Unfiltered - the thread's count and its delete cover every capture, whatever the filter. */
@@ -206,8 +204,6 @@ type Props = {
   scanning: boolean;
   onRescan: () => void;
   onPromptReverted: () => void;
-  /** Over the plan's project cap — Git and settings are blocked. */
-  locked?: boolean;
   store: Store;
   onResumeOnboarding: () => void;
   /** The tab the welcome guide is on, if it is on one. */
@@ -225,13 +221,10 @@ export function ProjectWorkspace({
   onRemoveRepo,
   onAddToProject,
   onNewProject,
-  user,
   onView,
   onOpenCaptureSettings,
-  onSignOut,
   onSelectProject,
   onCreateProject,
-  onDeleteProject,
   onOpenContext,
   prompts,
   allPrompts,
@@ -252,7 +245,6 @@ export function ProjectWorkspace({
   scanning,
   onRescan,
   onPromptReverted,
-  locked = false,
   store,
   onResumeOnboarding,
   guideTab,
@@ -261,9 +253,6 @@ export function ProjectWorkspace({
   const folders = repos;
   const reposSide = side === 'repos';
   const hasProject = project.id !== '';
-  /** A plan lock is on the project. Git in a repository is never locked. */
-  const blocked = locked && !reposSide;
-  const rules = useTeamRules();
   const [folder, setFolder] = React.useState(folders[0] ?? '');
   const [info, setInfo] = React.useState<GitInfo | null>(null);
   const [repoStatuses, setRepoStatuses] = React.useState<RepoMenuStatus[]>([]);
@@ -276,8 +265,6 @@ export function ProjectWorkspace({
   const [diffLoading, setDiffLoading] = React.useState(false);
   const [openCommit, setOpenCommit] = React.useState<GitCommit | null>(null);
   const [selectedPrompt, setSelectedPrompt] = React.useState<Prompt | null>(null);
-  /** The tools' own plan and limits, laid over Captures. */
-  const [showLimits, setShowLimits] = React.useState(false);
   const [promptChanges, setPromptChanges] = React.useState<FileChange[]>([]);
   const [promptBusy, setPromptBusy] = React.useState(false);
   // Kept across tab switches, per project folder.
@@ -332,8 +319,14 @@ export function ProjectWorkspace({
   const [compare, setCompare] = React.useState<GitCompare | 'loading' | null>(null);
   /** The commit form rewrites HEAD instead of adding a commit. */
   const [amend, setAmend] = React.useState(false);
-  const [gh, setGh] = React.useState<GitHubStatus | null>(null);
+  /** GitHub, for push and fetch here and the Repos side's Connect prompt. */
+  const ghConnect = useGithubConnect();
+  const gh = ghConnect.status;
   const [projectPickerOpen, setProjectPickerOpen] = React.useState(false);
+  /** The top bar's slot the Batches pane puts its Fetch, Push and Refresh in. */
+  const [batchesBar, setBatchesBar] = React.useState<HTMLDivElement | null>(null);
+  /** …and the one the Usage pane puts its batch tabs in. */
+  const [usageBar, setUsageBar] = React.useState<HTMLDivElement | null>(null);
 
   const [navOpen, setNavOpen] = React.useState(() => {
     try {
@@ -350,10 +343,7 @@ export function ProjectWorkspace({
     }
   }, [navOpen]);
   const { width: sidebarWidth, onResizePointerDown } = useWorkspaceSidebarWidth();
-  const { width: collapsedNavWidth, onResizePointerDown: onCollapsedNavResize } =
-    useCollapsedNavWidth();
-  const navWidth = navOpen ? sidebarWidth : collapsedNavWidth;
-  const onNavResize = navOpen ? onResizePointerDown : onCollapsedNavResize;
+  const navWidth = navOpen ? sidebarWidth : COLLAPSED_NAV_WIDTH;
   const { width: gitFilesWidth, onResizePointerDown: onGitFilesResize } =
     useGitFilesWidth(navWidth);
   const { fetchWidth, actionWidth, onFetchResize, onActionResize } = useToolbarGitSegmentWidths();
@@ -375,12 +365,6 @@ export function ProjectWorkspace({
   }, [folders, folder]);
 
   React.useEffect(() => {
-    githubStatus()
-      .then(setGh)
-      .catch(() => setGh({ connected: false }));
-  }, []);
-
-  React.useEffect(() => {
     setSelectedPrompt(null);
     setOpenPath('');
     setOpenCommit(null);
@@ -388,41 +372,20 @@ export function ProjectWorkspace({
     setUnticked(new Set());
   }, [project.id, folder]);
 
-  // The limits panel overlays Captures, so a click anywhere else dismisses it:
-  // it is a panel, not a mode you have to exit.
-  React.useEffect(() => {
-    if (!showLimits) return;
-    const onDown = (e: PointerEvent) => {
-      const el = e.target as Element | null;
-      if (!el?.closest('[data-limits-panel],[data-limits-toggle]')) setShowLimits(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowLimits(false);
-    };
-    document.addEventListener('pointerdown', onDown, true);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('pointerdown', onDown, true);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [showLimits]);
-
   /** Which pane fills the main column. The sidebar buttons switch between them. */
-  const [pane, setPane] = React.useState<'captures' | 'usage' | 'prompt'>('captures');
+  const [pane, setPane] = React.useState<'captures' | 'usage' | 'batches' | 'prompt'>('captures');
   // The Repos side is Git. The Projects side is what the open project monitors.
   const gitOpen = reposSide;
   const capturesOpen = !reposSide && pane === 'captures';
   const usageOpen = !reposSide && pane === 'usage';
+  const batchesOpen = !reposSide && pane === 'batches';
   const promptOpen = !reposSide && pane === 'prompt';
   /** Where the prompt pane's Back goes: Captures, or the Usage tab it was opened from. */
-  const [promptFrom, setPromptFrom] = React.useState<'captures' | 'usage'>('captures');
+  const [promptFrom, setPromptFrom] = React.useState<'captures' | 'usage' | 'batches'>('captures');
   // Switching project or folder drops the open prompt; go back rather than show nothing.
   React.useEffect(() => {
     if (pane === 'prompt' && !selectedPrompt) setPane(promptFrom);
   }, [pane, selectedPrompt, promptFrom]);
-  React.useEffect(() => {
-    if (!capturesOpen) setShowLimits(false);
-  }, [capturesOpen]);
   // The welcome guide describes a tab with that tab open behind it.
   React.useEffect(() => {
     if (!guideTab) return;
@@ -444,11 +407,27 @@ export function ProjectWorkspace({
           changes: u.files.length,
           revertedChanges: u.files.filter(f => f[4]).length,
           folder: promptFolder ?? undefined,
-          branch: u.branch ?? undefined,
-          commit: u.head ?? undefined,
         }
       );
       setPromptFrom('usage');
+      setPane('prompt');
+    },
+    [allPrompts]
+  );
+  const openPromptFromBatch = React.useCallback(
+    (p: PitPrompt) => {
+      // The loaded prompt carries the whole text; a batch's row only its opening.
+      setSelectedPrompt(
+        allPrompts.find(a => a.id === p.id) ?? {
+          id: p.id,
+          text: p.text,
+          source: p.source,
+          model: p.model,
+          at: p.at,
+          changes: p.files,
+        }
+      );
+      setPromptFrom('batches');
       setPane('prompt');
     },
     [allPrompts]
@@ -630,12 +609,54 @@ export function ProjectWorkspace({
   const captureCount = activeSession?.items.length ?? 0;
   // What is watching this project; the newest capture's time refreshes its counts.
   const monitoring = useMonitoring(project.id, `${captureCount}:${activeSession?.at ?? 0}`);
+  /** A tool picked in the sidebar that has sent nothing in this project yet. */
+  const silentTool =
+    sourceFilter === 'all'
+      ? null
+      : (monitoring?.tools.find(t => t.id === sourceFilter && t.prompts === 0) ?? null);
 
-  /** The session's captures, narrowed by the filter - the session list stays whole. */
+  // Captures show the batch checked out in the Batches pane, and only it: another batch is
+  // seen by checking it out there. Until pit answers, no batch is filtered out.
+  const [pit, setPit] = React.useState<PitStatus | null>(null);
+  React.useEffect(() => setPit(null), [project.id]);
+  React.useEffect(() => {
+    // Checkout happens in the Batches pane: read again on each move between panes and on
+    // each capture, so the sidebar's count follows.
+    let live = true;
+    pitStatus(project.id)
+      .then(s => live && setPit(s))
+      .catch(() => live && setPit(null));
+    return () => {
+      live = false;
+    };
+  }, [project.id, pane, captureCount, activeSession?.at]);
+  const checkedOut = pit ? (pit.batches.find(b => b.current) ?? pit.main) : null;
+  /** The checked-out batch's name; '' is main (its prompts carry no batch name). */
+  const captureBatch = checkedOut ? (checkedOut.id ? checkedOut.title : '') : null;
+  /** Shown in the main window when the batch and filter leave no capture. */
+  const noCaptures = (() => {
+    const name = captureBatch || 'main';
+    if (captureBatch === null)
+      return { title: 'No captures match this filter', description: 'Change the View filter.' };
+    if (sourceFilter !== 'all' || query.trim() !== '' || favOnly)
+      return {
+        title: `No captures in ${name} match this filter`,
+        description: 'Change the View filter, or check out another batch in the Batches pane.',
+      };
+    return {
+      title: `No prompts in ${name} yet`,
+      description: `${name} is checked out: the prompts you send now join it and show up here. Check out another batch in the Batches pane to see its prompts.`,
+    };
+  })();
+
+  /** The session's captures, narrowed by the filter and batch - the session list stays whole. */
   const shownIds = React.useMemo(() => new Set(prompts.map(p => p.id)), [prompts]);
   const ideTurnOrder = React.useMemo(
-    () => (activeSession?.items ?? []).filter(p => shownIds.has(p.id)),
-    [activeSession, shownIds]
+    () =>
+      (activeSession?.items ?? []).filter(
+        p => shownIds.has(p.id) && (captureBatch === null || (p.batch ?? '') === captureBatch)
+      ),
+    [activeSession, shownIds, captureBatch]
   );
 
   const files = info?.files ?? [];
@@ -663,7 +684,7 @@ export function ProjectWorkspace({
         if (pushable && remoteIsGh && !gh?.connected) {
           toast.message('Connect GitHub to push', {
             description:
-              'Open Settings → GitHub and paste a personal access token with repo scope.',
+              'Open Settings → Connections and paste a personal access token with repo scope.',
           });
         }
       }
@@ -759,7 +780,8 @@ export function ProjectWorkspace({
     if (!info?.upstream) {
       if (needsGithub) {
         toast.message('Connect GitHub to push', {
-          description: 'Open Settings → GitHub and paste a personal access token with repo scope.',
+          description:
+            'Open Settings → Connections and paste a personal access token with repo scope.',
         });
         return;
       }
@@ -909,107 +931,100 @@ export function ProjectWorkspace({
     );
 
   /** The capture thread: every prompt, with the tool it came from and what it changed. */
-  const captureTurns =
-    locked || !activeSession ? null : (
-      <>
-        <div className="flex justify-end">
+  const captureTurns = !activeSession ? null : (
+    <>
+      <div className="flex justify-end">
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-7 gap-1.5 rounded-sm px-2 text-sm font-normal text-muted-foreground hover:text-destructive"
+          title="Delete all captures"
+          onClick={() => setConfirmCaptureDelete(activeSession.id)}
+        >
+          <Trash2Icon className="size-3.5" />
+          Delete
+        </Button>
+      </div>
+      {ideTurnOrder.length > 0 && hasOlder && (
+        <div className="flex justify-center pb-1">
           <Button
             variant="ghost"
             size="sm"
-            className="h-7 gap-1.5 rounded-sm px-2 text-sm font-normal text-muted-foreground hover:text-destructive"
-            title={rules.can('deletePrompts') ? 'Delete all captures' : LOCKED_BY_TEAM}
-            disabled={!rules.can('deletePrompts')}
-            onClick={() => setConfirmCaptureDelete(activeSession.id)}
+            className="h-7 px-2 text-xs font-normal text-muted-foreground"
+            disabled={loadingOlder}
+            onClick={onLoadOlder}
           >
-            <Trash2Icon className="size-3.5" />
-            Delete
+            {loadingOlder ? 'Loading…' : 'Show earlier prompts'}
           </Button>
         </div>
-        {ideTurnOrder.length === 0 && (
-          <p className="text-xs text-muted-foreground">No captures match this filter.</p>
-        )}
-        {ideTurnOrder.length > 0 && hasOlder && (
-          <div className="flex justify-center pb-1">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-xs font-normal text-muted-foreground"
-              disabled={loadingOlder}
-              onClick={onLoadOlder}
+      )}
+      {ideTurnOrder.map(p => {
+        const wide = capturePromptIsWide(p.text);
+        return (
+          <div key={p.id} className="flex w-full max-w-[95%] flex-col gap-2">
+            <div
+              className={cn(
+                'flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-lg bg-secondary px-4 py-3 text-sm leading-relaxed',
+                wide ? 'w-full' : 'w-fit'
+              )}
             >
-              {loadingOlder ? 'Loading…' : 'Show earlier prompts'}
-            </Button>
-          </div>
-        )}
-        {ideTurnOrder.map(p => {
-          const wide = capturePromptIsWide(p.text);
-          return (
-            <div key={p.id} className="flex w-full max-w-[95%] flex-col gap-2">
-              <div
-                className={cn(
-                  'flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-lg bg-secondary px-4 py-3 text-sm leading-relaxed',
-                  wide ? 'w-full' : 'w-fit'
-                )}
-              >
-                <span className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <SourceLogo source={p.source} />
-                    <span className="font-medium text-foreground">
-                      {sourceMeta(p.source).label}
+              <span className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <SourceLogo source={p.source} />
+                  <span className="font-medium text-foreground">{sourceMeta(p.source).label}</span>
+                  {p.model && (
+                    <span className="max-w-48 shrink-0 truncate" title={p.model}>
+                      {modelLabel(p.model)}
                     </span>
-                    {p.model && (
-                      <span className="max-w-48 shrink-0 truncate" title={p.model}>
-                        {modelLabel(p.model)}
-                      </span>
-                    )}
-                    <span className="truncate">{new Date(p.at).toLocaleString()}</span>
-                  </span>
-                  <button
-                    type="button"
-                    aria-pressed={!!p.favorite}
-                    aria-label={p.favorite ? 'Unfavourite' : 'Favourite'}
-                    className={p.favorite ? 'text-foreground' : 'hover:text-foreground'}
-                    onClick={() => onToggleFavorite(p.id, !p.favorite)}
-                  >
-                    {p.favorite ? '★' : '☆'}
-                  </button>
+                  )}
+                  <span className="truncate">{new Date(p.at).toLocaleString()}</span>
                 </span>
-                {/* Always stated, and above the prompt, so a long capture cannot hide it. */}
                 <button
                   type="button"
-                  title="Open the file changes"
-                  className={cn(
-                    'flex w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors',
-                    (p.changes ?? 0) > 0
-                      ? 'border-border bg-background text-foreground hover:bg-muted'
-                      : 'border-transparent text-muted-foreground hover:bg-background/80 hover:text-foreground'
-                  )}
-                  onClick={() => {
-                    setSelectedPrompt(p);
-                    setPromptFrom('captures');
-                    setPane('prompt');
-                  }}
+                  aria-pressed={!!p.favorite}
+                  aria-label={p.favorite ? 'Unfavourite' : 'Favourite'}
+                  className={p.favorite ? 'text-foreground' : 'hover:text-foreground'}
+                  onClick={() => onToggleFavorite(p.id, !p.favorite)}
                 >
-                  <FileText className="size-3.5 shrink-0" />
-                  <span className="min-w-0">
-                    <span className={(p.changes ?? 0) > 0 ? 'font-medium' : undefined}>
-                      {p.changes ?? 0} file{p.changes === 1 ? '' : 's'} changed
-                    </span>
-                    {p.revertedChanges ? (
-                      <span className="font-normal text-muted-foreground">
-                        {' '}
-                        · {p.revertedChanges} reverted
-                      </span>
-                    ) : null}
-                  </span>
+                  {p.favorite ? '★' : '☆'}
                 </button>
-                <CapturePromptPreview text={p.text} />
-              </div>
+              </span>
+              {/* Always stated, and above the prompt, so a long capture cannot hide it. */}
+              <button
+                type="button"
+                title="Open the file changes"
+                className={cn(
+                  'flex w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors',
+                  (p.changes ?? 0) > 0
+                    ? 'border-border bg-background text-foreground hover:bg-muted'
+                    : 'border-transparent text-muted-foreground hover:bg-background/80 hover:text-foreground'
+                )}
+                onClick={() => {
+                  setSelectedPrompt(p);
+                  setPromptFrom('captures');
+                  setPane('prompt');
+                }}
+              >
+                <FileText className="size-3.5 shrink-0" />
+                <span className="min-w-0">
+                  <span className={(p.changes ?? 0) > 0 ? 'font-medium' : undefined}>
+                    {p.changes ?? 0} file{p.changes === 1 ? '' : 's'} changed
+                  </span>
+                  {p.revertedChanges ? (
+                    <span className="font-normal text-muted-foreground">
+                      {' '}
+                      · {p.revertedChanges} reverted
+                    </span>
+                  ) : null}
+                </span>
+              </button>
+              <CapturePromptPreview text={p.text} />
             </div>
-          );
-        })}
-      </>
-    );
+          </div>
+        );
+      })}
+    </>
+  );
 
   const tabBtn = (id: WorkspaceTab, label: string) => (
     <button
@@ -1036,7 +1051,7 @@ export function ProjectWorkspace({
           style={{ '--workspace-sidebar-width': `${navWidth}px` } as React.CSSProperties}
         >
           <div className="flex min-w-0 shrink-0 items-stretch sm:shrink-0">
-            <div className="z-10 flex w-full min-w-0 shrink-0 items-stretch border-r bg-sidebar sm:w-[var(--workspace-sidebar-width)] sm:min-w-[var(--workspace-sidebar-width)]">
+            <div className="z-10 flex w-full min-w-0 shrink-0 items-stretch overflow-hidden border-r bg-sidebar sm:w-[var(--workspace-sidebar-width)] sm:max-w-[var(--workspace-sidebar-width)] sm:min-w-[var(--workspace-sidebar-width)]">
               {/* The two sides: a repository is worked in with git, a project monitors repositories. */}
               <div
                 role="tablist"
@@ -1303,7 +1318,7 @@ export function ProjectWorkspace({
                           if (needsGithub) {
                             toast.message('Connect GitHub to push', {
                               description:
-                                'Open Settings → GitHub and paste a personal access token with repo scope.',
+                                'Open Settings → Connections and paste a personal access token with repo scope.',
                             });
                             return;
                           }
@@ -1372,7 +1387,7 @@ export function ProjectWorkspace({
                 </ToolbarSegmentCell>
               ) : null}
             </div>
-            {capturesOpen && !locked && (
+            {capturesOpen && (
               <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 <MonitoringMenu
                   monitoring={monitoring}
@@ -1389,8 +1404,6 @@ export function ProjectWorkspace({
                   onQuery={onQuery}
                   favOnly={favOnly}
                   onFavOnly={onFavOnly}
-                  limitsOpen={showLimits}
-                  onToggleLimits={() => setShowLimits(v => !v)}
                 />
                 <button
                   type="button"
@@ -1408,16 +1421,26 @@ export function ProjectWorkspace({
                 </button>
               </div>
             )}
+            {usageOpen && (
+              <div
+                ref={setUsageBar}
+                className="flex min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              />
+            )}
+            {batchesOpen && (
+              <div
+                ref={setBatchesBar}
+                className="flex min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              />
+            )}
             {/* ml-auto: the capture and git chrome come and go, this cluster never moves. */}
             <div className="ml-auto flex shrink-0 items-center gap-2 px-2">
               <SetupProgressRing store={store} onResume={onResumeOnboarding} />
-              <GetProButton />
-              <AppUserMenu user={user} onView={onView} onSignOut={onSignOut} align="end" />
+              <AppUserMenu onView={onView} align="end" />
             </div>
           </div>
         </div>
 
-        {/* Sidebar stays mounted when locked so the project list isn't covered. */}
         <div className="flex min-h-0 flex-1">
           {/* Left column - drag right edge to resize (280–380px on sm+) */}
           <div
@@ -1441,44 +1464,48 @@ export function ProjectWorkspace({
                 </div>
               )}
               {reposSide ? (
-                <RepoList
-                  repos={folders}
-                  folder={folder}
-                  statuses={repoStatuses}
-                  current={info}
-                  projects={projects}
-                  collapsed={!navOpen}
-                  onFolder={setFolder}
-                  onMenu={openFolderMenu}
-                  onAdd={onAddRepo}
-                />
+                <>
+                  <RepoList
+                    repos={folders}
+                    folder={folder}
+                    statuses={repoStatuses}
+                    current={info}
+                    projects={projects}
+                    collapsed={!navOpen}
+                    onFolder={setFolder}
+                    onMenu={openFolderMenu}
+                    onAdd={onAddRepo}
+                  />
+                  {gh?.connected === false && navOpen && <GithubConnectNotice github={ghConnect} />}
+                </>
               ) : !hasProject ? (
-                <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-                  <p className="text-sm text-muted-foreground text-balance">
+                <div
+                  className={cn(
+                    'flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center',
+                    !navOpen && 'sm:justify-start sm:px-0 sm:py-2'
+                  )}
+                >
+                  <p
+                    className={cn(
+                      'text-sm text-muted-foreground text-balance',
+                      !navOpen && 'sm:hidden'
+                    )}
+                  >
                     A project monitors the repositories you add to it.
                   </p>
-                  <Button size="sm" onClick={() => onNewProject()}>
-                    New project
+                  <Button
+                    size="sm"
+                    className={cn(!navOpen && 'sm:size-8 sm:px-0')}
+                    title="New project"
+                    aria-label="New project"
+                    onClick={() => onNewProject()}
+                  >
+                    <PlusIcon className={cn('size-4', navOpen && 'hidden')} />
+                    <span className={cn(!navOpen && 'sm:sr-only')}>New project</span>
                   </Button>
                 </div>
               ) : projectPickerOpen && navOpen ? (
                 <ProjectListPanel {...projectPickerProps} />
-              ) : blocked ? (
-                <div className="flex min-h-0 flex-1 flex-col">
-                  {/* Mobile: full locked message lives in the only visible column */}
-                  <div className="min-h-0 flex-1 sm:hidden">
-                    <LockedProject project={project} onDelete={onDeleteProject} />
-                  </div>
-                  <div className="hidden min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center sm:flex">
-                    <LockIcon className="size-5 text-destructive" />
-                    <p className="text-sm text-muted-foreground text-balance">
-                      This project is locked. Pick another from the list above.
-                    </p>
-                    <Button size="sm" variant="outline" onClick={() => setProjectPickerOpen(true)}>
-                      Switch project
-                    </Button>
-                  </div>
-                </div>
               ) : (
                 <div className="flex min-h-0 flex-1 flex-col px-2 pt-2">
                   <div className="flex shrink-0 flex-col gap-1">
@@ -1490,14 +1517,19 @@ export function ProjectWorkspace({
                         (capturesOpen || (promptOpen && promptFrom === 'captures')) &&
                           'bg-sidebar-accent hover:bg-sidebar-accent'
                       )}
-                      title="Prompts captured from your IDEs and CLI tools, and what each changed"
+                      title={
+                        checkedOut
+                          ? `Prompts captured from your IDEs and CLI tools, and what each changed. ${checkedOut.prompts} in ${checkedOut.title}, the checked-out batch.`
+                          : 'Prompts captured from your IDEs and CLI tools, and what each changed'
+                      }
                       onClick={() => setPane('captures')}
                     >
                       <InboxIcon className="size-4 shrink-0 opacity-70" />
                       <span className="min-w-0 flex-1 truncate">{CAPTURES_PANE_NAME}</span>
-                      {captureCount > 0 ? (
+                      {/* The checked-out batch's count: the prompts being captured into now. */}
+                      {checkedOut && checkedOut.prompts > 0 ? (
                         <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                          {captureCount}
+                          {checkedOut.prompts}
                         </span>
                       ) : null}
                     </button>
@@ -1509,11 +1541,25 @@ export function ProjectWorkspace({
                         (usageOpen || (promptOpen && promptFrom === 'usage')) &&
                           'bg-sidebar-accent hover:bg-sidebar-accent'
                       )}
-                      title="AI tool usage across this project - by tool, branch and commit"
+                      title="AI tool usage across this project - by tool, model and batch"
                       onClick={() => setPane('usage')}
                     >
                       <ChartColumnIcon className="size-4 shrink-0 opacity-70" />
                       <span className="min-w-0 flex-1 truncate">Usage</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={batchesOpen || (promptOpen && promptFrom === 'batches')}
+                      className={cn(
+                        sidebarItemClass,
+                        (batchesOpen || (promptOpen && promptFrom === 'batches')) &&
+                          'bg-sidebar-accent hover:bg-sidebar-accent'
+                      )}
+                      title="Pit: this project's open work and its batches, across every repo"
+                      onClick={() => setPane('batches')}
+                    >
+                      <LayersIcon className="size-4 shrink-0 opacity-70" />
+                      <span className="min-w-0 flex-1 truncate">Batches</span>
                     </button>
                   </div>
                   <MonitoringList
@@ -1561,28 +1607,27 @@ export function ProjectWorkspace({
               <NotchCard />
               <UpdateCard />
             </div>
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize sidebar"
-              title="Drag to resize sidebar"
-              className="absolute top-0 -right-1 z-20 hidden h-full w-2 cursor-col-resize touch-none hover:bg-primary/25 active:bg-primary/40 sm:block"
-              onPointerDown={onNavResize}
-            />
+            {navOpen && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize sidebar"
+                title="Drag to resize sidebar"
+                className="absolute top-0 -right-1 z-20 hidden h-full w-2 cursor-col-resize touch-none hover:bg-primary/25 active:bg-primary/40 sm:block"
+                onPointerDown={onResizePointerDown}
+              />
+            )}
           </div>
 
-          {/* Right: locked notice, captures, a prompt's changes, git detail, or usage */}
+          {/* Right: captures, a prompt's changes, git detail, or usage */}
           <div className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background sm:flex">
             {!reposSide && !hasProject ? (
               <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-8 text-center">
                 <p className="text-sm font-medium">No project yet</p>
                 <p className="max-w-sm text-sm text-muted-foreground text-balance">
-                  Add repositories to a project and the prompts written in them are captured here,
-                  with their usage. Git keeps working in each repository as before.
+                  Add repositories to a project to capture its prompts.
                 </p>
               </div>
-            ) : blocked ? (
-              <LockedProject project={project} onDelete={onDeleteProject} />
             ) : (
               <>
                 {promptOpen && selectedPrompt ? (
@@ -1591,7 +1636,13 @@ export function ProjectWorkspace({
                       prompt={selectedPrompt}
                       changes={promptChanges}
                       busy={promptBusy}
-                      backLabel={promptFrom === 'usage' ? 'Usage' : 'Captures'}
+                      backLabel={
+                        promptFrom === 'usage'
+                          ? 'Usage'
+                          : promptFrom === 'batches'
+                            ? 'Batches'
+                            : 'Captures'
+                      }
                       onBack={() => setPane(promptFrom)}
                       onCopy={() =>
                         navigator.clipboard
@@ -1744,28 +1795,62 @@ export function ProjectWorkspace({
                     </div>
                   </div>
                 ) : null}
+                {/* Kept mounted behind a prompt opened from it, so Back finds the open batch. */}
+                {(batchesOpen || (promptOpen && promptFrom === 'batches')) && (
+                  <div
+                    className={cn(
+                      'min-h-0 min-w-0 flex-1 flex-col',
+                      batchesOpen ? 'flex' : 'hidden'
+                    )}
+                  >
+                    <BatchesPane
+                      projectId={project.id}
+                      others={projects.filter(p => p.id !== project.id)}
+                      onOpenPrompt={openPromptFromBatch}
+                      onChanged={refresh}
+                      toolbar={batchesBar}
+                    />
+                  </div>
+                )}
                 {/* Kept mounted behind a prompt opened from it, so Back finds its filters. */}
                 {(usageOpen || (promptOpen && promptFrom === 'usage')) && (
                   <div
                     className={cn('min-h-0 min-w-0 flex-1 flex-col', usageOpen ? 'flex' : 'hidden')}
                   >
-                    <UsagePane projectId={project.id} onOpenPrompt={openPromptFromUsage} />
+                    <UsagePane
+                      projectId={project.id}
+                      onOpenPrompt={openPromptFromUsage}
+                      checkedOut={captureBatch}
+                      toolbar={usageBar}
+                    />
                   </div>
                 )}
                 {/* Kept mounted behind a prompt opened from it, so Back finds its place. */}
                 <div
                   className={cn(
-                    'relative min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
+                    'min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
                     capturesOpen ? 'flex' : 'hidden'
                   )}
                 >
-                  {showLimits && <LimitsPanel />}
-                  {captureTurns ? (
+                  {silentTool ? (
+                    <PaneEmpty
+                      title={`No prompts from ${sourceMeta(silentTool.id).label} yet`}
+                      description={
+                        !silentTool.found
+                          ? `${sourceMeta(silentTool.id).label} is not installed on this computer.`
+                          : !silentTool.on
+                            ? `Capture is off for ${sourceMeta(silentTool.id).label}. Turn it on in the Monitoring menu.`
+                            : `Prompts you send in ${sourceMeta(silentTool.id).label} for this project show up here.`
+                      }
+                    />
+                  ) : captureTurns && ideTurnOrder.length === 0 ? (
+                    <PaneEmpty {...noCaptures} />
+                  ) : captureTurns ? (
                     <CaptureThread>{captureTurns}</CaptureThread>
                   ) : (
                     <PaneEmpty
                       title="No captures yet"
-                      description="Prompts you send in Cursor, Claude, VS Code, Codex, Antigravity and Copilot CLI show up here."
+                      description="Prompts from your AI tools show up here."
                     >
                       <Button variant="outline" size="sm" disabled={scanning} onClick={onRescan}>
                         <RefreshCwIcon className={`size-3.5 ${scanning ? 'animate-spin' : ''}`} />
@@ -1787,8 +1872,7 @@ export function ProjectWorkspace({
             <AlertDialogHeader>
               <AlertDialogTitle>Delete all captures?</AlertDialogTitle>
               <AlertDialogDescription>
-                Removes every captured prompt and the file changes recorded against them. The files
-                themselves are untouched, but you can no longer revert those prompts.
+                Removes every prompt here. Your files stay as they are.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -1820,8 +1904,7 @@ export function ProjectWorkspace({
             <AlertDialogHeader>
               <AlertDialogTitle>New branch</AlertDialogTitle>
               <AlertDialogDescription>
-                Branch off {newBranch?.from || 'the current branch'}, commit your work, push, open a
-                pull request.
+                Branch off {newBranch?.from || 'the current branch'}.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <div className="flex flex-col gap-2">
@@ -1934,8 +2017,7 @@ export function ProjectWorkspace({
             <AlertDialogHeader>
               <AlertDialogTitle>Rename branch</AlertDialogTitle>
               <AlertDialogDescription>
-                Rename {rename?.from} locally. If it was already published, the remote branch keeps
-                the old name.
+                Renames {rename?.from} on this machine only.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <Input
@@ -1973,8 +2055,7 @@ export function ProjectWorkspace({
             <AlertDialogHeader>
               <AlertDialogTitle>Merge into {branch}</AlertDialogTitle>
               <AlertDialogDescription>
-                Bring another branch's commits into {branch}. Conflicts, if any, appear in the
-                Changes tab to resolve and commit.
+                Bring another branch's commits into {branch}.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <DropdownMenu>
@@ -2073,8 +2154,7 @@ export function ProjectWorkspace({
             <AlertDialogHeader>
               <AlertDialogTitle>Discard {confirmDiscard?.length} file(s)?</AlertDialogTitle>
               <AlertDialogDescription>
-                Their uncommitted changes are thrown away and untracked files are deleted. This
-                cannot be undone.
+                Their changes are lost. This cannot be undone.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -2107,9 +2187,7 @@ export function ProjectWorkspace({
                 Rebase {branch} onto {rebaseOnto}?
               </AlertDialogTitle>
               <AlertDialogDescription>
-                Replays {branch}&apos;s commits on top of {rebaseOnto}, rewriting their history. If
-                the branch is already published you will need to force-push it. A rebase that hits
-                conflicts is aborted and nothing changes.
+                Rewrites {branch}&apos;s history. A published branch needs a force-push.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -2354,8 +2432,7 @@ export function ProjectWorkspace({
 }
 
 /**
- * One bar button for the capture tools that used to each take a cell:
- * source, sort, search, favourites, and the tools' own limits.
+ * One bar button for the capture filters: search, favourites, source, and sort.
  */
 function CaptureViewMenu({
   sourceFilter,
@@ -2366,8 +2443,6 @@ function CaptureViewMenu({
   onQuery,
   favOnly,
   onFavOnly,
-  limitsOpen,
-  onToggleLimits,
 }: {
   sourceFilter: SourceFilter;
   onSourceFilter: (s: SourceFilter) => void;
@@ -2377,8 +2452,6 @@ function CaptureViewMenu({
   onQuery: (q: string) => void;
   favOnly: boolean;
   onFavOnly: (v: boolean) => void;
-  limitsOpen: boolean;
-  onToggleLimits: () => void;
 }) {
   const narrowed =
     sourceFilter !== 'all' || dateSort !== 'newest' || query.trim() !== '' || favOnly;
@@ -2388,21 +2461,12 @@ function CaptureViewMenu({
         render={
           <button
             type="button"
-            data-limits-toggle
-            className={cn(
-              topBarCellClass,
-              (narrowed || limitsOpen) && 'bg-row-selected hover:bg-row-selected'
-            )}
-            title="Source, sort, search, favourites, and plan limits"
+            className={cn(topBarCellClass, narrowed && 'bg-row-selected hover:bg-row-selected')}
+            title="Search, favourites, source, and sort"
           />
         }
       >
-        <ToolbarSegment
-          compact
-          label="View"
-          active={narrowed || limitsOpen}
-          className="pointer-events-none"
-        >
+        <ToolbarSegment compact label="View" active={narrowed} className="pointer-events-none">
           <FilterIcon className="size-4 shrink-0 opacity-70" />
           <span className="min-w-0 truncate">View</span>
           <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
@@ -2420,29 +2484,15 @@ function CaptureViewMenu({
           />
         </div>
         <DropdownMenuSeparator />
-        <DropdownMenuItem data-limits-toggle onClick={onToggleLimits}>
-          <GaugeIcon className="opacity-70" />
-          <span className="min-w-0 flex-1 truncate">Plan &amp; limits</span>
-          {limitsOpen && <CheckIcon className="size-3.5 shrink-0" />}
-        </DropdownMenuItem>
         <DropdownMenuItem onClick={() => onFavOnly(!favOnly)}>
-          <StarIcon
-            className={cn(
-              'size-4 shrink-0',
-              favOnly ? 'fill-yellow-400 text-yellow-400' : 'opacity-70'
-            )}
-          />
+          <StarIcon className={favOnly ? 'fill-yellow-400 text-yellow-400' : undefined} />
           <span className="min-w-0 flex-1 truncate">Favourites</span>
           {favOnly && <CheckIcon className="size-3.5 shrink-0" />}
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
-            <SourceMark source={sourceFilter} />
+            <LayersIcon />
             <span className="min-w-0 flex-1 truncate">Source</span>
-            <span className="shrink-0 text-xs text-muted-foreground">
-              {sourceFilter === 'all' ? 'All' : SOURCE_LABELS[sourceFilter]}
-            </span>
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className="w-56">
             {SOURCE_OPTIONS.map(o => (
@@ -2460,8 +2510,8 @@ function CaptureViewMenu({
         </DropdownMenuSub>
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
+            <ArrowDownUpIcon />
             <span className="min-w-0 flex-1 truncate">Sort</span>
-            <span className="shrink-0 text-xs text-muted-foreground">{SORT_LABELS[dateSort]}</span>
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className="w-44">
             {SORT_OPTIONS.map(o => (
@@ -2470,6 +2520,7 @@ function CaptureViewMenu({
                 onClick={() => onDateSort(o)}
                 className={dateSort === o ? 'font-medium' : ''}
               >
+                {o === 'newest' ? <ArrowDownIcon /> : <ArrowUpIcon />}
                 <span className="min-w-0 flex-1 truncate">{SORT_LABELS[o]}</span>
                 {dateSort === o && <CheckIcon className="size-3.5 shrink-0" />}
               </DropdownMenuItem>
@@ -2671,7 +2722,7 @@ function RepoList({
                 onMenu(r.path, { x: e.clientX, y: e.clientY });
               }}
             >
-              <FolderIcon className="size-4 shrink-0 opacity-70" />
+              <FolderGit2Icon className="size-4 shrink-0 opacity-70" />
               <span className="min-w-0 flex-1">
                 <span className="block truncate">{r.name}</span>
                 <span className="block truncate text-xs text-muted-foreground">
@@ -2701,6 +2752,37 @@ function RepoList({
         <PlusIcon className="size-4 shrink-0 opacity-70" />
         <span className="min-w-0 flex-1 truncate">Add repository</span>
       </button>
+    </div>
+  );
+}
+
+/** The Repos side's prompt while GitHub is not connected: push, fetch and clone need it. */
+function GithubConnectNotice({ github }: { github: ReturnType<typeof useGithubConnect> }) {
+  return (
+    <div className="m-2 flex shrink-0 flex-col gap-2 rounded-lg border bg-muted/30 p-3">
+      <div>
+        <p className="text-sm font-medium">Connect GitHub</p>
+        <p className="text-xs text-muted-foreground">
+          Push, fetch and clone private repositories with your GitHub account.
+        </p>
+      </div>
+      {github.device ? (
+        <div className="flex items-center gap-2">
+          <code
+            className="rounded border bg-background px-2 py-1 font-mono text-xs tracking-wider"
+            title="Enter this code on GitHub - it is on your clipboard"
+          >
+            {github.device.userCode}
+          </code>
+          <Button variant="ghost" size="sm" onClick={github.cancelOauth}>
+            Cancel
+          </Button>
+        </div>
+      ) : (
+        <Button size="sm" disabled={github.busy} onClick={() => void github.startOauth()}>
+          {github.busy ? 'Opening browser…' : 'Connect GitHub'}
+        </Button>
+      )}
     </div>
   );
 }

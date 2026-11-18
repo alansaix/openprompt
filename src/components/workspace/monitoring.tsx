@@ -1,5 +1,5 @@
 // What is watching the open project: the IDEs and CLI tools capture reads.
-// The sidebar lists All, then each tool, with what each has captured here.
+// The sidebar lists All, then each tool, by name only; the count is in its tooltip.
 // The bar's menu switches them on and off.
 
 import * as React from 'react';
@@ -24,8 +24,7 @@ import {
   type SourceFilter,
 } from '@/components/workspace/shared';
 import { permissionKey } from '@/lib/legal';
-import { fmtAgo, fmtInt } from '@/lib/usage';
-import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
+import { fmtInt } from '@/lib/usage';
 import { cn } from '@/lib/utils';
 import {
   CAPTURE_CHANGED,
@@ -123,8 +122,6 @@ export function MonitoringMenu({
   /** Opens this project's settings, where it is paused and resumed. */
   onOpenProject: () => void;
 }) {
-  // A team can keep capture on: switches that are on stay on.
-  const captureLocked = !useTeamRules().can('changeCapture');
   const [allow, allowDialog] = useAllowMonitoring();
   const tools = m?.tools ?? [];
   const granted = m?.granted ?? true;
@@ -194,8 +191,6 @@ export function MonitoringMenu({
               // Revoking leaves the menu up to show the result; asking for the
               // grant opens a dialog, so the menu gets out of its way.
               closeOnClick={!granted}
-              disabled={granted && captureLocked}
-              title={granted && captureLocked ? LOCKED_BY_TEAM : undefined}
               onClick={() => (granted ? void stop() : allow())}
             >
               <Dot on={granted} warn={!granted} />
@@ -206,8 +201,7 @@ export function MonitoringMenu({
             </DropdownMenuItem>
             {!granted ? (
               <p className="px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">
-                Prompts you type in your IDEs and CLI tools are not being captured. Allow monitoring
-                to start.
+                Nothing is being captured.
               </p>
             ) : m && !m.engine ? (
               <DropdownMenuItem onClick={onOpenSettings}>
@@ -231,8 +225,7 @@ export function MonitoringMenu({
             {tools.map(t => (
               <DropdownMenuItem
                 key={t.id}
-                disabled={!granted || (t.on && captureLocked)}
-                title={t.on && captureLocked ? LOCKED_BY_TEAM : undefined}
+                disabled={!granted}
                 closeOnClick={false}
                 onClick={() => void toggle(t.id, !t.on)}
               >
@@ -260,9 +253,9 @@ export function MonitoringMenu({
   );
 }
 
-/** One tool's state in a few words, as the sidebar says it. */
-function toolState(m: Monitoring, t: MonitoredTool, now: number): string {
-  if (t.prompts > 0 && t.lastAt != null) return `${fmtInt(t.prompts)} · ${fmtAgo(t.lastAt, now)}`;
+/** One tool's state in a few words, for its sidebar tooltip. */
+function toolState(m: Monitoring, t: MonitoredTool): string {
+  if (t.prompts > 0) return fmtInt(t.prompts);
   if (!t.on) return 'Off';
   if (!t.found) return 'Not installed';
   return reading(m) ? 'No prompts yet' : 'Not monitored';
@@ -271,37 +264,26 @@ function toolState(m: Monitoring, t: MonitoredTool, now: number): string {
 /** Every provider together: the total captured here, and the way back to it. */
 function AllRow({
   total,
-  lastAt,
-  now,
   on,
   pressed,
   onPick,
 }: {
   total: number;
-  lastAt: number;
-  now: number;
   on: boolean;
   pressed: boolean;
   onPick: () => void;
 }) {
-  const state =
-    total > 0 && lastAt > 0 ? `${fmtInt(total)} · ${fmtAgo(lastAt, now)}` : 'No prompts yet';
+  const state = total > 0 ? fmtInt(total) : 'No prompts yet';
   return (
     <button
       type="button"
       aria-pressed={pressed}
-      disabled={total === 0}
-      title={total > 0 ? `All: ${state}. Show prompts from every tool` : `All: ${state}`}
-      className={cn(
-        sidebarItemClass,
-        'disabled:hover:bg-transparent',
-        pressed && 'bg-sidebar-accent hover:bg-sidebar-accent'
-      )}
+      title={`All: ${state}. Show prompts from every tool`}
+      className={cn(sidebarItemClass, pressed && 'bg-sidebar-accent hover:bg-sidebar-accent')}
       onClick={onPick}
     >
       <LayersIcon className={cn('size-4 shrink-0', on ? 'opacity-70' : 'opacity-40')} />
       <span className={cn('min-w-0 flex-1 truncate', !on && 'text-muted-foreground')}>All</span>
-      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{state}</span>
       <Dot on={on} />
     </button>
   );
@@ -336,7 +318,6 @@ export function MonitoringList({
 }) {
   const [allow, allowDialog] = useAllowMonitoring();
   if (!m) return null;
-  const now = Date.now();
   /** Why nothing is being captured here, and the way out of it. */
   const blocked = !m.granted
     ? { why: 'Monitoring is off. Nothing is being captured.', fix: 'Turn on', run: allow }
@@ -370,8 +351,6 @@ export function MonitoringList({
       )}
       <AllRow
         total={m.tools.reduce((n, t) => n + t.prompts, 0)}
-        lastAt={m.tools.reduce((latest, t) => Math.max(latest, t.lastAt ?? 0), 0)}
-        now={now}
         on={!blocked && m.tools.some(t => watched(m, t))}
         pressed={active === 'all'}
         onPick={() => onPick('all')}
@@ -379,21 +358,17 @@ export function MonitoringList({
       {m.tools.map(t => {
         const label = sourceMeta(t.id).label;
         const on = !blocked && watched(m, t);
-        const state = toolState(m, t, now);
+        const state = toolState(m, t);
         const id = t.id as SourceFilter;
         return (
           <button
             key={t.id}
             type="button"
             aria-pressed={active === id}
-            // Nothing captured here: there is nothing to filter to.
-            disabled={t.prompts === 0}
-            title={
-              t.prompts > 0 ? `${label}: ${state}. Show only these prompts` : `${label}: ${state}`
-            }
+            // Clickable with nothing captured too: Captures then says so.
+            title={`${label}: ${state}. Show only these prompts`}
             className={cn(
               sidebarItemClass,
-              'disabled:hover:bg-transparent',
               active === id && 'bg-sidebar-accent hover:bg-sidebar-accent'
             )}
             onClick={() => onPick(id)}
@@ -402,7 +377,6 @@ export function MonitoringList({
             <span className={cn('min-w-0 flex-1 truncate', !on && 'text-muted-foreground')}>
               {label}
             </span>
-            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{state}</span>
             <Dot on={on} />
           </button>
         );

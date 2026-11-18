@@ -64,7 +64,6 @@ pub fn git_action(
     message: Option<String>,
     paths: Option<Vec<String>>,
 ) -> Result<Value, String> {
-    crate::account::sync();
     let paths = paths.unwrap_or_default();
     let out = crate::git::action(
         &folder,
@@ -107,7 +106,6 @@ pub fn github_status() -> Value {
 /// Save a personal access token after verifying it with the GitHub API.
 #[tauri::command(async)]
 pub fn github_connect(token: String) -> Result<Value, String> {
-    crate::policy::check(crate::policy::Rule::ConnectGitHub)?;
     crate::github::connect(&token, "token")
 }
 
@@ -119,7 +117,6 @@ pub fn github_disconnect() -> Result<Value, String> {
 /// Start the browser sign-in: returns the code to show and the URL to open.
 #[tauri::command(async)]
 pub fn github_device_authorize(client_id: Option<String>) -> Result<Value, String> {
-    crate::policy::check(crate::policy::Rule::ConnectGitHub)?;
     crate::github::device_authorize(client_id.as_deref())
 }
 
@@ -132,7 +129,6 @@ pub fn github_device_poll(client_id: Option<String>, device_code: String) -> Res
 /// Clone a GitHub repository (`owner/repo` or a URL) into `dest_dir`.
 #[tauri::command(async)]
 pub fn github_clone(repo: String, dest_dir: String) -> Result<Value, String> {
-    crate::policy::check_clone(&repo)?;
     crate::git::clone_github(&repo, &dest_dir)
 }
 
@@ -146,7 +142,6 @@ pub fn git_init_repository(
     gitignore: Option<String>,
     license: Option<String>,
 ) -> Result<Value, String> {
-    crate::policy::check_new_repository()?;
     crate::git::init_repository(&crate::git::NewRepository {
         name: &name,
         parent: &parent_dir,
@@ -183,14 +178,7 @@ pub fn suggest_commit(folder: String, paths: Vec<String>) -> Result<Value, Strin
         Err(e) => return from_prompts(&folder, &paths, &e),
     };
 
-    let project = crate::store::project_for_folder(&crate::store::read_store(), &folder);
-
-    // Spent for the day, the prompt index still answers.
-    if let Err(why) = crate::account::check(crate::account::Op::Commit) {
-        return from_prompts(&folder, &paths, &why);
-    }
-    // The hosted route counts its own call.
-    match crate::hosted::commit_message(&diff, &crate::hosted::place(project.as_deref(), &folder)) {
+    match crate::hosted::commit_message(&diff) {
         Ok((summary, description)) => Ok(reply(summary, description, "api", "")),
         Err(why) => {
             log_line(&format!("commit: {why}, using the prompt index"));
@@ -199,7 +187,7 @@ pub fn suggest_commit(folder: String, paths: Vec<String>) -> Result<Value, Strin
     }
 }
 
-/// Last resort: the local prompt index, tagged with why the hosted route didn't answer.
+/// Last resort: the local prompt index, tagged with why Pithub didn't answer.
 fn from_prompts(folder: &str, paths: &[String], why: &str) -> Result<Value, String> {
     let mut out = suggest_from_prompts(folder, paths)?;
     out["source"] = json!("prompts");

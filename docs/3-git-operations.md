@@ -29,7 +29,7 @@ project-workspace.tsx (toolbar · 5s poll)      changes-pane / history-pane / di
 | Env hardening   | `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`                                                                               | No hanging prompts, no lock contention with the IDE |
 | GitHub auth     | OAuth **device flow** (`github.com/login/device/code`) or pasted PAT; `ureq` for the API calls                                | Push/fetch/clone on private repos                   |
 | Token storage   | `~/.openprompt/github.json`, `0o600`, atomic tmp+rename                                                                       | Kept out of `store.json`                            |
-| Commit messages | Hosted `openprompt.tech` API → prompt-history heuristic                                                                       | Two-level fallback                                  |
+| Commit messages | Claude on Pithub (`generateCommitMessage`) → prompt-history heuristic                                                         | Two-level fallback                                  |
 | Frontend        | React 19, shadcn/ui (base-ui), custom SVG commit graph (`src/lib/commit-graph.ts`)                                            | Toolbar, panes, history rail                        |
 | Diff rendering  | Hand-rolled unified diff (`diff-sheet.tsx`): common prefix/suffix trim + LCS (capped at `m*n ≤ 250 000`), collapsible context | No external diff library                            |
 
@@ -127,11 +127,12 @@ The Sparkles button in the commit form. The diff is built by `git::diff`:
 synthetic patches for untracked files, truncated at 48 k chars total / 4 k per
 new file. Then two routes, in order:
 
-1. **Hosted API** - `POST openprompt.tech/api/desktop/commit` with the base64
-   diff, led by the project's instructions as diff comments
-   (`diff_with_conventions`) so commit-message rules in them are honoured.
-   `account::check` skips it once the day's allowance is spent. There is no
-   local model and no CLI route, so this is the only one that reads the diff.
+1. **Pithub** - the `generateCommitMessage` query on Pithub's data API
+   (`hosted.rs`), asked with the Pithub sign-in: Claude on Bedrock writes it
+   from the diff, led by the project's instructions as diff comments
+   (`diff_with_conventions`) so commit-message rules in them are honoured. No
+   quota. There is no local model and no CLI route, so this is the only one
+   that reads the diff. Not connected to Pithub, it falls through to 2.
 2. **Prompt history** - `suggest_from_prompts` joins the `prompts` and
    `changes` tables for the selected paths: the newest matching prompt becomes
    the summary (≤ 72 chars), others become bullets; with no matching prompts
@@ -139,7 +140,7 @@ new file. Then two routes, in order:
    machine on this route.
 
 The response says which source answered (`source: "api" | "prompts"`) and
-carries the hosted route's error when it fell back - the UI shows that reason
+carries Pithub's error when it fell back - the UI shows that reason
 honestly instead of pretending the fallback was the plan.
 
 ## 5. Frontend

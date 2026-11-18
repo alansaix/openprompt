@@ -7,14 +7,12 @@ import { Button } from '@/components/ui/button';
 import { SettingsSection, StatusBadge, type BadgeTone } from '@/components/workspace/shared';
 import { fmtAgo } from '@/lib/usage';
 import { ideIndexSet, ideIndexStatus, type IdeIndexRow, type IdeIndexStatus } from '@/store';
-import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 
 /**
  * The project index as an MCP server in every installed IDE, so their agents
  * can search a whole project - every folder - not just the one they opened.
  */
 export function IdeIndexCard() {
-  const appsLocked = !useTeamRules().can('connectApps');
   const [status, setStatus] = useState<IdeIndexStatus | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -46,17 +44,15 @@ export function IdeIndexCard() {
   return (
     <SettingsSection
       title="Share projects with IDE agents"
-      description="Lets agents in your IDEs search every folder of a project, not just the one they opened."
+      description="Let IDE agents search every project folder."
       action={
-        <span title={!on && appsLocked ? LOCKED_BY_TEAM : undefined}>
-          <SwitchToggle
-            id="ide-index"
-            label="Share projects with IDE agents"
-            checked={on}
-            disabled={!status || busy || (!on && appsLocked)}
-            onCheckedChange={v => void toggle(v)}
-          />
-        </span>
+        <SwitchToggle
+          id="ide-index"
+          label="Share projects with IDE agents"
+          checked={on}
+          disabled={!status || busy}
+          onCheckedChange={v => void toggle(v)}
+        />
       }
     >
       {status?.problem && (
@@ -116,7 +112,6 @@ export async function shareIndexWithIdes(): Promise<boolean> {
  * folders, and nothing said why.
  */
 export function IdeIndexNotice() {
-  const appsLocked = !useTeamRules().can('connectApps');
   const [status, setStatus] = useState<IdeIndexStatus | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -160,16 +155,15 @@ export function IdeIndexNotice() {
         </p>
         <p className="leading-relaxed text-amber-800/80 dark:text-amber-300/80">
           {status.on
-            ? 'Its openprompt server is missing there, so agents only see the folder they were opened in.'
-            : "Sharing the project index with IDE agents is off, so Claude Code, Cursor and the others only see the folder they were opened in - never the project's other folders."}
+            ? 'Agents only see the folder they opened.'
+            : 'Turn on sharing so agents see every folder.'}
         </p>
       </div>
       <Button
         size="sm"
         variant="outline"
         className="shrink-0"
-        disabled={busy || appsLocked}
-        title={appsLocked ? LOCKED_BY_TEAM : undefined}
+        disabled={busy}
         onClick={async () => {
           setBusy(true);
           if (await shareIndexWithIdes()) {

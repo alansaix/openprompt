@@ -106,7 +106,7 @@ export const settingsFieldLabelClass = 'text-sm font-normal';
 
 export const settingsBodyTextClass = 'text-sm font-normal leading-relaxed text-muted-foreground';
 
-/** Exclusive choice tile — Appearance theme, Notch size/edge/weekly. */
+/** Exclusive choice tile — Appearance theme, Notch size and edge. */
 export function SettingsChoiceTile({
   active,
   icon,

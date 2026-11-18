@@ -167,38 +167,12 @@ pub fn watched_spelling(store: &Value, folder: &str) -> String {
         .unwrap_or_else(|| folder.to_string())
 }
 
-/// Projects over the plan cap, newest first. Oldest stay monitored; nothing is deleted.
-pub fn locked_project_ids(store: &Value, limit: Option<u64>) -> Vec<String> {
-    let Some(limit) = limit else { return vec![] };
-    let Some(all) = store["projects"].as_array() else {
-        return vec![];
-    };
-    let mut ordered: Vec<(u64, &str)> = all
-        .iter()
-        .filter_map(|p| Some((p["createdAt"].as_u64().unwrap_or(0), p["id"].as_str()?)))
-        .collect();
-    // Oldest first; id breaks ties so the same projects lock every read.
-    ordered.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(b.1)));
-    ordered
-        .into_iter()
-        .skip(limit as usize)
-        .map(|(_, id)| id.to_string())
-        .collect()
-}
-
-/// Is this project over the plan's cap, and therefore locked?
-pub fn is_locked(store: &Value, project_id: &str) -> bool {
-    locked_project_ids(store, crate::account::lock_limit())
-        .iter()
-        .any(|id| id == project_id)
-}
-
-/// True if this project is monitored (not paused, not over the plan cap).
+/// True if this project is monitored (not paused).
 pub fn is_active(store: &Value, project_id: &str) -> bool {
-    paused_flag(store, project_id) && !is_locked(store, project_id)
+    paused_flag(store, project_id)
 }
 
-/// Pause toggle only, without the plan lock.
+/// The pause toggle: false while the project is paused.
 pub fn paused_flag(store: &Value, project_id: &str) -> bool {
     store["projects"]
         .as_array()
@@ -248,14 +222,12 @@ pub fn keep_repos(store: &mut Value) {
 
 /// Every (folder, project) pair currently being monitored.
 pub fn all_watched_folders(store: &Value) -> Vec<(String, String)> {
-    // Resolve the lock set once; `is_active` would re-read the plan per project.
-    let locked = locked_project_ids(store, crate::account::lock_limit());
     store["projects"]
         .as_array()
         .map(|a| {
             a.iter()
                 .filter_map(|p| p["id"].as_str())
-                .filter(|id| paused_flag(store, id) && !locked.iter().any(|l| l == id))
+                .filter(|id| paused_flag(store, id))
                 .flat_map(|id| {
                     project_folders(store, id)
                         .into_iter()

@@ -1,4 +1,4 @@
-//! Enhance a prompt typed in another app: rewrite it through the hosted API, then write it back.
+//! Enhance a prompt typed in another app: rewrite it through the model on Pithub, then write it back.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -174,28 +174,11 @@ pub enum Mode {
     Wording,
 }
 
-impl Mode {
-    /// The allowance this mode draws on.
-    fn op(self) -> crate::account::Op {
-        match self {
-            Mode::Full => crate::account::Op::Enhance,
-            Mode::Wording => crate::account::Op::Wording,
-        }
-    }
-}
-
-/// Enhance through the hosted API, which counts the call itself.
+/// Enhance through the model on Pithub.
 fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
-    // Where the user is typing, for the call's row on the usage page.
-    let store = crate::store::read_store();
-    let workspace = crate::db::open()
-        .ok()
-        .and_then(|conn| crate::context::current_workspace(&store, &conn, source))
-        .unwrap_or_default();
-    let place = crate::hosted::place(None, &workspace);
     if mode == Mode::Wording {
-        // The draft alone: the hosted side applies the Quick Enhance rules from `mode`.
-        return crate::hosted::enhance(prompt, "", quick_target_words(prompt), "wording", &place);
+        // The draft alone: Pithub applies the Quick Enhance rules from `mode`.
+        return crate::hosted::enhance(prompt, "", quick_target_words(prompt), "wording");
     }
     let found = crate::context::enhance_context(source, prompt, CONTEXT_BUDGET);
     if let Some((folder, ctx)) = &found {
@@ -209,7 +192,6 @@ fn call_api(prompt: &str, source: &str, mode: Mode) -> Result<String, String> {
         &found.map(|(_, body)| body).unwrap_or_default(),
         target_words(prompt),
         "full",
-        &place,
     )
 }
 
@@ -218,7 +200,7 @@ pub fn cancel() {
     if !BUSY.swap(false, Ordering::AcqRel) {
         return;
     }
-    // The hosted request cannot be interrupted: it finishes and its result is
+    // The request to Pithub cannot be interrupted: it finishes and its result is
     // dropped, because the run it belongs to is no longer the current one.
     RUN.fetch_add(1, Ordering::SeqCst);
     crate::paths::log_line("enhance: stopped");
@@ -251,8 +233,7 @@ pub fn run(mode: Mode) {
         let result = if pid == 0 || draft.len() < MIN_CHARS {
             Err("The draft is no longer available.".to_string())
         } else {
-            // Refused here once the day's allowance is spent.
-            crate::account::check(mode.op()).and_then(|()| call_api(&draft, &source, mode))
+            call_api(&draft, &source, mode)
         };
         if RUN.load(Ordering::SeqCst) != run {
             return; // stopped - `cancel` already cleared BUSY

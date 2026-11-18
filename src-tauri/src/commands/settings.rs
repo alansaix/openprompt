@@ -15,13 +15,6 @@ pub fn set_settings(
     sources: Option<HashMap<String, bool>>,
     engines: Option<HashMap<String, bool>>,
 ) -> Result<Value, String> {
-    // A team can keep capture on: turning a source or engine off is its call.
-    let current = read_store()["settings"].clone();
-    for (key, patch) in [("sources", &sources), ("engines", &engines)] {
-        if let Some(m) = patch {
-            crate::policy::check_switches(&current[key], &switch_map(m))?;
-        }
-    }
     let store = patch_settings(autostart, background, sources, engines)?;
     let autostart = store["settings"]["autostart"].as_bool().unwrap_or(false);
     use tauri_plugin_autostart::ManagerExt;
@@ -35,11 +28,6 @@ pub fn set_settings(
         let _ = launcher.disable(); // fine if it was never registered
     }
     Ok(store)
-}
-
-/// A `{key: bool}` patch as the JSON map `policy::check_switches` compares.
-fn switch_map(m: &HashMap<String, bool>) -> serde_json::Map<String, Value> {
-    m.iter().map(|(k, v)| (k.clone(), json!(v))).collect()
 }
 
 /// Merge a settings patch into the stored settings and persist it.
@@ -94,43 +82,17 @@ fn merge_settings(
 #[tauri::command(async)]
 pub fn complete_onboarding(
     sources: HashMap<String, bool>,
-    legal_version: Option<String>,
     skipped: Option<Vec<String>>,
 ) -> Result<Value, String> {
-    // Require an accepted policy; declined or quit-halfway both re-run onboarding.
-    let version = legal_version
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .ok_or("Accept the Privacy Policy and Terms to finish setting up.")?;
-
-    crate::policy::check_switches(&read_store()["settings"]["sources"], &switch_map(&sources))?;
     crate::store::update(|store| {
         for (k, v) in sources {
             store["settings"]["sources"][k] = json!(v);
         }
-        // Record accepted version and time; a later policy asks again.
-        store["settings"]["legal"] =
-            json!({ "acceptedAt": crate::store::now_ms(), "version": version });
         store["onboarded"] = json!(true);
         // Root-level: merge_settings rebuilds `settings` from a whitelist and
         // would drop this on the next set_settings call.
         store["onboardingSkipped"] = json!(skipped.unwrap_or_default());
         Ok(store.clone())
-    })
-}
-
-/// True if this build's policy was accepted (else onboarding runs again).
-#[tauri::command(async)]
-pub fn legal_accepted(version: String) -> Value {
-    let store = read_store();
-    let accepted = store["settings"]["legal"]["version"].as_str().unwrap_or("");
-    let at = store["settings"]["legal"]["acceptedAt"]
-        .as_u64()
-        .unwrap_or(0);
-    json!({
-        "accepted": at > 0 && !accepted.is_empty() && accepted == version.trim(),
-        "version": accepted,
-        "acceptedAt": at,
     })
 }
 
@@ -259,9 +221,5 @@ pub fn permission_grant(key: String) -> Result<Value, String> {
 /// Take one back. Whatever needed it asks again next time.
 #[tauri::command(async)]
 pub fn permission_revoke(key: String) -> Result<Value, String> {
-    // IDE monitoring is capture: without it no prompt is read.
-    if key == "ide" {
-        crate::policy::check(crate::policy::Rule::ChangeCapture)?;
-    }
     crate::permissions::revoke(&key)
 }

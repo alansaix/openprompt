@@ -141,6 +141,29 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         );
         CREATE INDEX IF NOT EXISTS prompt_usage_transcript
             ON prompt_usage(transcript, prompt_id);
+        -- the batches a person made in a project (see pit.rs). Its `main`
+        -- has no row: a prompt is in it while its batch_id is NULL.
+        -- The id is random, so two devices never make the same one.
+        CREATE TABLE IF NOT EXISTS batches(
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            -- when the project was last pushed to Pithub with it; NULL = never
+            pushed_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS batches_project ON batches(project_id, created_at);
+        -- the commits a person made in a batch (see pit.rs): a message over
+        -- the prompts captured since the one before. Nothing of git's.
+        -- batch_id NULL = the project's main.
+        CREATE TABLE IF NOT EXISTS pit_commits(
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            batch_id TEXT,
+            message TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS pit_commits_project ON pit_commits(project_id, created_at);
         -- files the user indexed into a project's context (see context.rs);
         -- one row per (project, absolute path), refreshed by a context sync
         CREATE TABLE IF NOT EXISTS context_files(
@@ -333,6 +356,17 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
     );
     let _ = conn.execute("ALTER TABLE prompts ADD COLUMN before_sha TEXT", []);
     let _ = conn.execute("ALTER TABLE prompts ADD COLUMN after_sha TEXT", []);
+    // The batch the prompt is in; NULL = the project's main.
+    let _ = conn.execute("ALTER TABLE prompts ADD COLUMN batch_id TEXT", []);
+    // 1 on the batch new prompts join; none set = main is the current one.
+    let _ = conn.execute(
+        "ALTER TABLE batches ADD COLUMN current INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    // The pit commit the prompt is in (`pit_commits.id`); NULL = not committed.
+    let _ = conn.execute("ALTER TABLE prompts ADD COLUMN pit_commit TEXT", []);
+    // Batches made one commit in each repository once. Pit keeps no git now.
+    let _ = conn.execute("DROP TABLE IF EXISTS batch_commits", []);
     if version < 8 {
         // Finished Agent Mode turns used to keep collecting later dirty files
         // in the folder. Close the ones already stored.
@@ -408,6 +442,11 @@ fn migrate_from_json(conn: &Connection) -> Result<(), String> {
     crate::store::write_store(&store)
 }
 
+/// The batch a new prompt of project `?1` joins: the one checked out
+/// (`pit.rs`), or NULL - the project's main - when none is.
+const CURRENT_BATCH: &str =
+    "(SELECT id FROM batches WHERE project_id = ?1 AND current = 1 LIMIT 1)";
+
 /// Insert one prompt; Ok(false) means it was dropped as a duplicate
 pub fn insert(
     conn: &Connection,
@@ -429,15 +468,14 @@ pub fn insert(
         // same transcript event seen again → UNIQUE(dedupe_id) drops it
         let n = conn
             .execute(
-                "INSERT OR IGNORE INTO prompts(project_id, text, source, at, dedupe_id, folder,
-                     branch, commit_sha)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                &format!(
+                    "INSERT OR IGNORE INTO prompts(project_id, text, source, at, dedupe_id, folder,
+                         branch, commit_sha, batch_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, {CURRENT_BATCH})"
+                ),
                 params![project_id, text, source, at as i64, did, folder, branch, sha],
             )
             .map_err(err)?;
-        if n > 0 {
-            crate::usage_sync::changed();
-        }
         return Ok(n > 0);
     }
     // no dedupe id: coalesce same source+text within 3s only
@@ -453,12 +491,13 @@ pub fn insert(
         return Ok(false);
     }
     conn.execute(
-        "INSERT INTO prompts(project_id, text, source, at, folder, branch, commit_sha)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        &format!(
+            "INSERT INTO prompts(project_id, text, source, at, folder, branch, commit_sha, batch_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, {CURRENT_BATCH})"
+        ),
         params![project_id, text, source, at as i64, folder, branch, sha],
     )
     .map_err(err)?;
-    crate::usage_sync::changed();
     Ok(true)
 }
 
@@ -503,7 +542,8 @@ pub fn recent_prompts(conn: &Connection, project_id: &str, limit: usize) -> Vec<
                     (SELECT COUNT(*) FROM changes c
                       WHERE c.prompt_id = prompts.id AND c.reverted = 1),
                     folder, branch, commit_sha, COALESCE(sealed, 0),
-                    (SELECT u.model FROM prompt_usage u WHERE u.prompt_id = prompts.id)
+                    (SELECT u.model FROM prompt_usage u WHERE u.prompt_id = prompts.id),
+                    (SELECT b.title FROM batches b WHERE b.id = prompts.batch_id)
              FROM prompts
              WHERE project_id = ?1 ORDER BY at DESC, id DESC LIMIT ?2",
         )
@@ -522,6 +562,7 @@ pub fn recent_prompts(conn: &Connection, project_id: &str, limit: usize) -> Vec<
                     "commit": r.get::<_, Option<String>>(9)?,
                     "sealed": r.get::<_, i64>(10)? != 0,
                     "model": r.get::<_, Option<String>>(11)?,
+                    "batch": r.get::<_, Option<String>>(12)?,
                 }))
             })?;
             rows.collect()
@@ -545,7 +586,8 @@ pub fn prompts_page(
                 (SELECT COUNT(*) FROM changes c
                   WHERE c.prompt_id = prompts.id AND c.reverted = 1),
                 folder, branch, commit_sha, COALESCE(sealed, 0),
-                (SELECT u.model FROM prompt_usage u WHERE u.prompt_id = prompts.id)
+                (SELECT u.model FROM prompt_usage u WHERE u.prompt_id = prompts.id),
+                (SELECT b.title FROM batches b WHERE b.id = prompts.batch_id)
          FROM prompts
          WHERE (?1 IS NULL OR project_id = ?1)
            AND (at < ?2 OR (at = ?2 AND id < ?3))
@@ -569,6 +611,7 @@ pub fn prompts_page(
                     "commit": r.get::<_, Option<String>>(10)?,
                     "sealed": r.get::<_, i64>(11)? != 0,
                     "model": r.get::<_, Option<String>>(12)?,
+                    "batch": r.get::<_, Option<String>>(13)?,
                 }))
             },
         )?;
@@ -590,9 +633,6 @@ pub fn delete_prompts(conn: &Connection, ids: &[i64]) -> Result<usize, String> {
         gone += conn
             .execute("DELETE FROM prompts WHERE id = ?1", params![id])
             .map_err(err)?;
-    }
-    if gone > 0 {
-        crate::usage_sync::changed();
     }
     Ok(gone)
 }
@@ -648,7 +688,6 @@ pub fn add_usage(
         ],
     )
     .map_err(err)?;
-    crate::usage_sync::changed();
     Ok(())
 }
 
@@ -1065,9 +1104,11 @@ pub fn rank_context_files(
 }
 
 // Every table that holds user data, children before the rows they hang off.
-const DATA_TABLES: [&str; 7] = [
+const DATA_TABLES: [&str; 9] = [
     "prompt_usage",
     "changes",
+    "pit_commits",
+    "batches",
     "prompts",
     "baseline",
     "context_chunks",
@@ -1097,6 +1138,8 @@ pub fn delete_project_data(conn: &Connection, project_id: &str, folders: &[Strin
              (SELECT id FROM prompts WHERE project_id = ?1)",
         "DELETE FROM prompts WHERE project_id = ?1",
         "DELETE FROM changes WHERE project_id = ?1",
+        "DELETE FROM batches WHERE project_id = ?1",
+        "DELETE FROM pit_commits WHERE project_id = ?1",
         "DELETE FROM context_files WHERE project_id = ?1",
         "DELETE FROM context_chunks WHERE project_id = ?1",
         "DELETE FROM notes WHERE project_id = ?1",
@@ -1122,7 +1165,6 @@ pub fn delete_project_data(conn: &Connection, project_id: &str, folders: &[Strin
     );
     let _ = conn.pragma_update(None, "secure_delete", "OFF");
     crate::prompt_git::drop_repo(project_id);
-    crate::usage_sync::changed();
     rows
 }
 
@@ -1172,7 +1214,6 @@ pub fn wipe_all(conn: &Connection) -> Result<usize, String> {
     // then empty the WAL, which can hold copies of them too.
     conn.execute_batch("VACUUM").map_err(err)?;
     release_memory(conn);
-    crate::usage_sync::changed();
     Ok(rows)
 }
 

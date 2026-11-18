@@ -13,14 +13,11 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { FolderPlusIcon, GitBranchIcon, Loader2Icon, PlusIcon, XIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
-import { defaultChoice, ProjectMatchChoice, useProjectMatches } from '@/components/project-devices';
 import {
   githubClone,
   githubStatus,
   gitInitRepository,
   gitRepositoryOptions,
-  teamCheckFolders,
   type GitHubStatus,
 } from '@/store';
 
@@ -37,15 +34,12 @@ export function CreateProjectDialog({
   repos = [],
   watched = {},
   initialFolders,
+  initialName = '',
   onAddRepos,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /**
-   * `link` is the uid of a project on the user's other devices to join, `''`
-   * for a separate one, or undefined when there was nothing to choose.
-   */
-  onCreate: (name: string, folders: string[], link?: string) => void;
+  onCreate: (name: string, folders: string[]) => void;
   /** Open straight onto one route's panel - the landing rows point at these. */
   initialRoute?: '' | 'new' | 'existing' | 'clone';
   /**
@@ -59,6 +53,8 @@ export function CreateProjectDialog({
   watched?: Record<string, string>;
   /** Repositories ticked when the dialog opens. */
   initialFolders?: string[];
+  /** Project name filled in when the dialog opens. */
+  initialName?: string;
   /** Puts them on the list, and answers with what the list calls them. */
   onAddRepos?: (folders: string[]) => Promise<string[]>;
 }) {
@@ -98,36 +94,20 @@ export function CreateProjectDialog({
     defaultPath: string;
   } | null>(null);
 
-  // A team that lists its repositories allows only clones of them: no new
-  // repository, and Clone picks from the list rather than taking any URL.
-  const { repos: listed } = useTeamRules();
-
-  // The same project may already be on another of the user's devices: same
-  // name, or a repository in common. Asked, never assumed from the name.
-  // Only a project is matched against the account's other devices.
-  const found = useProjectMatches(name, repoMode ? [] : folders);
-  /** The uid to join, or '' for a separate project. */
-  const [choice, setChoice] = React.useState('');
-  /** Set once the user picks; until then the choice follows what was found. */
-  const [chose, setChose] = React.useState(false);
   React.useEffect(() => {
-    const list = found?.suggestions ?? [];
-    if (!chose || (choice && !list.some(m => m.uid === choice))) {
-      setChoice(defaultChoice(list));
-      setChose(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the matches change
-  }, [found]);
-
-  React.useEffect(() => {
-    if (dialogOpen) setTab(listed && initialRoute === 'new' ? 'clone' : initialRoute);
-  }, [dialogOpen, initialRoute, listed]);
+    if (dialogOpen) setTab(initialRoute);
+  }, [dialogOpen, initialRoute]);
 
   const startWith = (initialFolders ?? []).join('\n');
   React.useEffect(() => {
     if (!dialogOpen || !startWith) return;
     setFolders(startWith.split('\n'));
   }, [dialogOpen, startWith]);
+
+  React.useEffect(() => {
+    if (!dialogOpen || !initialName) return;
+    setName(current => current.trim() || initialName.slice(0, MAX_PROJECT_NAME_LEN));
+  }, [dialogOpen, initialName]);
 
   React.useEffect(() => {
     if (!dialogOpen) return;
@@ -162,8 +142,6 @@ export function CreateProjectDialog({
     setTab('');
     setSource('');
     setTried(false);
-    setChoice('');
-    setChose(false);
   };
 
   const close = () => {
@@ -215,15 +193,6 @@ export function CreateProjectDialog({
     if (folders.includes(path)) {
       setExistingError('That folder is already on this project.');
       return;
-    }
-    if (listed) {
-      // said now, on Add, rather than when Create is refused
-      try {
-        await teamCheckFolders([path]);
-      } catch (e) {
-        setExistingError(String(e));
-        return;
-      }
     }
     setFolders(f => [...f, path]);
     setExistingPath('');
@@ -313,7 +282,7 @@ export function CreateProjectDialog({
       return;
     }
     if (folders.length === 0) return;
-    onCreate(name.trim(), folders, found ? choice : undefined);
+    onCreate(name.trim(), folders);
     reset();
     onOpenChange(false);
   };
@@ -398,8 +367,7 @@ export function CreateProjectDialog({
             )}
             {!repoMode && repos.length === 0 && (
               <p className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                Add a repository on the Repos tab first. A project only monitors repositories
-                already in OpenPrompt.
+                Add a repository in Repos first.
               </p>
             )}
             {!repoMode && repos.length > 0 && (
@@ -457,14 +425,12 @@ export function CreateProjectDialog({
                   ] as const
                 ).map(([id, label, title, Icon]) => {
                   const on = tab === id;
-                  const locked = id === 'new' && listed !== null;
                   return (
                     <button
                       key={id}
                       type="button"
                       onClick={() => selectRoute(id)}
-                      title={locked ? LOCKED_BY_TEAM : title}
-                      disabled={locked}
+                      title={title}
                       aria-pressed={on}
                       className={cn(
                         'flex min-h-9 min-w-0 flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 py-1.5 text-center text-xs font-medium leading-tight disabled:pointer-events-none disabled:opacity-50 sm:flex-row sm:gap-1.5 sm:text-sm',
@@ -676,9 +642,7 @@ export function CreateProjectDialog({
                   </button>
                   {existingError && <p className="text-sm text-destructive">{existingError}</p>}
                   <p className="text-xs text-muted-foreground">
-                    {listed
-                      ? "Only a clone of one of your team's repositories."
-                      : `Any folder works - a repository or not. Add up to ${MAX_PROJECT_FOLDERS}.`}
+                    {`Any folder works - a repository or not. Add up to ${MAX_PROJECT_FOLDERS}.`}
                   </p>
                 </div>
               )}
@@ -690,40 +654,16 @@ export function CreateProjectDialog({
                     </p>
                   )}
 
-                  {listed ? (
-                    listed.length === 0 ? (
-                      <p className="text-sm text-muted-foreground">
-                        Your team hasn&apos;t listed any repositories yet - ask your team owner to
-                        add one.
-                      </p>
-                    ) : (
-                      <select
-                        aria-label="Repository"
-                        className="h-9 w-full rounded-md border bg-background px-2 text-sm"
-                        value={repo}
-                        disabled={cloning}
-                        onChange={e => setRepo(e.target.value)}
-                      >
-                        <option value="">Choose one of your team&apos;s repositories</option>
-                        {listed.map(r => (
-                          <option key={r} value={r}>
-                            {r}
-                          </option>
-                        ))}
-                      </select>
-                    )
-                  ) : (
-                    <Input
-                      className="h-9"
-                      placeholder="owner/repo or https://github.com/owner/repo"
-                      value={repo}
-                      disabled={cloning}
-                      onChange={e => setRepo(e.target.value)}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter') void clone();
-                      }}
-                    />
-                  )}
+                  <Input
+                    className="h-9"
+                    placeholder="owner/repo or https://github.com/owner/repo"
+                    value={repo}
+                    disabled={cloning}
+                    onChange={e => setRepo(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') void clone();
+                    }}
+                  />
                   <button
                     type="button"
                     onClick={() => void clone()}
@@ -776,18 +716,6 @@ export function CreateProjectDialog({
               )}
             </div>
           </div>
-
-          {found && (
-            <ProjectMatchChoice
-              matches={found.suggestions}
-              devices={found.devices}
-              choice={choice}
-              onChoice={uid => {
-                setChoice(uid);
-                setChose(true);
-              }}
-            />
-          )}
         </div>
 
         <AlertDialogFooter>

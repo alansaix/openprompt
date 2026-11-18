@@ -97,7 +97,6 @@ pub fn rescan(project_id: &str) -> Result<Value, String> {
     }
     if found.prompts + found.changes + found.usage > 0 {
         crate::commands::mark_dirty(project_id);
-        crate::usage_sync::changed();
     }
     log_line(&format!(
         "rescan {project_id}: {} prompts, {} file changes, {} usage",

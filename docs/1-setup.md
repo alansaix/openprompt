@@ -30,23 +30,23 @@ the JavaScript bundle at build time, so anything you put there ships in
 plaintext inside the distributed app and can be read by unzipping it. A `.env`
 value and a hardcoded one are exactly as public as each other.
 
-| value                   | ships in the app | safe?                                                          |
-| ----------------------- | ---------------- | -------------------------------------------------------------- |
-| `VITE_GITHUB_CLIENT_ID` | yes              | yes — public identifier; the device flow has no secret         |
-| `OPENPROMPT_API_BASE`   | no               | Rust reads process env or project `.env` at startup (not Vite) |
+| value                   | ships in the app | safe?                                                  |
+| ----------------------- | ---------------- | ------------------------------------------------------ |
+| `VITE_GITHUB_CLIENT_ID` | yes              | yes — public identifier; the device flow has no secret |
 
-Signing in to OpenPrompt needs no configuration at all. `src-tauri/src/auth.rs`
-asks the website (`GET /api/desktop/auth-config`) which Cognito hosted-UI domain
-and app client to use, then runs authorization code + PKCE against it with
-`identity_provider=Google`. There is no client secret anywhere in the bundle, and
-the Google credentials live only in the Amplify backend of `openprompt-web`.
+There is no OpenPrompt account: the app opens without signing in, and nothing
+limits it. The one sign-in is Pithub's (Settings → Hub connection): the site
+(`GET <site>/api/desktop/auth-config`) says which Cognito hosted-UI domain and
+app client to use, and `pithub.rs` runs authorization code + PKCE against it.
+There is no client secret anywhere in the bundle.
 
 If your `.env` still has `VITE_GOOGLE_CLIENT_ID` or `VITE_GOOGLE_CLIENT_SECRET`,
 delete them — nothing reads them.
 
-Anything that bills you, signs something, or grants server-side access does not
-belong in the desktop bundle — put it behind the hosted API
-(`src-tauri/src/hosted.rs` → openprompt.tech).
+Anything that costs money, signs something, or grants server-side access does
+not belong in the desktop bundle — put it behind Pithub's backend, as Enhance
+and commit messages are (`src-tauri/src/hosted.rs` → the `pit` repo's
+`amplify/functions`).
 
 Release-signing secrets are the other half of that rule. The Apple Developer ID
 keys, the updater key and (eventually) the Windows certificate are

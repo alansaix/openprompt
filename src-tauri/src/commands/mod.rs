@@ -1,7 +1,8 @@
 //! Tauri commands for the dashboard. Heavy work must be `async` (not main thread).
 
-pub(crate) mod account;
 pub(crate) mod context;
+pub(crate) mod pit;
+pub(crate) mod pithub;
 pub(crate) mod projects;
 pub(crate) mod repo;
 pub(crate) mod scan;
@@ -9,8 +10,9 @@ pub(crate) mod settings;
 pub(crate) mod system;
 pub(crate) mod usage;
 
-pub use account::*;
 pub use context::*;
+pub use pit::*;
+pub use pithub::*;
 pub use projects::*;
 pub use repo::*;
 pub use scan::*;

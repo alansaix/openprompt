@@ -40,7 +40,8 @@ const SESSION_ROWS = 5;
 /** The pointer has to be gone this long before the card closes. */
 const HIDE_GRACE_MS = 250;
 
-const SCALE = { small: 0.85, medium: 1, large: 1.2 } as const;
+/** Keep in step with `Config::scale` in `src-tauri/src/notch/mod.rs`. */
+const SCALE = { small: 0.7, medium: 0.78, large: 0.85 } as const;
 
 /** Brand marks, drawn white by the stylesheet. */
 const GLYPHS: Record<string, string> = {
@@ -145,37 +146,14 @@ function windowCurrent(cell: NotchCell, w: LimitWindow | undefined, now: number)
   return claudeQuotaCurrent(cell.status, cell.fetchedAt, w.resetsAt, now);
 }
 
-function Ring({ cell, weeklyRing, now }: { cell: NotchCell; weeklyRing: string; now: number }) {
+function Ring({ cell, now }: { cell: NotchCell; now: number }) {
   const headRaw = cell.headline != null ? cell.windows[cell.headline] : undefined;
   const head = windowCurrent(cell, headRaw, now) ? headRaw : undefined;
-  const weekRaw =
-    weeklyRing !== 'off' && cell.weekly != null && cell.weekly !== cell.headline
-      ? cell.windows[cell.weekly]
-      : undefined;
-  const week = windowCurrent(cell, weekRaw, now) ? weekRaw : undefined;
-  // Inside, the week shares the gap with the work arc, so it stands down while that shows.
-  const weekShown =
-    week && !(weeklyRing === 'inside' && cell.state !== 'idle' && cell.state !== 'done');
-  const r = weeklyRing === 'inside' ? 16 : 31;
   return (
     <svg viewBox="0 0 56 56">
       <circle cx="28" cy="28" r="22" fill="#111" />
       <circle cx="28" cy="28" r="25" fill="none" stroke={TRACK} strokeWidth="5" />
       {head && arc(25, head.usedPercent / 100, tone(head.usedPercent / 100), 5)}
-      {weekShown && week && (
-        <>
-          <circle
-            cx="28"
-            cy="28"
-            r={r}
-            fill="none"
-            stroke={TRACK}
-            strokeWidth="2.4"
-            opacity={0.7}
-          />
-          {arc(r, week.usedPercent / 100, tone(week.usedPercent / 100), 2.4, 0.85)}
-        </>
-      )}
       {cell.state === 'running' && <g className="notch-arc-spin">{arc(19, 0.28, INK, 2.5)}</g>}
       {cell.state === 'attention' && (
         <g className="notch-arc-pulse">
@@ -389,10 +367,7 @@ function EnhanceCard({ initial }: { initial: EnhanceStatus }) {
         ) : null}
       </div>
       {!status.available && !status.busy ? (
-        <div className="notch-note">
-          Start typing a prompt in Claude, Cursor, Codex, Antigravity or VS Code, then enhance it
-          from here.
-        </div>
+        <div className="notch-note">Type a prompt in your AI tool to enhance it.</div>
       ) : (
         <>
           <div className="notch-draft">{status.draft || '…'}</div>
@@ -459,7 +434,7 @@ export function NotchApp() {
   const snapRef = React.useRef(snap);
   hoverRef.current = hoverId;
   snapRef.current = snap;
-  const scale = SCALE[snap?.config.size ?? 'medium'] ?? 1;
+  const scale: number = SCALE[snap?.config.size ?? 'medium'] ?? 1;
   const cells = snap?.cells ?? [];
   const hovered = cells.find(c => c.id === hoverId) ?? null;
   const enhanceOpen = hoverId === ENHANCE_ID;
@@ -699,7 +674,7 @@ export function NotchApp() {
                   <div
                     className={`notch-ringwrap${stale || (isClaude(cell) && head && !live) ? ' notch-dim' : ''}`}
                   >
-                    <Ring cell={cell} weeklyRing={snap.config.weeklyRing} now={now} />
+                    <Ring cell={cell} now={now} />
                     <div
                       className={`notch-glyph${live && head && head.usedPercent >= 100 ? ' notch-dim' : ''}`}
                     >

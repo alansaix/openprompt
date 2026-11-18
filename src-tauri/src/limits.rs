@@ -1,6 +1,6 @@
-//! Plans and limits of the AI tools on this machine, as each provider (or the
-//! files its own app keeps) reports them: the notch's rings and the limits
-//! panel. Read-only, under the sign-in the tool already has.
+//! Limit windows of the AI tools on this machine, as each provider (or the
+//! files its own app keeps) reports them: the notch's rings. Read-only, under
+//! the sign-in the tool already has.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -10,21 +10,12 @@ use serde_json::{json, Value};
 
 use crate::store::now_ms;
 
-const WEEK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
-
 /// A snapshot with the time it was taken, so a reader can judge staleness.
 type Cached<T> = (u64, Option<T>);
-
-/// One measured Claude window: `(start, input, output)`.
-type Window = (u64, u64, u64);
-
-/// Windows measured from one transcript, with when they were measured.
-type Measured = (u64, Vec<Window>);
 
 /// Cached live provider snapshots ([`live_cached`]) and Codex rate limits.
 static LIVE_SNAPS: Mutex<Option<HashMap<&'static str, Cached<Value>>>> = Mutex::new(None);
 static CODEX_RL_SNAP: Mutex<Option<Cached<Value>>> = Mutex::new(None);
-static CLAUDE_MEASURED: Mutex<Option<HashMap<PathBuf, Measured>>> = Mutex::new(None);
 
 /// Drop cached provider snapshots so the next read asks the providers again.
 ///
@@ -33,7 +24,6 @@ static CLAUDE_MEASURED: Mutex<Option<HashMap<PathBuf, Measured>>> = Mutex::new(N
 pub fn invalidate_usage_cache() {
     *LIVE_SNAPS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *CODEX_RL_SNAP.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    *CLAUDE_MEASURED.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Why Claude Code's limits cannot be read, when the reason is its sign-in.
@@ -205,18 +195,7 @@ fn copilot_quota_windows() -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn copilot_plan_name(user: &Value) -> Option<String> {
-    let sku = user["access_type_sku"].as_str().unwrap_or("");
-    if sku.contains("free") {
-        return Some("Free".into());
-    }
-    user["copilot_plan"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(title_case)
-}
-
-// ---- provider files: plans and rate-limit windows ----
+// ---- provider files: rate-limit windows ----
 
 /// Newest Codex rollout files, most recent first.
 fn newest_rollouts(limit: usize) -> Vec<PathBuf> {
@@ -317,48 +296,11 @@ fn codex_windows(rl: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// "plus" → "Plus" - plan ids are lowercase in every provider file.
-fn title_case(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        None => String::new(),
-    }
-}
-
-/// Codex plan: the fresh `rate_limits.plan_type` when a session reported one,
-fn codex_plan(rl: Option<&Value>) -> Option<String> {
-    if let Some(p) = rl.and_then(|r| r["plan_type"].as_str()) {
-        return Some(title_case(p));
-    }
-    let auth = crate::paths::home_dir().join(".codex").join("auth.json");
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(auth).ok()?).ok()?;
-    let jwt = v["tokens"]["id_token"].as_str()?;
-    let payload = jwt.split('.').nth(1)?;
-    use base64::Engine;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(payload)
-        .ok()?;
-    let claims: Value = serde_json::from_slice(&bytes).ok()?;
-    claims["https://api.openai.com/auth"]["chatgpt_plan_type"]
-        .as_str()
-        .map(title_case)
-}
-
-/// Claude plan from `~/.claude.json` `organizationType`, prefix stripped.
-fn claude_plan() -> Option<String> {
-    let p = crate::paths::home_dir().join(".claude.json");
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
-    let t = v["oauthAccount"]["organizationType"].as_str()?;
-    Some(title_case(t.strip_prefix("claude_").unwrap_or(t)))
-}
-
 // ---- live provider usage (each tool's own usage source, user's own sign-in) ----
 
 /// One cache for all live snapshots. A miss is remembered too, for a minute:
 /// a signed-out CLI or a closed IDE otherwise costs a fresh timeout on every
-/// [`usage`] call, and three of those in a row is what makes the panel hang
-/// with no bars. Refresh clears this, so a retry is always one click away.
+/// read. Refresh clears this.
 fn live_cached(key: &'static str, fetch: fn() -> Option<Value>) -> Option<Value> {
     let now = now_ms();
     {
@@ -1600,15 +1542,6 @@ fn cursor_editor_session() -> Option<(String, String)> {
     Some((account, token))
 }
 
-/// "pro_plus" → "Pro+", "free_trial" → "Free trial", "ultra" → "Ultra".
-fn cursor_plan(v: &Value) -> Option<String> {
-    let m = v["membershipType"].as_str()?;
-    Some(match m {
-        "pro_plus" => "Pro+".into(),
-        other => title_case(&other.replace('_', " ")),
-    })
-}
-
 /// A dollar-denominated Cursor bucket (on-demand, enterprise overall).
 fn cursor_spend_window(
     bucket: &Value,
@@ -1802,7 +1735,7 @@ fn antigravity_call(port: u16, csrf: &str, method: &str) -> Option<Value> {
         .ok()
 }
 
-/// Antigravity quota summary + plan from the running IDE.
+/// Antigravity quota summary from the running IDE.
 fn antigravity_live_fetch() -> Option<Value> {
     let (csrf, ports) = antigravity_server()?;
     for port in ports {
@@ -1817,12 +1750,7 @@ fn antigravity_live_fetch() -> Option<Value> {
         if !groups.is_array() {
             continue;
         }
-        let plan = antigravity_call(port, &csrf, "GetUserStatus").and_then(|s| {
-            s["userStatus"]["planStatus"]["planInfo"]["planName"]
-                .as_str()
-                .map(str::to_string)
-        });
-        return Some(json!({ "groups": groups, "plan": plan }));
+        return Some(json!({ "groups": groups }));
     }
     None
 }
@@ -1901,8 +1829,6 @@ fn antigravity_windows(v: &Value) -> Vec<Value> {
     out
 }
 
-// ---- measured Claude usage (actual tokens, from its own session logs) ----
-
 /// Epoch ms from an ISO-8601 timestamp, honoring a numeric zone offset.
 fn iso_ms(ts: &str) -> Option<u64> {
     if ts.len() < 19 {
@@ -1967,111 +1893,6 @@ fn iso_offset_ms(ts: &str) -> i64 {
     sign * (hour * 3_600_000 + minute * 60_000)
 }
 
-/// (hour bucket → tokens, requests) for one Claude transcript.
-fn claude_file_hours(path: &PathBuf) -> Vec<(u64, u64, u64)> {
-    use std::io::BufRead;
-    let Ok(file) = std::fs::File::open(path) else {
-        return vec![];
-    };
-    let mut hours: HashMap<u64, (u64, u64)> = HashMap::new();
-    for line in std::io::BufReader::new(file).lines() {
-        let Ok(line) = line else {
-            continue;
-        };
-        // Skip the JSON parse unless the turn actually has a usage record.
-        if !line.contains("\"usage\"") {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let usage = &v["message"]["usage"];
-        if !usage.is_object() {
-            continue;
-        }
-        let Some(ts) = v["timestamp"].as_str().and_then(iso_ms) else {
-            continue;
-        };
-        let tokens: u64 = [
-            "input_tokens",
-            "output_tokens",
-            "cache_creation_input_tokens",
-            "cache_read_input_tokens",
-        ]
-        .iter()
-        .map(|k| usage[*k].as_u64().unwrap_or(0))
-        .sum();
-        let e = hours.entry(ts / 3_600_000 * 3_600_000).or_insert((0, 0));
-        e.0 += tokens;
-        e.1 += 1;
-    }
-    hours.into_iter().map(|(h, (t, r))| (h, t, r)).collect()
-}
-
-/// Claude usage summed into the current 5-hour and 7-day windows.
-fn claude_measured() -> Option<Value> {
-    let now = now_ms();
-    let root = crate::paths::home_dir().join(".claude").join("projects");
-    let mut guard = CLAUDE_MEASURED.lock().unwrap_or_else(|e| e.into_inner());
-    let cache = guard.get_or_insert_with(HashMap::new);
-
-    let (mut t5, mut r5, mut t7, mut r7) = (0u64, 0u64, 0u64, 0u64);
-    let mut any = false;
-    let mut stack = vec![root];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for ent in rd.flatten() {
-            let p = ent.path();
-            if p.is_dir() {
-                stack.push(p);
-                continue;
-            }
-            if p.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let Ok(meta) = ent.metadata() else { continue };
-            // untouched for a week → contributes nothing to either window
-            let stale = meta
-                .modified()
-                .ok()
-                .and_then(|m| m.elapsed().ok())
-                .is_some_and(|e| e.as_millis() as u64 > WEEK_MS);
-            if stale {
-                cache.remove(&p);
-                continue;
-            }
-            let len = meta.len();
-            if cache.get(&p).map(|(l, _)| *l != len).unwrap_or(true) {
-                let h = claude_file_hours(&p);
-                cache.insert(p.clone(), (len, h));
-            }
-            let Some((_, hours)) = cache.get(&p) else {
-                continue;
-            };
-            for (hour, tokens, reqs) in hours {
-                if *hour + 3_600_000 <= now.saturating_sub(WEEK_MS) {
-                    continue;
-                }
-                any = true;
-                t7 += tokens;
-                r7 += reqs;
-                if *hour + 3_600_000 > now.saturating_sub(5 * 60 * 60 * 1000) {
-                    t5 += tokens;
-                    r5 += reqs;
-                }
-            }
-        }
-    }
-    any.then(|| {
-        json!({
-            "tokens5h": t5, "requests5h": r5,
-            "tokens7d": t7, "requests7d": r7,
-        })
-    })
-}
-
 /// What makes a tool's limits appear, for a tool that reports none yet.
 pub fn empty_note(tool: &str) -> &'static str {
     match tool {
@@ -2083,64 +1904,4 @@ pub fn empty_note(tool: &str) -> &'static str {
         "antigravity" => "Usage shows while the Antigravity app is open.",
         _ => "Waiting for the first reading…",
     }
-}
-
-/// One row per AI tool found on this machine: its plan and the limit windows
-/// its provider reports - the limits panel beside the captures.
-pub fn rows() -> Value {
-    let codex_rl = codex_rate_limits_cached();
-    let rows: Vec<Value> = crate::tools::present_ids()
-        .into_iter()
-        .filter_map(crate::tools::tool)
-        .map(|tool| {
-            let (plan, windows) = match tool.id {
-                "codex" => (
-                    codex_plan(codex_rl.as_ref()),
-                    codex_rl.as_ref().map(codex_windows).unwrap_or_default(),
-                ),
-                "claude" => (claude_plan(), claude_cached_windows()),
-                "cursor" => {
-                    let live = live_cached("cursor", cursor_live_fetch);
-                    (
-                        live.as_ref().and_then(cursor_plan),
-                        live.as_ref().map(cursor_windows).unwrap_or_default(),
-                    )
-                }
-                "antigravity" => {
-                    let live = live_cached("antigravity", antigravity_live_fetch);
-                    (
-                        live.as_ref()
-                            .and_then(|v| v["plan"].as_str().map(str::to_string)),
-                        live.as_ref().map(antigravity_windows).unwrap_or_default(),
-                    )
-                }
-                "copilot" => {
-                    let user = copilot_user();
-                    (
-                        user.as_ref().and_then(copilot_plan_name),
-                        user.as_ref().map(copilot_windows).unwrap_or_default(),
-                    )
-                }
-                _ => (None, vec![]),
-            };
-            // Claude's endpoint unreachable: tokens counted from its session logs.
-            let measured = (tool.id == "claude" && windows.is_empty())
-                .then(claude_measured)
-                .flatten();
-            // Nothing to show: the sign-in to fix, else what makes it appear.
-            let note = windows
-                .is_empty()
-                .then(|| sign_in_problem(tool.id).unwrap_or_else(|| empty_note(tool.id)));
-            json!({
-                "id": tool.id,
-                "label": tool.label,
-                // subscription tier as the provider (or its local files) names it
-                "plan": plan,
-                "windows": windows,
-                "measured": measured,
-                "note": note,
-            })
-        })
-        .collect();
-    Value::Array(rows)
 }

@@ -1,21 +1,25 @@
 import { useEffect, useState } from 'react';
 
 import { incompleteSections, SETUP_SECTIONS } from '@/lib/setup-sections';
-import { githubStatus, type Store } from '@/store';
+import { githubStatus, pithubStatus, type Store } from '@/store';
 
 /**
  * Compact ring in the top-right showing how many skipped setup steps are left.
  * Renders nothing once everything is done. Click to reopen onboarding.
  */
 export function SetupProgressRing({ store, onResume }: { store: Store; onResume: () => void }) {
-  const [connected, setConnected] = useState(false);
+  const [github, setGithub] = useState(false);
+  const [pithub, setPithub] = useState(false);
   useEffect(() => {
     githubStatus()
-      .then(s => setConnected(s.connected === true))
+      .then(s => setGithub(s.connected === true))
+      .catch(() => {});
+    pithubStatus()
+      .then(s => setPithub(s.connected === true))
       .catch(() => {});
   }, []);
 
-  const left = incompleteSections(store, connected);
+  const left = incompleteSections(store, { github, pithub });
   if (left.length === 0) return null;
 
   const total = SETUP_SECTIONS.length;

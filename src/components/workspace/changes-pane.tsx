@@ -371,17 +371,12 @@ export function ChangesPane({
           </p>
           <p className="rounded-md bg-muted/60 px-2 py-1 font-mono text-xs break-all">{folder}</p>
           <p className="text-sm leading-relaxed text-muted-foreground">
-            It was deleted, moved, or is on a drive that isn&apos;t mounted. Nothing is captured
-            from it until it comes back.
+            Nothing is captured until it is back.
           </p>
           <Button size="sm" variant="outline" onClick={onManageFolders}>
             <FolderIcon className="size-4" />
             Manage project folders
           </Button>
-          <p className="text-xs text-muted-foreground">
-            The folder is kept on the project until you remove it, so an unmounted drive
-            doesn&apos;t cost you the setup.
-          </p>
         </div>
       </div>
     );
@@ -390,10 +385,7 @@ export function ChangesPane({
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="space-y-3 p-6">
-          <p className="text-sm leading-relaxed text-muted-foreground">
-            This folder is not a git repository, so there are no changes to track yet. Start one
-            here and its files show up as changes for you to commit.
-          </p>
+          <p className="text-sm leading-relaxed text-muted-foreground">Not a git repository yet.</p>
           <Button size="sm" disabled={!!busy} onClick={onInitRepo}>
             <GitCommitVerticalIcon className="size-4" />
             {busy === 'init' ? 'Initializing…' : 'Initialize repository'}

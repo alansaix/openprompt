@@ -1,16 +1,7 @@
-/** In-app permission copy. Policies at openprompt.tech; bump LEGAL_UPDATED on change. */
+/** Pit’s name in full, wherever a short “Pit” could be read as OpenPrompt. */
+export const PIT_FULL_NAME = 'Pit (Prompt Information Tracker)';
 
-export const LEGAL_UPDATED = '2026-08-15';
-export const PRIVACY_URL = 'https://openprompt.tech/privacy';
-export const TERMS_URL = 'https://openprompt.tech/terms';
-
-/** What to know before relying on the app, shown with the agreement at onboarding. */
-export const LIMITATIONS: string[] = [
-  'AI output can be wrong. Generated commit messages and rewritten prompts may contain mistakes or confident-sounding claims that are simply false. Review everything before you rely on it.',
-  'Your AI tools (Claude, Codex, Cursor, Antigravity, Copilot) run under your own accounts and licences. What they send, retain, and charge for is governed by that vendor, not by OpenPrompt.',
-  'File and prompt monitoring is best effort. OpenPrompt can miss a prompt, attribute one to the wrong project, or record a change late - it is a record of your work, not an audit log.',
-  'Nothing here is professional advice. OpenPrompt does not review your code for security, licensing, or compliance.',
-];
+/** In-app permission copy: what each permission prompt says. */
 
 // ---- permissions (see src-tauri/src/permissions.rs for the gate) ----
 
@@ -33,31 +24,16 @@ export type PermissionCopy = {
 export const PERMISSION_COPY: Record<PermissionKind, PermissionCopy> = {
   project: {
     title: 'Allow OpenPrompt to work on this project',
-    summary:
-      'Read the files in this project’s folders, and put them back when you revert a change.',
-    allows: [
-      'Read file paths and contents inside this project’s folders, to attribute prompts and track changes',
-      'Create, change, and delete files there when you revert a prompt or one of its files',
-    ],
-    caveats: [
-      'Nothing outside this project’s folders is read.',
-      'A revert puts a file back as it was before the prompt. Files changed again since are skipped.',
-    ],
+    summary: 'Read this project’s files, and restore them on revert.',
+    allows: ['Read files in this project’s folders', 'Restore files when you revert'],
+    caveats: ['Nothing outside these folders is read.', 'Pit does not upload these files.'],
     action: 'Allow for this project',
   },
   ide: {
     title: 'Allow monitoring your AI tools’ files',
-    summary:
-      'OpenPrompt reads the local files your AI IDEs and CLI tools write, so prompts you type there are captured into your projects.',
-    allows: [
-      'Watch the chat and session files Cursor, Claude, Codex, Antigravity, VS Code and Copilot CLI keep on this machine',
-      'Read the prompts in them, and attribute each to a project by its folder',
-    ],
-    caveats: [
-      'These files hold what you typed into those tools, including anything you pasted in.',
-      'Captured prompts stay on this machine unless you use a hosted feature.',
-      'Capture is best effort - prompts can be missed, or attributed to the wrong project.',
-    ],
+    summary: 'Capture the prompts you type in your AI tools.',
+    allows: ['Read your AI tools’ session files on this machine'],
+    caveats: ['Prompts stay here unless you push with Pit or use Enhance. Pit sends no code.'],
     action: 'Allow monitoring',
   },
 };

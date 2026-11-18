@@ -1,4 +1,4 @@
-import { getStore, teamRules, type Project } from '@/store';
+import { getStore, type Project } from '@/store';
 
 function slug(name: string) {
   return (
@@ -64,12 +64,6 @@ function toText(project: Project) {
 export type ExportFormat = 'md' | 'txt';
 
 export async function exportProjectPrompts(project: Project, format: ExportFormat) {
-  // The download happens here, in the window, so this is where the team's rule holds.
-  if ((await teamRules()).deny.includes('exportPrompts')) {
-    throw new Error(
-      'Your team has turned off exporting prompts. Ask your team owner if you need it.'
-    );
-  }
   let source = project;
   if (!project.prompts?.length) {
     const store = await getStore(project.id);

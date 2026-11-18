@@ -1,8 +1,8 @@
-// The Usage tab's arithmetic: slice the project's prompt rows by time range,
-// tool and branch, and total them the ways the page shows. Pure, so the
+// The Usage tab's arithmetic: slice the project's prompt rows by time range
+// and tool, and total them the ways the page shows. Pure, so the
 // report is fetched once and every filter re-renders from it.
 
-import type { UsagePrompt, UsageReport, UsageRepo } from '@/store';
+import type { UsagePrompt, UsageReport } from '@/store';
 
 /**
  * The tools, in the order their colors are assigned and stacked. The order is
@@ -56,34 +56,13 @@ export const METRIC_LABELS: Record<Metric, string> = {
   lines: 'Lines changed',
 };
 
-/** Branch key of prompts typed outside a repository, or before branches were recorded. */
-export const NO_BRANCH = '';
-
-/**
- * `${folder index}\\0${branch name}`. The same name in two repos of one project
- * is two branches. A prompt with no branch is `NO_BRANCH`.
- */
-export const branchKey = (p: UsagePrompt) =>
-  p.branch ? `${p.folder ?? ''}\0${p.branch}` : NO_BRANCH;
-
-export function branchParts(key: string): { folder: number | null; name: string } {
-  if (!key) return { folder: null, name: '' };
-  const at = key.indexOf('\0');
-  if (at < 0) return { folder: null, name: key };
-  const raw = key.slice(0, at);
-  const folder = raw === '' ? null : Number(raw);
-  return {
-    folder: Number.isInteger(folder) ? folder : null,
-    name: key.slice(at + 1),
-  };
-}
-
 export type Filter = {
   range: Range;
   tool: Tool | 'all';
-  branch: string | 'all';
   /** One model of `tool`; absent or 'all' for every model. */
   model?: string | 'all';
+  /** One pit batch by name ('' is main); absent or null for every batch. */
+  batch?: string | null;
 };
 
 const DAY = 86_400_000;
@@ -118,7 +97,7 @@ export function filterPrompts(prompts: UsagePrompt[], f: Filter, now: number) {
       p.at >= since &&
       (f.tool === 'all' || toolOf(p.source) === f.tool) &&
       (f.model == null || f.model === 'all' || p.model === f.model) &&
-      (f.branch === 'all' || branchKey(p) === f.branch)
+      (f.batch == null || (p.batch ?? '') === f.batch)
   );
 }
 
@@ -138,11 +117,9 @@ export type Totals = {
   removed: number;
   /** Distinct files changed and kept. */
   files: number;
-  /** Prompts that changed a file and kept it. */
-  changed: number;
-  /** …of which a commit carried the work. */
+  /** Prompts in a pit commit. */
   committed: number;
-  /** Distinct commits that carried prompt work. */
+  /** Distinct pit commits among them. */
   commits: number;
   /** File changes later reverted. */
   reverted: number;
@@ -162,7 +139,6 @@ class Acc {
     added: 0,
     removed: 0,
     files: 0,
-    changed: 0,
     committed: 0,
     commits: 0,
     reverted: 0,
@@ -180,23 +156,18 @@ class Acc {
     t.cacheWrite += p.cacheWrite;
     t.tokens += p.input + p.output + p.cacheRead + p.cacheWrite;
     t.requests += p.requests;
-    let kept = false;
     for (const [path, folder, added, removed, reverted] of p.files) {
       if (reverted) {
         t.reverted += 1;
         continue;
       }
-      kept = true;
       t.added += added;
       t.removed += removed;
       this.fileSet.add(`${folder ?? ''}\0${path}`);
     }
-    if (kept) {
-      t.changed += 1;
-      if (p.commit) {
-        t.committed += 1;
-        this.commitSet.add(p.commit);
-      }
+    if (p.commit) {
+      t.committed += 1;
+      this.commitSet.add(p.commit);
     }
     return this;
   }
@@ -279,133 +250,33 @@ export function seriesByModel(tools: ToolRow[]): (p: UsagePrompt) => string {
   };
 }
 
-export type BranchStatus = {
-  /** A local branch by this name exists in one of the project's repos. */
-  exists: boolean;
-  current: boolean;
-  default: boolean;
-  merged: boolean;
-  /** Its own commits since the first prompt, across repos (0 when gone). */
-  commits: number;
-  /** The newest of them, newest first. */
-  recent: string[];
-  /** Repos (folder indices) that have it. */
-  folders: number[];
-};
-
-export type BranchRow = {
-  key: string;
+/** A pit batch's share of the usage. Main is the prompts in no made batch. */
+export type BatchRow = {
+  name: string;
+  main: boolean;
   totals: Totals;
   tools: { tool: Tool; totals: Totals }[];
-  first: number;
   last: number;
-  status: BranchStatus;
+  /** Its prompts, newest first. */
+  prompts: UsagePrompt[];
 };
 
-export function branchStatus(key: string, repos: UsageRepo[]): BranchStatus {
-  const { folder, name } = branchParts(key);
-  const s: BranchStatus = {
-    exists: false,
-    current: false,
-    default: false,
-    merged: false,
-    commits: 0,
-    recent: [],
-    folders: [],
-  };
-  if (!name) return s;
-  const scoped = folder == null ? repos : repos.filter(r => r.folder === folder);
-  for (const r of scoped) {
-    const b = r.branches.find(b => b.name === name);
-    if (!b) continue;
-    s.exists = true;
-    s.current ||= b.current;
-    s.default ||= b.default;
-    s.merged ||= b.merged;
-    s.commits += b.commits;
-    s.recent.push(...b.recent);
-    s.folders.push(r.folder);
-  }
-  return s;
-}
-
-export type BranchMenuRow = {
-  key: string;
-  name: string;
-  prompts: number;
-  current: boolean;
-};
-
-/**
- * Every repository in the project, in folder order. Repos that already have
- * prompts keep those branches. A repo with none still appears, on the branch
- * it is on now, so it is not missing from the menu.
- */
-export function branchMenuGroups(
-  rows: BranchRow[],
-  repos: UsageRepo[]
-): { folder: number | null; rows: BranchMenuRow[] }[] {
-  const byFolder = new Map<number | null, BranchMenuRow[]>();
-  for (const row of rows) {
-    if (row.key === NO_BRANCH) continue;
-    const { folder, name } = branchParts(row.key);
-    const item: BranchMenuRow = {
-      key: row.key,
-      name,
-      prompts: row.totals.prompts,
-      current: row.status.current,
-    };
-    const list = byFolder.get(folder);
-    if (list) list.push(item);
-    else byFolder.set(folder, [item]);
-  }
-  for (const repo of repos) {
-    if (byFolder.has(repo.folder)) continue;
-    const name = repo.current || repo.default || '';
-    if (!name) {
-      byFolder.set(repo.folder, []);
-      continue;
-    }
-    const key = `${repo.folder}\0${name}`;
-    byFolder.set(repo.folder, [
-      {
-        key,
-        name,
-        prompts: 0,
-        current: branchStatus(key, repos).current,
-      },
-    ]);
-  }
-  return [...byFolder.entries()]
-    .sort(([a], [b]) => (a ?? 1e9) - (b ?? 1e9))
-    .map(([folder, menuRows]) => ({ folder, rows: menuRows }));
-}
-
-/**
- * One row per repository branch the prompts were typed on. The same name in
- * two repos stays two rows. Newest activity first, prompts on no branch last.
- */
-export function byBranch(prompts: UsagePrompt[], repos: UsageRepo[]): BranchRow[] {
-  const groups = new Map<string, UsagePrompt[]>();
+/** Per pit batch: main first, then the made ones, newest activity first. */
+export function byBatch(prompts: UsagePrompt[]): BatchRow[] {
+  const groups = new Map<string | null, UsagePrompt[]>();
   for (const p of prompts) {
-    const k = branchKey(p);
-    (groups.get(k) ?? groups.set(k, []).get(k)!).push(p);
+    (groups.get(p.batch) ?? groups.set(p.batch, []).get(p.batch)!).push(p);
   }
   return [...groups.entries()]
-    .map(([key, ps]) => ({
-      key,
+    .map(([name, ps]) => ({
+      name: name ?? 'main',
+      main: name === null,
       totals: totals(ps),
       tools: byTool(ps),
-      ...span(ps),
-      status: branchStatus(key, repos),
+      last: span(ps).last,
+      prompts: [...ps].sort((a, b) => b.at - a.at),
     }))
-    .sort((a, b) =>
-      a.key === NO_BRANCH
-        ? 1
-        : b.key === NO_BRANCH
-          ? -1
-          : b.last - a.last || a.key.localeCompare(b.key)
-    );
+    .sort((a, b) => Number(b.main) - Number(a.main) || b.last - a.last);
 }
 
 export type Unit = 'day' | 'week' | 'month';
@@ -521,49 +392,6 @@ export function topFiles(prompts: UsagePrompt[], report: UsageReport, limit = 10
     }))
     .sort((a, b) => b.added + b.removed - (a.added + a.removed) || b.prompts - a.prompts)
     .slice(0, limit);
-}
-
-export type CommitRow = {
-  hash: string;
-  short: string;
-  subject: string;
-  at: number;
-  /** The prompts whose work it carried, newest first. Empty = written by hand. */
-  prompts: UsagePrompt[];
-  totals: Totals;
-};
-
-/**
- * A branch's story: its commits newest first, each with the prompts it
- * carried, then the prompts whose changes are not committed yet.
- */
-export function branchCommits(
-  prompts: UsagePrompt[],
-  status: BranchStatus,
-  report: UsageReport
-): { commits: CommitRow[]; pending: UsagePrompt[]; chats: number } {
-  const byCommit = new Map<string, UsagePrompt[]>();
-  const pending: UsagePrompt[] = [];
-  let chats = 0;
-  for (const p of prompts) {
-    const kept = p.files.some(f => !f[4]);
-    if (!kept) chats += p.files.length === 0 ? 1 : 0;
-    else if (p.commit)
-      (byCommit.get(p.commit) ?? byCommit.set(p.commit, []).get(p.commit)!).push(p);
-    else pending.push(p);
-  }
-  const hashes = new Set([...status.recent, ...byCommit.keys()]);
-  const commits = [...hashes]
-    .flatMap(hash => {
-      const c = report.commits[hash];
-      if (!c) return [];
-      const ps = (byCommit.get(hash) ?? []).sort((a, b) => b.at - a.at);
-      return [
-        { hash, short: c.short, subject: c.subject, at: c.at, prompts: ps, totals: totals(ps) },
-      ];
-    })
-    .sort((a, b) => b.at - a.at);
-  return { commits, pending: pending.sort((a, b) => b.at - a.at), chats };
 }
 
 // -- formatting --

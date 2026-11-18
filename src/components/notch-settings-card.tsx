@@ -3,9 +3,7 @@
 import * as React from 'react';
 import { listen } from '@tauri-apps/api/event';
 import {
-  CircleDotIcon,
   CircleIcon,
-  CircleOffIcon,
   Maximize2Icon,
   Minimize2Icon,
   PanelLeftIcon,
@@ -34,7 +32,6 @@ import {
   type NotchEdge,
   type NotchSize,
   type NotchSnapshot,
-  type NotchWeeklyRing,
 } from '@/store';
 
 const SIZES: {
@@ -80,32 +77,6 @@ const EDGES: {
     title: 'Right',
     description: 'Pin to the right of the screen.',
     icon: <PanelRightIcon className="size-4 text-primary" />,
-  },
-];
-
-const WEEKLY: {
-  id: NotchWeeklyRing;
-  title: string;
-  description: string;
-  icon: React.ReactNode;
-}[] = [
-  {
-    id: 'off',
-    title: 'Off',
-    description: 'Only the main limit.',
-    icon: <CircleOffIcon className="size-4 text-primary" />,
-  },
-  {
-    id: 'inside',
-    title: 'Inside',
-    description: 'A thin inner ring.',
-    icon: <CircleDotIcon className="size-4 text-primary" />,
-  },
-  {
-    id: 'outside',
-    title: 'Outside',
-    description: 'A thin outer ring.',
-    icon: <CircleIcon className="size-4 text-primary" />,
   },
 ];
 
@@ -217,7 +188,7 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
 
       <SettingsSection
         title="Display"
-        description="Size, which edge, and the weekly ring. Drag still moves the pill up or down."
+        description="Size and which edge. Drag still moves the pill up or down."
       >
         <div className="space-y-4">
           <div className="space-y-2">
@@ -256,33 +227,13 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
               <p className={settingsBodyTextClass}>On Wayland, Left and Right may not apply.</p>
             )}
           </div>
-
-          <div className="space-y-2">
-            <p className={settingsFieldLabelClass}>Weekly limit ring</p>
-            <div className={cn(settingsChoiceRowClass, 'sm:grid-cols-3')}>
-              {WEEKLY.map(o => (
-                <SettingsChoiceTile
-                  key={o.id}
-                  active={cfg.weeklyRing === o.id}
-                  icon={o.icon}
-                  title={o.title}
-                  description={o.description}
-                  disabled={busy}
-                  onClick={() => void save({ weeklyRing: o.id })}
-                />
-              ))}
-            </div>
-          </div>
         </div>
       </SettingsSection>
 
       <SettingsSection title="Tools on the notch" description="Which AI tools get a ring.">
         <div className="space-y-3">
           {snap.roster.length === 0 ? (
-            <p className={settingsBodyTextClass}>
-              A tool gets a ring once it is set up on this machine: Claude, Codex, Cursor,
-              Antigravity or Copilot.
-            </p>
+            <p className={settingsBodyTextClass}>No AI tool set up on this machine yet.</p>
           ) : (
             snap.roster.map(a => (
               <div key={a.id} className="flex items-center gap-3">

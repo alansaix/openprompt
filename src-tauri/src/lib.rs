@@ -1,6 +1,5 @@
 //! OpenPrompt: capture IDE prompts into per-project collections.
 
-mod account;
 mod auth;
 mod capture;
 mod claude_desktop;
@@ -20,8 +19,10 @@ mod mcp;
 mod notch;
 mod paths;
 mod permissions;
+mod pit;
+mod pithub;
+mod pithub_sync;
 mod platform;
-mod policy;
 mod proc;
 mod prompt_git;
 mod secrets;
@@ -30,7 +31,6 @@ mod tools;
 mod track;
 mod tray;
 mod usage;
-mod usage_sync;
 
 use tauri::Manager;
 
@@ -59,7 +59,7 @@ pub fn run() {
     // programs, and each of those opened a console window on Windows.
     // Children are started on a pseudoconsole, which has none.
     proc::prepare_hidden_console();
-    // Pull OPENPROMPT_API_BASE (etc.) from the project `.env` - Vite won't.
+    // Pull runtime variables from the project `.env` - Vite won't.
     paths::load_dotenv();
 
     let builder = tauri::Builder::default()
@@ -75,14 +75,6 @@ pub fn run() {
     let builder = builder.plugin(tauri_nspanel::init());
     builder
         .invoke_handler(tauri::generate_handler![
-            commands::auth_status,
-            commands::auth_sign_in,
-            commands::auth_cancel_sign_in,
-            commands::auth_sign_out,
-            commands::account_state,
-            commands::account_sync,
-            commands::team_rules,
-            commands::team_check_folders,
             commands::get_store,
             commands::store_revision,
             commands::permission_status,
@@ -98,21 +90,30 @@ pub fn run() {
             commands::set_project_folders,
             commands::add_repo,
             commands::remove_repo,
-            commands::project_identity,
-            commands::project_matches,
-            commands::link_project,
-            commands::unlink_project,
             commands::scan_project,
             commands::rescan_captures,
             commands::get_changes,
             commands::revert_prompt,
             commands::revert_change,
             commands::get_usage,
-            commands::usage_sync_status,
-            commands::usage_sync_set,
-            commands::usage_sync_now,
             commands::usage_reset,
-            commands::tool_limits,
+            commands::pithub_status,
+            commands::pithub_connect,
+            commands::pithub_cancel_connect,
+            commands::pithub_disconnect,
+            commands::pithub_account,
+            commands::pithub_restore,
+            commands::pit_status,
+            commands::pit_create_batch,
+            commands::pit_checkout,
+            commands::pit_commit,
+            commands::pit_undo_commit,
+            commands::pit_move_to_batch,
+            commands::pit_delete_batch,
+            commands::pit_push,
+            commands::pit_fetch,
+            commands::pit_show,
+            commands::pit_move_prompts,
             commands::git_project,
             commands::git_info,
             commands::git_log,
@@ -149,7 +150,6 @@ pub fn run() {
             commands::detect_ides,
             commands::monitored_tools,
             commands::complete_onboarding,
-            commands::legal_accepted,
             commands::ax_trusted,
             commands::open_accessibility_settings,
             commands::restart_app,
@@ -184,12 +184,6 @@ pub fn run() {
                     if let Some(main) = window.app_handle().get_webview_window("main") {
                         platform::windows::hide_title_bar_icon(&main);
                     }
-                    // Coming back: mint now so a dashboard downgrade is visible.
-                    std::thread::spawn(|| {
-                        if crate::auth::id_token().is_some() {
-                            let _ = crate::account::snapshot(true);
-                        }
-                    });
                 }
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     let background = read_store()["settings"]["background"]
@@ -215,7 +209,7 @@ pub fn run() {
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_main_window(app),
-                    "settings" => notch::notch_open(app.clone(), None, Some("plan".into())),
+                    "settings" => notch::notch_open(app.clone(), None, Some("capture".into())),
                     "quit" => app.exit(0),
                     _ => {}
                 });
@@ -227,9 +221,6 @@ pub fn run() {
             if let Some(main) = app.get_webview_window("main") {
                 platform::windows::hide_title_bar_icon(&main);
             }
-
-            // Plan/quota: mint on a timer so a downgrade is visible without Settings.
-            account::spawn_sync_loop(app.handle().clone());
 
             // Free what earlier versions downloaded and this one never reads.
             legacy::reclaim();
@@ -248,24 +239,13 @@ pub fn run() {
             commands::spawn_scan_loop();
 
             // Every project's account-wide id, and its folders' repository ids,
-            // before anything syncs them (`identity.rs`).
+            // before a push sends them (`identity.rs`).
             std::thread::spawn(|| {
                 identity::ensure_all();
-                // Usage-tab numbers to openprompt.tech (Settings → App), counts only.
-                usage_sync::spawn();
             });
 
             // A token revoked while closed should read as disconnected.
             std::thread::spawn(github::revalidate);
-
-            // Report project count if already signed in.
-            std::thread::spawn(|| {
-                let n = read_store()["projects"]
-                    .as_array()
-                    .map(|p| p.len())
-                    .unwrap_or(0);
-                account::report_projects(n);
-            });
 
             // macOS Enhance helper (no-op on Windows/Linux)
             platform::spawn_helpers();

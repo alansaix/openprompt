@@ -2,12 +2,10 @@ import { useEffect, useState } from 'react';
 import { useTheme } from 'next-themes';
 import {
   AppWindowIcon,
-  CreditCardIcon,
-  GitBranchIcon,
+  CableIcon,
   MonitorIcon,
   MoonIcon,
   PanelRightIcon,
-  ScaleIcon,
   ScanTextIcon,
   ShieldIcon,
   SunIcon,
@@ -21,14 +19,10 @@ import { relaunch } from '@tauri-apps/plugin-process';
 import { getVersion } from '@tauri-apps/api/app';
 
 import { GithubCard } from '@/components/github-card';
+import { PithubCard } from '@/components/pithub-card';
 import { IdeIndexCard } from '@/components/ide-index-card';
-import { LegalView } from '@/components/legal-view';
 import { NotchSettingsCard } from '@/components/notch-settings-card';
 import { PermissionsCard } from '@/components/permissions-card';
-import { PlanCard } from '@/components/plan-card';
-import { UsageSyncCard } from '@/components/usage-sync-card';
-import { TeamRulesCard } from '@/components/team-rules-card';
-import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
@@ -57,26 +51,23 @@ import {
 import { cn } from '@/lib/utils';
 import { getStore, saveSettings, type Settings, type Store } from '@/store';
 
-export type SettingsNavId =
-  'plan' | 'capture' | 'notch' | 'appearance' | 'app' | 'github' | 'permissions' | 'privacy';
+export type SettingsNavId = 'capture' | 'notch' | 'appearance' | 'app' | 'hub' | 'permissions';
 
 const SETTINGS_NAV: { id: SettingsNavId; label: string; icon: LucideIcon }[] = [
-  { id: 'plan', label: 'Plan', icon: CreditCardIcon },
   { id: 'capture', label: 'Capture', icon: ScanTextIcon },
   { id: 'notch', label: 'Notch', icon: PanelRightIcon },
   { id: 'appearance', label: 'Appearance', icon: SunIcon },
   { id: 'app', label: 'App', icon: AppWindowIcon },
-  { id: 'github', label: 'GitHub', icon: GitBranchIcon },
+  { id: 'hub', label: 'Connections', icon: CableIcon },
   { id: 'permissions', label: 'Permissions', icon: ShieldIcon },
-  { id: 'privacy', label: 'Privacy', icon: ScaleIcon },
 ];
 
-/** The Settings page: plan, capture, the notch, appearance, app behaviour, GitHub. */
+/** The Settings page: capture, the notch, appearance, app behaviour, Pithub and GitHub, permissions. */
 export function SettingsView({
   settings,
   onSaved,
   onStartTour,
-  initialSection = 'plan',
+  initialSection = 'capture',
 }: {
   settings?: Settings;
   onSaved: (s: Store) => void;
@@ -95,8 +86,6 @@ export function SettingsView({
   // so the displayed value falls back to the same defaults the backend uses.
   const autostartOn = s.autostart === true;
   const backgroundOn = s.background !== false;
-  // A team can keep capture on: a switch that is on cannot be turned off.
-  const captureLocked = !useTeamRules().can('changeCapture');
   const [platform, setPlatform] = useState('');
   /** Which tools are on this machine; a tool is assumed present until this says otherwise. */
   const [found, setFound] = useState<Record<string, boolean>>({});
@@ -150,13 +139,6 @@ export function SettingsView({
       </Sidebar>
       <SidebarInset className="min-h-0 overflow-y-auto overscroll-none">
         <div className={settingsPageClass}>
-          {section === 'plan' && (
-            <>
-              <PlanCard />
-              <TeamRulesCard />
-            </>
-          )}
-
           {section === 'notch' && <NotchSettingsCard platform={platform} />}
 
           {section === 'appearance' && (
@@ -232,18 +214,20 @@ export function SettingsView({
                   </div>
                 </div>
               </SettingsSection>
-              <UsageSyncCard />
               <UpdatesCard />
             </>
           )}
 
-          {section === 'github' && <GithubCard />}
+          {/* Both accounts the app signs in to: Pithub for pit, GitHub for git. */}
+          {section === 'hub' && (
+            <>
+              <PithubCard />
+              <GithubCard />
+            </>
+          )}
 
           {section === 'permissions' && (
-            <PermissionsCard
-              kinds={['ide', 'project']}
-              description="Monitoring your AI tools, and each project's folders. Revoke asks again next time."
-            />
+            <PermissionsCard kinds={['ide', 'project']} description="What OpenPrompt may read." />
           )}
 
           {section === 'capture' && (
@@ -257,26 +241,19 @@ export function SettingsView({
                     <Checkbox
                       id="engine-disk"
                       checked={s.engines?.disk !== false}
-                      disabled={captureLocked && s.engines?.disk !== false}
-                      title={captureLocked ? LOCKED_BY_TEAM : undefined}
                       onCheckedChange={v => save({ engines: { ...s.engines, disk: v === true } })}
                     />
                     <div className="space-y-1">
                       <Label htmlFor="engine-disk" className={settingsFieldLabelClass}>
                         Session files
                       </Label>
-                      <p className={settingsBodyTextClass}>
-                        Read the chat and session files your tools keep on this machine. Every
-                        captured prompt comes from here.
-                      </p>
+                      <p className={settingsBodyTextClass}>Where captured prompts come from.</p>
                     </div>
                   </div>
                   <div className="flex items-start gap-3">
                     <Checkbox
                       id="engine-ax"
                       checked={s.engines?.ax !== false}
-                      disabled={captureLocked && s.engines?.ax !== false}
-                      title={captureLocked ? LOCKED_BY_TEAM : undefined}
                       onCheckedChange={v => save({ engines: { ...s.engines, ax: v === true } })}
                     />
                     <div className="space-y-1">
@@ -294,7 +271,7 @@ export function SettingsView({
               </SettingsSection>
               <SettingsSection
                 title="Monitored tools"
-                description="The IDEs and CLI tools whose prompts are saved to your projects. A tool is captured wherever you use it, inside an editor or in your own terminal."
+                description="The tools to capture prompts from."
               >
                 <div className="space-y-3">
                   {CAPTURE_SOURCES.map(key => {
@@ -306,8 +283,6 @@ export function SettingsView({
                           id={`src-${key}`}
                           className="mt-0.5"
                           checked={on}
-                          disabled={captureLocked && on}
-                          title={captureLocked ? LOCKED_BY_TEAM : undefined}
                           onCheckedChange={v =>
                             save({ sources: { ...s.sources, [key]: v === true } })
                           }
@@ -330,8 +305,6 @@ export function SettingsView({
               <IdeIndexCard />
             </>
           )}
-
-          {section === 'privacy' && <LegalView />}
         </div>
       </SidebarInset>
     </SidebarProvider>

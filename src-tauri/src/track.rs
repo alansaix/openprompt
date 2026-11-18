@@ -882,9 +882,6 @@ pub fn adopt_unassigned(
             ],
         )
         .map_err(err)?;
-    if adopted > 0 {
-        crate::usage_sync::changed();
-    }
     Ok(adopted)
 }
 
@@ -1102,7 +1099,6 @@ fn record(
             .map_err(err)?;
         }
     }
-    crate::usage_sync::changed();
     Ok(())
 }
 
@@ -1160,9 +1156,6 @@ pub fn reconcile_project_changes(conn: &Connection, project_id: &str) -> Result<
         conn.execute("UPDATE changes SET reverted = 1 WHERE id = ?1", [id])
             .map_err(err)?;
         n += 1;
-    }
-    if n > 0 {
-        crate::usage_sync::changed();
     }
     Ok(n)
 }
@@ -1232,13 +1225,17 @@ pub fn changes_for_prompt(conn: &Connection, prompt_id: i64) -> Vec<Value> {
 
 type ChangeRow = (i64, String, String, Option<String>, Option<String>);
 
+/// Prompts copied from another device (`pithub_sync::IMPORTED`): their files'
+/// text is not on this one, so there is nothing to put back.
+const COPIED: &str = "SELECT id FROM prompts WHERE dedupe_id LIKE 'pithub:%'";
+
 /// Undo one prompt's changes in whichever folder each file belongs to.
 pub fn revert_prompt(conn: &Connection, folder: &str, prompt_id: i64) -> Result<Value, String> {
     let rows: Vec<ChangeRow> = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT id, COALESCE(folder, ?2), path, before, after FROM changes
-             WHERE prompt_id = ?1 AND reverted = 0",
-        )
+             WHERE prompt_id = ?1 AND reverted = 0 AND prompt_id NOT IN ({COPIED})"
+        ))
         .map_err(err)?
         .query_map(params![prompt_id, folder], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
@@ -1252,10 +1249,10 @@ pub fn revert_prompt(conn: &Connection, folder: &str, prompt_id: i64) -> Result<
 /// Undo one file change; same disk-must-match guard as [`revert_prompt`].
 pub fn revert_change(conn: &Connection, folder: &str, change_id: i64) -> Result<Value, String> {
     let rows: Vec<ChangeRow> = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT id, COALESCE(folder, ?2), path, before, after FROM changes
-             WHERE id = ?1 AND reverted = 0",
-        )
+             WHERE id = ?1 AND reverted = 0 AND prompt_id NOT IN ({COPIED})"
+        ))
         .map_err(err)?
         .query_map(params![change_id, folder], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
@@ -1307,9 +1304,6 @@ fn revert_rows(conn: &Connection, rows: Vec<ChangeRow>) -> Result<Value, String>
         conn.execute("UPDATE changes SET reverted = 1 WHERE id = ?1", [id])
             .map_err(err)?;
         reverted.push(path);
-    }
-    if !reverted.is_empty() {
-        crate::usage_sync::changed();
     }
     Ok(json!({ "reverted": reverted, "skipped": skipped }))
 }

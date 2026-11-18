@@ -105,10 +105,7 @@ function RepoCard({
       </header>
 
       {r.missing ? (
-        <p className="mt-3 text-sm text-muted-foreground">
-          The folder is gone from disk (deleted, moved, or on a drive that isn&apos;t mounted). Its
-          files stay out of the index until it is back.
-        </p>
+        <p className="mt-3 text-sm text-muted-foreground">The folder is gone from disk.</p>
       ) : r.files === 0 ? (
         <p className="mt-3 text-sm text-muted-foreground">Not indexed yet. Sync builds it.</p>
       ) : null}
@@ -144,9 +141,8 @@ function RepoCard({
       {capped && s && (
         <div className="mt-2">
           <Warning>
-            The index takes at most {fmtInt(cap)} files from one folder, so about{' '}
-            {fmtInt(s.source - cap)} here can&apos;t be searched. Add the subfolders that matter
-            with Add → Folder: each gets {fmtInt(cap)} of its own.
+            About {fmtInt(s.source - cap)} files are past the {fmtInt(cap)} limit. Add subfolders
+            with Add → Folder.
           </Warning>
         </div>
       )}
@@ -240,7 +236,7 @@ export function IndexRepos({ details: d, git }: { details: IndexDetails | null; 
     <>
       <SettingsSection
         title="By repository"
-        description={`What the index holds of each project folder, and what it leaves out. It takes up to ${fmtInt(d.cap)} text files per folder, ${d.maxFileKb} KB each.`}
+        description={`Up to ${fmtInt(d.cap)} files per folder, ${d.maxFileKb} KB each.`}
       >
         <div className="flex flex-col gap-3">
           {d.repos.map(r => (
@@ -301,15 +297,10 @@ export function IndexRepos({ details: d, git }: { details: IndexDetails | null; 
         </dl>
         {d.unplacedPrompts > 0 && (
           <p className="text-xs text-muted-foreground">
-            {fmtInt(d.unplacedPrompts)} prompt{d.unplacedPrompts === 1 ? ' was' : 's were'} typed
-            with no folder or outside the project folders, so no repository claims{' '}
-            {d.unplacedPrompts === 1 ? 'it' : 'them'}.
+            {fmtInt(d.unplacedPrompts)} prompt{d.unplacedPrompts === 1 ? '' : 's'} outside any
+            project folder.
           </p>
         )}
-        <p className="text-xs text-muted-foreground">
-          Agents never read the whole index: each question pulls the few files and lines that match
-          it. Preview shows what that is.
-        </p>
       </SettingsSection>
     </>
   );

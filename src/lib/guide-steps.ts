@@ -19,8 +19,8 @@ export const GUIDE_STEPS: readonly GuideStep[] = [
   {
     id: 'project',
     title: 'Create a project',
-    see: 'A project is a folder OpenPrompt watches. The prompts you send about it and its git history land in one place.',
-    tip: 'Pick the folder you already code in. You can add more to the project later.',
+    see: 'A project monitors repositories you have already added. Prompts you send about them, and their git history, land in one place.',
+    tip: 'Select the repositories on your list. You can add more to the project later.',
   },
   {
     id: 'captures',

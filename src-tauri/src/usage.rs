@@ -1,17 +1,15 @@
-//! The Usage tab: how each AI tool was used to build a project, per branch.
+//! The Usage tab: how each AI tool was used to build a project, per pit batch.
 //!
-//! Three sources meet here. Tokens come from `prompt_usage`, which the
-//! transcript watcher fills from each tool's own usage lines
-//! (`capture/tokens.rs`). Code comes from the prompt-attributed `changes`
-//! rows (`track.rs`), counted into lines added/removed once and cached on the
-//! row. Git says which branch a prompt was typed on (stamped at capture), and
-//! which commit later carried its files - the first commit after the prompt,
-//! on that branch, that touched one of them.
+//! Tokens come from `prompt_usage`, which the transcript watcher fills from
+//! each tool's own usage lines (`capture/tokens.rs`). Code comes from the
+//! prompt-attributed `changes` rows (`track.rs`), counted into lines
+//! added/removed once and cached on the row. The batch and commit are pit's
+//! own (`pit.rs`). Git is not read: pit and git are kept apart.
 //!
 //! The report is every prompt of the project as a compact row, so the page can
-//! slice by time range, tool and branch without asking again.
+//! slice by time range and tool without asking again.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -102,7 +100,7 @@ pub fn line_counts(before: Option<&str>, after: Option<&str>) -> (u64, u64) {
 
 /// Count the lines of every change row of the project not counted yet.
 /// One file's text in memory at a time; only the counts are collected.
-fn fill_line_counts(conn: &Connection, project_id: &str) {
+pub(crate) fn fill_line_counts(conn: &Connection, project_id: &str) {
     let counted: Vec<(i64, u64, u64)> = conn
         .prepare(
             "SELECT c.id, c.before, c.after FROM changes c
@@ -132,25 +130,20 @@ fn fill_line_counts(conn: &Connection, project_id: &str) {
     let _ = conn.execute_batch("COMMIT");
 }
 
-/// Commits read per folder. A long-lived project reports its newest ones.
-const LOG_LIMIT: usize = 3000;
-/// Commits listed under one branch.
-const BRANCH_COMMITS: usize = 60;
-/// Commit timestamps are whole seconds; a prompt is milliseconds.
-const SECOND_MS: i64 = 1000;
-
 struct PromptRow {
     id: i64,
     source: String,
     at: i64,
     text: String,
-    branch: Option<String>,
     folder: Option<String>,
-    head: Option<String>,
     model: Option<String>,
     tokens: Tokens,
     /// A usage row exists: the tool reports tokens for this prompt.
     tallied: bool,
+    /// The name of the pit batch it is in; None is the project's main.
+    batch: Option<String>,
+    /// The pit commit it is in; None = not committed.
+    commit: Option<String>,
 }
 
 struct FileRow {
@@ -159,107 +152,6 @@ struct FileRow {
     added: i64,
     removed: i64,
     reverted: bool,
-}
-
-/// One folder's commits, indexed for linking prompts to them.
-struct Repo {
-    refs: crate::git::Refs,
-    commits: Vec<crate::git::LinkCommit>,
-    by_hash: HashMap<String, usize>,
-    /// Commit indices per file, oldest first.
-    by_file: HashMap<String, Vec<usize>>,
-    reach: HashMap<String, HashSet<usize>>,
-}
-
-impl Repo {
-    fn new(refs: crate::git::Refs, commits: Vec<crate::git::LinkCommit>) -> Repo {
-        let by_hash = commits
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (c.hash.clone(), i))
-            .collect();
-        let mut by_file: HashMap<String, Vec<usize>> = HashMap::new();
-        for (i, c) in commits.iter().enumerate() {
-            for f in &c.files {
-                by_file.entry(f.clone()).or_default().push(i);
-            }
-        }
-        for v in by_file.values_mut() {
-            v.sort_by_key(|&i| (commits[i].at_ms, std::cmp::Reverse(i)));
-        }
-        Repo {
-            refs,
-            commits,
-            by_hash,
-            by_file,
-            reach: HashMap::new(),
-        }
-    }
-
-    /// The tip a branch name resolves to: the local branch, else a remote one.
-    fn tip(&self, branch: &str) -> Option<&str> {
-        let tips = &self.refs.tips;
-        tips.iter()
-            .find(|t| !t.remote && t.name == branch)
-            .or_else(|| {
-                tips.iter().find(|t| {
-                    t.remote
-                        && t.name
-                            .split_once('/')
-                            .is_some_and(|(_, rest)| rest == branch)
-                })
-            })
-            .map(|t| t.hash.as_str())
-    }
-
-    /// Commits of the window reachable from `branch` (memoized).
-    fn reach(&mut self, branch: &str) -> Option<&HashSet<usize>> {
-        if !self.reach.contains_key(branch) {
-            // A tip older than the window reaches nothing we read.
-            let start = *self.by_hash.get(self.tip(branch)?)?;
-            let mut seen = HashSet::new();
-            let mut stack = vec![start];
-            while let Some(i) = stack.pop() {
-                if !seen.insert(i) {
-                    continue;
-                }
-                for p in &self.commits[i].parents {
-                    if let Some(&j) = self.by_hash.get(p) {
-                        stack.push(j);
-                    }
-                }
-            }
-            self.reach.insert(branch.to_string(), seen);
-        }
-        self.reach.get(branch)
-    }
-
-    /// The first commit at or after `at` that touched one of `files`, among
-    /// `only` when given.
-    fn first_commit(
-        &self,
-        at: i64,
-        files: &[&str],
-        only: Option<&HashSet<usize>>,
-    ) -> Option<usize> {
-        files
-            .iter()
-            .filter_map(|f| {
-                self.by_file.get(*f)?.iter().copied().find(|&i| {
-                    self.commits[i].at_ms + SECOND_MS > at && only.is_none_or(|s| s.contains(&i))
-                })
-            })
-            .min_by_key(|&i| self.commits[i].at_ms)
-    }
-}
-
-/// Read one folder's git state for the report, commits back to `since_ms`.
-fn read_repo(folder: &str, since_ms: Option<i64>) -> Option<Repo> {
-    let refs = crate::git::refs(folder)?;
-    let commits = since_ms
-        .map(|s| crate::git::commits_since(folder, s, LOG_LIMIT))
-        .unwrap_or_default();
-    Some(Repo::new(refs, commits))
 }
 
 /// Keys the same folder the same way however a transcript spelled it.
@@ -284,29 +176,40 @@ fn project_folder(path: &str, folders: &[String]) -> Option<usize> {
     best.map(|(_, i)| i)
 }
 
-/// When usage last started over (epoch ms; 0 = never): Settings → App →
-/// Reset usage on this device, or a reset of the whole account on
-/// openprompt.tech that the usage sync brought back. Only prompts captured
-/// from then on count - in the Usage tab and in what syncs. The prompts
-/// themselves stay: capture history, diffs and revert are not usage.
-pub fn counted_from() -> i64 {
-    crate::store::read_store()["settings"]["usageResetAt"]
-        .as_i64()
-        .unwrap_or(0)
+/// When a project's usage last started over on this device (epoch ms; 0 =
+/// never): its own reset, or one of the whole device that an earlier version
+/// made, whichever is later. Only prompts captured from then on count in the
+/// Usage tab. The prompts themselves stay: capture history, diffs and revert
+/// are not usage.
+pub fn counted_from(project: &str) -> i64 {
+    let store = crate::store::read_store();
+    let own = store["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["id"].as_str() == Some(project))
+        .and_then(|p| p["usageResetAt"].as_i64())
+        .unwrap_or(0);
+    own.max(store["settings"]["usageResetAt"].as_i64().unwrap_or(0))
 }
 
-/// Count usage from `at` (epoch ms) on. Never moves back: a later reset wins.
-pub fn count_from(at: i64) -> Result<(), String> {
+/// Count a project's usage from `at` (epoch ms) on. Never moves back: a
+/// later reset wins.
+pub fn count_from(project: &str, at: i64) -> Result<(), String> {
     crate::store::update(|s| {
-        let had = s["settings"]["usageResetAt"].as_i64().unwrap_or(0);
-        s["settings"]["usageResetAt"] = json!(had.max(at));
+        let p = s["projects"]
+            .as_array_mut()
+            .and_then(|a| a.iter_mut().find(|p| p["id"].as_str() == Some(project)))
+            .ok_or("That project is not on this device.")?;
+        let had = p["usageResetAt"].as_i64().unwrap_or(0);
+        p["usageResetAt"] = json!(had.max(at));
         Ok(())
     })
 }
 
 /// Everything the Usage tab shows for one project, since usage last started over.
 pub fn report(conn: &Connection, project_id: &str) -> Value {
-    report_since(conn, project_id, counted_from())
+    report_since(conn, project_id, counted_from(project_id))
 }
 
 /// [`report`], counting only prompts captured at or after `from_ms` (epoch ms).
@@ -315,10 +218,11 @@ pub fn report_since(conn: &Connection, project_id: &str, from_ms: i64) -> Value 
 
     let prompts: Vec<PromptRow> = conn
         .prepare(
-            "SELECT p.id, p.source, p.at, substr(p.text, 1, 240), p.branch, p.folder,
-                    p.commit_sha, u.model, COALESCE(u.input, 0), COALESCE(u.output, 0),
+            "SELECT p.id, p.source, p.at, substr(p.text, 1, 240), p.folder, u.model,
+                    COALESCE(u.input, 0), COALESCE(u.output, 0),
                     COALESCE(u.cache_read, 0), COALESCE(u.cache_write, 0),
-                    COALESCE(u.requests, 0), u.prompt_id IS NOT NULL
+                    COALESCE(u.requests, 0), u.prompt_id IS NOT NULL,
+                    (SELECT b.title FROM batches b WHERE b.id = p.batch_id), p.pit_commit
              FROM prompts p LEFT JOIN prompt_usage u ON u.prompt_id = p.id
              WHERE p.project_id = ?1 AND p.at >= ?2 ORDER BY p.at, p.id",
         )
@@ -330,18 +234,18 @@ pub fn report_since(conn: &Connection, project_id: &str, from_ms: i64) -> Value 
                     source: r.get(1)?,
                     at: r.get(2)?,
                     text: r.get(3)?,
-                    branch: r.get(4)?,
-                    folder: r.get(5)?,
-                    head: r.get(6)?,
-                    model: r.get(7)?,
+                    folder: r.get(4)?,
+                    model: r.get(5)?,
                     tokens: Tokens {
-                        input: n(8)?,
-                        output: n(9)?,
-                        cache_read: n(10)?,
-                        cache_write: n(11)?,
-                        requests: n(12)?,
+                        input: n(6)?,
+                        output: n(7)?,
+                        cache_read: n(8)?,
+                        cache_write: n(9)?,
+                        requests: n(10)?,
                     },
-                    tallied: r.get::<_, i64>(13)? != 0,
+                    tallied: r.get::<_, i64>(11)? != 0,
+                    batch: r.get(12)?,
+                    commit: r.get(13)?,
                 })
             })?;
             rows.collect()
@@ -393,37 +297,12 @@ pub fn report_since(conn: &Connection, project_id: &str, from_ms: i64) -> Value 
         })
     };
 
-    // Git reaches back to a day before the oldest prompt that changed a file there.
-    let mut since: HashMap<usize, i64> = HashMap::new();
-    for p in &prompts {
-        for f in files.get(&p.id).into_iter().flatten() {
-            if let Some(ix) = f.folder.as_deref().map(|f| folder_of(f, &mut folders)) {
-                let s = since.entry(ix).or_insert(p.at);
-                *s = (*s).min(p.at);
-            }
-        }
-    }
-    // Every connected folder at once: each costs a handful of git runs.
-    let mut repos: Vec<Option<Repo>> = std::thread::scope(|s| {
-        let jobs: Vec<_> = folders[..connected]
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                let from = since.get(&i).map(|at| at - 86_400_000);
-                s.spawn(move || read_repo(f, from))
-            })
-            .collect();
-        jobs.into_iter().map(|j| j.join().ok().flatten()).collect()
-    });
-
     let mut paths: Vec<String> = vec![];
     let mut path_ix: HashMap<String, usize> = HashMap::new();
-    let mut linked: HashSet<(usize, usize)> = HashSet::new();
     let mut rows = Vec::with_capacity(prompts.len());
     for p in &prompts {
-        let own_ix = p.folder.as_deref().map(|f| folder_of(f, &mut folders));
+        let folder = p.folder.as_deref().map(|f| folder_of(f, &mut folders));
         let mine = files.get(&p.id).map(Vec::as_slice).unwrap_or(&[]);
-        let mut by_folder: HashMap<usize, Vec<&str>> = HashMap::new();
         let mut out_files = vec![];
         for f in mine {
             let fx = f.folder.as_deref().map(|d| folder_of(d, &mut folders));
@@ -432,44 +311,13 @@ pub fn report_since(conn: &Connection, project_id: &str, from_ms: i64) -> Value 
                 paths.len() - 1
             });
             out_files.push(json!([px, fx, f.added, f.removed, f.reverted as u8]));
-            if let (Some(fx), false) = (fx, f.reverted) {
-                by_folder.entry(fx).or_default().push(f.path.as_str());
-            }
         }
-        // The commit that carried this prompt's work: on the branch it was typed
-        // on when that is the repo it ran in, else on any branch.
-        let mut commit: Option<(usize, usize)> = None;
-        for (fx, list) in &by_folder {
-            let Some(repo) = repos.get_mut(*fx).and_then(Option::as_mut) else {
-                continue;
-            };
-            let on_branch = own_ix == Some(*fx);
-            let branch = p.branch.as_deref().filter(|_| on_branch);
-            if let Some(b) = branch {
-                repo.reach(b);
-            }
-            let only = branch.and_then(|b| repo.reach.get(b));
-            if let Some(i) = repo.first_commit(p.at, list, only) {
-                let at = repo.commits[i].at_ms;
-                if commit.is_none_or(|(cf, ci)| {
-                    repos[cf].as_ref().is_none_or(|r| r.commits[ci].at_ms > at)
-                }) {
-                    commit = Some((*fx, i));
-                }
-            }
-        }
-        if let Some(c) = commit {
-            linked.insert(c);
-        }
-        let folder = own_ix;
         rows.push(json!({
             "id": p.id.to_string(),
             "source": p.source,
             "at": p.at,
             "text": p.text,
-            "branch": p.branch,
             "folder": folder,
-            "head": p.head,
             "model": p.model,
             "input": p.tokens.input,
             "output": p.tokens.output,
@@ -477,83 +325,10 @@ pub fn report_since(conn: &Connection, project_id: &str, from_ms: i64) -> Value 
             "cacheWrite": p.tokens.cache_write,
             "requests": p.tokens.requests,
             "tallied": p.tallied,
+            "batch": p.batch,
             "files": out_files,
-            "commit": commit.and_then(|(fx, i)| repos[fx].as_ref().map(|r| r.commits[i].hash.clone())),
+            "commit": p.commit,
         }));
-    }
-
-    // Per repo: each local branch, its own commits (not on the default branch)
-    // and whether it is merged.
-    let mut commits: serde_json::Map<String, Value> = serde_json::Map::new();
-    let mut listed: HashSet<(usize, usize)> = HashSet::new();
-    let mut repo_rows = vec![];
-    // one slot per connected folder, in folder order
-    for (fx, slot) in repos.iter_mut().enumerate() {
-        let Some(repo) = slot.as_mut() else {
-            repo_rows.push(json!({ "folder": fx, "isRepo": false, "branches": [] }));
-            continue;
-        };
-        let default = repo.refs.default.clone();
-        let base: HashSet<usize> = default
-            .as_deref()
-            .and_then(|d| repo.reach(d).cloned())
-            .unwrap_or_default();
-        let locals: Vec<(String, i64)> = repo
-            .refs
-            .tips
-            .iter()
-            .filter(|t| !t.remote)
-            .map(|t| (t.name.clone(), t.at_ms))
-            .collect();
-        let mut branches = vec![];
-        for (name, at) in locals {
-            let is_default = default.as_deref() == Some(name.as_str());
-            let mut own: Vec<usize> = repo
-                .reach(&name)
-                .map(|r| {
-                    r.iter()
-                        .copied()
-                        .filter(|i| is_default || !base.contains(i))
-                        .collect()
-                })
-                .unwrap_or_default();
-            own.sort_by_key(|&i| std::cmp::Reverse(repo.commits[i].at_ms));
-            let count = own.len();
-            own.truncate(BRANCH_COMMITS);
-            for &i in &own {
-                listed.insert((fx, i));
-            }
-            branches.push(json!({
-                "name": name,
-                "at": at,
-                "current": repo.refs.current.as_deref() == Some(name.as_str()),
-                "default": is_default,
-                "merged": !is_default && repo.refs.merged.contains(&name),
-                "commits": count,
-                "recent": own.iter().map(|&i| repo.commits[i].hash.clone()).collect::<Vec<_>>(),
-            }));
-        }
-        repo_rows.push(json!({
-            "folder": fx,
-            "isRepo": true,
-            "current": repo.refs.current,
-            "default": default,
-            "branches": branches,
-        }));
-    }
-    for (fx, i) in linked.iter().chain(listed.iter()) {
-        let Some(c) = repos[*fx].as_ref().map(|r| &r.commits[*i]) else {
-            continue;
-        };
-        commits.entry(c.hash.clone()).or_insert_with(|| {
-            json!({
-                "short": c.short,
-                "subject": c.subject,
-                "at": c.at_ms,
-                "folder": fx,
-                "files": c.files.len(),
-            })
-        });
     }
 
     json!({
@@ -563,7 +338,5 @@ pub fn report_since(conn: &Connection, project_id: &str, from_ms: i64) -> Value 
         "folders": folders,
         "paths": paths,
         "prompts": rows,
-        "repos": repo_rows,
-        "commits": commits,
     })
 }

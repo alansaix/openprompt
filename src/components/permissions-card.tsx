@@ -5,7 +5,6 @@ import { Button } from '@/components/ui/button';
 import { SettingsSection } from '@/components/workspace/shared';
 import { PermissionDialog } from '@/components/permission-dialog';
 import { PERMISSION_COPY, permissionKey, type PermissionKind } from '@/lib/legal';
-import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import {
   getStore,
   permissionStatus,
@@ -34,7 +33,6 @@ export function PermissionsCard({
   title?: string;
   description?: string;
 }) {
-  const captureLocked = !useTeamRules().can('changeCapture');
   const [state, setState] = React.useState<PermissionState | null>(null);
   const [projects, setProjects] = React.useState<Project[]>([]);
   /** The row being revoked, held until the confirm is answered. */
@@ -136,10 +134,6 @@ export function PermissionsCard({
                       Cancel
                     </Button>
                   </div>
-                ) : row.key === 'ide' && captureLocked ? (
-                  <span className="text-sm text-muted-foreground" title={LOCKED_BY_TEAM}>
-                    Kept on by your team
-                  </span>
                 ) : (
                   <Button
                     size="sm"

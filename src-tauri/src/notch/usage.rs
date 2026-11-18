@@ -1,5 +1,5 @@
 //! The notch's rings: one cell per AI tool, reading the same provider windows
-//! the limits panel shows ([`crate::limits::provider_windows`]).
+//! ([`crate::limits::provider_windows`]).
 //!
 //! Each tool declares which window its ring shows, as the Codenotch
 //! providers declare a headline: a window missing from a reply is a dash, not
@@ -39,8 +39,6 @@ pub struct Cell {
     pub windows: Vec<Value>,
     /// Index of the window the ring shows.
     pub headline: Option<usize>,
-    /// Index of the weekly window, for the optional second ring.
-    pub weekly: Option<usize>,
     pub fetched_at: u64,
     /// Why there is nothing to show, when there is nothing.
     pub note: String,
@@ -123,28 +121,7 @@ pub fn headline(agent: &str, windows: &[Value]) -> Option<usize> {
     }
 }
 
-/// The weekly window, where the agent reports one apart from its headline.
-pub fn weekly(agent: &str, windows: &[Value]) -> Option<usize> {
-    let agent = same_agent(agent);
-    let find = |f: &dyn Fn(&Value) -> bool| windows.iter().position(f);
-    match agent {
-        "claude" => {
-            find(&|w| id_is(w, "seven_day") || id_is(w, "weekly_all") || id_is(w, "weekly"))
-                .or_else(|| find(&|w| label(w).starts_with("weekly · all")))
-        }
-        "codex" => find(&|w| label(w) == "weekly"),
-        "antigravity" => tightest(
-            windows
-                .iter()
-                .enumerate()
-                .filter(|(_, w)| w["soft"] != true && label(w).contains("weekly")),
-        ),
-        _ => None,
-    }
-}
-
-/// Tools that get a cell: the ones found on this machine, as the limits panel
-/// shows them.
+/// Tools that get a cell: the ones found on this machine.
 pub fn roster() -> Vec<&'static str> {
     let mut pool = crate::tools::present_ids();
     // Not a CLI, but its sign-in has usage of its own.
@@ -244,7 +221,6 @@ pub fn cells(pick: &[String], sessions: &[super::sessions::Session]) -> Vec<Cell
                 label: super::agent_label(id).into(),
                 status: status.into(),
                 headline: headline(id, &windows),
-                weekly: weekly(id, &windows),
                 note: if windows.is_empty() {
                     crate::limits::empty_note(id).into()
                 } else {
@@ -288,6 +264,5 @@ mod tests {
         assert!(!same_account(&code, &other));
         assert!(!same_account(&[], &[]));
         assert_eq!(headline("claude-desktop", &other), Some(0));
-        assert_eq!(weekly("claude-desktop", &other), Some(1));
     }
 }

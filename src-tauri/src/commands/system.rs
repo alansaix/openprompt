@@ -360,7 +360,6 @@ pub fn enhance_status() -> Value {
 /// Run Smart Enhance or Quick Enhance from the notch.
 #[tauri::command(async)]
 pub fn enhance_trigger(mode: String) -> Result<(), String> {
-    crate::account::sync();
     let m = match mode.as_str() {
         "wording" => crate::enhance::Mode::Wording,
         _ => crate::enhance::Mode::Full,

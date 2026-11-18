@@ -1,0 +1,47 @@
+//! Settings → App: the connection to Pithub and the sync to it
+//! (`pithub.rs`, `pithub_sync.rs`).
+
+use serde_json::Value;
+
+/// Where Pithub is, whether the app is connected, and how the last sync went.
+#[tauri::command(async)]
+pub fn pithub_status() -> Value {
+    crate::pithub_sync::status()
+}
+
+/// Sign in to the Pithub at `url` in the browser. Nothing is sent yet: a
+/// project goes to Pithub when it is pushed (`pit push`).
+#[tauri::command(async)]
+pub async fn pithub_connect(url: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::pithub::connect(&url))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(crate::pithub_sync::status())
+}
+
+/// Stop waiting for the browser.
+#[tauri::command(async)]
+pub fn pithub_cancel_connect() {
+    crate::pithub::cancel();
+}
+
+/// Disconnect: a push no longer reaches Pithub. What it has stays there.
+#[tauri::command(async)]
+pub fn pithub_disconnect() -> Value {
+    crate::pithub::disconnect();
+    crate::pithub_sync::status()
+}
+
+/// The account's projects, against this device: which are here, and which
+/// of their repositories are not.
+#[tauri::command(async)]
+pub fn pithub_account() -> Result<Value, String> {
+    crate::pithub_sync::account()
+}
+
+/// Bring one of the account's projects here: clone what is missing from
+/// GitHub into `dest_dir`, make the project, copy its earlier prompts.
+#[tauri::command(async)]
+pub fn pithub_restore(uid: String, dest_dir: String) -> Result<Value, String> {
+    crate::pithub_sync::restore(&uid, &dest_dir)
+}

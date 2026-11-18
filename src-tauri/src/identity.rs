@@ -1,41 +1,24 @@
-//! Who a project is across the account's devices, so the same project on two
-//! machines is one project on openprompt.tech - and two that only share a name
-//! never are.
+//! The ids a project and its folders go by off this device.
 //!
 //! On this device a project is keyed by its local `id` (prompt rows, the
 //! mini-git, grants), which never changes. What leaves the machine is its
-//! `uid`: a UUID made when the project is created. Devices holding the same
-//! `uid` hold the same project, and the website counts their usage together;
-//! it never merges two uids because their names match.
+//! `uid`: a UUID made when the project is created. A project brought from
+//! another device keeps that device's uid, so the two are one project on
+//! Pithub. Nothing links projects across devices otherwise: two that share a
+//! name or a repository stay two.
 //!
 //! Each folder of a project has a repository id beside it (`repos`, keyed by
 //! folder): `g…` from git - the repository's first commit and where the folder
 //! sits in it - which every clone has, on any machine, so the same repository
 //! is recognised anywhere without writing anything into it. A folder outside
 //! git gets a UUID of its own, and a git id once it has history.
-//!
-//! Each device publishes its projects with its usage sync (`usage_sync.rs`);
-//! [`registry`] reads back what the account's other devices published. Against
-//! that, a project elsewhere with the same name and a repository in common is
-//! plainly this one: a project still matching automatically (`autoLink`, the
-//! default) takes the older of the two uids, so every device arrives at the
-//! same one whichever syncs first. Anything less - a repository in common
-//! under another name, or only the name - is offered, never applied: the user
-//! links it or keeps it separate, and from then on decides by hand.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 
 use crate::paths::log_line;
 use crate::store::{now_ms, read_store};
-
-const ROUTE: &str = "/api/desktop/projects";
-
-/// How long a read registry answers repeat asks - the Create dialog asks as
-/// folders are added. Reconciling after a sync always reads it fresh.
-const REGISTRY_TTL_MS: u64 = 60_000;
 
 // -- ids --
 
@@ -103,11 +86,6 @@ pub fn folder_name(folder: &str) -> String {
         .to_string()
 }
 
-/// Names match however they were capitalised or padded.
-fn same_name(a: &str, b: &str) -> bool {
-    a.trim().to_lowercase() == b.trim().to_lowercase()
-}
-
 // -- what the store holds --
 
 fn project<'a>(store: &'a Value, project_id: &str) -> Option<&'a Value> {
@@ -117,16 +95,8 @@ fn project<'a>(store: &'a Value, project_id: &str) -> Option<&'a Value> {
         .find(|p| p["id"].as_str() == Some(project_id))
 }
 
-/// The account-wide id a project goes by off this device.
-pub fn project_uid(store: &Value, project_id: &str) -> Option<String> {
-    project(store, project_id)?["uid"]
-        .as_str()
-        .filter(|u| is_uid(u))
-        .map(str::to_string)
-}
-
-/// When a project's uid was made - the older of two uids wins a match.
-fn uid_at(p: &Value) -> u64 {
+/// When a project's uid was made.
+pub(crate) fn uid_at(p: &Value) -> u64 {
     p["uidAt"]
         .as_u64()
         .or_else(|| p["createdAt"].as_u64())
@@ -159,19 +129,18 @@ pub fn repo_ids(folders: &[String], known: &Value) -> Map<String, Value> {
         .collect()
 }
 
-/// A new project's identity: its uid, when it was made, whether it still
-/// matches automatically, and its folders' repository ids.
-pub fn fresh(folders: &[String], auto: bool) -> Map<String, Value> {
+/// A new project's identity: its uid, when it was made, and its folders'
+/// repository ids.
+pub fn fresh(folders: &[String]) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("uid".into(), json!(new_uid()));
     m.insert("uidAt".into(), json!(now_ms()));
-    m.insert("autoLink".into(), json!(auto));
     m.insert("repos".into(), json!(repo_ids(folders, &Value::Null)));
     m
 }
 
 /// Give every project what it is missing: a uid (one made before uids gets
-/// one dated from its creation, so the original wins a match), and a
+/// one dated from its creation), and a
 /// repository id per folder - a git one once a folder outside git has
 /// history. Two projects here never share a uid: that would merge their
 /// days into one row on the website. Writes the store only when something
@@ -224,7 +193,6 @@ fn fill(store: &mut Value, wanted: &HashMap<String, Map<String, Value>>) -> bool
             let at = p["createdAt"].as_u64().unwrap_or_else(now_ms);
             p["uid"] = json!(new_uid());
             p["uidAt"] = json!(at);
-            p["autoLink"] = json!(true);
             changed = true;
         }
         seen.insert(p["uid"].as_str().unwrap_or_default().to_string());
@@ -246,470 +214,4 @@ fn fill(store: &mut Value, wanted: &HashMap<String, Map<String, Value>>) -> bool
         }
     }
     changed
-}
-
-// -- the account's other devices --
-
-/// One project as another device of this account last published it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Remote {
-    pub device: String,
-    pub uid: String,
-    pub name: String,
-    pub since: u64,
-    /// (repository id, folder name)
-    pub repos: Vec<(String, String)>,
-    pub synced_at: String,
-}
-
-/// What the account's other devices published.
-#[derive(Clone, Debug, Default)]
-pub struct Registry {
-    pub projects: Vec<Remote>,
-    /// `{ deviceId, os, appVersion, syncedAt }` of each other device.
-    pub devices: Vec<Value>,
-}
-
-static CACHE: Mutex<Option<(u64, Registry)>> = Mutex::new(None);
-
-/// The account's other devices and their projects, from openprompt.tech.
-/// `fresh` skips the short cache.
-pub fn registry(fresh: bool) -> Result<Registry, String> {
-    if !fresh {
-        let cached = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, reg)) = cached.as_ref() {
-            if now_ms().saturating_sub(*at) < REGISTRY_TTL_MS {
-                return Ok(reg.clone());
-            }
-        }
-    }
-    let v = crate::hosted::get(ROUTE).map_err(|e| {
-        // a site without the route answers with its HTML 404 page
-        if e.starts_with("HTTP 404") {
-            "openprompt.tech does not list your other devices' projects yet.".to_string()
-        } else {
-            e
-        }
-    })?;
-    let reg = parse_registry(&v, &crate::usage_sync::device_id());
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((now_ms(), reg.clone()));
-    Ok(reg)
-}
-
-/// The route's answer, without this device's own rows.
-fn parse_registry(v: &Value, me: &str) -> Registry {
-    let projects = v["projects"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| {
-            let device = p["deviceId"].as_str()?;
-            let uid = p["id"].as_str().filter(|u| is_uid(u))?;
-            if device == me {
-                return None;
-            }
-            Some(Remote {
-                device: device.to_string(),
-                uid: uid.to_lowercase(),
-                name: p["name"].as_str().unwrap_or_default().to_string(),
-                since: p["since"].as_u64().unwrap_or(0),
-                repos: p["repos"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|r| {
-                        Some((
-                            r["id"].as_str()?.to_string(),
-                            r["name"].as_str().unwrap_or_default().to_string(),
-                        ))
-                    })
-                    .collect(),
-                synced_at: p["syncedAt"].as_str().unwrap_or_default().to_string(),
-            })
-        })
-        .collect();
-    let devices = v["devices"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|d| d["deviceId"].as_str().is_some_and(|id| id != me))
-        .cloned()
-        .collect();
-    Registry { projects, devices }
-}
-
-/// One uid as the account's other devices hold it, against a project here.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Match {
-    pub uid: String,
-    /// As the device that synced it last names it.
-    pub name: String,
-    pub since: u64,
-    pub devices: Vec<String>,
-    /// (repository id, folder name, devices that have it)
-    pub repos: Vec<(String, String, Vec<String>)>,
-    /// Folder names of the repositories it has in common with ours.
-    pub shared: Vec<String>,
-    pub same_name: bool,
-}
-
-impl Match {
-    /// The same name and a repository in common: plainly the same project.
-    pub fn plain(&self) -> bool {
-        self.same_name && !self.shared.is_empty()
-    }
-
-    fn older_than(&self, since: u64, uid: &str) -> bool {
-        (self.since, self.uid.as_str()) < (since, uid)
-    }
-
-    fn to_json(&self) -> Value {
-        json!({
-            "uid": self.uid,
-            "name": self.name,
-            "devices": self.devices,
-            "repos": self.repos.iter().map(|(id, name, devices)| json!({
-                "id": id, "name": name, "git": is_git_repo_id(id), "devices": devices,
-            })).collect::<Vec<_>>(),
-            "shared": self.shared,
-            "sameName": self.same_name,
-            "plain": self.plain(),
-        })
-    }
-}
-
-/// Every uid the other devices hold, gathered across them, against a project
-/// named `name` with these repositories (id → folder name).
-fn gather(reg: &Registry, name: &str, repos: &BTreeMap<String, String>) -> Vec<Match> {
-    let mut by_uid: BTreeMap<&str, Vec<&Remote>> = BTreeMap::new();
-    for r in &reg.projects {
-        by_uid.entry(r.uid.as_str()).or_default().push(r);
-    }
-    by_uid
-        .into_iter()
-        .map(|(uid, held)| {
-            let latest = held
-                .iter()
-                .max_by(|a, b| a.synced_at.cmp(&b.synced_at))
-                .expect("a uid is held by one device at least");
-            let mut theirs: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
-            for r in &held {
-                for (id, n) in &r.repos {
-                    let e = theirs
-                        .entry(id.clone())
-                        .or_insert_with(|| (n.clone(), vec![]));
-                    if !e.1.contains(&r.device) {
-                        e.1.push(r.device.clone());
-                    }
-                }
-            }
-            let shared = repos
-                .iter()
-                .filter(|(id, _)| theirs.contains_key(*id))
-                .map(|(_, n)| n.clone())
-                .collect();
-            let mut devices: Vec<String> = held.iter().map(|r| r.device.clone()).collect();
-            devices.sort();
-            devices.dedup();
-            Match {
-                uid: uid.to_string(),
-                name: latest.name.clone(),
-                since: held.iter().map(|r| r.since).min().unwrap_or(0),
-                devices,
-                repos: theirs.into_iter().map(|(id, (n, d))| (id, n, d)).collect(),
-                shared,
-                same_name: held.iter().any(|r| same_name(&r.name, name)),
-            }
-        })
-        .collect()
-}
-
-/// What may be this project elsewhere: a name or a repository in common,
-/// the plain matches first. Never one of `skip` (uids already here).
-pub fn suggestions(
-    reg: &Registry,
-    name: &str,
-    repos: &BTreeMap<String, String>,
-    skip: &HashSet<String>,
-) -> Vec<Match> {
-    let mut out: Vec<Match> = gather(reg, name, repos)
-        .into_iter()
-        .filter(|m| !skip.contains(&m.uid) && (m.same_name || !m.shared.is_empty()))
-        .collect();
-    out.sort_by(|a, b| {
-        b.plain()
-            .cmp(&a.plain())
-            .then(b.shared.len().cmp(&a.shared.len()))
-            .then(b.same_name.cmp(&a.same_name))
-            .then(b.devices.len().cmp(&a.devices.len()))
-            .then(a.uid.cmp(&b.uid))
-    });
-    out
-}
-
-/// A project's repositories as id → folder name.
-fn repos_of(p: &Value) -> BTreeMap<String, String> {
-    p["repos"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(f, id)| Some((id.as_str()?.to_string(), folder_name(f))))
-        .collect()
-}
-
-/// Every uid held here, by local project id.
-fn held(store: &Value) -> HashMap<String, String> {
-    store["projects"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| {
-            Some((
-                p["uid"].as_str().filter(|u| is_uid(u))?.to_string(),
-                p["id"].as_str()?.to_string(),
-            ))
-        })
-        .collect()
-}
-
-/// Join `m`: its uid and when it was made, and for each folder outside git the
-/// id the other devices gave the folder of the same name, when exactly one
-/// did - so a plain folder is one repository across devices too.
-fn adopt(p: &mut Value, m: &Match) {
-    p["uid"] = json!(m.uid);
-    p["uidAt"] = json!(m.since);
-    let Some(repos) = p["repos"].as_object_mut() else {
-        return;
-    };
-    for (folder, id) in repos.iter_mut() {
-        if id.as_str().is_some_and(is_git_repo_id) {
-            continue;
-        }
-        let name = folder_name(folder);
-        let theirs: Vec<&String> = m
-            .repos
-            .iter()
-            .filter(|(rid, n, _)| !is_git_repo_id(rid) && same_name(n, &name))
-            .map(|(rid, _, _)| rid)
-            .collect();
-        if let [only] = theirs.as_slice() {
-            *id = json!(only);
-        }
-    }
-}
-
-/// Projects still matching automatically join the one plain match with an
-/// older uid. Older wins, so every device of a project lands on the same uid
-/// whichever syncs first; two older plain matches are left to the user.
-/// Returns the local ids of the projects that changed.
-fn auto_link(store: &mut Value, reg: &Registry) -> Vec<String> {
-    let mut taken = held(store);
-    let mut changed = vec![];
-    for p in store["projects"].as_array_mut().into_iter().flatten() {
-        if p["autoLink"] == false {
-            continue;
-        }
-        let (Some(id), Some(uid)) = (
-            p["id"].as_str().map(str::to_string),
-            p["uid"].as_str().map(str::to_string),
-        ) else {
-            continue;
-        };
-        let since = uid_at(p);
-        let name = p["name"].as_str().unwrap_or_default().to_string();
-        let skip: HashSet<String> = taken.keys().cloned().collect();
-        let older: Vec<Match> = suggestions(reg, &name, &repos_of(p), &skip)
-            .into_iter()
-            .filter(|m| m.plain() && m.older_than(since, &uid))
-            .collect();
-        let [only] = older.as_slice() else {
-            continue;
-        };
-        adopt(p, only);
-        taken.remove(&uid);
-        taken.insert(only.uid.clone(), id.clone());
-        changed.push(id);
-    }
-    changed
-}
-
-/// After a sync: read what the other devices published, and let projects
-/// still matching automatically join theirs. A project whose uid changed
-/// syncs again, under the new one.
-pub fn reconcile() {
-    let reg = match registry(true) {
-        Ok(r) => r,
-        Err(e) => {
-            log_line(&format!("identity: {e}"));
-            return;
-        }
-    };
-    let mut probe = read_store();
-    if auto_link(&mut probe, &reg).is_empty() {
-        return;
-    }
-    match crate::store::update(|s| Ok(auto_link(s, &reg))) {
-        Ok(ids) if !ids.is_empty() => {
-            log_line(&format!(
-                "identity: {} project(s) joined the same project on another device",
-                ids.len()
-            ));
-            crate::usage_sync::changed();
-        }
-        Ok(_) => {}
-        Err(e) => log_line(&format!("identity: {e}")),
-    }
-}
-
-/// The project the account's other devices hold as `uid`. The user just saw
-/// it listed, so the cached registry is asked first, and read again only if
-/// it no longer has it.
-pub fn remote(uid: &str) -> Result<Match, String> {
-    let uid = uid.trim().to_lowercase();
-    if !is_uid(&uid) {
-        return Err("That is not a project id.".into());
-    }
-    let find = |reg: &Registry| {
-        gather(reg, "", &BTreeMap::new())
-            .into_iter()
-            .find(|m| m.uid == uid)
-    };
-    registry(false)
-        .ok()
-        .and_then(|r| find(&r))
-        .or_else(|| registry(true).ok().and_then(|r| find(&r)))
-        .ok_or_else(|| "That project is not on any of your other devices any more.".to_string())
-}
-
-/// Why `project_id` may not become `uid`: a project here, other than it,
-/// already is. Two here with one uid would be one row per day on the website.
-pub fn taken(store: &Value, uid: &str, project_id: &str) -> Option<String> {
-    let other = held(store).remove(uid).filter(|o| o != project_id)?;
-    let name = project(store, &other)
-        .and_then(|o| o["name"].as_str())
-        .unwrap_or("Another project");
-    Some(format!(
-        "\"{name}\" on this device is already that project."
-    ))
-}
-
-/// Become `m`, chosen by the user: from then on it no longer matches automatically.
-pub fn join(p: &mut Value, m: &Match) {
-    adopt(p, m);
-    p["autoLink"] = json!(false);
-}
-
-/// Make `project_id` the project the other devices hold as `uid`.
-pub fn link(project_id: &str, uid: &str) -> Result<(), String> {
-    let m = remote(uid)?;
-    crate::store::update(|s| {
-        if let Some(why) = taken(s, &m.uid, project_id) {
-            return Err(why);
-        }
-        let p = s["projects"]
-            .as_array_mut()
-            .ok_or("corrupt store")?
-            .iter_mut()
-            .find(|p| p["id"].as_str() == Some(project_id))
-            .ok_or("Project not found")?;
-        join(p, &m);
-        Ok(())
-    })?;
-    crate::usage_sync::changed();
-    Ok(())
-}
-
-/// Give `project_id` a new uid of its own: on the website it stops counting
-/// with the other devices' project, its past days included. It no longer
-/// matches automatically, or it would join them again.
-pub fn unlink(project_id: &str) -> Result<(), String> {
-    crate::store::update(|s| {
-        let p = s["projects"]
-            .as_array_mut()
-            .ok_or("corrupt store")?
-            .iter_mut()
-            .find(|p| p["id"].as_str() == Some(project_id))
-            .ok_or("Project not found")?;
-        p["uid"] = json!(new_uid());
-        p["uidAt"] = json!(now_ms());
-        p["autoLink"] = json!(false);
-        Ok(())
-    })?;
-    crate::usage_sync::changed();
-    Ok(())
-}
-
-/// What the project's Devices settings show: its ids and repositories, the
-/// devices holding the same project, and what may be it elsewhere.
-pub fn view(store: &Value, project_id: &str, reg: Result<&Registry, &str>) -> Value {
-    let Some(p) = project(store, project_id) else {
-        return json!({ "error": "Project not found" });
-    };
-    let uid = p["uid"].as_str().unwrap_or_default();
-    let name = p["name"].as_str().unwrap_or_default();
-    let ours = repos_of(p);
-    let folders = crate::store::project_folders(store, project_id);
-    let repos: Vec<Value> = folders
-        .iter()
-        .map(|f| {
-            let id = p["repos"][f.as_str()].as_str().unwrap_or_default();
-            json!({ "folder": f, "name": folder_name(f), "id": id, "git": is_git_repo_id(id) })
-        })
-        .collect();
-    let base = json!({
-        "uid": uid,
-        "since": uid_at(p),
-        "autoLink": p["autoLink"] != false,
-        "repos": repos,
-        "device": { "id": crate::usage_sync::device_id(), "os": std::env::consts::OS },
-        "syncOn": crate::usage_sync::enabled(),
-    });
-    let reg = match reg {
-        Ok(r) => r,
-        Err(e) => {
-            let mut v = base;
-            v["error"] = json!(e);
-            return v;
-        }
-    };
-    let all = gather(reg, name, &ours);
-    let linked = all.iter().find(|m| m.uid == uid).map(Match::to_json);
-    let skip: HashSet<String> = held(store).into_keys().collect();
-    let suggested: Vec<Value> = suggestions(reg, name, &ours, &skip)
-        .iter()
-        .map(Match::to_json)
-        .collect();
-    // anything else on the other devices, for linking by hand (a rename, or
-    // folders outside git, leave nothing to match on)
-    let others: Vec<Value> = all
-        .iter()
-        .filter(|m| !skip.contains(&m.uid))
-        .map(|m| json!({ "uid": m.uid, "name": m.name, "devices": m.devices }))
-        .collect();
-    let mut v = base;
-    v["devices"] = json!(reg.devices);
-    v["linked"] = linked.unwrap_or(Value::Null);
-    v["suggestions"] = json!(suggested);
-    v["others"] = json!(others);
-    v["error"] = Value::Null;
-    v
-}
-
-/// The other devices' projects a project about to be created may be, for the
-/// Create dialog to ask about.
-pub fn matches_for(name: &str, folders: &[String]) -> Value {
-    let repos: BTreeMap<String, String> = repo_ids(folders, &Value::Null)
-        .into_iter()
-        .filter_map(|(f, id)| Some((id.as_str()?.to_string(), folder_name(&f))))
-        .collect();
-    let reg = match registry(false) {
-        Ok(r) => r,
-        Err(e) => return json!({ "suggestions": [], "devices": [], "error": e }),
-    };
-    let skip: HashSet<String> = held(&read_store()).into_keys().collect();
-    let found: Vec<Value> = suggestions(&reg, name, &repos, &skip)
-        .iter()
-        .map(Match::to_json)
-        .collect();
-    json!({ "suggestions": found, "devices": reg.devices, "error": null })
 }

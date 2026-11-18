@@ -163,25 +163,20 @@ file itself - not `current_exe`, which is the image's temporary mount
 ## Plans and limits (`limits.rs`)
 
 Every number comes from the user's own sign-in, read the same way each tool's
-own usage screen (and the community usage monitors) read it - nothing is sent
-anywhere except the provider that issued the credential.
+own usage screen reads it. Nothing is sent anywhere except the provider that
+issued the credential. The notch draws these windows as rings
+(`limits::provider_windows`).
 
-| Tool           | Plan                                                                                                                                     | Live limit windows (all with used-% + reset time)                                                                                                                                                                                                                                                                                                                                      |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Codex          | `rate_limits.plan_type` from the newest session, else the `chatgpt_plan_type` claim in `~/.codex/auth.json`'s id-token (decoded offline) | The provider's own `rate_limits` snapshot in `~/.codex/sessions/**` - 5-hour + weekly windows (cached 60 s)                                                                                                                                                                                                                                                                            |
-| Claude         | `oauthAccount.organizationType` in `~/.claude.json` (`claude_pro` → "Pro")                                                               | Anthropic's usage endpoint (the one behind Claude Code's `/usage` screen), authenticated with the OAuth token from `~/.claude/.credentials.json` or the macOS keychain: current session (5-hour) + weekly, plus per-model weekly buckets on plans that have them. Fallback when unreachable (API-key sign-in, offline): tokens **measured** from `~/.claude/projects/**` session logs. |
-| Cursor         | `membershipType` from the same response (`pro_plus` → "Pro+")                                                                            | The dashboard's `usage-summary` endpoint, authenticated with the session token the IDE keeps in its local `state.vscdb`: monthly included-usage %, the named-model sub-pool %, billing-cycle reset.                                                                                                                                                                                    |
-| Antigravity    | `planName` from the IDE's `GetUserStatus`                                                                                                | The Antigravity language server's quota summary on 127.0.0.1 (port + CSRF token from its process args): 5-hour + weekly buckets per model pool (Gemini, Claude/GPT). Requires the IDE to be running.                                                                                                                                                                                   |
-| GitHub Copilot | `copilot_plan` in the user record the Copilot CLI caches (`copilot-user-cache.json`); a free SKU reads as "Free"                         | That cached record's `quota_snapshots`: chat, completions and premium requests, with the monthly reset date. A pool the plan does not have is left out.                                                                                                                                                                                                                                |
+| Tool           | Live limit windows                                                                                                                                                                                                                                                  |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex          | The provider's own `rate_limits` snapshot in `~/.codex/sessions/**` — 5-hour and weekly windows (cached 60 s).                                                                                                                                                      |
+| Claude         | Anthropic's usage endpoint (the one behind Claude Code's `/usage` screen), authenticated with the OAuth token from `~/.claude/.credentials.json` or the macOS keychain: current session (5-hour) and weekly, plus per-model weekly buckets on plans that have them. |
+| Cursor         | The dashboard's `usage-summary` endpoint, authenticated with the session token the IDE keeps in its local `state.vscdb`: monthly included-usage %, the named-model sub-pool %, billing-cycle reset.                                                                 |
+| Antigravity    | The Antigravity language server's quota summary on 127.0.0.1 (port and CSRF token from its process args): 5-hour and weekly buckets per model pool (Gemini, Claude/GPT). Requires the IDE to be running.                                                            |
+| GitHub Copilot | The Copilot CLI's cached user record (`copilot-user-cache.json`) `quota_snapshots`: chat, completions and premium requests, with the monthly reset date. A pool the plan does not have is left out.                                                                 |
 
 Live snapshots are cached 5 minutes (Anthropic's endpoint rate-limits harder
-polling), failures retry after 1 minute. Sub-pool windows (Claude's per-model
-buckets, Cursor's named-model pool, Antigravity's third-party pool) are
-_soft_: they render as gauges beside the tool's main limit.
-
-`limits::rows()` assembles one row per tool found on this machine
-(`tools::present_ids()` - the tool has a data folder in the home directory)
-and the `tool_limits` command hands them to the window: Captures → View →
-_Plan & limits_ shows them, **Refresh** drops the caches and asks the
-providers again. The notch's rings read the same windows
-(`limits::provider_windows`).
+polling); a miss is remembered for a minute. Sub-pool windows (Claude's
+per-model buckets, Cursor's named-model pool, Antigravity's third-party pool)
+are _soft_: the notch draws them beside the tool's main limit. Refresh drops
+the caches and asks the providers again.

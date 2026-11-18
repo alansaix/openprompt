@@ -249,16 +249,6 @@ pub(crate) fn read_head_in(dir: &Path) -> Option<Option<String>> {
     }))
 }
 
-/// The branch `folder`'s repository is on and the commit at its tip, as one
-/// string that moves with every commit, checkout, merge and reset. Read from
-/// git's files, so checking it costs no process. None outside a repository.
-pub fn tip(folder: &str) -> Option<String> {
-    let dir = git_dir(Path::new(folder))?;
-    let head = std::fs::read_to_string(dir.join("HEAD")).ok()?;
-    let sha = read_head_in(&dir).flatten().unwrap_or_default();
-    Some(format!("{}@{sha}", head.trim()))
-}
-
 /// Every remote URL of the repository `folder` is in; empty outside one.
 pub fn remote_urls(folder: &str) -> Vec<String> {
     let mut urls: Vec<String> = git(folder, &["remote", "-v"])
@@ -291,11 +281,6 @@ pub fn origin(folder: &str) -> Option<(String, String)> {
 /// The repository root containing `folder`, if any.
 pub fn root(folder: &str) -> Option<String> {
     line(folder, &["rev-parse", "--show-toplevel"])
-}
-
-/// The branch checked out in `folder`; None outside git or on a detached HEAD.
-pub fn current_branch(folder: &str) -> Option<String> {
-    line(folder, &["symbolic-ref", "--short", "HEAD"])
 }
 
 /// Branch and short commit at this instant - stamped onto each captured prompt
@@ -579,149 +564,6 @@ pub fn branches(folder: &str) -> Result<Value, String> {
         "local": local,
         "remote": remote,
     }))
-}
-
-/// A branch tip, for the Usage tab's per-branch view.
-pub struct Tip {
-    /// `main` for a local branch, `origin/main` for a remote-tracking one.
-    pub name: String,
-    pub hash: String,
-    pub at_ms: i64,
-    pub remote: bool,
-}
-
-/// Where a repository's branches stand: what the Usage tab groups prompts under.
-pub struct Refs {
-    pub current: Option<String>,
-    pub default: Option<String>,
-    pub tips: Vec<Tip>,
-    /// Local branches whose tip the default branch already contains.
-    pub merged: Vec<String>,
-}
-
-/// Branch tips (local and remote-tracking) and which are merged. `None` off a repo.
-pub fn refs(folder: &str) -> Option<Refs> {
-    root(folder)?;
-    let tips = git(
-        folder,
-        &[
-            "for-each-ref",
-            "--format=%(refname)%1f%(objectname)%1f%(committerdate:unix)",
-            "refs/heads",
-            "refs/remotes",
-        ],
-    )
-    .unwrap_or_default()
-    .lines()
-    .filter_map(|l| {
-        let mut f = l.split('\x1f');
-        let (full, hash, at) = (f.next()?, f.next()?, f.next()?);
-        let (name, remote) = match full.strip_prefix("refs/heads/") {
-            Some(n) => (n, false),
-            None => (full.strip_prefix("refs/remotes/")?, true),
-        };
-        // origin/HEAD is an alias of another tip, not a branch
-        if name.is_empty() || name == "HEAD" || name.ends_with("/HEAD") {
-            return None;
-        }
-        Some(Tip {
-            name: name.to_string(),
-            hash: hash.to_string(),
-            at_ms: at.trim().parse::<i64>().unwrap_or(0) * 1000,
-            remote,
-        })
-    })
-    .collect();
-    let default = default_branch(folder);
-    let merged = match default.as_deref() {
-        Some(d) if !d.starts_with('-') => git(
-            folder,
-            &[
-                "for-each-ref",
-                &format!("--merged={d}"),
-                "--format=%(refname:lstrip=2)",
-                "refs/heads",
-            ],
-        )
-        .unwrap_or_default()
-        .lines()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
-        .collect(),
-        _ => vec![],
-    };
-    Some(Refs {
-        current: line(folder, &["symbolic-ref", "--short", "HEAD"]),
-        default,
-        tips,
-        merged,
-    })
-}
-
-/// One commit as the Usage tab links prompts to it.
-pub struct LinkCommit {
-    pub hash: String,
-    pub short: String,
-    /// Commit time: when the work was committed, whenever it was written.
-    pub at_ms: i64,
-    pub parents: Vec<String>,
-    pub subject: String,
-    /// Files it changed inside `folder`, relative to it with `/` separators.
-    pub files: Vec<String>,
-}
-
-/// Commits on every local and remote branch since `since_ms`, newest first,
-/// each with the files it touched inside `folder`. Merges come with no files
-/// but keep the graph whole, so a branch's history can be walked through them.
-pub fn commits_since(folder: &str, since_ms: i64, limit: usize) -> Vec<LinkCommit> {
-    let Some(since) = chrono::DateTime::from_timestamp(since_ms / 1000, 0) else {
-        return vec![];
-    };
-    let n = limit.clamp(1, 5000).to_string();
-    let since = format!("--since={}", since.to_rfc3339());
-    let out = git(
-        folder,
-        &[
-            // non-ASCII names as they are, not "\303\251" escapes
-            "-c",
-            "core.quotepath=off",
-            "log",
-            "--branches",
-            "--remotes",
-            "--relative",
-            "--name-only",
-            "--no-color",
-            "-n",
-            &n,
-            &since,
-            "--pretty=format:%x1e%H%x1f%h%x1f%ct%x1f%P%x1f%s",
-        ],
-    )
-    .unwrap_or_default();
-    out.split('\x1e')
-        .filter_map(|rec| {
-            let mut lines = rec.lines();
-            let mut f = lines.next()?.split('\x1f');
-            let hash = f.next()?.to_string();
-            let short = f.next()?.to_string();
-            let at_ms = f.next()?.parse::<i64>().ok()? * 1000;
-            let parents = f.next()?.split_whitespace().map(str::to_string).collect();
-            let subject = f.next().unwrap_or("").to_string();
-            let files = lines
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_string)
-                .collect();
-            Some(LinkCommit {
-                hash,
-                short,
-                at_ms,
-                parents,
-                subject,
-                files,
-            })
-        })
-        .collect()
 }
 
 /// Default branch: `origin/HEAD`, else main/master/develop, else current.
@@ -1042,9 +884,9 @@ fn is_identity_error(e: &str) -> bool {
     e.contains("Please tell me who you are") || e.contains("unable to auto-detect")
 }
 
-/// Name and email for the first commit, from the account already signed in.
+/// Name and email for the first commit, from the Pithub account connected.
 fn account_identity() -> Option<(String, String)> {
-    let who = crate::auth::status();
+    let who = crate::pithub::status();
     let email = who["email"].as_str().unwrap_or_default().trim().to_string();
     if email.is_empty() {
         return None;

@@ -14,7 +14,7 @@ import {
   Settings2Icon,
 } from 'lucide-react';
 import { PaneEmpty, paneToolbarClass } from '@/components/workspace/shared';
-import { isActive, isLocked, type Project } from '@/store';
+import { isActive, type Project } from '@/store';
 
 /** Resizable sidebar bounds (px). Current = min; default & max step up from there. */
 export const SIDEBAR_WIDTH_MIN = 280;
@@ -22,11 +22,8 @@ export const SIDEBAR_WIDTH_DEFAULT = 320;
 export const SIDEBAR_WIDTH_MAX = 380;
 const SIDEBAR_WIDTH_STORAGE_KEY = 'openprompt.workspaceSidebarWidth';
 
-/** Icon-only navigation rail, dragged from its right edge. */
-export const COLLAPSED_NAV_MIN = 48;
-export const COLLAPSED_NAV_DEFAULT = 56;
-export const COLLAPSED_NAV_MAX = 88;
-const COLLAPSED_NAV_STORAGE_KEY = 'openprompt.navSidebarCollapsedWidth';
+/** Icon-only navigation rail. Fixed, so a drag cannot leave it wide. */
+export const COLLAPSED_NAV_WIDTH = 48;
 
 /** Git tab's Changes / History column (px). Wider max: long paths live there. */
 export const GIT_FILES_WIDTH_MIN = 220;
@@ -39,12 +36,6 @@ const PANE_DETAIL_MIN = 256;
 
 type WidthBounds = { min: number; initial: number; max: number; storageKey: string };
 
-const COLLAPSED_NAV_BOUNDS: WidthBounds = {
-  min: COLLAPSED_NAV_MIN,
-  initial: COLLAPSED_NAV_DEFAULT,
-  max: COLLAPSED_NAV_MAX,
-  storageKey: COLLAPSED_NAV_STORAGE_KEY,
-};
 const SIDEBAR_BOUNDS: WidthBounds = {
   min: SIDEBAR_WIDTH_MIN,
   initial: SIDEBAR_WIDTH_DEFAULT,
@@ -77,11 +68,6 @@ function readWidth(b: WidthBounds): number {
 
 export function useWorkspaceSidebarWidth() {
   return useResizableWidth(SIDEBAR_BOUNDS);
-}
-
-/** Width of the icon-only navigation rail. */
-export function useCollapsedNavWidth() {
-  return useResizableWidth(COLLAPSED_NAV_BOUNDS);
 }
 
 /**
@@ -462,7 +448,7 @@ type ProjectPickerProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: (id: string) => void;
-  onCreate: (name: string, folders: string[], link?: string) => void;
+  onCreate: (name: string, folders: string[]) => void;
   /** Opens the app's own dialog, which offers the repositories on the list. */
   onNew?: () => void;
   onOpenContext: (id: string) => void;
@@ -642,18 +628,11 @@ export function ProjectListPanel({
                   }
                   onClick={() => s.pick(p.id)}
                 >
-                  <BookOpenIcon
-                    className={
-                      isLocked(p)
-                        ? 'size-4 shrink-0 text-destructive'
-                        : 'size-4 shrink-0 opacity-60'
-                    }
-                    aria-label={isLocked(p) ? 'Locked' : undefined}
-                  />
+                  <BookOpenIcon className="size-4 shrink-0 opacity-60" />
                   <span className="min-w-0 flex-1 truncate font-normal leading-relaxed">
                     {p.name}
                   </span>
-                  {!isLocked(p) && !isActive(p) && (
+                  {!isActive(p) && (
                     <span
                       className="size-2 shrink-0 rounded-full border border-muted-foreground/50"
                       title="Monitoring paused"

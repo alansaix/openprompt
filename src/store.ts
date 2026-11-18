@@ -21,6 +21,8 @@ export type Prompt = {
   /** Git branch and short commit at the moment it was captured (see git.rs). */
   branch?: string;
   commit?: string;
+  /** The name of the batch it is in; none while it is in main. */
+  batch?: string | null;
 };
 export type Project = {
   id: string;
@@ -33,8 +35,6 @@ export type Project = {
   path?: string;
   /** Whether this project is being monitored. */
   active?: boolean;
-  /** Over the plan's project cap. Computed on `get_store`, never stored. */
-  locked?: boolean;
   /** When false, Enhance and agents skip this project's saved context. Missing means on. */
   contextOn?: boolean;
   /** When false, Enhance skips indexed files. Missing means on. */
@@ -42,56 +42,15 @@ export type Project = {
   /** User-added file/folder roots for the project index. */
   indexPaths?: string[];
   /**
-   * Account-wide id (src-tauri/src/identity.rs): the same on every device that
-   * holds this project, and what openprompt.tech counts its usage under. `id`
-   * stays this device's own.
+   * Account-wide id (src-tauri/src/identity.rs): what Pithub knows the project
+   * by. A project brought from another device keeps that device's. `id` stays
+   * this device's own.
    */
   uid?: string;
-  /** False once the user linked it, or kept it separate, by hand. */
-  autoLink?: boolean;
   /** Folder → repository id: `g…` from git history, or a UUID outside git. */
   repos?: Record<string, string>;
 };
 
-/** Another device of this account, as its last usage sync described it. */
-export type AccountDevice = {
-  deviceId: string;
-  os: string | null;
-  appVersion: string | null;
-  syncedAt: string | null;
-};
-
-/** A project on the account's other devices, against one on this device. */
-export type ProjectMatch = {
-  uid: string;
-  name: string;
-  devices: string[];
-  repos: { id: string; name: string; git: boolean; devices: string[] }[];
-  /** Folder names of the repositories it has in common with this one. */
-  shared: string[];
-  sameName: boolean;
-  /** The same name and a repository in common: plainly the same project. */
-  plain: boolean;
-};
-
-/** A project as the account's devices know it - its Devices settings. */
-export type ProjectIdentity = {
-  uid: string;
-  since: number;
-  autoLink: boolean;
-  repos: { folder: string; name: string; id: string; git: boolean }[];
-  device: { id: string; os: string };
-  syncOn: boolean;
-  /** Set when the other devices could not be read; the rest below is then missing. */
-  error: string | null;
-  devices?: AccountDevice[];
-  /** The other devices holding this same project. */
-  linked?: ProjectMatch | null;
-  /** Projects there that may be this one. */
-  suggestions?: ProjectMatch[];
-  /** Every project there not already on this device, for linking by hand. */
-  others?: { uid: string; name: string; devices: string[] }[];
-};
 export type Settings = {
   autostart: boolean;
   background: boolean;
@@ -139,15 +98,9 @@ export function retainPrompts(prev: Store, next: Store, projectId: string): Stor
   };
 }
 
-/** Changes when the open project's prompts, files, or plan do. */
+/** Changes when the open project's prompts or files do. */
 export const storeRevision = (projectId: string) =>
   invoke<string>('store_revision', { forProject: projectId });
-
-export { PRIVACY_URL, TERMS_URL } from '@/lib/legal';
-
-/** Whether this build's policy was accepted; onboarding reruns if not. */
-export const legalAccepted = (version: string) =>
-  invoke<{ accepted: boolean; version: string; acceptedAt: number }>('legal_accepted', { version });
 
 // -- permissions: what the user has agreed to (see permissions.rs) --
 
@@ -158,33 +111,6 @@ export const grantPermission = (key: string) =>
   invoke<PermissionState>('permission_grant', { key }).then(captureChanged);
 export const revokePermission = (key: string) =>
   invoke<PermissionState>('permission_revoke', { key }).then(captureChanged);
-
-/** The metered operations: a daily allowance each, whichever model writes it. */
-export type MeteredOp = 'commit' | 'enhance' | 'wording';
-
-/** Plan and quota from the website (see `lib/quota.ts` in openprompt-web). */
-export type AccountState = {
-  /** `team` is a seat on someone's team plan - or, for its root user, the team. */
-  tier: 'free' | 'pro' | 'team';
-  used: Record<MeteredOp, number>;
-  limits: Record<MeteredOp, number | null>;
-  remaining: Record<MeteredOp, number | null>;
-  projects: { count: number; limit: number | null };
-  features: { promptContext: boolean; codebaseIndexing: boolean };
-  /** Set only on the team plan: which team, and whether this account runs it. */
-  team?: { teamId: string; owner: boolean } | null;
-  /** When the daily allowances start over; null offline, before any window began. */
-  resetsAt: string | null;
-  resetSeconds: number;
-  stale?: boolean;
-};
-
-/** `refresh` forces a fetch rather than answering from the ~30s cache. */
-export const accountState = (refresh = false) => invoke<AccountState>('account_state', { refresh });
-
-/** Debounced plan check - same path the app uses on project and git events. */
-export const ACCOUNT_EVENT = 'account';
-export const syncAccount = () => invoke<AccountState>('account_sync');
 
 /**
  * Fired in this window when what capture reads may have changed: a tool or
@@ -261,24 +187,8 @@ export const saveSettings = (patch: Partial<Settings>) =>
 export const projectFolders = (p: Project): string[] =>
   p.folders?.length ? p.folders : p.path ? [p.path] : [];
 
-/**
- * `link` is what the user chose about their other devices: the uid of the
- * project to join, `''` to keep this one separate, or undefined when there was
- * nothing to choose.
- */
-export const createProject = (name: string, folders: string[], link?: string) =>
-  invoke<Store>('create_project', { name, folders, link: link ?? null });
-/** This project across the account's devices. `refresh` skips the last minute's copy. */
-export const projectIdentity = (id: string, refresh = false) =>
-  invoke<ProjectIdentity>('project_identity', { id, refresh });
-/** Projects on the other devices a project about to be created may be. */
-export const projectMatches = (name: string, folders: string[]) =>
-  invoke<{ suggestions: ProjectMatch[]; devices: AccountDevice[]; error: string | null }>(
-    'project_matches',
-    { name, folders }
-  );
-export const linkProject = (id: string, uid: string) => invoke<Store>('link_project', { id, uid });
-export const unlinkProject = (id: string) => invoke<Store>('unlink_project', { id });
+export const createProject = (name: string, folders: string[]) =>
+  invoke<Store>('create_project', { name, folders });
 /** What the New Repository form fills in, mirroring GitHub Desktop's dialog. */
 export type NewRepository = {
   name: string;
@@ -324,9 +234,7 @@ export const projectOfRepo = (projects: Project[], folder: string) =>
   projects.find(p => projectFolders(p).includes(folder));
 
 /** Missing `active` means monitored - keeps pre-existing projects working. */
-export const isActive = (p: Project) => p.active !== false && !p.locked;
-/** Over the plan's cap: still listed, still on disk, but not workable. */
-export const isLocked = (p: Project) => p.locked === true;
+export const isActive = (p: Project) => p.active !== false;
 export const setProjectActive = (id: string, active: boolean) =>
   invoke<Store>('set_project_active', { id, active });
 
@@ -361,7 +269,7 @@ export const revertChange = (changeId: string) =>
   invoke<{ reverted: string[]; skipped: string[] }>('revert_change', { changeId });
 
 // Usage tab (usage.rs): every prompt of a project as a compact row - tokens,
-// file changes and the commit that carried them - plus each repo's branches.
+// file changes, its pit batch and pit commit. Nothing of git's.
 /** `[path index, folder index, lines added, lines removed, reverted]` */
 export type UsageFile = [number, number | null, number, number, 0 | 1];
 export type UsagePrompt = {
@@ -370,12 +278,8 @@ export type UsagePrompt = {
   at: number;
   /** The prompt's opening characters. */
   text: string;
-  /** Branch it was typed on (null outside a repo or before branches were stamped). */
-  branch: string | null;
   /** Index into `UsageReport.folders`. */
   folder: number | null;
-  /** Short HEAD commit when it was typed. */
-  head: string | null;
   model: string | null;
   input: number;
   output: number;
@@ -384,34 +288,11 @@ export type UsagePrompt = {
   requests: number;
   /** The tool reported tokens for this prompt; false = none known. */
   tallied: boolean;
+  /** The name of the pit batch it is in. Null is the project's main. */
+  batch: string | null;
   files: UsageFile[];
-  /** Full hash of the first commit after it that carried its files. */
+  /** The pit commit it is in; null = not committed. */
   commit: string | null;
-};
-export type UsageBranch = {
-  name: string;
-  at: number;
-  current: boolean;
-  default: boolean;
-  merged: boolean;
-  /** Commits of its own (not on the default branch) since the first prompt. */
-  commits: number;
-  /** The newest of those, full hashes, newest first. */
-  recent: string[];
-};
-export type UsageRepo = {
-  folder: number;
-  isRepo: boolean;
-  current?: string | null;
-  default?: string | null;
-  branches: UsageBranch[];
-};
-export type UsageCommit = {
-  short: string;
-  subject: string;
-  at: number;
-  folder: number;
-  files: number;
 };
 export type UsageReport = {
   generatedAt: number;
@@ -420,56 +301,167 @@ export type UsageReport = {
   folders: string[];
   paths: string[];
   prompts: UsagePrompt[];
-  repos: UsageRepo[];
-  commits: Record<string, UsageCommit>;
 };
 export const getUsage = (projectId: string) => invoke<UsageReport>('get_usage', { projectId });
 
-/** Syncing those numbers (counts only) to openprompt.tech - usage_sync.rs. */
-export type UsageSyncStatus = {
-  enabled: boolean;
-  signedIn: boolean;
+/**
+ * The connection to Pithub and what a push sends to it - pithub.rs,
+ * pithub_sync.rs. It is the app's one sync, and it sends prompts and code.
+ */
+export type PithubStatus = {
+  /** Pithub's address: the one connected to, else the one to offer. */
+  url: string;
+  connected: boolean;
+  email: string | null;
   lastSyncAt: number | null;
   lastError: string | null;
-  /** Project-days the website has from this device. */
-  days: number;
-  /** When usage last started over (epoch ms), here or for the whole account. Null if never. */
-  countedFrom: number | null;
-  /** Reset here, but the website's copy is still to be deleted on the next sync. */
-  resetPending: boolean;
+  /** Parts of the snapshot Pithub has from this device. */
+  parts: number;
+  syncing: boolean;
 };
-export const usageSyncStatus = () => invoke<UsageSyncStatus>('usage_sync_status');
+export const pithubStatus = () => invoke<PithubStatus>('pithub_status');
+/** Opens the browser and resolves when the user has signed in to Pithub. */
+export const connectPithub = (url: string) => invoke<PithubStatus>('pithub_connect', { url });
+export const cancelPithubConnect = () => invoke<void>('pithub_cancel_connect');
+export const disconnectPithub = () => invoke<PithubStatus>('pithub_disconnect');
 
-/**
- * What a team owner lets this seat do (policy.rs; the contract is openprompt-web
- * lib/shared/team-rules.ts). Each rule is also enforced in its command.
- */
-export type TeamRuleKey =
-  | 'deletePrompts'
-  | 'deleteProjects'
-  | 'connectGitHub'
-  | 'connectApps'
-  | 'pauseProjects'
-  | 'changeCapture'
-  /** Enforced in the app (export is a download from this window), not a command. */
-  | 'exportPrompts';
-export type TeamRules = {
-  /** A team's rules are in force on this app. */
-  managed: boolean;
-  deny: TeamRuleKey[];
-  /** GitHub `owner/repo` a project folder must be a clone of; null = any folder. */
-  repos: string[] | null;
-  /** Email of the account whose team set them; only that account can lift them. */
-  from: string | null;
+/** One of the account's projects against this device - pithub_sync.rs `account`. */
+export type AccountProject = {
+  uid: string;
+  name: string;
+  prompts: number;
+  /** The project here with this uid, if there is one. */
+  localId: string | null;
+  repos: {
+    id: string;
+    name: string;
+    /** `github.com/owner/repo`, or empty when it has no remote. */
+    remote: string;
+    /** Where it is on this device, if it is here. */
+    folder: string | null;
+  }[];
 };
-export const teamRules = () => invoke<TeamRules>('team_rules');
-/** Rejects with the reason when a folder is not a clone of a repository the team lists. */
-export const teamCheckFolders = (folders: string[]) =>
-  invoke<void>('team_check_folders', { folders });
-export const setUsageSync = (on: boolean) => invoke<UsageSyncStatus>('usage_sync_set', { on });
-export const syncUsageNow = () => invoke<UsageSyncStatus>('usage_sync_now');
-/** Count usage from now on this device, and delete what it synced to openprompt.tech. */
-export const resetUsage = () => invoke<UsageSyncStatus>('usage_reset');
+export type PithubAccount = { projects: AccountProject[]; github: boolean };
+export const pithubAccount = () => invoke<PithubAccount>('pithub_account');
+/** Clone what is missing into `destDir`, make the project here, copy its earlier prompts. */
+export const restoreFromPithub = (uid: string, destDir: string) =>
+  invoke<{ cloned: string[]; skipped: string[]; prompts: number }>('pithub_restore', {
+    uid,
+    destDir,
+  });
+
+/** Count usage from now on this device. Prompts stay. */
+/** Start one project's usage over on this device. Its prompts and batches stay. */
+export const resetUsage = (projectId: string) =>
+  invoke<{ countedFrom: number }>('usage_reset', { projectId });
+
+// -- pit: a project's prompts in batches, and the commits made in them (pit.rs).
+// -- A pit commit is a message over some prompts. Nothing of git's is here.
+
+export type PitPrompt = {
+  id: string;
+  /** Its first 240 characters. */
+  text: string;
+  source: string;
+  at: number;
+  model: string | null;
+  tokens: number;
+  files: number;
+  /** False for one another device captured, copied here by a fetch. */
+  own: boolean;
+  /** The pit commit it is in. Null while it is in none. */
+  commit: string | null;
+};
+
+export type PitUsage = {
+  model: string;
+  input: number;
+  output: number;
+  cached: number;
+  requests: number;
+  prompts: number;
+};
+
+/** What a set of prompts adds up to. */
+export type PitTotals = {
+  prompts: number;
+  files: number;
+  added: number;
+  removed: number;
+  tokens: number;
+  usage: PitUsage[];
+};
+
+/** A batch. Main is every prompt in no other batch: its `id` is null. */
+export type PitBatch = PitTotals & {
+  id: string | null;
+  title: string;
+  /** New prompts join the current batch. */
+  current: boolean;
+  createdAt?: number;
+  /** When the project was last pushed with it. Main goes by the project's. */
+  pushedAt?: number | null;
+  /** How many commits it has, and how many of its prompts are in none. */
+  commits: number;
+  uncommitted: number;
+};
+
+/** A pit commit: a message over the prompts of a batch that were in no commit yet. */
+export type PitCommit = PitTotals & { id: string; message: string; at: number };
+
+/** A file a batch's prompts changed: its repository's name and its path there. */
+export type PitFile = {
+  repo: string;
+  path: string;
+  added: number;
+  removed: number;
+  prompts: number;
+};
+
+export type PitStatus = {
+  project: string;
+  /** Whether the app is connected to Pithub, so a push can go. */
+  pithub: boolean;
+  main: PitBatch;
+  /** The made batches, newest first: `pit log`. */
+  batches: PitBatch[];
+  /** When this device last pushed the project to Pithub, if ever. */
+  pushedAt: number | null;
+  /** This device's prompts captured since then. */
+  waiting: number;
+};
+
+export const pitStatus = (projectId: string) => invoke<PitStatus>('pit_status', { projectId });
+/** `pit batch <name>`: make a batch, and check it out if `current`. */
+export const pitCreateBatch = (projectId: string, title: string, current: boolean) =>
+  invoke<{ batch: string; prompts: number }>('pit_create_batch', { projectId, title, current });
+/** `pit checkout`: the batch new prompts join. Null is main. */
+export const pitCheckout = (projectId: string, batchId: string | null) =>
+  invoke<void>('pit_checkout', { projectId, batchId });
+/** Move prompts into a batch of their project. Null is main. */
+export const pitMoveToBatch = (projectId: string, ids: string[], batchId: string | null) =>
+  invoke<number>('pit_move_to_batch', { projectId, ids, batchId });
+/** Delete a made batch. Its prompts go back to main. */
+export const pitDeleteBatch = (batchId: string) => invoke<number>('pit_delete_batch', { batchId });
+/** `pit push`: send the project to Pithub. It pushes no code. */
+export const pitPush = (projectId: string) =>
+  invoke<{ sent: number; pushedAt: number }>('pit_push', { projectId });
+/** `pit fetch`: what the account's other devices pushed for the project. */
+export const pitFetch = (projectId: string) =>
+  invoke<{ prompts: number }>('pit_fetch', { projectId });
+/** `pit show`: one batch with its commits, prompts and files. Null is main. */
+export const pitShow = (projectId: string, batchId: string | null) =>
+  invoke<PitBatch & { commitList: PitCommit[]; promptList: PitPrompt[]; fileList: PitFile[] }>(
+    'pit_show',
+    { projectId, batchId }
+  );
+/** `pit commit`: the batch's prompts in no commit yet, under one message. Null is main. */
+export const pitCommit = (projectId: string, batchId: string | null, message: string) =>
+  invoke<{ commit: string; prompts: number }>('pit_commit', { projectId, batchId, message });
+/** Undo a commit. Returns how many prompts are in no commit again. */
+export const pitUndoCommit = (commitId: string) => invoke<number>('pit_undo_commit', { commitId });
+export const pitMovePrompts = (ids: string[], projectId: string) =>
+  invoke<number>('pit_move_prompts', { ids, projectId });
 
 // Git working-tree of watched folders (git.rs). Not FileChange — trees can differ.
 
@@ -644,29 +636,7 @@ export type LimitWindow = {
   used?: number;
   limit?: number;
 };
-/** Tokens and requests over the last 5 hours / week, counted from Claude's session logs. */
-export type MeasuredUsage = {
-  tokens5h: number;
-  requests5h: number;
-  tokens7d: number;
-  requests7d: number;
-};
-/** A tool's own plan and limits, as it reports them on this machine (limits.rs). */
-export type ToolLimits = {
-  id: string;
-  label: string;
-  /** Subscription tier ("Pro", "Plus", "Max"…), or null when it names none. */
-  plan: string | null;
-  windows: LimitWindow[];
-  /** Claude only, when its usage endpoint gave no windows. */
-  measured: MeasuredUsage | null;
-  /** Why there are no windows, when there are none. */
-  note: string | null;
-};
-/** Every tool found on this machine. `refresh` reads the providers again. */
-export const toolLimits = (refresh = false) => invoke<ToolLimits[]>('tool_limits', { refresh });
-
-/** Commit message for selected files: hosted, or from the prompts that changed them. */
+/** Commit message for selected files: from the model on Pithub, or from the prompts that changed them. */
 export const suggestCommit = (folder: string, paths: string[]) =>
   invoke<{
     summary: string;
@@ -852,7 +822,6 @@ export const syncContext = (projectId: string) =>
 // ---- Usage notch: the pill pinned to the screen edge (see src-tauri/src/notch) ----
 
 export type NotchSize = 'small' | 'medium' | 'large';
-export type NotchWeeklyRing = 'off' | 'inside' | 'outside';
 export type NotchEdge = 'left' | 'right';
 export type NotchConfig = {
   visible: boolean;
@@ -861,7 +830,6 @@ export type NotchConfig = {
   size: NotchSize;
   /** Screen edge the pill sits on. */
   edge: NotchEdge;
-  weeklyRing: NotchWeeklyRing;
   /** Tools that get a cell; empty means every one found on this machine. */
   agents: string[];
   /** "Hide for 1 hour" - epoch ms, 0 when not hidden. */
@@ -878,8 +846,6 @@ export type NotchCell = {
   windows: LimitWindow[];
   /** Index of the window the ring shows. */
   headline: number | null;
-  /** Index of the weekly window, for the optional second ring. */
-  weekly: number | null;
   fetchedAt: number;
   note: string;
   state: NotchWorkState;

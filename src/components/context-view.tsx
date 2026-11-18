@@ -8,7 +8,6 @@ import {
   FolderIcon,
   FolderPlusIcon,
   LayersIcon,
-  MonitorSmartphoneIcon,
   PauseIcon,
   PlayIcon,
   PlusIcon,
@@ -64,7 +63,6 @@ import {
   setProjectContext,
   syncContext,
   isActive,
-  isLocked,
   type GitInfo,
   type IndexDetails,
   type IndexProgress,
@@ -75,11 +73,9 @@ import {
   type Store,
 } from '@/store';
 import { exportProjectPrompts } from '@/lib/export-prompts';
-import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { MAX_PROJECT_FOLDERS, MAX_PROJECT_NAME_LEN } from '@/components/create-project-dialog';
 import { IdeIndexNotice } from '@/components/ide-index-card';
 import { IndexRepos } from '@/components/index-details';
-import { ProjectDevices } from '@/components/project-devices';
 import { fmtInt } from '@/lib/usage';
 import {
   SettingsSection,
@@ -91,12 +87,11 @@ import {
 /** General actions share one width so Pause, Export, and Delete line up. */
 const settingsActionClass = 'w-48 shrink-0';
 
-type ProjectSettingsNavId = 'general' | 'folders' | 'devices' | 'index';
+type ProjectSettingsNavId = 'general' | 'folders' | 'index';
 
 const PROJECT_SETTINGS_NAV: { id: ProjectSettingsNavId; label: string; icon: LucideIcon }[] = [
   { id: 'general', label: 'General', icon: Settings2Icon },
   { id: 'folders', label: 'Folders', icon: FolderIcon },
-  { id: 'devices', label: 'Devices', icon: MonitorSmartphoneIcon },
   { id: 'index', label: 'Index', icon: LayersIcon },
 ];
 
@@ -203,9 +198,6 @@ export function ContextView({
     [gitRepos]
   );
 
-  // A team that lists its repositories allows only clones of them as folders.
-  const rules = useTeamRules();
-  const listed = rules.repos;
   const saveFolders = async (next: string[]) => {
     try {
       onStore(await setProjectFolders(project.id, next));
@@ -396,7 +388,6 @@ export function ContextView({
   };
 
   const monitoringOn = isActive(project);
-  const pauseLocked = monitoringOn && !rules.can('pauseProjects');
 
   const enabled = ctx?.enabled ?? true;
   const paths = ctx?.paths ?? [];
@@ -472,8 +463,6 @@ export function ContextView({
                   <Button
                     variant="outline"
                     className={settingsActionClass}
-                    disabled={isLocked(project) || pauseLocked}
-                    title={pauseLocked ? LOCKED_BY_TEAM : undefined}
                     onClick={() => void onToggleActive(project.id, !monitoringOn)}
                   >
                     {monitoringOn ? <PauseIcon /> : <PlayIcon />}
@@ -481,54 +470,50 @@ export function ContextView({
                   </Button>
                 </SettingsSection>
 
-                {rules.can('exportPrompts') && (
-                  <SettingsSection
-                    title="Export prompts"
-                    description="Download the prompts in this project as a file."
-                  >
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        variant="outline"
-                        className={settingsActionClass}
-                        onClick={() => exportPrompts('md')}
-                      >
-                        <DownloadIcon />
-                        Markdown (.md)
-                      </Button>
-                      <Button
-                        variant="outline"
-                        className={settingsActionClass}
-                        onClick={() => exportPrompts('txt')}
-                      >
-                        <DownloadIcon />
-                        Text (.txt)
-                      </Button>
-                    </div>
-                  </SettingsSection>
-                )}
-
-                {rules.can('deleteProjects') && (
-                  <SettingsSection
-                    title="Delete project"
-                    description="Permanently delete this project and all of its prompts."
-                  >
+                <SettingsSection
+                  title="Export prompts"
+                  description="Download the prompts in this project as a file."
+                >
+                  <div className="flex flex-wrap gap-2">
                     <Button
-                      variant="destructive"
+                      variant="outline"
                       className={settingsActionClass}
-                      onClick={() => setConfirmDeleteProject(true)}
+                      onClick={() => exportPrompts('md')}
                     >
-                      <Trash2Icon />
-                      Delete project
+                      <DownloadIcon />
+                      Markdown (.md)
                     </Button>
-                  </SettingsSection>
-                )}
+                    <Button
+                      variant="outline"
+                      className={settingsActionClass}
+                      onClick={() => exportPrompts('txt')}
+                    >
+                      <DownloadIcon />
+                      Text (.txt)
+                    </Button>
+                  </div>
+                </SettingsSection>
+
+                <SettingsSection
+                  title="Delete project"
+                  description="Permanently delete this project and all of its prompts."
+                >
+                  <Button
+                    variant="destructive"
+                    className={settingsActionClass}
+                    onClick={() => setConfirmDeleteProject(true)}
+                  >
+                    <Trash2Icon />
+                    Delete project
+                  </Button>
+                </SettingsSection>
               </>
             )}
 
             {section === 'folders' && (
               <SettingsSection
                 title="Project folders"
-                description="Prompts are saved here only when they were typed in a repository already added to OpenPrompt."
+                description="The repositories this project monitors."
               >
                 <div className="space-y-3">
                   {folders.map(f => (
@@ -572,8 +557,7 @@ export function ContextView({
                     </p>
                   ) : freeRepos.length === 0 ? (
                     <p className="text-xs text-muted-foreground">
-                      Every repository in OpenPrompt is already on a project. Add another on the
-                      Repos tab to monitor it here.
+                      Every repository is on a project. Add one in Repos.
                     </p>
                   ) : (
                     <ul className="divide-y rounded-md border">
@@ -594,17 +578,9 @@ export function ContextView({
                       ))}
                     </ul>
                   )}
-                  {listed && (
-                    <p className="text-xs text-muted-foreground">
-                      Your team allows only clones of its repositories:{' '}
-                      {listed.length ? listed.join(', ') : 'none listed yet'}.
-                    </p>
-                  )}
                 </div>
               </SettingsSection>
             )}
-
-            {section === 'devices' && <ProjectDevices project={project} onStore={onStore} />}
 
             {section === 'index' && (
               <SettingsSection
@@ -630,8 +606,7 @@ export function ContextView({
                         Send with Enhance
                       </Label>
                       <p className={settingsBodyTextClass}>
-                        Include this project&apos;s saved context in Enhance. Off pauses it without
-                        deleting anything.
+                        Use this project&apos;s context in Enhance.
                       </p>
                     </div>
                   </div>

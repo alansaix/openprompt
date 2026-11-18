@@ -1,46 +1,46 @@
 // The Usage tab: how each AI tool was used to build this project - totals,
-// activity over time, per tool and model, and per branch (the feature each
-// branch built), down to the commits that carried each prompt's work.
+// activity over time, per tool and model, and per pit batch, down to each
+// batch's prompts. It shows the checked-out batch, as Captures does, or every
+// batch. Nothing of git's: pit and git are kept apart.
 
 import * as React from 'react';
+import { createPortal } from 'react-dom';
 import {
+  CalendarIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  GitBranchIcon,
-  GitCommitHorizontalIcon,
+  LayersIcon,
   RefreshCwIcon,
-  XIcon,
+  RotateCcwIcon,
 } from 'lucide-react';
+import { toast } from 'sonner';
 
-import { Badge } from '@/components/ui/badge';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import {
-  PaneEmpty,
-  folderBasename,
-  groupFileChanges,
-  sourceMeta,
-} from '@/components/workspace/shared';
+import { PaneEmpty, groupFileChanges, sourceMeta } from '@/components/workspace/shared';
 import {
   METRIC_LABELS,
-  NO_BRANCH,
   RANGES,
   RANGE_LABELS,
   TOKEN_TOOLS,
-  branchCommits,
-  branchKey,
-  branchMenuGroups,
-  branchParts,
-  byBranch,
+  byBatch,
   byTool,
   filterPrompts,
   fmtAgo,
@@ -56,14 +56,13 @@ import {
   niceTicks,
   seriesByModel,
   shadedModels,
-  span,
   timeline,
   toolColor,
   toolOf,
   topFiles,
   totals,
   type FileRow,
-  type BranchRow,
+  type BatchRow,
   type Bucket,
   type Metric,
   type Range,
@@ -73,12 +72,16 @@ import {
   type Unit,
 } from '@/lib/usage';
 import { cn } from '@/lib/utils';
-import { getUsage, windowOnScreen, type UsagePrompt, type UsageReport } from '@/store';
+import { getUsage, resetUsage, windowOnScreen, type UsagePrompt, type UsageReport } from '@/store';
 
-/** How often the open tab re-reads the report. Each read runs a few git commands. */
+/** How often the open tab re-reads the report. */
 const REFRESH_MS = 30_000;
 const RANGE_KEY = 'openprompt:usage-range';
 const METRIC_KEY = 'openprompt:usage-metric';
+const SCOPE_KEY = 'openprompt:usage-scope';
+/** The checked-out batch's usage, or every batch's. */
+type Scope = 'batch' | 'all';
+const SCOPES: Scope[] = ['batch', 'all'];
 
 function stored<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
   try {
@@ -164,9 +167,13 @@ type Props = {
   projectId: string;
   /** Show one prompt's file changes (the workspace's prompt pane). */
   onOpenPrompt: (prompt: UsagePrompt, folder: string | null) => void;
+  /** The batch checked out in the Batches pane ('' is main); null until it is known. */
+  checkedOut: string | null;
+  /** The workspace top bar's slot for the batch tabs. */
+  toolbar: HTMLElement | null;
 };
 
-export function UsagePane({ projectId, onOpenPrompt }: Props) {
+export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Props) {
   const [report, setReport] = React.useState<UsageReport | null>(
     () => usageCache.get(projectId) ?? null
   );
@@ -177,12 +184,14 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
   const [tool, setToolOnly] = React.useState<Tool | 'all'>('all');
   /** One model of `tool`, or all of them. */
   const [model, setModel] = React.useState<string | 'all'>('all');
+  const [scope, setScope] = React.useState<Scope>(() => stored(SCOPE_KEY, SCOPES, 'batch'));
+  /** The batch the figures are cut to; null is every batch. */
+  const batch = scope === 'batch' ? checkedOut : null;
   const setTool = (t: Tool | 'all', m: string | 'all' = 'all') => {
     setToolOnly(t);
     setModel(m);
   };
-  const [branch, setBranch] = React.useState<string | 'all'>('all');
-  const scroller = React.useRef<HTMLDivElement>(null);
+  const [confirmReset, setConfirmReset] = React.useState(false);
 
   const load = React.useCallback(() => {
     const quiet = usageCache.has(projectId);
@@ -202,9 +211,8 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
     setReport(cached);
     setLoading(!cached);
     setTool('all');
-    setBranch('all');
     void load();
-    // Not while the window is in the tray: each read starts git processes.
+    // Not while the window is in the tray: no one is looking.
     const t = setInterval(
       () =>
         void windowOnScreen().then(on => {
@@ -218,21 +226,10 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
   const now = report?.generatedAt ?? Date.now();
   const all = report?.prompts ?? [];
   const shown = React.useMemo(
-    () => filterPrompts(all, { range, tool, model, branch }, now),
-    [all, range, tool, model, branch, now]
-  );
-  // The branch menu lists what the range and tool leave, whatever branch is picked.
-  const branchChoices = React.useMemo(
-    () =>
-      byBranch(filterPrompts(all, { range, tool, model, branch: 'all' }, now), report?.repos ?? []),
-    [all, range, tool, model, now, report?.repos]
+    () => filterPrompts(all, { range, tool, model, batch }, now),
+    [all, range, tool, model, batch, now]
   );
   const toolChoices = React.useMemo(() => byTool(all), [all]);
-
-  const pickBranch = (key: string | 'all') => {
-    setBranch(key);
-    scroller.current?.scrollTo({ top: 0 });
-  };
 
   if (!report) {
     return (
@@ -253,27 +250,38 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {/* The batch tabs sit in the workspace's top bar, as Batches' Fetch and Push do. */}
+      {toolbar &&
+        checkedOut !== null &&
+        createPortal(
+          <div className="flex h-full shrink-0 items-center border-r bg-card px-2">
+            <Segmented
+              label="Batches"
+              value={scope}
+              options={SCOPES}
+              labels={{ batch: checkedOut || 'main', all: 'All batches' }}
+              titles={{
+                batch: `${checkedOut || 'main'}, the batch checked out in the Batches pane`,
+                all: 'Every batch of this project',
+              }}
+              onChange={v => {
+                setScope(v);
+                remember(SCOPE_KEY, v);
+              }}
+            />
+          </div>,
+          toolbar
+        )}
       {/* One filter row; every figure below is this slice. */}
       <div className="flex h-11 shrink-0 items-center gap-2 overflow-x-auto overscroll-x-contain border-b bg-card px-3 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        <Segmented
-          label="Time range"
+        <RangeFilter
           value={range}
-          options={RANGES}
-          labels={{ '7d': '7 days', '30d': '30 days', '90d': '90 days', all: 'All time' }}
-          titles={RANGE_LABELS}
           onChange={r => {
             setRange(r);
             remember(RANGE_KEY, r);
           }}
         />
         <ToolFilter value={tool} model={model} options={toolChoices} onChange={setTool} />
-        <BranchFilter
-          value={branch}
-          rows={branchChoices}
-          folders={report.folders}
-          repos={report.repos}
-          onChange={pickBranch}
-        />
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <Segmented
             label="Measure"
@@ -295,10 +303,45 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
           >
             <RefreshCwIcon className={cn(loading && 'animate-spin')} />
           </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            title="Reset this project's usage…"
+            aria-label="Reset this project's usage"
+            onClick={() => setConfirmReset(true)}
+          >
+            <RotateCcwIcon />
+          </Button>
         </div>
       </div>
+      <AlertDialog open={confirmReset} onOpenChange={setConfirmReset}>
+        <AlertDialogContent className="data-[size=default]:sm:max-w-md">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Reset this project&apos;s usage?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Usage counts from now. Prompts and batches stay. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="h-9 bg-destructive text-white hover:bg-destructive/90"
+              onClick={() =>
+                resetUsage(projectId)
+                  .then(() => {
+                    toast('Usage reset for this project');
+                    return load();
+                  })
+                  .catch(e => toast.error(String(e)))
+              }
+            >
+              Reset usage
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
-      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto">
         {/* A refetch keeps the frame: the last render dims, nothing jumps. */}
         <div
           className={cn(
@@ -315,17 +358,17 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
           {all.length === 0 && report.countedFrom ? (
             <PaneEmpty
               title="No AI usage since the reset"
-              description={`Usage counts from ${fmtMoment(report.countedFrom)}. Prompts from before stay in Captures; they just aren't counted here.`}
+              description={`Counting from ${fmtMoment(report.countedFrom)}.`}
             />
           ) : all.length === 0 ? (
             <PaneEmpty
               title="No AI usage yet"
-              description="Prompts you send in Claude, Cursor, Codex, VS Code, Antigravity and Copilot CLI show up here with the tokens they used, the code they changed and the branch it went into."
+              description="Prompts from your AI tools show up here."
             />
           ) : shown.length === 0 ? (
             <PaneEmpty
               title="Nothing in this slice"
-              description="No prompts match this time range, tool, model and branch."
+              description="No prompts match this batch, time range, tool and model."
             >
               <Button
                 variant="outline"
@@ -333,7 +376,7 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
                 onClick={() => {
                   setRange('all');
                   setTool('all');
-                  setBranch('all');
+                  setScope('all');
                 }}
               >
                 Show everything
@@ -346,9 +389,6 @@ export function UsagePane({ projectId, onOpenPrompt }: Props) {
               range={range}
               metric={metric}
               now={now}
-              branch={branch}
-              branchRow={branchChoices.find(b => b.key === branch) ?? null}
-              onBranch={pickBranch}
               onTool={(t, m = 'all') =>
                 tool === t && model === m ? setTool('all') : setTool(t, m)
               }
@@ -367,9 +407,6 @@ function Dashboard({
   range,
   metric,
   now,
-  branch,
-  branchRow,
-  onBranch,
   onTool,
   onOpenPrompt,
 }: {
@@ -378,16 +415,13 @@ function Dashboard({
   range: Range;
   metric: Metric;
   now: number;
-  branch: string | 'all';
-  branchRow: BranchRow | null;
-  onBranch: (key: string | 'all') => void;
   onTool: (t: Tool, model?: string) => void;
   onOpenPrompt: Props['onOpenPrompt'];
 }) {
   const [split, setSplit] = React.useState<Split>('tool');
   const t = React.useMemo(() => totals(prompts), [prompts]);
   const tools = React.useMemo(() => byTool(prompts), [prompts]);
-  const branches = React.useMemo(() => byBranch(prompts, report.repos), [prompts, report.repos]);
+  const batches = React.useMemo(() => byBatch(prompts), [prompts]);
   const series = React.useMemo(
     () => timeline(prompts, range, now, split === 'model' ? seriesByModel(tools) : undefined),
     [prompts, range, now, split, tools]
@@ -402,16 +436,6 @@ function Dashboard({
 
   return (
     <>
-      {branch !== 'all' && (
-        <BranchBanner
-          branchKey={branch}
-          row={branchRow}
-          report={report}
-          now={now}
-          onClear={() => onBranch('all')}
-        />
-      )}
-
       <div className="grid grid-cols-2 gap-3 @3xl:grid-cols-4">
         <Stat
           label="Prompts"
@@ -455,13 +479,11 @@ function Dashboard({
         />
         <Stat
           label="Committed"
-          value={t.changed ? `${fmtInt(t.committed)} of ${fmtInt(t.changed)}` : '-'}
+          value={`${fmtInt(t.committed)} of ${fmtInt(t.prompts)}`}
           sub={
             t.commits
-              ? `prompts, in ${fmtInt(t.commits)} ${t.commits === 1 ? 'commit' : 'commits'}`
-              : t.changed
-                ? 'Nothing committed yet'
-                : 'No code changes'
+              ? `prompts, in ${fmtInt(t.commits)} pit ${t.commits === 1 ? 'commit' : 'commits'}`
+              : 'Nothing committed in pit yet'
           }
         />
       </div>
@@ -481,8 +503,8 @@ function Dashboard({
         />
         {metric === 'tokens' && untracked.length > 0 && (
           <p className="px-4 pb-3 text-xs text-muted-foreground">
-            {untracked.map(toolLabel).join(' and ')} {untracked.length === 1 ? "doesn't" : "don't"}{' '}
-            log token counts, so {untracked.length === 1 ? 'it adds' : 'they add'} nothing here.
+            {untracked.map(toolLabel).join(' and ')} {untracked.length === 1 ? 'logs' : 'log'} no
+            tokens.
           </p>
         )}
       </Section>
@@ -491,29 +513,19 @@ function Dashboard({
         <ToolTable rows={tools} total={t} metric={metric} onTool={onTool} />
       </Section>
 
-      {branch === 'all' ? (
-        <Section
-          title="By branch"
-          description="Each branch is a feature: the AI work that went into it, and the commits that carried it"
-          action={<Legend segs={toolSegs(present)} />}
-        >
-          <BranchTable
-            rows={branches}
-            folders={report.folders}
-            metric={metric}
-            now={now}
-            onBranch={onBranch}
-          />
-        </Section>
-      ) : (
-        <BranchStory
-          prompts={prompts}
-          row={branchRow}
+      <Section
+        title="By batch"
+        description="Main and the batches made in the Batches pane · click one for its prompts"
+        action={<Legend segs={toolSegs(present)} />}
+      >
+        <BatchTable
+          rows={batches}
           report={report}
+          metric={metric}
           now={now}
           onOpenPrompt={onOpenPrompt}
         />
-      )}
+      </Section>
 
       <Section
         title="Most-changed files"
@@ -525,12 +537,6 @@ function Dashboard({
       >
         <FileList groups={fileGroups} now={now} />
       </Section>
-
-      <p className="px-1 pb-2 text-xs leading-relaxed text-muted-foreground">
-        Tokens come from each tool's own session logs (Claude, Codex, VS Code, Copilot CLI); Cursor
-        and Antigravity log none. Code is the prompt-attributed file changes, counted in lines. A
-        prompt's work counts as committed once a commit after it, on its branch, touches its files.
-      </p>
     </>
   );
 }
@@ -628,6 +634,28 @@ function Segmented<T extends string>({
 const filterTrigger =
   'flex h-8 shrink-0 items-center gap-1.5 rounded-lg border bg-background px-2.5 text-sm outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50';
 
+function RangeFilter({ value, onChange }: { value: Range; onChange: (r: Range) => void }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={<button type="button" className={filterTrigger} aria-label="Time range" />}
+      >
+        <CalendarIcon className="size-3.5 opacity-70" />
+        <span className="truncate">{RANGE_LABELS[value]}</span>
+        <ChevronDownIcon className="size-3.5 opacity-50" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-44">
+        {RANGES.map(r => (
+          <DropdownMenuItem key={r} onClick={() => onChange(r)}>
+            {RANGE_LABELS[r]}
+            {value === r && <CheckIcon className="ml-auto" />}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function ToolFilter({
   value,
   model,
@@ -687,98 +715,6 @@ function ToolFilter({
             )}
           </React.Fragment>
         ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function branchTitle(key: string, folders: readonly string[]) {
-  if (key === NO_BRANCH) return 'No branch';
-  const { folder, name } = branchParts(key);
-  if (folders.length > 1 && folder != null) {
-    const repo = folderBasename(folders[folder] ?? '');
-    if (repo) return `${repo} / ${name}`;
-  }
-  return name;
-}
-
-function BranchFilter({
-  value,
-  rows,
-  folders,
-  repos,
-  onChange,
-}: {
-  value: string | 'all';
-  rows: BranchRow[];
-  folders: readonly string[];
-  repos: UsageReport['repos'];
-  onChange: (key: string | 'all') => void;
-}) {
-  const multi = folders.length > 1;
-  const groups = branchMenuGroups(rows, repos).map(group => ({
-    ...group,
-    label:
-      multi && group.folder != null ? folderBasename(folders[group.folder] ?? '') || null : null,
-  }));
-  const none = rows.find(r => r.key === NO_BRANCH);
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <button
-            type="button"
-            className={cn(filterTrigger, 'max-w-80', value !== 'all' && 'bg-row-selected')}
-          />
-        }
-      >
-        <GitBranchIcon className="size-3.5 opacity-70" />
-        <span className="truncate">
-          {value === 'all' ? 'All branches' : branchTitle(value, folders)}
-        </span>
-        <ChevronDownIcon className="size-3.5 opacity-50" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-80">
-        <DropdownMenuItem onClick={() => onChange('all')}>
-          All branches
-          {value === 'all' && <CheckIcon className="ml-auto" />}
-        </DropdownMenuItem>
-        {groups.map(group => (
-          <DropdownMenuGroup key={group.folder ?? 'branch'}>
-            <DropdownMenuSeparator />
-            {group.label ? <DropdownMenuLabel>{group.label}</DropdownMenuLabel> : null}
-            {group.rows.length === 0 ? (
-              <DropdownMenuItem disabled>
-                <span className="truncate text-muted-foreground">No prompts yet</span>
-              </DropdownMenuItem>
-            ) : (
-              group.rows.map(r => (
-                <DropdownMenuItem key={r.key} onClick={() => onChange(r.key)}>
-                  <GitBranchIcon className={r.current ? 'opacity-100' : 'opacity-30'} />
-                  <span className="truncate">{r.name}</span>
-                  <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
-                    {fmtInt(r.prompts)}
-                  </span>
-                  {value === r.key && <CheckIcon />}
-                </DropdownMenuItem>
-              ))
-            )}
-          </DropdownMenuGroup>
-        ))}
-        {none && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => onChange(none.key)}>
-              <span className="truncate text-muted-foreground">
-                {branchTitle(none.key, folders)}
-              </span>
-              <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
-                {fmtInt(none.totals.prompts)}
-              </span>
-              {value === none.key && <CheckIcon />}
-            </DropdownMenuItem>
-          </>
-        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -1185,7 +1121,7 @@ function ToolTable({
         </td>
         <td className={cn(tdNum, NARROW_HIDE)}>{t.files ? fmtInt(t.files) : '-'}</td>
         <td className={cn(tdNum, NARROW_HIDE)}>
-          {t.changed ? `${fmtInt(t.committed)}/${fmtInt(t.changed)}` : '-'}
+          {fmtInt(t.committed)}/{fmtInt(t.prompts)}
         </td>
         <td className={cn(td, 'pr-4')}>
           <span className="flex items-center gap-2">
@@ -1218,7 +1154,7 @@ function ToolTable({
             <th className={cn(thNum, NARROW_HIDE)}>Files</th>
             <th
               className={cn(thNum, NARROW_HIDE)}
-              title="Prompts whose work is in a commit, of those that changed code"
+              title="Prompts in a pit commit, of all its prompts"
             >
               Committed
             </th>
@@ -1265,7 +1201,7 @@ function ToolTable({
   );
 }
 
-/** Each tool's share of a branch's measure, as one bar split by surface gaps. */
+/** Each tool's share of a batch's measure, as one bar split by surface gaps. */
 function MixBar({ tools, metric }: { tools: { tool: Tool; totals: Totals }[]; metric: Metric }) {
   const parts = tools
     .map(t => ({ tool: t.tool, v: metricOf(t.totals, metric) }))
@@ -1288,161 +1224,100 @@ function MixBar({ tools, metric }: { tools: { tool: Tool; totals: Totals }[]; me
   );
 }
 
-function BranchBadges({ row }: { row: BranchRow }) {
-  const s = row.status;
-  if (row.key === NO_BRANCH) return null;
-  return (
-    <>
-      {s.current && <Badge variant="outline">current</Badge>}
-      {s.default && <Badge variant="secondary">default</Badge>}
-      {s.merged && <Badge variant="secondary">merged</Badge>}
-      {!s.exists && (
-        <Badge
-          variant="ghost"
-          className="text-muted-foreground"
-          title="No local branch by this name any more"
-        >
-          deleted
-        </Badge>
-      )}
-    </>
-  );
-}
-
-/** "3 of 5": commits that carried AI work, of the branch's own commits. */
-function commitRatio(row: BranchRow) {
-  const ai = row.totals.commits;
-  const own = row.status.commits;
-  if (!row.status.exists || own === 0 || row.status.default) return fmtInt(ai);
-  return `${fmtInt(Math.min(ai, own))} of ${fmtInt(own)}`;
-}
-
-function BranchTable({
+/** Usage per pit batch, each opening onto its prompts. Nothing of git's: a batch is a name for some prompts. */
+function BatchTable({
   rows,
-  folders,
+  report,
   metric,
   now,
-  onBranch,
+  onOpenPrompt,
 }: {
-  rows: BranchRow[];
-  folders: readonly string[];
+  rows: BatchRow[];
+  report: UsageReport;
   metric: Metric;
   now: number;
-  onBranch: (key: string) => void;
+  onOpenPrompt: Props['onOpenPrompt'];
 }) {
+  const [open, setOpen] = React.useState<string | null>(null);
   return (
     <div className="overflow-x-auto pb-2">
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b">
-            <th className={cn(th, 'pl-4')}>Branch</th>
+            <th className={cn(th, 'pl-4')}>Batch</th>
             <th className={cn(th, 'w-28')}>Tools</th>
             <th className={thNum}>Prompts</th>
             <th className={cn(thNum, NARROW_HIDE)}>Tokens</th>
             <th className={cn(thNum, WIDE_ONLY)}>Lines</th>
-            <th
-              className={thNum}
-              title="Commits that carried AI work, of the commits made on the branch since its first prompt"
-            >
-              AI commits
+            <th className={thNum} title="Pit commits holding these prompts">
+              Commits
             </th>
             <th className={thNum}>Last activity</th>
             <th className="w-8" aria-hidden />
           </tr>
         </thead>
         <tbody>
-          {rows.map(r => (
-            <tr
-              key={r.key}
-              className="cursor-pointer border-b last:border-0 hover:bg-muted/50"
-              onClick={() => onBranch(r.key)}
-            >
-              <td className={cn(td, 'max-w-80 pl-4')}>
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <GitBranchIcon
-                    className={cn(
-                      'size-3.5 shrink-0',
-                      r.status.current ? 'opacity-90' : 'opacity-40'
-                    )}
-                  />
-                  <span
-                    className={cn(
-                      'min-w-0 truncate',
-                      r.key === NO_BRANCH ? 'text-muted-foreground' : 'font-medium'
-                    )}
-                    title={
-                      r.key === NO_BRANCH
-                        ? 'Typed outside a git repository, or before branches were recorded'
-                        : branchTitle(r.key, folders)
-                    }
+          {rows.map(r => {
+            const key = r.main ? '' : r.name;
+            const shown = open === key;
+            return (
+              <React.Fragment key={key}>
+                <tr
+                  className="cursor-pointer border-b last:border-0 hover:bg-muted/50"
+                  aria-expanded={shown}
+                  onClick={() => setOpen(shown ? null : key)}
+                >
+                  <td className={cn(td, 'max-w-80 pl-4')}>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <LayersIcon className="size-3.5 shrink-0 opacity-60" />
+                      <span className="min-w-0 truncate font-medium" title={r.name}>
+                        {r.name}
+                      </span>
+                    </span>
+                  </td>
+                  <td className={td}>
+                    <MixBar tools={r.tools} metric={metric} />
+                  </td>
+                  <td className={tdNum}>{fmtInt(r.totals.prompts)}</td>
+                  <td className={cn(tdNum, NARROW_HIDE)}>
+                    <Tokens t={r.totals} />
+                  </td>
+                  <td className={cn(tdNum, WIDE_ONLY)}>
+                    <Lines added={r.totals.added} removed={r.totals.removed} />
+                  </td>
+                  <td className={tdNum}>{r.totals.commits ? fmtInt(r.totals.commits) : '-'}</td>
+                  <td
+                    className={cn(tdNum, 'text-muted-foreground')}
+                    title={new Date(r.last).toLocaleString()}
                   >
-                    {branchTitle(r.key, folders)}
-                  </span>
-                  <BranchBadges row={r} />
-                </span>
-              </td>
-              <td className={td}>
-                <MixBar tools={r.tools} metric={metric} />
-              </td>
-              <td className={tdNum}>{fmtInt(r.totals.prompts)}</td>
-              <td className={cn(tdNum, NARROW_HIDE)}>
-                <Tokens t={r.totals} />
-              </td>
-              <td className={cn(tdNum, WIDE_ONLY)}>
-                <Lines added={r.totals.added} removed={r.totals.removed} />
-              </td>
-              <td className={tdNum}>{r.key === NO_BRANCH ? '-' : commitRatio(r)}</td>
-              <td
-                className={cn(tdNum, 'text-muted-foreground')}
-                title={new Date(r.last).toLocaleString()}
-              >
-                {fmtAgo(r.last, now)}
-              </td>
-              <td className="pr-3">
-                <ChevronRightIcon className="size-3.5 opacity-40" />
-              </td>
-            </tr>
-          ))}
+                    {fmtAgo(r.last, now)}
+                  </td>
+                  <td className="pr-3">
+                    <ChevronRightIcon
+                      className={cn(
+                        'size-3.5 opacity-40 transition-transform',
+                        shown && 'rotate-90'
+                      )}
+                    />
+                  </td>
+                </tr>
+                {shown && (
+                  <tr className="border-b last:border-0">
+                    <td colSpan={8} className="px-2 pb-2">
+                      <PromptList
+                        prompts={r.prompts}
+                        report={report}
+                        now={now}
+                        onOpen={onOpenPrompt}
+                      />
+                    </td>
+                  </tr>
+                )}
+              </React.Fragment>
+            );
+          })}
         </tbody>
       </table>
-    </div>
-  );
-}
-
-function BranchBanner({
-  branchKey: key,
-  row,
-  report,
-  now,
-  onClear,
-}: {
-  branchKey: string;
-  row: BranchRow | null;
-  report: UsageReport;
-  now: number;
-  onClear: () => void;
-}) {
-  return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border bg-card px-4 py-3">
-      <GitBranchIcon className="size-4 shrink-0 opacity-70" />
-      <span
-        className={cn(
-          'min-w-0 truncate text-base font-medium',
-          key === NO_BRANCH && 'text-muted-foreground'
-        )}
-      >
-        {branchTitle(key, report.folders)}
-      </span>
-      {row && <BranchBadges row={row} />}
-      {row && (
-        <span className="text-sm text-muted-foreground">
-          {fmtDate(row.first, now)} → {fmtAgo(row.last, now)}
-        </span>
-      )}
-      <Button variant="ghost" size="sm" className="ml-auto text-muted-foreground" onClick={onClear}>
-        <XIcon />
-        All branches
-      </Button>
     </div>
   );
 }
@@ -1501,7 +1376,7 @@ function PromptRow({
   );
 }
 
-/** Prompts listed under one commit before the rest fold away. */
+/** Prompts listed under one batch before the rest fold away. */
 const PROMPTS_SHOWN = 4;
 
 function PromptList({
@@ -1534,114 +1409,6 @@ function PromptList({
         </li>
       )}
     </ul>
-  );
-}
-
-/** One branch's story: commits newest first with the prompts each carried, then open work. */
-function BranchStory({
-  prompts,
-  row,
-  report,
-  now,
-  onOpenPrompt,
-}: {
-  prompts: UsagePrompt[];
-  row: BranchRow | null;
-  report: UsageReport;
-  now: number;
-  onOpenPrompt: Props['onOpenPrompt'];
-}) {
-  const key = prompts[0] ? branchKey(prompts[0]) : NO_BRANCH;
-  const story = React.useMemo(
-    () =>
-      row ? branchCommits(prompts, row.status, report) : { commits: [], pending: [], chats: 0 },
-    [prompts, row, report]
-  );
-  const ai = story.commits.filter(c => c.prompts.length > 0).length;
-  const since = prompts.length ? span(prompts).first : now;
-  // Commits from before the range's first prompt are the branch's, not this slice's.
-  const commits = story.commits.filter(c => c.prompts.length > 0 || c.at >= since);
-  return (
-    <Section
-      title={key === NO_BRANCH ? 'Prompts on no branch' : 'How this branch was built'}
-      description={
-        key === NO_BRANCH
-          ? 'Typed outside a git repository, so no commit can carry them'
-          : `${fmtInt(ai)} of ${fmtInt(commits.length)} commits carried AI work · click a prompt for its file changes`
-      }
-    >
-      <div className="space-y-4 px-4 pb-4">
-        {story.pending.length > 0 && (
-          <div className="space-y-1">
-            <p className="flex items-center gap-2 text-sm font-medium">
-              <span className="size-2 rounded-full bg-gh-modified" aria-hidden />
-              Not committed yet
-              <span className="font-normal text-muted-foreground">
-                {fmtInt(story.pending.length)} {story.pending.length === 1 ? 'prompt' : 'prompts'}
-              </span>
-            </p>
-            <PromptList prompts={story.pending} report={report} now={now} onOpen={onOpenPrompt} />
-          </div>
-        )}
-        {commits.length > 0 && (
-          <ol className="relative space-y-3 border-l pl-4">
-            {commits.map(c => (
-              <li key={c.hash} className="relative">
-                <GitCommitHorizontalIcon className="absolute top-0.5 -left-[25px] size-4 rounded-full bg-card text-muted-foreground" />
-                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                  <span className="font-mono text-xs text-muted-foreground">{c.short}</span>
-                  <span className="min-w-0 truncate text-sm font-medium" title={c.subject}>
-                    {c.subject || '(no message)'}
-                  </span>
-                  <span className="text-xs text-muted-foreground">{fmtAgo(c.at, now)}</span>
-                  <span className="ml-auto text-xs">
-                    {c.prompts.length ? (
-                      <span className="flex items-center gap-2">
-                        <span className="text-muted-foreground">
-                          {fmtInt(c.prompts.length)} {c.prompts.length === 1 ? 'prompt' : 'prompts'}
-                        </span>
-                        <Lines added={c.totals.added} removed={c.totals.removed} />
-                      </span>
-                    ) : (
-                      <span className="text-muted-foreground">no AI prompts</span>
-                    )}
-                  </span>
-                </div>
-                {c.prompts.length > 0 && (
-                  <div className="mt-1 -ml-2">
-                    <PromptList
-                      prompts={c.prompts}
-                      report={report}
-                      now={now}
-                      onOpen={onOpenPrompt}
-                    />
-                  </div>
-                )}
-              </li>
-            ))}
-          </ol>
-        )}
-        {key === NO_BRANCH && (
-          <PromptList
-            prompts={[...prompts].sort((a, b) => b.at - a.at)}
-            report={report}
-            now={now}
-            onOpen={onOpenPrompt}
-          />
-        )}
-        {key !== NO_BRANCH && commits.length === 0 && story.pending.length === 0 && (
-          <p className="text-sm text-muted-foreground">
-            No code from these prompts has reached a commit.
-          </p>
-        )}
-        {story.chats > 0 && key !== NO_BRANCH && (
-          <p className="text-sm text-muted-foreground">
-            {fmtInt(story.chats)} {story.chats === 1 ? 'prompt' : 'prompts'} changed no files -
-            questions, reviews and plans.
-          </p>
-        )}
-      </div>
-    </Section>
   );
 }
 

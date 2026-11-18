@@ -14,10 +14,17 @@ use crate::paths::app_data_dir;
 /// Folders the app downloaded tools into, and the local model store before them.
 const DOWNLOADS: [&str; 4] = ["agents", "node", "npm", "models"];
 
-/// The log of the app's own calls through agent CLIs.
-const CALL_LOG: &str = "agent-usage.json";
+/// The log of the app's own calls through agent CLIs, and what the OpenPrompt
+/// account left: its sealed session, its plan cache and its team's rules. The
+/// app has no account of its own now; Pithub is the only sign-in.
+const FILES: [&str; 4] = [
+    "agent-usage.json",
+    "auth.json",
+    "account.json",
+    "team-rules.json",
+];
 
-/// Remove the downloads and the call log. Off the main thread: a download
+/// Remove the downloads and the files above. Off the main thread: a download
 /// folder can hold hundreds of megabytes.
 pub fn reclaim() {
     std::thread::spawn(|| {
@@ -25,7 +32,9 @@ pub fn reclaim() {
         for dir in DOWNLOADS {
             let _ = std::fs::remove_dir_all(root.join(dir));
         }
-        let _ = std::fs::remove_file(root.join(CALL_LOG));
+        for file in FILES {
+            let _ = std::fs::remove_file(root.join(file));
+        }
     });
 }
 

@@ -218,8 +218,7 @@ export function PromptDiffPane({
           <AlertDialogHeader>
             <AlertDialogTitle>Revert all file changes?</AlertDialogTitle>
             <AlertDialogDescription>
-              This restores {pendingCount} file{pendingCount === 1 ? '' : 's'} to how they were
-              before this prompt. Files that changed again since then are skipped.
+              Restores {pendingCount} file{pendingCount === 1 ? '' : 's'} to before this prompt.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -312,6 +311,15 @@ export function PromptDiffPane({
                   <GitBranchIcon className="size-3.5" />
                   {prompt.branch}
                   {prompt.commit ? ` · ${prompt.commit}` : ''}
+                </Badge>
+              ) : null}
+              {prompt.batch ? (
+                <Badge
+                  variant="outline"
+                  className="font-normal"
+                  title="The batch this prompt is in. It is listed under Batches."
+                >
+                  Batch {prompt.batch}
                 </Badge>
               ) : null}
               <Button variant="outline" size="sm" className="ml-auto shrink-0" onClick={onCopy}>

@@ -8,8 +8,6 @@ import {
   FolderIcon,
   FolderPlusIcon,
   LayersIcon,
-  PauseIcon,
-  PlayIcon,
   PlusIcon,
   RefreshCwIcon,
   Settings2Icon,
@@ -30,7 +28,6 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -38,7 +35,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { SwitchToggle } from '@/components/ui/switch';
 import {
   Sidebar,
   SidebarContent,
@@ -79,21 +76,31 @@ import { ProjectTeam } from '@/components/team-card';
 import { IndexRepos } from '@/components/index-details';
 import { fmtInt } from '@/lib/usage';
 import {
+  SettingsRow,
   SettingsSection,
   settingsBodyTextClass,
-  settingsFieldLabelClass,
+  settingsDangerButtonClass,
   settingsPageClass,
 } from '@/components/workspace/shared';
 
 /** General actions share one width so Pause, Export, and Delete line up. */
-const settingsActionClass = 'w-48 shrink-0';
 
 type ProjectSettingsNavId = 'general' | 'folders' | 'index';
 
-const PROJECT_SETTINGS_NAV: { id: ProjectSettingsNavId; label: string; icon: LucideIcon }[] = [
-  { id: 'general', label: 'General', icon: Settings2Icon },
-  { id: 'folders', label: 'Folders', icon: FolderIcon },
-  { id: 'index', label: 'Index', icon: LayersIcon },
+const PROJECT_SETTINGS_NAV: {
+  id: ProjectSettingsNavId;
+  label: string;
+  about: string;
+  icon: LucideIcon;
+}[] = [
+  { id: 'general', label: 'General', about: 'Name, monitoring, and sharing.', icon: Settings2Icon },
+  {
+    id: 'folders',
+    label: 'Folders',
+    about: 'The repositories this project watches.',
+    icon: FolderIcon,
+  },
+  { id: 'index', label: 'Index', about: 'What agents and Enhance can search.', icon: LayersIcon },
 ];
 
 function reportSkipped(skipped: SkippedFile[] | undefined) {
@@ -174,6 +181,7 @@ export function ContextView({
   const [progress, setProgress] = useState<ProgressState | null>(null);
   const [dropping, setDropping] = useState(false);
   const [section, setSection] = useState<ProjectSettingsNavId>('general');
+  const current = PROJECT_SETTINGS_NAV.find(n => n.id === section) ?? PROJECT_SETTINGS_NAV[0];
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmDeleteProject, setConfirmDeleteProject] = useState(false);
 
@@ -413,6 +421,13 @@ export function ContextView({
       >
         <SidebarContent>
           <SidebarGroup>
+            <p className="px-2 pt-2 text-base font-semibold tracking-tight">Project settings</p>
+            <p
+              className="truncate px-2 pb-3 text-[13px] text-muted-foreground"
+              title={project.name}
+            >
+              {project.name}
+            </p>
             <SidebarGroupContent>
               <SidebarMenu>
                 {PROJECT_SETTINGS_NAV.map(item => (
@@ -434,6 +449,10 @@ export function ContextView({
       <SidebarInset className="flex min-h-0 flex-col overflow-hidden">
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-none">
           <div className={settingsPageClass}>
+            <header className="px-1">
+              <h1 className="text-xl font-semibold tracking-tight">{current.label}</h1>
+              <p className="mt-1 text-sm text-muted-foreground">{current.about}</p>
+            </header>
             <IdeIndexNotice key={project.id} />
             {section === 'general' && (
               <>
@@ -453,22 +472,22 @@ export function ContextView({
                   />
                 </SettingsSection>
 
-                <SettingsSection
-                  title="Monitoring"
-                  description={
-                    monitoringOn
-                      ? 'Prompts typed in these folders are saved.'
-                      : 'Monitoring is paused. Prompts typed here are not saved until you resume.'
-                  }
-                >
-                  <Button
-                    variant="outline"
-                    className={settingsActionClass}
-                    onClick={() => void onToggleActive(project.id, !monitoringOn)}
+                <SettingsSection title="Monitoring" flush>
+                  <SettingsRow
+                    label="Save prompts typed here"
+                    description={
+                      monitoringOn
+                        ? 'Prompts typed in these folders are saved.'
+                        : 'Paused. Prompts typed here are not saved until you turn it back on.'
+                    }
+                    htmlFor="project-monitoring"
                   >
-                    {monitoringOn ? <PauseIcon /> : <PlayIcon />}
-                    {monitoringOn ? 'Pause monitoring' : 'Resume monitoring'}
-                  </Button>
+                    <SwitchToggle
+                      id="project-monitoring"
+                      checked={monitoringOn}
+                      onCheckedChange={v => void onToggleActive(project.id, v)}
+                    />
+                  </SettingsRow>
                 </SettingsSection>
 
                 <ProjectTeam project={project} />
@@ -476,47 +495,43 @@ export function ContextView({
                 <SettingsSection
                   title="Export prompts"
                   description="Download the prompts in this project as a file."
-                >
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      variant="outline"
-                      className={settingsActionClass}
-                      onClick={() => exportPrompts('md')}
-                    >
-                      <DownloadIcon />
-                      Markdown (.md)
-                    </Button>
-                    <Button
-                      variant="outline"
-                      className={settingsActionClass}
-                      onClick={() => exportPrompts('txt')}
-                    >
-                      <DownloadIcon />
-                      Text (.txt)
-                    </Button>
-                  </div>
-                </SettingsSection>
+                  action={
+                    <div className="flex gap-2">
+                      <Button variant="outline" size="sm" onClick={() => exportPrompts('md')}>
+                        <DownloadIcon />
+                        Markdown
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={() => exportPrompts('txt')}>
+                        <DownloadIcon />
+                        Text
+                      </Button>
+                    </div>
+                  }
+                />
 
-                <SettingsSection
-                  title="Delete project"
-                  description="Permanently delete this project and all of its prompts."
-                >
-                  <Button
-                    variant="destructive"
-                    className={settingsActionClass}
-                    onClick={() => setConfirmDeleteProject(true)}
+                <SettingsSection title="Danger zone" tone="danger" flush>
+                  <SettingsRow
+                    label="Delete project"
+                    description="Permanently delete this project and all of its prompts."
                   >
-                    <Trash2Icon />
-                    Delete project
-                  </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className={settingsDangerButtonClass}
+                      onClick={() => setConfirmDeleteProject(true)}
+                    >
+                      <Trash2Icon />
+                      Delete
+                    </Button>
+                  </SettingsRow>
                 </SettingsSection>
               </>
             )}
 
             {section === 'folders' && (
               <SettingsSection
-                title="Project folders"
-                description="The repositories this project monitors."
+                title="Repositories"
+                description="Remove one to stop watching it, or add one from your list."
               >
                 <div className="space-y-3">
                   {folders.map(f => (
@@ -586,33 +601,34 @@ export function ContextView({
             )}
 
             {section === 'index' && (
+              <SettingsSection title="Enhance" flush>
+                <SettingsRow
+                  label="Send with Enhance"
+                  description="Use this project's context in Enhance."
+                  htmlFor="context-on"
+                >
+                  <SwitchToggle
+                    id="context-on"
+                    checked={enabled}
+                    onCheckedChange={async v => {
+                      try {
+                        onStore(await setProjectContext(project.id, { enabled: v }));
+                        await load();
+                      } catch (e) {
+                        toast.error(String(e));
+                      }
+                    }}
+                  />
+                </SettingsRow>
+              </SettingsSection>
+            )}
+
+            {section === 'index' && (
               <SettingsSection
                 title="Index"
                 description="Saved prompts and files. Sync rebuilds it."
               >
                 <div className="space-y-3">
-                  <div className="flex items-start gap-3">
-                    <Checkbox
-                      id="context-on"
-                      checked={enabled}
-                      onCheckedChange={async v => {
-                        try {
-                          onStore(await setProjectContext(project.id, { enabled: v === true }));
-                          await load();
-                        } catch (e) {
-                          toast.error(String(e));
-                        }
-                      }}
-                    />
-                    <div className="space-y-1">
-                      <Label htmlFor="context-on" className={settingsFieldLabelClass}>
-                        Send with Enhance
-                      </Label>
-                      <p className={settingsBodyTextClass}>
-                        Use this project&apos;s context in Enhance.
-                      </p>
-                    </div>
-                  </div>
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       {progress ? (

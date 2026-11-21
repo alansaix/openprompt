@@ -78,7 +78,7 @@ function ScrollableTextarea({
   }, [scrollBoth]);
 
   return (
-    <div className="rounded-md border border-border bg-input focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40">
+    <div className="rounded-lg border border-input bg-background shadow-xs focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40">
       <div
         ref={scrollRef}
         data-commit-scroll={scrollBoth ? undefined : ''}
@@ -536,7 +536,7 @@ export function ChangesPane({
           }
         />
         <Button
-          className="h-9 w-full min-w-0 overflow-hidden text-sm font-normal"
+          className="h-9 w-full min-w-0 overflow-hidden rounded-lg text-sm font-medium"
           disabled={!summary.trim() || (!amend && selected.length === 0) || !!busy}
           onClick={onCommit}
           title={commitLabel}

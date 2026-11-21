@@ -358,6 +358,8 @@ export type FileRow = {
   removed: number;
   tools: Tool[];
   last: number;
+  /** The newest prompt that changed it: what opening the file shows. */
+  latest: UsagePrompt | null;
 };
 
 /** The files AI changed most (by lines), across the given prompts. */
@@ -375,11 +377,13 @@ export function topFiles(prompts: UsagePrompt[], report: UsageReport, limit = 10
         removed: 0,
         tools: [],
         last: 0,
+        latest: null,
         toolSet: new Set<Tool>(),
       };
       r.prompts += 1;
       r.added += added;
       r.removed += removed;
+      if (p.at >= r.last) r.latest = p;
       r.last = Math.max(r.last, p.at);
       r.toolSet.add(toolOf(p.source));
       rows.set(key, r);

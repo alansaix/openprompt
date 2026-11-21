@@ -41,7 +41,6 @@ import {
 } from '@/components/ui/sidebar';
 import {
   CAPTURE_SOURCES,
-  SettingsCards,
   SettingsChoiceTile,
   SettingsRow,
   SettingsSection,
@@ -169,170 +168,164 @@ export function SettingsView({
         </SidebarContent>
       </Sidebar>
       <SidebarInset className="min-h-0 overflow-y-auto overscroll-none">
-        <SettingsCards.Provider value={true}>
-          <div className={settingsPageClass}>
-            <header className="px-1">
-              <h1 className="text-xl font-semibold tracking-tight">{current.label}</h1>
-              <p className="mt-1 text-sm text-muted-foreground">{current.about}</p>
-            </header>
-            {section === 'notch' && <NotchSettingsCard platform={platform} />}
+        <div className={settingsPageClass}>
+          <header className="px-1">
+            <h1 className="text-xl font-semibold tracking-tight">{current.label}</h1>
+            <p className="mt-1 text-sm text-muted-foreground">{current.about}</p>
+          </header>
+          {section === 'notch' && <NotchSettingsCard platform={platform} />}
 
-            {section === 'appearance' && (
-              <>
-                <SettingsSection title="Theme" description="Light, dark, or match the system.">
-                  <div className={cn(settingsChoiceRowClass, 'sm:grid-cols-3')}>
-                    <SettingsChoiceTile
-                      active={mounted && theme === 'light'}
-                      icon={<SunIcon className="size-4 text-amber-500" />}
-                      title="Light"
-                      description="Bright."
-                      onClick={() => setTheme('light')}
-                    />
-                    <SettingsChoiceTile
-                      active={mounted && theme === 'dark'}
-                      icon={<MoonIcon className="size-4 text-sky-400" />}
-                      title="Dark"
-                      description="Dim."
-                      onClick={() => setTheme('dark')}
-                    />
-                    <SettingsChoiceTile
-                      active={mounted && theme === 'system'}
-                      icon={<MonitorIcon className="size-4 text-emerald-500" />}
-                      title="System"
-                      description="Follow the OS."
-                      onClick={() => setTheme('system')}
-                    />
-                  </div>
-                </SettingsSection>
-                <SettingsSection
-                  title="Tour"
-                  description="Walk through each tab of a project."
-                  action={
-                    <Button variant="outline" size="sm" onClick={onStartTour}>
-                      Start tour
-                    </Button>
+          {section === 'appearance' && (
+            <>
+              <SettingsSection title="Theme" description="Light, dark, or match the system.">
+                <div className={cn(settingsChoiceRowClass, 'sm:grid-cols-3')}>
+                  <SettingsChoiceTile
+                    active={mounted && theme === 'light'}
+                    icon={<SunIcon className="size-4 text-amber-500" />}
+                    title="Light"
+                    description="Bright."
+                    onClick={() => setTheme('light')}
+                  />
+                  <SettingsChoiceTile
+                    active={mounted && theme === 'dark'}
+                    icon={<MoonIcon className="size-4 text-sky-400" />}
+                    title="Dark"
+                    description="Dim."
+                    onClick={() => setTheme('dark')}
+                  />
+                  <SettingsChoiceTile
+                    active={mounted && theme === 'system'}
+                    icon={<MonitorIcon className="size-4 text-emerald-500" />}
+                    title="System"
+                    description="Follow the OS."
+                    onClick={() => setTheme('system')}
+                  />
+                </div>
+              </SettingsSection>
+              <SettingsSection
+                title="Tour"
+                description="Walk through each tab of a project."
+                action={
+                  <Button variant="outline" size="sm" onClick={onStartTour}>
+                    Start tour
+                  </Button>
+                }
+              />
+            </>
+          )}
+
+          {section === 'app' && (
+            <>
+              <SettingsSection title="Behavior" flush>
+                <SettingsRow label="Run on boot" description="Launch at login." htmlFor="autostart">
+                  <SwitchToggle
+                    id="autostart"
+                    checked={autostartOn}
+                    onCheckedChange={v => save({ autostart: v })}
+                  />
+                </SettingsRow>
+                <SettingsRow
+                  label="Keep running in background"
+                  description="Stay in the menu bar when this window closes."
+                  htmlFor="background"
+                >
+                  <SwitchToggle
+                    id="background"
+                    checked={backgroundOn}
+                    onCheckedChange={v => save({ background: v })}
+                  />
+                </SettingsRow>
+              </SettingsSection>
+              <UpdatesCard />
+              <UninstallCard />
+            </>
+          )}
+
+          {/* Both accounts the app signs in to: Pithub for pit, GitHub for git. */}
+          {section === 'hub' && (
+            <>
+              <PithubCard />
+              <GithubCard />
+            </>
+          )}
+
+          {section === 'team' && <TeamCard />}
+
+          {section === 'permissions' && (
+            <PermissionsCard kinds={['ide', 'project']} title="Access" />
+          )}
+
+          {section === 'capture' && (
+            <>
+              <SettingsSection
+                title="Capture engines"
+                description="How OpenPrompt reads what you type."
+                flush
+              >
+                <SettingsRow
+                  label="Session files"
+                  description="Where captured prompts come from."
+                  htmlFor="engine-disk"
+                >
+                  <SwitchToggle
+                    id="engine-disk"
+                    checked={s.engines?.disk !== false}
+                    onCheckedChange={v => save({ engines: { ...s.engines, disk: v } })}
+                  />
+                </SettingsRow>
+                <SettingsRow
+                  label="Enhance (accessibility)"
+                  description={
+                    <>
+                      Tray Enhance only.
+                      {platform === 'macos' && ' Needs Accessibility on this Mac.'}
+                      {platform === 'linux' && ' Needs python3-gi and AT-SPI.'}
+                    </>
                   }
-                />
-              </>
-            )}
-
-            {section === 'app' && (
-              <>
-                <SettingsSection title="Behavior" flush>
-                  <SettingsRow
-                    label="Run on boot"
-                    description="Launch at login."
-                    htmlFor="autostart"
-                  >
-                    <SwitchToggle
-                      id="autostart"
-                      checked={autostartOn}
-                      onCheckedChange={v => save({ autostart: v })}
-                    />
-                  </SettingsRow>
-                  <SettingsRow
-                    label="Keep running in background"
-                    description="Stay in the menu bar when this window closes."
-                    htmlFor="background"
-                  >
-                    <SwitchToggle
-                      id="background"
-                      checked={backgroundOn}
-                      onCheckedChange={v => save({ background: v })}
-                    />
-                  </SettingsRow>
-                </SettingsSection>
-                <UpdatesCard />
-                <UninstallCard />
-              </>
-            )}
-
-            {/* Both accounts the app signs in to: Pithub for pit, GitHub for git. */}
-            {section === 'hub' && (
-              <>
-                <PithubCard />
-                <GithubCard />
-              </>
-            )}
-
-            {section === 'team' && <TeamCard />}
-
-            {section === 'permissions' && (
-              <PermissionsCard kinds={['ide', 'project']} title="Access" />
-            )}
-
-            {section === 'capture' && (
-              <>
-                <SettingsSection
-                  title="Capture engines"
-                  description="How OpenPrompt reads what you type."
-                  flush
+                  htmlFor="engine-ax"
                 >
-                  <SettingsRow
-                    label="Session files"
-                    description="Where captured prompts come from."
-                    htmlFor="engine-disk"
-                  >
-                    <SwitchToggle
-                      id="engine-disk"
-                      checked={s.engines?.disk !== false}
-                      onCheckedChange={v => save({ engines: { ...s.engines, disk: v } })}
-                    />
-                  </SettingsRow>
-                  <SettingsRow
-                    label="Enhance (accessibility)"
-                    description={
-                      <>
-                        Tray Enhance only.
-                        {platform === 'macos' && ' Needs Accessibility on this Mac.'}
-                        {platform === 'linux' && ' Needs python3-gi and AT-SPI.'}
-                      </>
-                    }
-                    htmlFor="engine-ax"
-                  >
-                    <SwitchToggle
-                      id="engine-ax"
-                      checked={s.engines?.ax !== false}
-                      onCheckedChange={v => save({ engines: { ...s.engines, ax: v } })}
-                    />
-                  </SettingsRow>
-                </SettingsSection>
-                <SettingsSection
-                  title="Monitored tools"
-                  description="The tools to capture prompts from."
-                  flush
-                >
-                  {CAPTURE_SOURCES.map(key => {
-                    const meta = sourceMeta(key);
-                    return (
-                      <SettingsRow
-                        key={key}
-                        htmlFor={`src-${key}`}
-                        label={
-                          <>
-                            <SourceLogo source={key} />
-                            {meta.label}
-                            {found[key] === false && (
-                              <span className="text-xs text-muted-foreground">Not installed</span>
-                            )}
-                          </>
-                        }
-                        description={meta.covers}
-                      >
-                        <SwitchToggle
-                          id={`src-${key}`}
-                          checked={s.sources?.[key] !== false}
-                          onCheckedChange={v => save({ sources: { ...s.sources, [key]: v } })}
-                        />
-                      </SettingsRow>
-                    );
-                  })}
-                </SettingsSection>
-                <IdeIndexCard />
-              </>
-            )}
-          </div>
-        </SettingsCards.Provider>
+                  <SwitchToggle
+                    id="engine-ax"
+                    checked={s.engines?.ax !== false}
+                    onCheckedChange={v => save({ engines: { ...s.engines, ax: v } })}
+                  />
+                </SettingsRow>
+              </SettingsSection>
+              <SettingsSection
+                title="Monitored tools"
+                description="The tools to capture prompts from."
+                flush
+              >
+                {CAPTURE_SOURCES.map(key => {
+                  const meta = sourceMeta(key);
+                  return (
+                    <SettingsRow
+                      key={key}
+                      htmlFor={`src-${key}`}
+                      label={
+                        <>
+                          <SourceLogo source={key} />
+                          {meta.label}
+                          {found[key] === false && (
+                            <span className="text-xs text-muted-foreground">Not installed</span>
+                          )}
+                        </>
+                      }
+                      description={meta.covers}
+                    >
+                      <SwitchToggle
+                        id={`src-${key}`}
+                        checked={s.sources?.[key] !== false}
+                        onCheckedChange={v => save({ sources: { ...s.sources, [key]: v } })}
+                      />
+                    </SettingsRow>
+                  );
+                })}
+              </SettingsSection>
+              <IdeIndexCard />
+            </>
+          )}
+        </div>
       </SidebarInset>
     </SidebarProvider>
   );

@@ -15,7 +15,6 @@ import {
   GitBranchIcon,
   GitMergeIcon,
   GitPullRequestIcon,
-  FileText,
   FilterIcon,
   FolderGit2Icon,
   FolderIcon,
@@ -71,11 +70,9 @@ import {
 } from '@/components/project-picker';
 import type { GuideTab } from '@/lib/guide-steps';
 import { useDraft } from '@/lib/use-draft';
-import { modelLabel } from '@/lib/usage';
-import { capturePromptIsWide } from '@/lib/prompt-format';
 import { cn } from '@/lib/utils';
 import type { View } from '@/components/app-sidebar';
-import { CapturePromptPreview } from '@/components/workspace/capture-prompt-text';
+import { CaptureCard } from '@/components/workspace/capture-card';
 import { CAPTURES_PANE_NAME, groupCaptures } from '@/components/workspace/capture-sessions';
 import { ChangesPane } from '@/components/workspace/changes-pane';
 import { CommitDetailPane, PromptDiffPane } from '@/components/workspace/detail-panes';
@@ -958,71 +955,18 @@ export function ProjectWorkspace({
           </Button>
         </div>
       )}
-      {ideTurnOrder.map(p => {
-        const wide = capturePromptIsWide(p.text);
-        return (
-          <div key={p.id} className="flex w-full max-w-[95%] flex-col gap-2">
-            <div
-              className={cn(
-                'flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-lg bg-secondary px-4 py-3 text-sm leading-relaxed',
-                wide ? 'w-full' : 'w-fit'
-              )}
-            >
-              <span className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <SourceLogo source={p.source} />
-                  <span className="font-medium text-foreground">{sourceMeta(p.source).label}</span>
-                  {p.model && (
-                    <span className="max-w-48 shrink-0 truncate" title={p.model}>
-                      {modelLabel(p.model)}
-                    </span>
-                  )}
-                  <span className="truncate">{new Date(p.at).toLocaleString()}</span>
-                </span>
-                <button
-                  type="button"
-                  aria-pressed={!!p.favorite}
-                  aria-label={p.favorite ? 'Unfavourite' : 'Favourite'}
-                  className={p.favorite ? 'text-foreground' : 'hover:text-foreground'}
-                  onClick={() => onToggleFavorite(p.id, !p.favorite)}
-                >
-                  {p.favorite ? '★' : '☆'}
-                </button>
-              </span>
-              {/* Always stated, and above the prompt, so a long capture cannot hide it. */}
-              <button
-                type="button"
-                title="Open the file changes"
-                className={cn(
-                  'flex w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors',
-                  (p.changes ?? 0) > 0
-                    ? 'border-border bg-background text-foreground hover:bg-muted'
-                    : 'border-transparent text-muted-foreground hover:bg-background/80 hover:text-foreground'
-                )}
-                onClick={() => {
-                  setSelectedPrompt(p);
-                  setPromptFrom('captures');
-                  setPane('prompt');
-                }}
-              >
-                <FileText className="size-3.5 shrink-0" />
-                <span className="min-w-0">
-                  <span className={(p.changes ?? 0) > 0 ? 'font-medium' : undefined}>
-                    {p.changes ?? 0} file{p.changes === 1 ? '' : 's'} changed
-                  </span>
-                  {p.revertedChanges ? (
-                    <span className="font-normal text-muted-foreground">
-                      {' '}
-                      · {p.revertedChanges} reverted
-                    </span>
-                  ) : null}
-                </span>
-              </button>
-              <CapturePromptPreview text={p.text} />
-            </div>
-          </div>
-        );
-      })}
+      {ideTurnOrder.map(p => (
+        <CaptureCard
+          key={p.id}
+          prompt={p}
+          onToggleFavorite={() => onToggleFavorite(p.id, !p.favorite)}
+          onOpen={() => {
+            setSelectedPrompt(p);
+            setPromptFrom('captures');
+            setPane('prompt');
+          }}
+        />
+      ))}
     </>
   );
 
@@ -1057,38 +1001,40 @@ export function ProjectWorkspace({
                 role="tablist"
                 aria-label="Repositories or projects"
                 className={cn(
-                  'flex h-10 min-w-0 flex-1 items-center gap-1 px-2',
+                  'flex h-10 min-w-0 flex-1 items-center px-2',
                   !navOpen && 'sm:hidden'
                 )}
               >
-                {(
-                  [
-                    ['repos', 'Repos', repos.length],
-                    ['projects', 'Projects', projects.length],
-                  ] as const
-                ).map(([id, label, count]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    aria-selected={side === id}
-                    className={cn(
-                      'flex h-7 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-sm outline-none transition-colors',
-                      side === id
-                        ? 'bg-sidebar-accent font-medium text-sidebar-foreground'
-                        : 'text-muted-foreground hover:text-foreground'
-                    )}
-                    onClick={() => {
-                      setProjectPickerOpen(false);
-                      onSide(id);
-                    }}
-                  >
-                    <span className="truncate">{label}</span>
-                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                      {count}
-                    </span>
-                  </button>
-                ))}
+                <div className="flex h-8 w-full min-w-0 items-center gap-0.5 rounded-lg bg-sidebar-accent/70 p-0.5">
+                  {(
+                    [
+                      ['repos', 'Repos', repos.length],
+                      ['projects', 'Projects', projects.length],
+                    ] as const
+                  ).map(([id, label, count]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      aria-selected={side === id}
+                      className={cn(
+                        'flex h-7 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50',
+                        side === id
+                          ? 'bg-background font-medium text-foreground shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      )}
+                      onClick={() => {
+                        setProjectPickerOpen(false);
+                        onSide(id);
+                      }}
+                    >
+                      <span className="truncate">{label}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                        {count}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
               {!navOpen && (
                 <button
@@ -1515,7 +1461,7 @@ export function ProjectWorkspace({
                       className={cn(
                         sidebarItemClass,
                         (capturesOpen || (promptOpen && promptFrom === 'captures')) &&
-                          'bg-sidebar-accent hover:bg-sidebar-accent'
+                          'bg-sidebar-accent font-medium hover:bg-sidebar-accent'
                       )}
                       title={
                         checkedOut
@@ -1539,7 +1485,7 @@ export function ProjectWorkspace({
                       className={cn(
                         sidebarItemClass,
                         (usageOpen || (promptOpen && promptFrom === 'usage')) &&
-                          'bg-sidebar-accent hover:bg-sidebar-accent'
+                          'bg-sidebar-accent font-medium hover:bg-sidebar-accent'
                       )}
                       title="AI tool usage across this project - by tool, model and batch"
                       onClick={() => setPane('usage')}
@@ -1553,7 +1499,7 @@ export function ProjectWorkspace({
                       className={cn(
                         sidebarItemClass,
                         (batchesOpen || (promptOpen && promptFrom === 'batches')) &&
-                          'bg-sidebar-accent hover:bg-sidebar-accent'
+                          'bg-sidebar-accent font-medium hover:bg-sidebar-accent'
                       )}
                       title="Pit: this project's open work and its batches, across every repo"
                       onClick={() => setPane('batches')}
@@ -2714,7 +2660,7 @@ function RepoList({
               className={cn(
                 sidebarItemClass,
                 'min-w-0 flex-1',
-                selected && 'bg-sidebar-accent hover:bg-sidebar-accent'
+                selected && 'bg-sidebar-accent font-medium hover:bg-sidebar-accent'
               )}
               onClick={() => onFolder(r.path)}
               onContextMenu={e => {

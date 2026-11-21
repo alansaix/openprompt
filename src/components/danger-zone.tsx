@@ -14,12 +14,13 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { SettingsRow, SettingsSection, settingsBodyTextClass } from '@/components/workspace/shared';
+import {
+  SettingsRow,
+  SettingsSection,
+  settingsBodyTextClass,
+  settingsDangerButtonClass,
+} from '@/components/workspace/shared';
 import { deletePithubAccount, finishUninstall, uninstallApp, type UninstallFailure } from '@/store';
-
-/** The quiet red button of a step that can't be undone. */
-const dangerButtonClass =
-  'border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive';
 
 /** A step that can't be undone, confirmed by typing `word`. */
 function ConfirmByTyping({
@@ -129,7 +130,7 @@ export function UninstallCard() {
           <Button
             size="sm"
             variant="outline"
-            className={dangerButtonClass}
+            className={settingsDangerButtonClass}
             onClick={() => void finishUninstall()}
           >
             Quit OpenPrompt
@@ -143,7 +144,7 @@ export function UninstallCard() {
           <Button
             size="sm"
             variant="outline"
-            className={dangerButtonClass}
+            className={settingsDangerButtonClass}
             onClick={() => setOpen(true)}
           >
             <Trash2Icon />
@@ -210,7 +211,7 @@ export function DeleteAccountButton({ email }: { email: string | null }) {
       <Button
         size="sm"
         variant="outline"
-        className={dangerButtonClass}
+        className={settingsDangerButtonClass}
         onClick={() => setOpen(true)}
       >
         <Trash2Icon />

@@ -10,6 +10,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  FolderGit2Icon,
   LayersIcon,
   RefreshCwIcon,
   RotateCcwIcon,
@@ -346,15 +347,18 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
         <div
           className={cn(
             // sized by the pane, not the window: the sidebar takes a third of it
-            '@container mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 transition-opacity',
+            '@container mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-6 transition-opacity md:px-8',
             loading && 'opacity-70'
           )}
         >
-          {report.countedFrom && all.length > 0 && (
-            <p className="text-xs text-muted-foreground">
-              Counting since {fmtMoment(report.countedFrom)}, when usage was reset.
+          <header className="px-1">
+            <h1 className="text-xl font-semibold tracking-tight">Usage</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {report.countedFrom && all.length > 0
+                ? `What your AI tools did in this project since ${fmtMoment(report.countedFrom)}, when usage was reset.`
+                : 'What your AI tools did in this project: prompts, tokens, and code changed.'}
             </p>
-          )}
+          </header>
           {all.length === 0 && report.countedFrom ? (
             <PaneEmpty
               title="No AI usage since the reset"
@@ -509,13 +513,13 @@ function Dashboard({
         )}
       </Section>
 
-      <Section title="By tool and model" description="Click a tool or a model to see only its work">
+      <Section title="By tool and model" description="Click one to see only its work">
         <ToolTable rows={tools} total={t} metric={metric} onTool={onTool} />
       </Section>
 
       <Section
         title="By batch"
-        description="Main and the batches made in the Batches pane · click one for its prompts"
+        description="Click a batch to see its prompts"
         action={<Legend segs={toolSegs(present)} />}
       >
         <BatchTable
@@ -531,11 +535,11 @@ function Dashboard({
         title="Most-changed files"
         description={
           fileGroups.some(g => g.label)
-            ? "Where the AI's edits landed, under each repository"
-            : "Where the AI's edits landed, by lines changed"
+            ? "Where the AI's edits landed, by repository · click a file to open its newest prompt"
+            : "Where the AI's edits landed · click a file to open its newest prompt"
         }
       >
-        <FileList groups={fileGroups} now={now} />
+        <FileList groups={fileGroups} now={now} onOpenPrompt={onOpenPrompt} />
       </Section>
     </>
   );
@@ -553,10 +557,15 @@ function Stat({
   title?: string;
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-1 rounded-xl border bg-card p-4" title={title}>
-      <p className="text-sm text-muted-foreground">{label}</p>
-      <p className="truncate text-2xl leading-tight font-semibold">{value}</p>
-      {sub && <p className="truncate text-sm text-muted-foreground">{sub}</p>}
+    <div
+      className="flex min-w-0 flex-col gap-1 rounded-xl border bg-card px-4 py-3.5"
+      title={title}
+    >
+      <p className="text-[13px] text-muted-foreground">{label}</p>
+      <p className="truncate text-2xl leading-tight font-semibold tracking-tight tabular-nums">
+        {value}
+      </p>
+      {sub && <p className="truncate text-xs text-muted-foreground">{sub}</p>}
     </div>
   );
 }
@@ -579,7 +588,7 @@ function Section({
       <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 px-4 pt-3.5 pb-2">
         <div className="min-w-0">
           <h3 className="text-sm font-medium">{title}</h3>
-          {description && <p className="text-sm text-muted-foreground">{description}</p>}
+          {description && <p className="mt-0.5 text-[13px] text-muted-foreground">{description}</p>}
         </div>
         {action}
       </div>
@@ -1415,9 +1424,11 @@ function PromptList({
 function FileList({
   groups,
   now,
+  onOpenPrompt,
 }: {
   groups: { folder: string | null; label: string | null; items: FileRow[] }[];
   now: number;
+  onOpenPrompt: Props['onOpenPrompt'];
 }) {
   const rows = groups.flatMap(g => g.items);
   if (rows.length === 0)
@@ -1437,43 +1448,74 @@ function FileList({
           </tr>
         </thead>
         <tbody>
-          {groups.map(group => (
-            <React.Fragment key={group.folder ?? 'files'}>
-              {group.label ? (
-                <tr className="border-b bg-muted/40">
-                  <td colSpan={5} className="px-4 py-1.5 text-xs text-muted-foreground">
-                    {group.label}
-                  </td>
-                </tr>
-              ) : null}
-              {group.items.map(f => (
-                <tr key={`${f.folder}\0${f.path}`} className="border-b last:border-0">
-                  <td className={cn(td, 'max-w-96 pl-4')}>
-                    <span
-                      className="block truncate font-mono text-xs"
-                      title={f.folder ? `${f.folder}/${f.path}` : f.path}
-                    >
-                      {f.path}
-                    </span>
-                  </td>
-                  <td className={td}>
-                    <span className="flex items-center gap-1">
-                      {f.tools.map(t => (
-                        <span key={t} title={toolLabel(t)}>
-                          <ToolMark tool={t} className="size-3.5" />
+          {groups.map(group => {
+            const added = group.items.reduce((n, f) => n + f.added, 0);
+            const removed = group.items.reduce((n, f) => n + f.removed, 0);
+            return (
+              <React.Fragment key={group.folder ?? 'files'}>
+                {/* Each repository's files under its own header, so two repos never blur together. */}
+                {group.label ? (
+                  <tr className="border-y bg-muted/50">
+                    <td colSpan={5} className="px-4 py-2" title={group.folder ?? undefined}>
+                      <span className="flex items-center gap-2 text-xs">
+                        <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="font-medium text-foreground">{group.label}</span>
+                        <span className="text-muted-foreground">
+                          {group.items.length} {group.items.length === 1 ? 'file' : 'files'}
                         </span>
-                      ))}
-                    </span>
-                  </td>
-                  <td className={tdNum}>{fmtInt(f.prompts)}</td>
-                  <td className={tdNum}>
-                    <Lines added={f.added} removed={f.removed} />
-                  </td>
-                  <td className={cn(tdNum, 'pr-4 text-muted-foreground')}>{fmtAgo(f.last, now)}</td>
-                </tr>
-              ))}
-            </React.Fragment>
-          ))}
+                        <span className="ml-auto tabular-nums">
+                          <Lines added={added} removed={removed} />
+                        </span>
+                      </span>
+                    </td>
+                  </tr>
+                ) : null}
+                {group.items.map(f => (
+                  <tr
+                    key={`${f.folder}\0${f.path}`}
+                    className={cn(
+                      'border-b last:border-0',
+                      f.latest && 'cursor-pointer hover:bg-muted/60'
+                    )}
+                    title={f.latest ? 'Open the newest prompt that changed this file' : undefined}
+                    tabIndex={f.latest ? 0 : undefined}
+                    onClick={() => f.latest && onOpenPrompt(f.latest, f.folder)}
+                    onKeyDown={e => {
+                      if (f.latest && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        onOpenPrompt(f.latest, f.folder);
+                      }
+                    }}
+                  >
+                    <td className={cn(td, 'max-w-96', group.label ? 'pl-9' : 'pl-4')}>
+                      <span
+                        className="block truncate font-mono text-xs"
+                        title={f.folder ? `${f.folder}/${f.path}` : f.path}
+                      >
+                        {f.path}
+                      </span>
+                    </td>
+                    <td className={td}>
+                      <span className="flex items-center gap-1">
+                        {f.tools.map(t => (
+                          <span key={t} title={toolLabel(t)}>
+                            <ToolMark tool={t} className="size-3.5" />
+                          </span>
+                        ))}
+                      </span>
+                    </td>
+                    <td className={tdNum}>{fmtInt(f.prompts)}</td>
+                    <td className={tdNum}>
+                      <Lines added={f.added} removed={f.removed} />
+                    </td>
+                    <td className={cn(tdNum, 'pr-4 text-muted-foreground')}>
+                      {fmtAgo(f.last, now)}
+                    </td>
+                  </tr>
+                ))}
+              </React.Fragment>
+            );
+          })}
         </tbody>
       </table>
     </div>

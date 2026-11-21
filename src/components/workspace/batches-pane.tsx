@@ -10,6 +10,8 @@ import {
   ArrowDownToLineIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CloudCheckIcon,
+  CloudUploadIcon,
   FolderInputIcon,
   GitCommitHorizontalIcon,
   PlusIcon,
@@ -71,7 +73,7 @@ type Props = {
 
 const plural = (n: number, word: string) => `${fmtInt(n)} ${word}${n === 1 ? '' : 's'}`;
 
-const sectionTitle = 'text-xs font-medium tracking-wide text-muted-foreground uppercase';
+const sectionTitle = 'text-[13px] font-medium text-foreground';
 
 /** A batch's key in the list: main has no id. */
 const keyOf = (batch: PitBatch) => batch.id ?? 'main';
@@ -260,10 +262,45 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
         )}
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 p-4">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-6 md:px-8">
+          <header className="px-1">
+            <h1 className="text-xl font-semibold tracking-tight">Batches</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Group prompts like branches. New prompts join the checked-out batch; commit to keep
+              them together.
+            </p>
+          </header>
           {/* Push and Fetch are greyed out until then: connect right here, in one line. */}
-          {!status.pithub && (
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-1.5">
+          {status.pithub ? (
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card px-4 py-3">
+              {status.waiting > 0 ? (
+                <CloudUploadIcon className="size-4 shrink-0 text-muted-foreground" />
+              ) : (
+                <CloudCheckIcon className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              )}
+              <span className="min-w-0 flex-1 text-sm">
+                {status.pushedAt
+                  ? `Pushed ${fmtAgo(status.pushedAt, Date.now())}`
+                  : 'Not pushed yet'}
+                <span className="text-muted-foreground">
+                  {status.waiting > 0
+                    ? ` · ${plural(status.waiting, 'new prompt')} waiting`
+                    : status.pushedAt
+                      ? ' · up to date'
+                      : ''}
+                </span>
+              </span>
+              <Button variant="outline" size="sm" disabled={working} onClick={fetch}>
+                <ArrowDownToLineIcon className={cn(busy === 'fetch' && 'animate-pulse')} />
+                {busy === 'fetch' ? 'Fetching…' : 'Fetch'}
+              </Button>
+              <Button variant="outline" size="sm" disabled={working} onClick={push}>
+                <UploadIcon className={cn(busy === 'push' && 'animate-pulse')} />
+                {busy === 'push' ? 'Pushing…' : 'Push'}
+              </Button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-card px-4 py-3">
               <PithubMark className="size-4 shrink-0" />
               <span className="text-sm">Connect {PIT_FULL_NAME}</span>
               <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
@@ -281,8 +318,7 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
             </div>
           )}
 
-          <section className="flex flex-col gap-2">
-            <h3 className={sectionTitle}>Batches</h3>
+          <section className="flex flex-col gap-3">
             <form
               className="flex gap-2"
               onSubmit={e => {
@@ -305,7 +341,7 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
                 New batch
               </Button>
             </form>
-            <ul className="divide-y overflow-hidden rounded-lg border text-sm">
+            <ul className="divide-y overflow-hidden rounded-xl border bg-card text-sm">
               {all.map(batch => (
                 <BatchRow
                   key={keyOf(batch)}
@@ -327,9 +363,8 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
                 />
               ))}
             </ul>
-            <p className="text-xs text-muted-foreground">
-              New prompts join the checked-out batch. Commit to save them; uncommitted prompts can
-              be moved.
+            <p className="px-1 text-xs text-muted-foreground">
+              Uncommitted prompts can be moved to another batch or project.
             </p>
           </section>
         </div>
@@ -427,8 +462,8 @@ function BatchRow({
   const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
   const elsewhere = batches.filter(b => b.id !== batch.id);
   return (
-    <li className={cn(batch.current && 'bg-emerald-500/[0.06]')}>
-      <div className="flex items-center gap-2 p-2.5">
+    <li>
+      <div className="flex items-center gap-2 px-3 py-2.5">
         <button
           type="button"
           aria-expanded={open}
@@ -436,14 +471,12 @@ function BatchRow({
           onClick={onToggle}
         >
           <Chevron className="size-3.5 shrink-0 text-muted-foreground" />
-          <span
-            className={cn(
-              'min-w-0 truncate font-medium',
-              batch.current && 'text-emerald-700 dark:text-emerald-400'
-            )}
-          >
-            {batch.title}
-          </span>
+          <span className="min-w-0 truncate font-medium">{batch.title}</span>
+          {batch.current && (
+            <span className="shrink-0 rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+              Checked out
+            </span>
+          )}
           <span className="min-w-0 flex-1" />
           {batch.commits > 0 && (
             <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
@@ -452,7 +485,7 @@ function BatchRow({
           )}
           <Totals totals={batch} />
         </button>
-        {/* pit checkout, the last column. The checked-out batch has none: its row is green.
+        {/* pit checkout, the last column. The checked-out batch has none: it wears a badge.
             One width in every row, so the column lines up. */}
         <span className="flex h-6 w-20 shrink-0 justify-end">
           {!batch.current && (
@@ -470,7 +503,7 @@ function BatchRow({
         </span>
       </div>
       {open && (
-        <div className="flex flex-col gap-3 border-t bg-muted/20 p-3 text-sm">
+        <div className="flex flex-col gap-4 border-t bg-muted/30 px-4 py-3 text-sm">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             {batch.id ? (
               <span>
@@ -631,7 +664,7 @@ function BatchRow({
                   <p className={sectionTitle}>Commits ({fmtInt(shown.commits.length)})</p>
                   <ul className="flex flex-col gap-2">
                     {shown.commits.map(c => (
-                      <li key={c.id} className="rounded-md border bg-background">
+                      <li key={c.id} className="rounded-lg border bg-card">
                         <div className="flex items-center gap-2 px-2 py-1.5">
                           <GitCommitHorizontalIcon className="size-3.5 shrink-0 text-muted-foreground" />
                           <span className="min-w-0 flex-1 truncate font-medium" title={c.message}>

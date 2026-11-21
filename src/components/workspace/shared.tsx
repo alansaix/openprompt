@@ -1,5 +1,5 @@
 // Source badges, git status marks, and the shared select style.
-import { createContext, useContext, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { CheckIcon } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
@@ -69,16 +69,10 @@ export const paneToolbarClass =
 export const settingsPageClass = 'mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-8 md:px-8';
 
 /**
- * Settings draws each section as a card; the project panes that share
- * SettingsSection keep it flat. SettingsView provides `true`.
- */
-export const SettingsCards = createContext(false);
-
-/**
- * One settings block: a title, a line of explanation, then the controls. In
- * Settings it is a card: the title sits above it, or - with no controls but an
- * `action` - beside the action in a one-row card. `flush` drops the padding
- * for a list of SettingsRows; `tone="danger"` marks what can't be undone.
+ * One settings block, as a card: the title sits above it, or - with no
+ * controls but an `action` - beside the action in a one-row card. `flush`
+ * drops the padding for a list of SettingsRows; `tone="danger"` marks what
+ * can't be undone. Used by Settings and Project settings only.
  */
 export function SettingsSection({
   title,
@@ -95,7 +89,6 @@ export function SettingsSection({
   flush?: boolean;
   tone?: 'danger';
 }) {
-  const cards = useContext(SettingsCards);
   const danger = tone === 'danger';
   const heading = (
     <div className="min-w-0">
@@ -103,29 +96,11 @@ export function SettingsSection({
         {title}
       </h2>
       {description ? (
-        <div
-          className={cn(
-            'mt-1 leading-relaxed text-muted-foreground',
-            cards ? 'text-[13px]' : 'text-sm'
-          )}
-        >
-          {description}
-        </div>
+        <div className="mt-1 text-[13px] leading-relaxed text-muted-foreground">{description}</div>
       ) : null}
     </div>
   );
   const side = action ? <div className="shrink-0">{action}</div> : null;
-  if (!cards) {
-    return (
-      <section className="flex flex-col gap-3">
-        <div className="flex items-start justify-between gap-3">
-          {heading}
-          {side}
-        </div>
-        {children}
-      </section>
-    );
-  }
   const card = cn(
     'rounded-xl border bg-card text-card-foreground',
     danger && 'border-destructive/30'
@@ -148,6 +123,10 @@ export function SettingsSection({
     </section>
   );
 }
+
+/** The quiet red button of a step that can't be undone (with `variant="outline"`). */
+export const settingsDangerButtonClass =
+  'border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive';
 
 /** One setting in a flush card: what it is on the left, its control on the right. */
 export function SettingsRow({
@@ -323,7 +302,7 @@ export function groupFileChanges<T extends { folder?: string | null }>(
  * selected outline swap in place instead of changing the item's size.
  */
 export const sidebarItemClass =
-  'flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-left text-sm hover:bg-sidebar-accent/60';
+  'flex w-full items-center gap-2 rounded-lg border border-transparent px-2 py-1.5 text-left text-sm hover:bg-sidebar-accent/60';
 
 export const STATUS_MARK: Record<
   GitFile['status'],

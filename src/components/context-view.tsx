@@ -75,6 +75,7 @@ import {
 import { exportProjectPrompts } from '@/lib/export-prompts';
 import { MAX_PROJECT_FOLDERS, MAX_PROJECT_NAME_LEN } from '@/components/create-project-dialog';
 import { IdeIndexNotice } from '@/components/ide-index-card';
+import { ProjectTeam } from '@/components/team-card';
 import { IndexRepos } from '@/components/index-details';
 import { fmtInt } from '@/lib/usage';
 import {
@@ -469,6 +470,8 @@ export function ContextView({
                     {monitoringOn ? 'Pause monitoring' : 'Resume monitoring'}
                   </Button>
                 </SettingsSection>
+
+                <ProjectTeam project={project} />
 
                 <SettingsSection
                   title="Export prompts"

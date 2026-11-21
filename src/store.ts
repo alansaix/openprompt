@@ -49,6 +49,9 @@ export type Project = {
   uid?: string;
   /** Folder → repository id: `g…` from git history, or a UUID outside git. */
   repos?: Record<string, string>;
+  /** The team it is shared with (`team-<uuid>`) and that team's name; none is private. */
+  team?: string | null;
+  teamName?: string | null;
 };
 
 export type Settings = {
@@ -321,9 +324,18 @@ export type PithubStatus = {
 };
 export const pithubStatus = () => invoke<PithubStatus>('pithub_status');
 /** Opens the browser and resolves when the user has signed in to Pithub. */
-export const connectPithub = (url: string) => invoke<PithubStatus>('pithub_connect', { url });
+export const connectPithub = () => invoke<PithubStatus>('pithub_connect');
 export const cancelPithubConnect = () => invoke<void>('pithub_cancel_connect');
 export const disconnectPithub = () => invoke<PithubStatus>('pithub_disconnect');
+/** Delete the Pithub account, there and here (uninstall.rs); the app then restarts signed out. */
+export const deletePithubAccount = () =>
+  invoke<{ deleted: boolean; rows: number; failed: UninstallFailure[] }>('pithub_delete_account');
+
+/** One thing an uninstall or account deletion could not remove. */
+export type UninstallFailure = { what: string; error: string };
+/** Take OpenPrompt off this computer (uninstall.rs). `finishUninstall` then quits. */
+export const uninstallApp = () => invoke<{ failed: UninstallFailure[] }>('uninstall_app');
+export const finishUninstall = () => invoke<void>('uninstall_finish');
 
 /** One of the account's projects against this device - pithub_sync.rs `account`. */
 export type AccountProject = {
@@ -332,6 +344,9 @@ export type AccountProject = {
   prompts: number;
   /** The project here with this uid, if there is one. */
   localId: string | null;
+  /** Set when it is a team's project. */
+  team?: string | null;
+  teamName?: string | null;
   repos: {
     id: string;
     name: string;
@@ -344,6 +359,61 @@ export type AccountProject = {
 export type PithubAccount = { projects: AccountProject[]; github: boolean };
 export const pithubAccount = () => invoke<PithubAccount>('pithub_account');
 /** Clone what is missing into `destDir`, make the project here, copy its earlier prompts. */
+/**
+ * Teams on the hub (pithub.rs `team`; `amplify/functions/teams` in the pit repo).
+ * Using OpenPrompt alone is free; every member of a team is a seat.
+ */
+export type TeamMember = { id: string; sub: string; email: string; owner: boolean };
+/** A team plan's terms (`amplify/constants.ts` in the pit repo); a team keeps the ones it was made with. */
+export type TeamPlan = { price: number; members: number; extraMember: number };
+/** A team is one project's: made for it, and shares only it. */
+export type Team = {
+  id: string;
+  name: string;
+  /** The caller owns it. */
+  owner: boolean;
+  ownerEmail: string;
+  project: { uid: string; name: string } | null;
+  members: TeamMember[];
+  invited: string[];
+  plan: TeamPlan;
+  /** Members added to the plan. */
+  extra: { members: number };
+  /** What the plan and its add-ons allow. */
+  limits: { members: number };
+  /** US dollars a month, plan and add-ons. */
+  monthly: number;
+};
+export type Teams = {
+  teams: Team[];
+  invites: { id: string; name: string; ownerEmail: string }[];
+  /** The plan a new team gets. */
+  plan: TeamPlan;
+};
+export type TeamAction =
+  | 'mine'
+  | 'create'
+  | 'invite'
+  | 'uninvite'
+  | 'accept'
+  | 'decline'
+  | 'remove'
+  | 'leave'
+  | 'delete'
+  | 'extra';
+export type TeamArgs = {
+  teamId?: string;
+  name?: string;
+  email?: string;
+  member?: string;
+  /** `create`: the project the team is for. */
+  project?: string;
+  projectName?: string;
+  /** `extra`: add a member to the plan, or take one off. */
+  delta?: 1 | -1;
+};
+export const teamAction = (action: TeamAction, args: TeamArgs = {}) =>
+  invoke<Teams>('team_action', { action, args });
 export const restoreFromPithub = (uid: string, destDir: string) =>
   invoke<{ cloned: string[]; skipped: string[]; prompts: number }>('pithub_restore', {
     uid,

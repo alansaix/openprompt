@@ -380,6 +380,20 @@ never reverted onto this device's files.
 From there the project is indexed like any other, and an agent reads it through the MCP
 server.
 
+**Teams** (`pithub.rs::team`, `pithub_sync.rs`). A team is made for one project, picked when
+it is made, and shares only that one; another project is another team. Settings → Team makes
+one (project first, then a name), adds people by email and joins a team that invited you;
+the hub runs it (`team` mutation, the `pit` repo's `amplify/functions/teams`), and a team is
+a group of its user pool. After every team call the app links each project here to the team
+made for it, and unlinks one whose team is gone (`reconcile_teams`, `project.team`), so a
+team made on the site links too. A push then writes the project's parts with that team on
+them, so every member may read them; each member writes only their own. Fetch and Bring here
+read every member's parts of a team project (`list_in` with the team). Joining or leaving
+renews the sign-in, so it carries the team. Alone the app is free. A team is one monthly
+plan: by default $4.90 with 3 members, extra members an add-on on the same bill
+(`amplify/constants.ts` in the `pit` repo). The app shows what the hub answers, so it holds no
+prices of its own. No payment is taken yet.
+
 **One project across devices** (`identity.rs`). A project's local `id` keys everything on
 this device; what leaves it is its `uid`, a UUID made when the project is created. A
 project brought from another device (Settings → Hub connection → _Bring here_) keeps that

@@ -7,7 +7,6 @@ import { CAPTURE_SOURCES, sourceMeta } from '@/components/workspace/shared';
 import { useGithubConnect } from '@/lib/use-github';
 import { usePithubConnect } from '@/lib/use-pithub';
 import { PithubMark } from '@/components/pithub-card';
-import { Input } from '@/components/ui/input';
 import { permissionKey, PIT_FULL_NAME } from '@/lib/legal';
 import {
   ONBOARDING_STEPS,
@@ -275,23 +274,27 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
                       </p>
                     </div>
                     <div className="flex w-full flex-col items-center gap-3">
-                      <Input
-                        aria-label="OpenPrompt address"
-                        className="w-full max-w-xs text-center"
-                        value={ph.url}
-                        placeholder="https://"
-                        onChange={e => ph.setUrl(e.target.value)}
-                        onKeyDown={e => {
-                          if (e.key === 'Enter') void ph.connect();
-                        }}
-                      />
-                      <Button
-                        className="w-full max-w-xs sm:w-auto sm:min-w-40"
-                        disabled={!ph.url.trim()}
-                        onClick={() => void ph.connect()}
-                      >
-                        Connect
-                      </Button>
+                      {ph.connecting ? (
+                        <Button
+                          variant="outline"
+                          className="w-full max-w-xs sm:w-auto sm:min-w-40"
+                          onClick={ph.cancel}
+                        >
+                          Cancel
+                        </Button>
+                      ) : (
+                        <Button
+                          className="w-full max-w-xs sm:w-auto sm:min-w-40"
+                          onClick={() => void ph.connect()}
+                        >
+                          Connect
+                        </Button>
+                      )}
+                      {ph.connecting && (
+                        <p className="text-sm text-muted-foreground">
+                          Waiting for you to sign in in the browser…
+                        </p>
+                      )}
                       <Button variant="ghost" size="sm" onClick={() => setStep('github')}>
                         Skip for now
                       </Button>

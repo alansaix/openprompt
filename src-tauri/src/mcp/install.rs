@@ -725,7 +725,12 @@ pub fn set(on: bool) -> Result<Value, String> {
         store["settings"][SETTING] = json!(on);
         Ok(())
     })?;
-    let exe = refresh_server_copy()?;
+    // Only registering needs the binary; removing must not fail over a copy.
+    let exe = if on {
+        refresh_server_copy()?
+    } else {
+        String::new()
+    };
     let mut failed = vec![];
     for ide in IDES {
         let (found, cmd) = state(ide);

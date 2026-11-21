@@ -1,5 +1,5 @@
 // Source badges, git status marks, and the shared select style.
-import type { ReactNode } from 'react';
+import { createContext, useContext, type ReactNode } from 'react';
 import { CheckIcon } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
@@ -66,33 +66,114 @@ export const paneToolbarClass =
   'flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain border-b px-3 py-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden';
 
 /** Settings / profile / project context - same scale as workspace UI. */
-export const settingsPageClass = 'mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 py-6 md:px-6';
+export const settingsPageClass = 'mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-8 md:px-8';
 
-/** One settings block: a title, a line of explanation, then the controls. */
+/**
+ * Settings draws each section as a card; the project panes that share
+ * SettingsSection keep it flat. SettingsView provides `true`.
+ */
+export const SettingsCards = createContext(false);
+
+/**
+ * One settings block: a title, a line of explanation, then the controls. In
+ * Settings it is a card: the title sits above it, or - with no controls but an
+ * `action` - beside the action in a one-row card. `flush` drops the padding
+ * for a list of SettingsRows; `tone="danger"` marks what can't be undone.
+ */
 export function SettingsSection({
   title,
   description,
   action,
   children,
+  flush,
+  tone,
 }: {
   title: ReactNode;
   description?: ReactNode;
   action?: ReactNode;
   children?: ReactNode;
+  flush?: boolean;
+  tone?: 'danger';
+}) {
+  const cards = useContext(SettingsCards);
+  const danger = tone === 'danger';
+  const heading = (
+    <div className="min-w-0">
+      <h2 className={cn('text-sm font-medium leading-snug', danger && 'text-destructive')}>
+        {title}
+      </h2>
+      {description ? (
+        <div
+          className={cn(
+            'mt-1 leading-relaxed text-muted-foreground',
+            cards ? 'text-[13px]' : 'text-sm'
+          )}
+        >
+          {description}
+        </div>
+      ) : null}
+    </div>
+  );
+  const side = action ? <div className="shrink-0">{action}</div> : null;
+  if (!cards) {
+    return (
+      <section className="flex flex-col gap-3">
+        <div className="flex items-start justify-between gap-3">
+          {heading}
+          {side}
+        </div>
+        {children}
+      </section>
+    );
+  }
+  const card = cn(
+    'rounded-xl border bg-card text-card-foreground',
+    danger && 'border-destructive/30'
+  );
+  if (!children) {
+    return (
+      <section className={cn(card, 'flex items-center justify-between gap-4 px-4 py-3')}>
+        {heading}
+        {side}
+      </section>
+    );
+  }
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex items-end justify-between gap-3 px-1">
+        {heading}
+        {side}
+      </div>
+      <div className={cn(card, flush ? 'divide-y' : 'p-4')}>{children}</div>
+    </section>
+  );
+}
+
+/** One setting in a flush card: what it is on the left, its control on the right. */
+export function SettingsRow({
+  label,
+  description,
+  htmlFor,
+  children,
+}: {
+  label: ReactNode;
+  description?: ReactNode;
+  /** The control's id, so clicking the label works it. */
+  htmlFor?: string;
+  children?: ReactNode;
 }) {
   return (
-    <section className="flex flex-col gap-3">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-sm font-medium leading-snug">{title}</h2>
-          {description ? (
-            <div className="mt-1 text-sm leading-relaxed text-muted-foreground">{description}</div>
-          ) : null}
-        </div>
-        {action ? <div className="shrink-0">{action}</div> : null}
+    <div className="flex items-center justify-between gap-4 px-4 py-3">
+      <div className="min-w-0">
+        <label htmlFor={htmlFor} className="flex items-center gap-2 text-sm">
+          {label}
+        </label>
+        {description ? (
+          <p className="mt-0.5 text-[13px] leading-relaxed text-muted-foreground">{description}</p>
+        ) : null}
       </div>
-      {children}
-    </section>
+      {children ? <div className="shrink-0">{children}</div> : null}
+    </div>
   );
 }
 

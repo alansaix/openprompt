@@ -24,8 +24,13 @@ const REDIRECT_URI: &str = "http://localhost:17891";
 /// Refresh this far before expiry, so a token can't die mid-sync.
 const EXPIRY_SKEW_SECS: u64 = 120;
 
-/// ponytail: Pithub has no public address yet, so the field starts at its dev server.
-const DEFAULT_URL: &str = "http://localhost:3000";
+/// Where Pithub is. People can't change it; a development build points at
+/// Pit's dev server with `PIT_URL=http://localhost:3000` in the environment or `.env`.
+const SITE: &str = "https://pit.openprompt.tech";
+
+fn site_url() -> Result<String, String> {
+    site(&std::env::var("PIT_URL").unwrap_or_else(|_| SITE.into()))
+}
 
 pub const NOT_CONNECTED: &str = "Connect Pit in Settings → Connections to sync.";
 
@@ -51,7 +56,7 @@ fn site(address: &str) -> Result<String, String> {
     let ok = (url.starts_with("https://") || url.starts_with("http://"))
         && !url.chars().any(|c| c.is_whitespace() || c.is_control());
     if !ok {
-        return Err("Enter the OpenPrompt address, like https://openprompt.example.com".into());
+        return Err(format!("PIT_URL is not a web address: {address}"));
     }
     Ok(url.to_string())
 }
@@ -123,16 +128,15 @@ fn fetch_config(site: &str) -> Result<Config, String> {
 pub fn status() -> Value {
     let v = read();
     json!({
-        "url": text(&v, "url").unwrap_or(DEFAULT_URL),
+        "url": site_url().unwrap_or_else(|_| SITE.into()),
         "connected": text(&v, "refreshToken").or(text(&v, "accessToken")).is_some(),
         "email": text(&v, "email"),
     })
 }
 
-/// Sign in to the Pithub at `address` in the browser. Blocking: call from an
-/// `(async)` command.
-pub fn connect(address: &str) -> Result<Value, String> {
-    let site = site(address)?;
+/// Sign in to Pithub in the browser. Blocking: call from an `(async)` command.
+pub fn connect() -> Result<Value, String> {
+    let site = site_url()?;
     let cfg = fetch_config(&site)?;
     let verifier = crate::auth::random_token()?;
     let state = crate::auth::random_token()?;
@@ -210,8 +214,69 @@ pub fn disconnect() -> Value {
             &[("token", refresh), ("client_id", client_id)],
         );
     }
-    let _ = write(&json!({ "url": v["url"] }));
+    let _ = write(&json!({}));
     status()
+}
+
+/// Teams on the hub (the `team` mutation; `amplify/functions/teams` in the `pit`
+/// repo). `action` is mine, create, invite, uninvite, accept, decline, remove,
+/// leave, delete or extra; `args` holds what it takes (teamId, name, email,
+/// member, project, projectName, delta). Answers the caller's teams and
+/// invitations as they are now.
+pub fn team(action: &str, args: &Value) -> Result<Value, String> {
+    let s = session()?;
+    let v = crate::pithub_sync::graphql(
+        &s,
+        "mutation Team($action: String!, $teamId: String, $name: String, $email: String, $member: String, $project: String, $projectName: String, $delta: Int) {
+  team(action: $action, teamId: $teamId, name: $name, email: $email, member: $member, project: $project, projectName: $projectName, delta: $delta)
+}",
+        {
+            let mut vars = if args.is_object() { args.clone() } else { json!({}) };
+            vars["action"] = json!(action);
+            vars
+        },
+    )?;
+    if let Some(why) = v["errors"][0]["message"].as_str() {
+        return Err(why.to_string());
+    }
+    let raw = v["data"]["team"]
+        .as_str()
+        .ok_or("Teams are not on this OpenPrompt yet. Deploy its backend.")?;
+    let out: Value =
+        serde_json::from_str(raw).map_err(|_| "The team answer was not JSON.".to_string())?;
+    // A team made, joined, left or deleted changes the groups the sign-in carries.
+    if matches!(action, "create" | "accept" | "leave" | "delete" | "remove") {
+        expire();
+    }
+    crate::pithub_sync::reconcile_teams(&out);
+    Ok(out)
+}
+
+/// Delete the account on Pithub (the `deleteAccount` mutation;
+/// `amplify/functions/deleteAccount` in the `pit` repo): the teams it owns,
+/// every part it synced, then the sign-in. Safe to ask again after a failure.
+pub fn delete_account() -> Result<Value, String> {
+    let s = session()?;
+    let v = crate::pithub_sync::graphql(&s, "mutation DeleteAccount { deleteAccount }", json!({}))?;
+    let missing = "Account deletion is not on this OpenPrompt yet. Deploy its backend.";
+    if let Some(why) = v["errors"][0]["message"].as_str() {
+        return Err(if why.contains("FieldUndefined") {
+            missing.into()
+        } else {
+            why.to_string()
+        });
+    }
+    let raw = v["data"]["deleteAccount"].as_str().ok_or(missing)?;
+    serde_json::from_str(raw).map_err(|_| "The deletion answer was not JSON.".to_string())
+}
+
+/// Renew the token at the next request, so it carries the teams as they are now.
+fn expire() {
+    let mut v = read();
+    if v["refreshToken"].as_str().is_some() {
+        v["expiresAt"] = json!(0);
+        let _ = write(&v);
+    }
 }
 
 /// What a sync needs: who it is for, and a token the data API accepts.
@@ -256,7 +321,7 @@ pub fn session() -> Result<Session, String> {
             Err(e) => {
                 // Only a rejected grant ends the connection. A network blip must not.
                 if crate::auth::is_dead_grant(&e) {
-                    let _ = write(&json!({ "url": v["url"] }));
+                    let _ = write(&json!({}));
                     return Err(NOT_CONNECTED.into());
                 }
                 return Err(e);

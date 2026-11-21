@@ -9,11 +9,11 @@ pub fn pithub_status() -> Value {
     crate::pithub_sync::status()
 }
 
-/// Sign in to the Pithub at `url` in the browser. Nothing is sent yet: a
-/// project goes to Pithub when it is pushed (`pit push`).
+/// Sign in to Pithub in the browser. Nothing is sent yet: a project goes to
+/// Pithub when it is pushed (`pit push`).
 #[tauri::command(async)]
-pub async fn pithub_connect(url: String) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || crate::pithub::connect(&url))
+pub async fn pithub_connect() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::pithub::connect)
         .await
         .map_err(|e| e.to_string())??;
     Ok(crate::pithub_sync::status())
@@ -44,4 +44,18 @@ pub fn pithub_account() -> Result<Value, String> {
 #[tauri::command(async)]
 pub fn pithub_restore(uid: String, dest_dir: String) -> Result<Value, String> {
     crate::pithub_sync::restore(&uid, &dest_dir)
+}
+
+/// A team action on the hub (`pithub::team`): `mine` reads the caller's teams
+/// and invitations; the rest change them. `args` is what the action takes.
+#[tauri::command(async)]
+pub fn team_action(action: String, args: Option<Value>) -> Result<Value, String> {
+    crate::pithub::team(&action, &args.unwrap_or_default())
+}
+
+/// Delete the Pithub account and everything of it, there and here, then
+/// restart signed out (`uninstall::delete_account`).
+#[tauri::command(async)]
+pub fn pithub_delete_account(app: tauri::AppHandle) -> Result<Value, String> {
+    crate::uninstall::delete_account(&app)
 }

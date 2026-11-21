@@ -373,3 +373,16 @@ pub fn enhance_trigger(mode: String) -> Result<(), String> {
 pub fn enhance_cancel() {
     crate::enhance::cancel();
 }
+
+/// Settings → Danger zone: take OpenPrompt off this machine (`uninstall.rs`).
+/// Answers what could not be removed; `uninstall_finish` then quits.
+#[tauri::command(async)]
+pub fn uninstall_app(app: tauri::AppHandle) -> Value {
+    crate::uninstall::uninstall(&app)
+}
+
+/// The last step of an uninstall: wipe again and quit.
+#[tauri::command(async)]
+pub fn uninstall_finish(app: tauri::AppHandle) {
+    crate::uninstall::finish(&app)
+}

@@ -3,9 +3,8 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { toast } from 'sonner';
 import { ExternalLinkIcon } from 'lucide-react';
 
+import { DeleteAccountButton } from '@/components/danger-zone';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import {
   SettingsSection,
   settingsBodyTextClass,
@@ -28,8 +27,8 @@ export function PithubMark({ className }: { className?: string }) {
 }
 
 /**
- * The address field and Connect button, shared by Settings, onboarding and the
- * Batches pane. `pithub` is a `usePithubConnect()`.
+ * The Connect button: sign in to OpenPrompt in the browser. Its address is
+ * fixed (pithub.rs), so there is nothing to type. `pithub` is a `usePithubConnect()`.
  */
 export function PithubConnectForm({
   pithub,
@@ -38,39 +37,23 @@ export function PithubConnectForm({
   pithub: ReturnType<typeof usePithubConnect>;
   className?: string;
 }) {
-  const { url, setUrl, connecting, connect, cancel } = pithub;
+  const { connecting, connect, cancel } = pithub;
   return (
-    <div className={className ?? 'space-y-2'}>
-      <Label htmlFor="pithub-url" className={settingsFieldLabelClass}>
-        OpenPrompt address
-      </Label>
-      <div className="flex flex-wrap items-center gap-2">
-        <Input
-          id="pithub-url"
-          className="max-w-xs"
-          value={url}
-          disabled={connecting}
-          placeholder="https://"
-          onChange={e => setUrl(e.target.value)}
-          onKeyDown={e => {
-            if (e.key === 'Enter') void connect();
-          }}
-        />
-        {connecting ? (
-          <Button variant="outline" size="sm" onClick={cancel}>
-            Cancel
-          </Button>
-        ) : (
-          <Button size="sm" disabled={!url.trim()} onClick={() => void connect()}>
-            Connect
-          </Button>
-        )}
-        {connecting && (
-          <span className="text-sm text-muted-foreground">
-            Waiting for you to sign in in the browser…
-          </span>
-        )}
-      </div>
+    <div className={className ?? 'flex flex-wrap items-center gap-3'}>
+      {connecting ? (
+        <Button variant="outline" size="sm" onClick={cancel}>
+          Cancel
+        </Button>
+      ) : (
+        <Button size="sm" onClick={() => void connect()}>
+          Connect
+        </Button>
+      )}
+      <span className="text-sm text-muted-foreground">
+        {connecting
+          ? 'Waiting for you to sign in in the browser…'
+          : 'Sign in to OpenPrompt in your browser.'}
+      </span>
     </div>
   );
 }
@@ -177,10 +160,13 @@ export function PithubCard() {
                       <p className="text-sm text-muted-foreground">
                         {[
                           `${project.prompts} prompts`,
+                          project.teamName ? `team ${project.teamName}` : '',
                           missing.length
                             ? `to clone: ${missing.map(r => r.name || r.remote).join(', ')}`
                             : 'its repositories are here',
-                        ].join(' · ')}
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
                       </p>
                     </div>
                     <Button
@@ -200,6 +186,17 @@ export function PithubCard() {
                 Connect GitHub in Settings first: private repositories are cloned with it.
               </p>
             )}
+          </div>
+        )}
+        {status?.connected && (
+          <div className="-mx-4 flex items-center justify-between gap-4 border-t px-4 pt-4">
+            <div className="min-w-0">
+              <p className="text-sm text-destructive">Delete account</p>
+              <p className="mt-0.5 text-[13px] text-muted-foreground">
+                Your account and everything pushed to it, for good.
+              </p>
+            </div>
+            <DeleteAccountButton email={status.email} />
           </div>
         )}
       </div>

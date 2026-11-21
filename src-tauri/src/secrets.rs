@@ -159,6 +159,17 @@ fn store_key(k: &[u8; KEY_LEN]) -> Result<(), String> {
     write_private(&key_file(), hex(k).as_bytes())
 }
 
+/// Uninstall and account deletion: the key leaves the OS store and its file.
+/// The copy cached for this process stays, so nothing running now makes and
+/// stores a new one.
+pub fn forget_key() -> Result<(), String> {
+    match std::fs::remove_file(key_file()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+        _ => {}
+    }
+    os_store::forget()
+}
+
 fn key_file() -> std::path::PathBuf {
     crate::paths::app_data_dir().join(KEY_FILE)
 }
@@ -184,7 +195,9 @@ mod os_store {
     //! Keychain generic password, readable by this app without a prompt once
     //! created (a development build that changes signature may be asked once).
     use super::{decode_key, hex, ACCOUNT, KEY_LEN, SERVICE};
-    use security_framework::passwords::{get_generic_password, set_generic_password};
+    use security_framework::passwords::{
+        delete_generic_password, get_generic_password, set_generic_password,
+    };
 
     pub fn load() -> Option<[u8; KEY_LEN]> {
         decode_key(&get_generic_password(SERVICE, ACCOUNT).ok()?)
@@ -192,6 +205,15 @@ mod os_store {
 
     pub fn store(k: &[u8; KEY_LEN]) -> bool {
         set_generic_password(SERVICE, ACCOUNT, hex(k).as_bytes()).is_ok()
+    }
+
+    pub fn forget() -> Result<(), String> {
+        /// errSecItemNotFound: there was nothing to delete.
+        const NOT_FOUND: i32 = -25300;
+        match delete_generic_password(SERVICE, ACCOUNT) {
+            Err(e) if e.code() != NOT_FOUND => Err(e.to_string()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -256,6 +278,11 @@ mod os_store {
         .is_ok();
         ok && write_private(&key_file(), &take(out)).is_ok()
     }
+
+    /// The blob is the key file, which [`super::forget_key`] removes.
+    pub fn forget() -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -299,5 +326,15 @@ mod os_store {
             let _ = stdin.write_all(hex(k).as_bytes());
         }
         child.wait().is_ok_and(|s| s.success()) && load().as_ref() == Some(k)
+    }
+
+    pub fn forget() -> Result<(), String> {
+        // Exits non-zero when there was nothing to clear, or no secret service.
+        let _ = Command::new("secret-tool")
+            .args(["clear", "service", SERVICE, "account", ACCOUNT])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        Ok(())
     }
 }

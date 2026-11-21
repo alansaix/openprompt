@@ -30,6 +30,7 @@ mod store;
 mod tools;
 mod track;
 mod tray;
+mod uninstall;
 mod usage;
 
 use tauri::Manager;
@@ -102,6 +103,10 @@ pub fn run() {
             commands::pithub_cancel_connect,
             commands::pithub_disconnect,
             commands::pithub_account,
+            commands::team_action,
+            commands::pithub_delete_account,
+            commands::uninstall_app,
+            commands::uninstall_finish,
             commands::pithub_restore,
             commands::pit_status,
             commands::pit_create_batch,

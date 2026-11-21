@@ -57,6 +57,9 @@ libc = "0.2"
 core-foundation = "0.10"
 # Keychain item for the credential vault key. Already built for native-tls.
 security-framework = "3"
+# NSFileManager's trash, for uninstall moving the app there. Already in the
+# tree through tauri.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
 # Swizzles the enhance popup's NSWindow into a non-activating NSPanel. A
 # plain NSWindow cannot draw over ANOTHER app's fullscreen Space no matter
 # which collection behaviors it sets (tauri#9556 / #11488) - the window class

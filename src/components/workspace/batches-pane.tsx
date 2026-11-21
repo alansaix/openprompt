@@ -266,28 +266,15 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
             <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-1.5">
               <PithubMark className="size-4 shrink-0" />
               <span className="text-sm">Connect {PIT_FULL_NAME}</span>
-              <Input
-                aria-label="OpenPrompt address"
-                className="h-7 min-w-40 flex-1 text-xs"
-                value={pithub.url}
-                placeholder="https://"
-                disabled={pithub.connecting}
-                onChange={e => pithub.setUrl(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') void pithub.connect();
-                }}
-              />
+              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                {pithub.connecting ? 'Waiting for you to sign in in the browser…' : ''}
+              </span>
               {pithub.connecting ? (
                 <Button variant="outline" size="sm" className="h-7" onClick={pithub.cancel}>
                   Cancel
                 </Button>
               ) : (
-                <Button
-                  size="sm"
-                  className="h-7"
-                  disabled={!pithub.url.trim()}
-                  onClick={() => void pithub.connect()}
-                >
+                <Button size="sm" className="h-7" onClick={() => void pithub.connect()}>
                   Connect
                 </Button>
               )}

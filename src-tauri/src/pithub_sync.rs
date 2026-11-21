@@ -176,7 +176,8 @@ fn run(st: &mut State, session: &Session, project: &str) -> Result<usize, String
     }
     let places = Places::of(&store);
     let parts = build(&conn, &store, &places, &device, project);
-    let sent = push(st, session, &conn, parts, &device, &uid)?;
+    let team = team_of(&store, project);
+    let sent = push(st, session, &conn, parts, &device, &uid, team.as_deref())?;
     if sent > 0 {
         log_line(&format!("pithub sync: {sent} parts sent"));
     }
@@ -785,8 +786,8 @@ pub(crate) fn graphql(s: &Session, query: &str, variables: Value) -> Result<Valu
         .into_body()
         .read_to_string()
         .map_err(|e| format!("Bad reply from OpenPrompt (HTTP {status}): {e}"))?;
-    let v: Value =
-        serde_json::from_str(&raw).map_err(|_| format!("OpenPrompt's reply was not JSON (HTTP {status})."))?;
+    let v: Value = serde_json::from_str(&raw)
+        .map_err(|_| format!("OpenPrompt's reply was not JSON (HTTP {status})."))?;
     if status >= 400 && v["errors"][0]["message"].as_str().is_none() {
         return Err(format!("HTTP {status} from OpenPrompt."));
     }
@@ -810,21 +811,39 @@ impl Held {
 
 /// Every part of the account whose key starts with `prefix`, every device's.
 fn list(s: &Session, prefix: &str) -> Result<Vec<Held>, String> {
-    const QUERY: &str = "query Parts($account: String!, $prefix: String!, $nextToken: String) {
+    list_in(s, None, prefix)
+}
+
+/// [`list`], or with `team`, every member's parts of the projects shared with
+/// that team: the data API lets a member read them (`SyncPart.team`).
+fn list_in(s: &Session, team: Option<&str>, prefix: &str) -> Result<Vec<Held>, String> {
+    const OWN: &str = "query Parts($account: String!, $prefix: String!, $nextToken: String) {
         listSyncParts(account: $account, key: { beginsWith: $prefix }, limit: 1000, nextToken: $nextToken) {
             items { key body updatedAt } nextToken } }";
+    const TEAM: &str = "query Parts($team: String!, $prefix: String!, $nextToken: String) {
+        listSyncPartsByTeam(team: $team, key: { beginsWith: $prefix }, limit: 1000, nextToken: $nextToken) {
+            items { key body updatedAt } nextToken } }";
+    let (query, field, mut vars) = match team {
+        Some(t) => (
+            TEAM,
+            "listSyncPartsByTeam",
+            json!({ "team": t, "prefix": prefix }),
+        ),
+        None => (
+            OWN,
+            "listSyncParts",
+            json!({ "account": s.sub, "prefix": prefix }),
+        ),
+    };
     let mut out = vec![];
     let mut next = Value::Null;
     loop {
-        let v = graphql(
-            s,
-            QUERY,
-            json!({ "account": s.sub, "prefix": prefix, "nextToken": next }),
-        )?;
+        vars["nextToken"] = next.clone();
+        let v = graphql(s, query, vars.clone())?;
         if let Some(why) = v["errors"][0]["message"].as_str() {
             return Err(format!("OpenPrompt said: {why}"));
         }
-        let page = &v["data"]["listSyncParts"];
+        let page = &v["data"][field];
         for item in page["items"].as_array().into_iter().flatten() {
             let body = item["body"]
                 .as_str()
@@ -849,7 +868,27 @@ fn list(s: &Session, prefix: &str) -> Result<Vec<Held>, String> {
 /// repository list has its id, whatever the folder is called.
 pub fn account() -> Result<Value, String> {
     let s = crate::pithub::session()?;
-    let (projects, repos) = (list(&s, "project:")?, list(&s, "repo:")?);
+    let (mut projects, mut repos) = (list(&s, "project:")?, list(&s, "repo:")?);
+    // The projects shared with the caller's teams, every member's copy: uid → (team, its name).
+    // ponytail: teams are read only if the backend has them; an older one has none.
+    let mut shared: HashMap<String, (String, String)> = HashMap::new();
+    if let Ok(mine) = crate::pithub::team("mine", &json!({})) {
+        for t in mine["teams"].as_array().into_iter().flatten() {
+            let Some(id) = t["id"].as_str() else { continue };
+            let name = t["name"].as_str().unwrap_or_default();
+            let theirs = list_in(&s, Some(id), "project:")?;
+            for p in &theirs {
+                shared.insert(p.ids().0.to_lowercase(), (id.to_string(), name.to_string()));
+            }
+            projects.extend(theirs);
+            repos.extend(list_in(&s, Some(id), "repo:")?);
+        }
+    }
+    // own parts of a shared project come back from both lists
+    for list in [&mut projects, &mut repos] {
+        list.sort_by(|a, b| a.key.cmp(&b.key));
+        list.dedup_by(|a, b| a.key == b.key);
+    }
     let store = read_store();
     let places = Places::of(&store);
     let here: HashMap<&str, &str> = places
@@ -918,6 +957,8 @@ pub fn account() -> Result<Value, String> {
                 "uid": uid,
                 "name": row.name,
                 "prompts": row.prompts,
+                "team": shared.get(uid).map(|t| &t.0),
+                "teamName": shared.get(uid).map(|t| &t.1),
                 "localId": local.get(uid),
                 "repos": row.repos.iter().map(|id| {
                     let body = repo.get(id);
@@ -932,6 +973,75 @@ pub fn account() -> Result<Value, String> {
         })
         .collect();
     Ok(json!({ "projects": projects, "github": crate::github::token().is_some() }))
+}
+
+/// The team a project here is shared with (`team-<uuid>`, a group of Pithub's
+/// user pool), if any. Its parts carry it, so the team's members can read them.
+fn team_of(store: &Value, project: &str) -> Option<String> {
+    store["projects"]
+        .as_array()?
+        .iter()
+        .find(|p| p["id"].as_str() == Some(project))?["team"]
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+}
+
+/// Share project `project` with `team` (None: make it private again). The next
+/// push sends its parts again with the team on them.
+pub fn set_team(project: &str, team: Option<&str>, name: Option<&str>) -> Result<(), String> {
+    crate::store::update(|s| {
+        let p = s["projects"]
+            .as_array_mut()
+            .and_then(|a| a.iter_mut().find(|p| p["id"].as_str() == Some(project)))
+            .ok_or("Project not found")?;
+        p["team"] = json!(team);
+        p["teamName"] = json!(team.and(name));
+        Ok(())
+    })
+}
+
+/// Each project here belongs to the team made for it, as the hub's answer to a
+/// team call (`pithub::team`) says: a team made for it here or on the site
+/// links it, and one left, removed or deleted unlinks it. A project's team is
+/// what its parts carry on the next push.
+pub fn reconcile_teams(answer: &Value) {
+    for (project, team, name) in team_changes(&read_store(), answer) {
+        let _ = set_team(&project, team.as_deref(), name.as_deref());
+    }
+}
+
+/// [`reconcile_teams`]' decision: (project id, its team now, that team's name)
+/// for each project whose team is not what the answer says.
+fn team_changes(store: &Value, answer: &Value) -> Vec<(String, Option<String>, Option<String>)> {
+    let Some(teams) = answer["teams"].as_array() else {
+        return vec![];
+    };
+    let by_project: HashMap<String, (&str, &str)> = teams
+        .iter()
+        .filter_map(|t| {
+            Some((
+                t["project"]["uid"].as_str()?.to_lowercase(),
+                (t["id"].as_str()?, t["name"].as_str().unwrap_or_default()),
+            ))
+        })
+        .collect();
+    let mut out = vec![];
+    for p in store["projects"].as_array().into_iter().flatten() {
+        let Some(id) = p["id"].as_str() else { continue };
+        let uid = p["uid"].as_str().unwrap_or_default().to_lowercase();
+        let now = p["team"].as_str().filter(|t| !t.is_empty());
+        match by_project.get(&uid) {
+            Some((team, name)) if now != Some(*team) => out.push((
+                id.to_string(),
+                Some(team.to_string()),
+                Some(name.to_string()),
+            )),
+            None if now.is_some() => out.push((id.to_string(), None, None)),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// `owner/repo` of a part's `remote`, if it is on GitHub: what can be cloned here.
@@ -1011,6 +1121,9 @@ pub fn restore(uid: &str, dest_dir: &str) -> Result<Value, String> {
                 .to_string()
         }
     };
+    if let Some(team) = project["team"].as_str() {
+        set_team(&local, Some(team), project["teamName"].as_str())?;
+    }
     let prompts = import(&crate::pithub::session()?, &uid, &local)?;
     Ok(json!({ "cloned": cloned, "skipped": skipped, "prompts": prompts }))
 }
@@ -1040,7 +1153,10 @@ pub fn bring(project: &str) -> Result<usize, String> {
 /// ponytail: the 600 characters Pithub lists and the files' line counts, not
 /// the whole prompt or the lines. Read `detail:<id>` here if the agent needs them.
 fn import(s: &Session, uid: &str, project: &str) -> Result<usize, String> {
-    let parts = list(s, &format!("prompt:{uid}:"))?;
+    // a team project: every member's prompts, batches and commits
+    let team = team_of(&read_store(), project);
+    let team = team.as_deref();
+    let parts = list_in(s, team, &format!("prompt:{uid}:"))?;
     let conn = crate::db::open()?;
     let places = Places::of(&read_store());
     let folder: HashMap<&str, &str> = places
@@ -1049,8 +1165,8 @@ fn import(s: &Session, uid: &str, project: &str) -> Result<usize, String> {
         .map(|(f, id)| (id.as_str(), f.as_str()))
         .collect();
     let copied = copy(&conn, &parts, project, &folder, &device_id())?;
-    let batches = list(s, &format!("pit-batch:{uid}:"))?;
-    let commits = list(s, &format!("pit-commit:{uid}:"))?;
+    let batches = list_in(s, team, &format!("pit-batch:{uid}:"))?;
+    let commits = list_in(s, team, &format!("pit-commit:{uid}:"))?;
     crate::pit::adopt(
         &conn,
         project,
@@ -1142,8 +1258,15 @@ fn copy(
 /// Write one part. A part Pithub has is updated and a new one created; the
 /// other verb covers a state file out of step with Pithub - a part deleted
 /// there, or the file lost here.
-fn put(s: &Session, key: &str, hash: &str, body: &str, known: bool) -> Result<(), String> {
-    let input = json!({ "account": s.sub, "key": key, "hash": hash, "body": body });
+fn put(
+    s: &Session,
+    key: &str,
+    hash: &str,
+    body: &str,
+    known: bool,
+    team: Option<&str>,
+) -> Result<(), String> {
+    let input = json!({ "account": s.sub, "key": key, "hash": hash, "body": body, "team": team });
     let verbs = if known {
         ["update", "create"]
     } else {
@@ -1172,6 +1295,7 @@ fn push(
     parts: Vec<Part>,
     device: &str,
     uid: &str,
+    team: Option<&str>,
 ) -> Result<usize, String> {
     let device_key = format!("device:{device}");
     let wanted: HashSet<&str> = parts.iter().map(|p| p.key.as_str()).collect();
@@ -1179,7 +1303,12 @@ fn push(
 
     let mut sent = 0;
     for part in parts {
-        if st.parts.get(&part.key) == Some(&part.hash) {
+        // A part shared with a team is sent again when the project's team changes.
+        let stamp = match team {
+            Some(t) => format!("{}@{t}", part.hash),
+            None => part.hash.clone(),
+        };
+        if st.parts.get(&part.key) == Some(&stamp) {
             continue;
         }
         let body = match &part.body {
@@ -1187,8 +1316,8 @@ fn push(
             Body::Detail(prompt) => detail(conn, prompt),
         };
         let known = st.parts.contains_key(&part.key);
-        put(s, &part.key, &part.hash, &body, known)?;
-        st.parts.insert(part.key, part.hash);
+        put(s, &part.key, &part.hash, &body, known, team)?;
+        st.parts.insert(part.key, stamp);
         sent += 1;
         if sent % 25 == 0 {
             // a first sync is long; what went is not sent again if it stops
@@ -1207,7 +1336,7 @@ fn push(
         let about = json!({ "syncedAt": now_ms() }).to_string();
         let stamp = hash(&about);
         let known = st.parts.contains_key(&device_key);
-        put(s, &device_key, &stamp, &about, known)?;
+        put(s, &device_key, &stamp, &about, known, None)?;
         st.parts.insert(device_key, stamp);
     }
     Ok(sent)
@@ -1334,6 +1463,45 @@ mod tests {
             ids: HashMap::new(),
         };
         assert!(prompts(&conn, "local", &[], &places).is_empty());
+    }
+
+    #[test]
+    fn a_project_is_shared_only_with_a_team_it_names() {
+        let store = json!({ "projects": [
+            { "id": "a", "team": "team-1" },
+            { "id": "b", "team": "" },
+            { "id": "c" },
+        ] });
+        assert_eq!(team_of(&store, "a").as_deref(), Some("team-1"));
+        assert_eq!(team_of(&store, "b"), None);
+        assert_eq!(team_of(&store, "c"), None);
+        assert_eq!(team_of(&store, "gone"), None);
+    }
+
+    #[test]
+    fn a_project_follows_the_team_made_for_it() {
+        let store = json!({ "projects": [
+            { "id": "a", "uid": "U1" },
+            { "id": "b", "uid": "u2", "team": "team-old" },
+            { "id": "c", "uid": "u3", "team": "team-3" },
+        ] });
+        let answer = json!({ "teams": [
+            { "id": "team-1", "name": "Core", "project": { "uid": "u1" } },
+            { "id": "team-3", "name": "Kept", "project": { "uid": "u3" } },
+        ] });
+        assert_eq!(
+            team_changes(&store, &answer),
+            vec![
+                (
+                    "a".to_string(),
+                    Some("team-1".to_string()),
+                    Some("Core".to_string())
+                ),
+                ("b".to_string(), None, None),
+            ]
+        );
+        // an answer with no teams list (an error) changes nothing
+        assert!(team_changes(&store, &json!({})).is_empty());
     }
 
     #[test]

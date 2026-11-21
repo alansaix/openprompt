@@ -14,24 +14,20 @@ import {
  */
 export function usePithubConnect(onConnected?: (status: PithubStatus) => void) {
   const [status, setStatus] = useState<PithubStatus | null>(null);
-  const [url, setUrl] = useState('');
   const [connecting, setConnecting] = useState(false);
 
   const reload = useCallback(() => {
     pithubStatus()
-      .then(next => {
-        setStatus(next);
-        setUrl(typed => typed || next.url);
-      })
+      .then(setStatus)
       .catch(() => setStatus(null));
   }, []);
   useEffect(reload, [reload]);
 
   const connect = async () => {
-    if (connecting || !url.trim()) return;
+    if (connecting) return;
     setConnecting(true);
     try {
-      const next = await connectPithub(url);
+      const next = await connectPithub();
       setStatus(next);
       toast('Pit connected', {
         description: 'Push a project from its Batches pane to show it on OpenPrompt.',
@@ -58,8 +54,6 @@ export function usePithubConnect(onConnected?: (status: PithubStatus) => void) {
   return {
     status,
     connected: status?.connected === true,
-    url,
-    setUrl,
     connecting,
     connect,
     cancel,

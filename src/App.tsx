@@ -46,6 +46,7 @@ import {
   type Store,
 } from './store';
 import './App.css';
+import { DEMO } from '@/lib/demo';
 
 /** What the workspace is given while no project exists: repositories come first. */
 const NO_PROJECT: Project = { id: '', name: '', createdAt: 0, prompts: [] };
@@ -351,7 +352,7 @@ function App() {
   const headerActions = (
     <>
       <SetupProgressRing store={store} onResume={() => setOnboarding(true)} />
-      <AppUserMenu onView={openView} />
+      {!DEMO && <AppUserMenu onView={openView} />}
     </>
   );
 

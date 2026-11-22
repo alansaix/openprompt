@@ -1,10 +1,10 @@
-import { PIT_FULL_NAME } from '@/lib/legal';
+import { WEB_NAME } from '@/lib/legal';
 import type { Store } from '@/store';
 
 /** The onboarding steps a user can skip. */
 export const SETUP_SECTIONS = [
   { key: 'ides', label: 'Capture sources' },
-  { key: 'pithub', label: PIT_FULL_NAME },
+  { key: 'pithub', label: WEB_NAME },
   { key: 'github', label: 'GitHub' },
 ] as const;
 

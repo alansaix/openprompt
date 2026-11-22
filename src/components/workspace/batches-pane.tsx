@@ -34,7 +34,7 @@ import { Input } from '@/components/ui/input';
 import { PaneEmpty, SourceLogo } from '@/components/workspace/shared';
 import { ToolbarSegment, topBarCellClass } from '@/components/project-picker';
 import { PithubMark } from '@/components/pithub-card';
-import { PIT_FULL_NAME } from '@/lib/legal';
+import { PIT_FULL_NAME, WEB_NAME } from '@/lib/legal';
 import { usePithubConnect } from '@/lib/use-pithub';
 import { fmtAgo, fmtCompact, fmtInt, fmtMoment } from '@/lib/usage';
 import { cn } from '@/lib/utils';
@@ -124,9 +124,9 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
   const push = () =>
     run('push', async () => {
       const out = await pitPush(projectId);
-      toast('Pushed with Pit', {
+      toast(`Pushed to ${WEB_NAME}`, {
         description: out.sent
-          ? 'OpenPrompt shows this project as it is now.'
+          ? 'It shows this project as it is now.'
           : 'Nothing had changed since the last push.',
       });
     });
@@ -137,7 +137,7 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
       toast(
         out.prompts
           ? `Fetched ${plural(out.prompts, 'prompt')} from your other devices`
-          : 'Nothing new in Pit'
+          : `Nothing new on ${WEB_NAME}`
       );
       if (out.prompts) onChanged();
     });
@@ -227,7 +227,7 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
               type="button"
               className={topBarCellClass}
               disabled={working || !status.pithub}
-              title="pit push: send this project's batches, commits, prompts and usage with Pit. It pushes no code."
+              title={`pit push: send this project's batches, commits, prompts and usage to ${WEB_NAME}. It pushes no code.`}
               onClick={push}
             >
               <ToolbarSegment compact label="Push" className="pointer-events-none">
@@ -266,8 +266,8 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
           <header className="px-1">
             <h1 className="text-xl font-semibold tracking-tight">Batches</h1>
             <p className="mt-1 text-sm text-muted-foreground">
-              Group prompts like branches. New prompts join the checked-out batch; commit to keep
-              them together.
+              {PIT_FULL_NAME} works like git for your prompts: batches are branches, commits keep
+              their prompts together, and push sends them to {WEB_NAME}.
             </p>
           </header>
           {/* Push and Fetch are greyed out until then: connect right here, in one line. */}
@@ -302,7 +302,7 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
           ) : (
             <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-card px-4 py-3">
               <PithubMark className="size-4 shrink-0" />
-              <span className="text-sm">Connect {PIT_FULL_NAME}</span>
+              <span className="text-sm">Connect {WEB_NAME} to push and fetch</span>
               <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
                 {pithub.connecting ? 'Waiting for you to sign in in the browser…' : ''}
               </span>

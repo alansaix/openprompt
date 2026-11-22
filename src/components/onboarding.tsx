@@ -7,7 +7,7 @@ import { CAPTURE_SOURCES, sourceMeta } from '@/components/workspace/shared';
 import { useGithubConnect } from '@/lib/use-github';
 import { usePithubConnect } from '@/lib/use-pithub';
 import { PithubMark } from '@/components/pithub-card';
-import { permissionKey, PIT_FULL_NAME } from '@/lib/legal';
+import { permissionKey, WEB_NAME } from '@/lib/legal';
 import {
   ONBOARDING_STEPS,
   SETUP_SECTIONS,
@@ -239,7 +239,7 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
                     </div>
                     <div className="space-y-1.5">
                       <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
-                        {PIT_FULL_NAME} connected
+                        {WEB_NAME} connected
                       </h1>
                       <p className="text-sm text-muted-foreground text-balance">
                         Signed in as {ph.status?.email ?? 'your account'}.
@@ -253,7 +253,7 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
                         Sign in in your browser
                       </h1>
                       <p className="text-sm text-muted-foreground text-balance">
-                        Waiting for you to sign in to OpenPrompt.
+                        Waiting for you to sign in to {WEB_NAME}.
                       </p>
                     </div>
                     <Button variant="ghost" size="sm" onClick={ph.cancel}>
@@ -267,10 +267,10 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
                     </div>
                     <div className="space-y-1.5">
                       <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
-                        Connect {PIT_FULL_NAME}
+                        Connect {WEB_NAME}
                       </h1>
                       <p className="text-sm text-muted-foreground text-balance">
-                        For push, fetch, and Enhance.
+                        So Pit can push and fetch your prompts, and for Enhance.
                       </p>
                     </div>
                     <div className="flex w-full flex-col items-center gap-3">

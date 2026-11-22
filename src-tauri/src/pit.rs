@@ -528,7 +528,7 @@ fn show_in(conn: &Connection, project: &str, batch: Option<&str>) -> Option<Valu
 pub fn push(project: &str) -> Result<Value, String> {
     project_name(project)?;
     if !crate::pithub_sync::connected() {
-        return Err("Connect Pit in Settings → Connections, then push.".into());
+        return Err("Connect OpenPrompt web in Settings → Connections, then push.".into());
     }
     let sent = crate::pithub_sync::sync(project)?;
     let now = crate::store::now_ms() as i64;

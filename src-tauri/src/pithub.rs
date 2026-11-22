@@ -32,7 +32,7 @@ fn site_url() -> Result<String, String> {
     site(&std::env::var("PIT_URL").unwrap_or_else(|_| SITE.into()))
 }
 
-pub const NOT_CONNECTED: &str = "Connect Pit in Settings → Connections to sync.";
+pub const NOT_CONNECTED: &str = "Connect OpenPrompt web in Settings → Connections to push.";
 
 fn path() -> std::path::PathBuf {
     app_data_dir().join("pithub.json")

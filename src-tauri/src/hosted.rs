@@ -11,7 +11,7 @@ const MAX_DIFF_CHARS: usize = 60_000;
 
 /// What the user is told when Pithub is not connected.
 pub const SIGN_IN_REQUIRED: &str =
-    "Connect Pit in Settings → Connections to use Enhance and commit messages.";
+    "Connect OpenPrompt web in Settings → Connections to use Enhance and commit messages.";
 
 fn clip(text: &str, max: usize) -> &str {
     match text.char_indices().nth(max) {

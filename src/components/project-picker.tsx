@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { PaneEmpty, paneToolbarClass } from '@/components/workspace/shared';
 import { isActive, type Project } from '@/store';
+import { DEMO } from '@/lib/demo';
 
 /** Resizable sidebar bounds (px). Current = min; default & max step up from there. */
 export const SIDEBAR_WIDTH_MIN = 280;
@@ -537,7 +538,7 @@ export function ProjectPickerTrigger({
             <ChevronDownIcon className="size-3.5 shrink-0 opacity-50" />
           )}
         </button>
-        {current ? (
+        {current && !DEMO ? (
           <button
             type="button"
             title="Project settings"

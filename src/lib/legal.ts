@@ -1,5 +1,7 @@
 /** Pit’s name in full, wherever a short “Pit” could be read as OpenPrompt. */
 export const PIT_FULL_NAME = 'Pit (Prompt Information Tracker)';
+/** The website and account Pit pushes to and fetches from, like git and a remote. */
+export const WEB_NAME = 'OpenPrompt web';
 
 /** In-app permission copy: what each permission prompt says. */
 

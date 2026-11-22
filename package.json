@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "format": "prettier --write .",
-    "icons:win": "node scripts/gen-win-icons.mjs && powershell -NoProfile -ExecutionPolicy Bypass -File src-tauri/installer/make-artwork.ps1"
+    "icons:win": "node scripts/gen-win-icons.mjs && powershell -NoProfile -ExecutionPolicy Bypass -File src-tauri/installer/make-artwork.ps1",
+    "demo": "cp ../pit/public/desktop-demo/data.json node_modules/.demo-data.json && vite build --config vite.demo.config.ts --outDir ../pit/public/desktop-demo --emptyOutDir && cp node_modules/.demo-data.json ../pit/public/desktop-demo/data.json"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",

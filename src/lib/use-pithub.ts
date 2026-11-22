@@ -29,8 +29,8 @@ export function usePithubConnect(onConnected?: (status: PithubStatus) => void) {
     try {
       const next = await connectPithub();
       setStatus(next);
-      toast('Pit connected', {
-        description: 'Push a project from its Batches pane to show it on OpenPrompt.',
+      toast('OpenPrompt web connected', {
+        description: 'Push a project from its Batches pane to see it on OpenPrompt web.',
       });
       onConnected?.(next);
     } catch (e) {

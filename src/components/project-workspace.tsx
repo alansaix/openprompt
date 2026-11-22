@@ -94,6 +94,7 @@ import { MonitoringList, MonitoringMenu, useMonitoring } from '@/components/work
 import { BatchesPane } from '@/components/workspace/batches-pane';
 import { UsagePane } from '@/components/workspace/usage-pane';
 import { useGithubConnect } from '@/lib/use-github';
+import { DEMO } from '@/lib/demo';
 import {
   SORT_LABELS,
   SORT_OPTIONS,
@@ -1382,7 +1383,7 @@ export function ProjectWorkspace({
             {/* ml-auto: the capture and git chrome come and go, this cluster never moves. */}
             <div className="ml-auto flex shrink-0 items-center gap-2 px-2">
               <SetupProgressRing store={store} onResume={onResumeOnboarding} />
-              <AppUserMenu onView={onView} align="end" />
+              {!DEMO && <AppUserMenu onView={onView} align="end" />}
             </div>
           </div>
         </div>

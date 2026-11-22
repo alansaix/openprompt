@@ -176,8 +176,8 @@ export function UninstallCard() {
           <li>The OpenPrompt app itself</li>
         </ul>
         <p className="text-muted-foreground">
-          Your account and what you pushed stay online. To delete them too, use Delete account in
-          Settings → Connections first.
+          Your OpenPrompt web account and what Pit pushed there stay. To delete them too, use Delete
+          account in Settings → Connections first.
         </p>
       </ConfirmByTyping>
     </SettingsSection>
@@ -229,7 +229,7 @@ export function DeleteAccountButton({ email }: { email: string | null }) {
       >
         <p>It deletes, for good:</p>
         <ul className="list-disc space-y-1 pl-5">
-          <li>Everything pushed to your account, from every device</li>
+          <li>Everything Pit pushed to OpenPrompt web, from every device</li>
           <li>The teams you own. Their members lose the projects shared through them</li>
           <li>Your sign-in, and your place in other people's teams</li>
           <li>What OpenPrompt keeps on this computer. The app then restarts, signed out</li>

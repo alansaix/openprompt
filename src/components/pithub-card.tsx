@@ -11,7 +11,7 @@ import {
   settingsFieldLabelClass,
 } from '@/components/workspace/shared';
 import { fmtAgo } from '@/lib/usage';
-import { PIT_FULL_NAME } from '@/lib/legal';
+import { WEB_NAME } from '@/lib/legal';
 import { usePithubConnect } from '@/lib/use-pithub';
 import {
   openUrl,
@@ -123,15 +123,15 @@ export function PithubCard() {
 
   return (
     <SettingsSection
-      title={PIT_FULL_NAME}
-      description="Push what a project asked for, and use Enhance."
+      title={WEB_NAME}
+      description="Where Pit pushes your projects' prompts, and what runs Enhance."
     >
       <div className="space-y-4">
         {status?.connected ? (
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" size="sm" onClick={() => void openUrl(status.url)}>
               <ExternalLinkIcon />
-              Open OpenPrompt
+              Open OpenPrompt web
             </Button>
             <Button variant="ghost" size="sm" onClick={() => void pithub.disconnect()}>
               Disconnect

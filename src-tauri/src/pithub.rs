@@ -9,6 +9,7 @@
 //! built into the app.
 
 use std::net::TcpListener;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -218,24 +219,12 @@ pub fn disconnect() -> Value {
     status()
 }
 
-/// Teams on the hub (the `team` mutation; `amplify/functions/teams` in the `pit`
-/// repo). `action` is mine, create, invite, uninvite, accept, decline, remove,
-/// leave, delete or extra; `args` holds what it takes (teamId, name, email,
-/// member, project, projectName, delta). Answers the caller's teams and
-/// invitations as they are now.
-pub fn team(action: &str, args: &Value) -> Result<Value, String> {
+/// The caller's teams, invitations and plan on the hub (the `team` mutation's
+/// `mine`; `amplify/functions/teams` in the `pit` repo). Teams are made, joined
+/// and managed on OpenPrompt web: the app only reads them.
+pub fn teams() -> Result<Value, String> {
     let s = session()?;
-    let v = crate::pithub_sync::graphql(
-        &s,
-        "mutation Team($action: String!, $teamId: String, $name: String, $email: String, $member: String, $project: String, $projectName: String, $delta: Int, $period: String) {
-  team(action: $action, teamId: $teamId, name: $name, email: $email, member: $member, project: $project, projectName: $projectName, delta: $delta, period: $period)
-}",
-        {
-            let mut vars = if args.is_object() { args.clone() } else { json!({}) };
-            vars["action"] = json!(action);
-            vars
-        },
-    )?;
+    let v = crate::pithub_sync::graphql(&s, "mutation Team { team(action: \"mine\") }", json!({}))?;
     if let Some(why) = v["errors"][0]["message"].as_str() {
         return Err(why.to_string());
     }
@@ -244,9 +233,20 @@ pub fn team(action: &str, args: &Value) -> Result<Value, String> {
         .ok_or("Teams are not on this OpenPrompt yet. Deploy its backend.")?;
     let out: Value =
         serde_json::from_str(raw).map_err(|_| "The team answer was not JSON.".to_string())?;
-    // A team made, joined, left or deleted changes the groups the sign-in carries.
-    if matches!(action, "create" | "accept" | "leave" | "delete" | "remove") {
+    // A team made, joined or left on the web changes the groups the sign-in carries:
+    // renew it the first time this run, and whenever the teams are not the ones seen.
+    static SEEN: Mutex<Option<String>> = Mutex::new(None);
+    let ids = out["teams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["id"].as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.as_deref() != Some(ids.as_str()) {
         expire();
+        *seen = Some(ids);
     }
     crate::pithub_sync::reconcile_teams(&out);
     Ok(out)

@@ -2644,7 +2644,7 @@ function RepoList({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-1 px-2 pt-2">
+    <div className="flex min-h-0 flex-1 flex-col gap-px px-2 pt-2">
       {repoLabels(repos).map(r => {
         const selected = pathKey(r.path) === pathKey(folder);
         const status = statusOf(r.path);
@@ -2678,9 +2678,9 @@ function RepoList({
               }}
             >
               <FolderGit2Icon className="size-4 shrink-0 opacity-70" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate">{r.name}</span>
-                <span className="block truncate text-xs text-muted-foreground">
+              <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                <span className="truncate">{r.name}</span>
+                <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
                   {owner ? owner.name : 'No project'}
                   {r.hint ? ` · in ${r.hint}` : ''}
                 </span>

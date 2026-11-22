@@ -103,7 +103,7 @@ pub fn run() {
             commands::pithub_cancel_connect,
             commands::pithub_disconnect,
             commands::pithub_account,
-            commands::team_action,
+            commands::my_teams,
             commands::pithub_delete_account,
             commands::uninstall_app,
             commands::uninstall_finish,

@@ -192,7 +192,7 @@ export function PithubCard() {
           <div className="-mx-4 flex items-center justify-between gap-4 border-t px-4 pt-4">
             <div className="min-w-0">
               <p className="text-sm text-destructive">Delete account</p>
-              <p className="mt-0.5 text-[13px] text-muted-foreground">
+              <p className="mt-0.5 text-sm text-muted-foreground">
                 Your account and everything pushed to it, for good.
               </p>
             </div>

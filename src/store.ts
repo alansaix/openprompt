@@ -398,7 +398,7 @@ export type Team = {
   /** Its Stripe subscription: status, and when it renews (unix seconds). */
   billing: TeamBilling | null;
 };
-/** An owner's one Stripe plan, shared by their paid teams. */
+/** A team's Stripe subscription: the owner's one plan, shared by their paid teams. */
 export type TeamBilling = {
   status: string;
   renews: number;
@@ -410,40 +410,9 @@ export type Teams = {
   invites: { id: string; name: string; ownerEmail: string }[];
   /** The plan a new team gets. */
   plan: TeamPlan;
-  /** The caller's one plan, which their next team joins; null until they pay. */
-  myPlan: TeamBilling | null;
-  /** `checkout`, `portal`, `period`: the Stripe page to open in the browser. */
-  url?: string;
 };
-export type TeamAction =
-  | 'mine'
-  | 'create'
-  | 'invite'
-  | 'uninvite'
-  | 'accept'
-  | 'decline'
-  | 'remove'
-  | 'leave'
-  | 'delete'
-  | 'extra'
-  | 'checkout'
-  | 'portal'
-  | 'period';
-export type TeamArgs = {
-  teamId?: string;
-  name?: string;
-  email?: string;
-  member?: string;
-  /** `create`: the project the team is for. */
-  project?: string;
-  projectName?: string;
-  /** `extra`: add a member to the plan, or take one off. */
-  delta?: 1 | -1;
-  /** `checkout`: pay monthly or yearly. */
-  period?: 'month' | 'year';
-};
-export const teamAction = (action: TeamAction, args: TeamArgs = {}) =>
-  invoke<Teams>('team_action', { action, args });
+/** The caller's teams, invitations and plan, read only: teams are managed on OpenPrompt web. */
+export const myTeams = () => invoke<Teams>('my_teams');
 export const restoreFromPithub = (uid: string, destDir: string) =>
   invoke<{ cloned: string[]; skipped: string[]; prompts: number }>('pithub_restore', {
     uid,

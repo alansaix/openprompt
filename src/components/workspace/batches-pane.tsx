@@ -70,7 +70,7 @@ type Props = {
 
 const plural = (n: number, word: string) => `${fmtInt(n)} ${word}${n === 1 ? '' : 's'}`;
 
-const sectionTitle = 'text-[13px] font-medium text-foreground';
+const sectionTitle = 'text-sm font-medium text-foreground';
 
 /** A batch's key in the list: main has no id. */
 const keyOf = (batch: PitBatch) => batch.id ?? 'main';

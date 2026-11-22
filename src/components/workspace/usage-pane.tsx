@@ -561,7 +561,7 @@ function Stat({
       className="flex min-w-0 flex-col gap-1 rounded-xl border bg-card px-4 py-3.5"
       title={title}
     >
-      <p className="text-[13px] text-muted-foreground">{label}</p>
+      <p className="text-sm text-muted-foreground">{label}</p>
       <p className="truncate text-2xl leading-tight font-semibold tracking-tight tabular-nums">
         {value}
       </p>
@@ -588,7 +588,7 @@ function Section({
       <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 px-4 pt-3.5 pb-2">
         <div className="min-w-0">
           <h3 className="text-sm font-medium">{title}</h3>
-          {description && <p className="mt-0.5 text-[13px] text-muted-foreground">{description}</p>}
+          {description && <p className="mt-0.5 text-sm text-muted-foreground">{description}</p>}
         </div>
         {action}
       </div>

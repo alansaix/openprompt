@@ -872,7 +872,7 @@ pub fn account() -> Result<Value, String> {
     // The projects shared with the caller's teams, every member's copy: uid → (team, its name).
     // ponytail: teams are read only if the backend has them; an older one has none.
     let mut shared: HashMap<String, (String, String)> = HashMap::new();
-    if let Ok(mine) = crate::pithub::team("mine", &json!({})) {
+    if let Ok(mine) = crate::pithub::teams() {
         for t in mine["teams"].as_array().into_iter().flatten() {
             let Some(id) = t["id"].as_str() else { continue };
             let name = t["name"].as_str().unwrap_or_default();
@@ -1002,8 +1002,8 @@ pub fn set_team(project: &str, team: Option<&str>, name: Option<&str>) -> Result
 }
 
 /// Each project here belongs to the team made for it, as the hub's answer to a
-/// team call (`pithub::team`) says: a team made for it here or on the site
-/// links it, and one left, removed or deleted unlinks it. A project's team is
+/// team read (`pithub::teams`) says: a team made for it on the site links it,
+/// and one left, removed or deleted unlinks it. A project's team is
 /// what its parts carry on the next push.
 pub fn reconcile_teams(answer: &Value) {
     for (project, team, name) in team_changes(&read_store(), answer) {

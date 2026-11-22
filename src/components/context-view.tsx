@@ -72,7 +72,6 @@ import {
 import { exportProjectPrompts } from '@/lib/export-prompts';
 import { MAX_PROJECT_FOLDERS, MAX_PROJECT_NAME_LEN } from '@/components/create-project-dialog';
 import { IdeIndexNotice } from '@/components/ide-index-card';
-import { ProjectTeam } from '@/components/team-card';
 import { IndexRepos } from '@/components/index-details';
 import { fmtInt } from '@/lib/usage';
 import {
@@ -422,10 +421,7 @@ export function ContextView({
         <SidebarContent>
           <SidebarGroup>
             <p className="px-2 pt-2 text-base font-semibold tracking-tight">Project settings</p>
-            <p
-              className="truncate px-2 pb-3 text-[13px] text-muted-foreground"
-              title={project.name}
-            >
+            <p className="truncate px-2 pb-3 text-sm text-muted-foreground" title={project.name}>
               {project.name}
             </p>
             <SidebarGroupContent>
@@ -489,8 +485,6 @@ export function ContextView({
                     />
                   </SettingsRow>
                 </SettingsSection>
-
-                <ProjectTeam project={project} />
 
                 <SettingsSection
                   title="Export prompts"

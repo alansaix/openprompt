@@ -41,8 +41,37 @@ export function IdeIndexCard() {
 
   const found = status?.ides.filter(i => i.found) ?? [];
   const on = status?.on ?? true;
+  const rows = [
+    status?.problem && (
+      <p key="problem" className="px-4 py-3 text-sm text-amber-700 dark:text-amber-400">
+        {status.problem}
+      </p>
+    ),
+    status && on && found.length === 0 && (
+      <p key="none" className="px-4 py-3 text-sm text-muted-foreground">
+        No supported IDE found on this machine.
+      </p>
+    ),
+    ...(on
+      ? found.map(ide => {
+          const state = ideState(ide);
+          return (
+            <div key={ide.id} className="px-4 py-2.5" title={state.detail}>
+              <div className="flex items-center justify-between gap-3">
+                <span className="min-w-0 truncate text-sm">{ide.label}</span>
+                <StatusBadge tone={state.tone}>{state.label}</StatusBadge>
+              </div>
+              {state.tone === 'warn' && (
+                <p className="pt-1 text-xs text-amber-700 dark:text-amber-400">{state.detail}</p>
+              )}
+            </div>
+          );
+        })
+      : []),
+  ].filter(Boolean);
   return (
     <SettingsSection
+      flush
       title="Share projects with IDE agents"
       description="Let IDE agents search every project folder."
       action={
@@ -55,30 +84,7 @@ export function IdeIndexCard() {
         />
       }
     >
-      {status?.problem && (
-        <p className="text-sm text-amber-700 dark:text-amber-400">{status.problem}</p>
-      )}
-      {status && on && found.length === 0 && (
-        <p className="text-sm text-muted-foreground">No supported IDE found on this machine.</p>
-      )}
-      {on && found.length > 0 && (
-        <div className="min-w-0 divide-y overflow-hidden rounded-lg border border-border/70">
-          {found.map(ide => {
-            const state = ideState(ide);
-            return (
-              <div key={ide.id} className="px-3 py-2.5" title={state.detail}>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="min-w-0 truncate text-sm">{ide.label}</span>
-                  <StatusBadge tone={state.tone}>{state.label}</StatusBadge>
-                </div>
-                {state.tone === 'warn' && (
-                  <p className="pt-1 text-xs text-amber-700 dark:text-amber-400">{state.detail}</p>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+      {rows.length ? rows : undefined}
     </SettingsSection>
   );
 }

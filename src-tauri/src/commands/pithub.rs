@@ -46,11 +46,11 @@ pub fn pithub_restore(uid: String, dest_dir: String) -> Result<Value, String> {
     crate::pithub_sync::restore(&uid, &dest_dir)
 }
 
-/// A team action on the hub (`pithub::team`): `mine` reads the caller's teams
-/// and invitations; the rest change them. `args` is what the action takes.
+/// The caller's teams, invitations and plan on the hub (`pithub::teams`), read
+/// only: teams are managed on OpenPrompt web.
 #[tauri::command(async)]
-pub fn team_action(action: String, args: Option<Value>) -> Result<Value, String> {
-    crate::pithub::team(&action, &args.unwrap_or_default())
+pub fn my_teams() -> Result<Value, String> {
+    crate::pithub::teams()
 }
 
 /// Delete the Pithub account and everything of it, there and here, then

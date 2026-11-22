@@ -96,7 +96,7 @@ export function SettingsSection({
         {title}
       </h2>
       {description ? (
-        <div className="mt-1 text-[13px] leading-relaxed text-muted-foreground">{description}</div>
+        <div className="mt-1 text-sm leading-relaxed text-muted-foreground">{description}</div>
       ) : null}
     </div>
   );
@@ -148,7 +148,7 @@ export function SettingsRow({
           {label}
         </label>
         {description ? (
-          <p className="mt-0.5 text-[13px] leading-relaxed text-muted-foreground">{description}</p>
+          <p className="mt-0.5 text-sm leading-relaxed text-muted-foreground">{description}</p>
         ) : null}
       </div>
       {children ? <div className="shrink-0">{children}</div> : null}
@@ -299,7 +299,7 @@ export function groupFileChanges<T extends { folder?: string | null }>(
  * selected outline swap in place instead of changing the item's size.
  */
 export const sidebarItemClass =
-  'flex w-full items-center gap-2 rounded-lg border border-transparent px-2 py-1.5 text-left text-sm hover:bg-sidebar-accent/60';
+  'flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1 text-left text-sm hover:bg-sidebar-accent/60';
 
 export const STATUS_MARK: Record<
   GitFile['status'],

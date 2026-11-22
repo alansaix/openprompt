@@ -1164,12 +1164,14 @@ fn import(s: &Session, uid: &str, project: &str) -> Result<usize, String> {
         .iter()
         .map(|(f, id)| (id.as_str(), f.as_str()))
         .collect();
-    let copied = copy(&conn, &parts, project, &folder, &device_id())?;
+    let device = device_id();
+    let copied = copy(&conn, &parts, project, &folder, &device)?;
     let batches = list_in(s, team, &format!("pit-batch:{uid}:"))?;
     let commits = list_in(s, team, &format!("pit-commit:{uid}:"))?;
     crate::pit::adopt(
         &conn,
         project,
+        &format!("{}-", start(&device, 8)),
         &batches.iter().map(|b| &b.body).collect::<Vec<_>>(),
         &commits.iter().map(|c| &c.body).collect::<Vec<_>>(),
     );

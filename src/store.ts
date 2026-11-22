@@ -513,11 +513,11 @@ export const pitMoveToBatch = (projectId: string, ids: string[], batchId: string
   invoke<number>('pit_move_to_batch', { projectId, ids, batchId });
 /** Delete a made batch. Its prompts go back to main. */
 export const pitDeleteBatch = (batchId: string) => invoke<number>('pit_delete_batch', { batchId });
-/** `pit push`: send the project to Pithub. It pushes no code. */
+/** `pit push`: send the project to OpenPrompt web. It pushes no code. */
 export const pitPush = (projectId: string) =>
   invoke<{ sent: number; pushedAt: number }>('pit_push', { projectId });
-/** `pit fetch`: what the account's other devices pushed for the project. */
-export const pitFetch = (projectId: string) =>
+/** `pit pull`: what the account's other devices pushed for the project. */
+export const pitPull = (projectId: string) =>
   invoke<{ prompts: number }>('pit_fetch', { projectId });
 /** `pit show`: one batch with its commits, prompts and files. Null is main. */
 export const pitShow = (projectId: string, batchId: string | null) =>

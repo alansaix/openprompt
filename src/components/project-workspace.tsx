@@ -3,7 +3,6 @@ import { toast } from 'sonner';
 import { StickToBottom, useStickToBottomContext } from 'use-stick-to-bottom';
 import {
   ArrowDownIcon,
-  ArrowDownToLineIcon,
   ArrowDownUpIcon,
   ArrowUpIcon,
   BookOpenIcon,
@@ -25,7 +24,6 @@ import {
   RefreshCwIcon,
   StarIcon,
   Trash2Icon,
-  UploadIcon,
 } from 'lucide-react';
 import {
   AlertDialog,
@@ -69,6 +67,7 @@ import {
   useGitFilesWidth,
 } from '@/components/project-picker';
 import type { GuideTab } from '@/lib/guide-steps';
+import { BusyBar, runJob, useJob } from '@/lib/jobs';
 import { useDraft } from '@/lib/use-draft';
 import { cn } from '@/lib/utils';
 import type { View } from '@/components/app-sidebar';
@@ -268,7 +267,9 @@ export function ProjectWorkspace({
   // Kept across tab switches, per project folder.
   const [summary, setSummary] = useDraft(`commit-summary:repo:${folder}`);
   const [description, setDescription] = useDraft(`commit-body:repo:${folder}`);
-  const [busy, setBusy] = React.useState('');
+  // Git commands run outside the workspace, so a push or pull goes on when
+  // you open Settings or another tab; `busy` is what runs for this folder.
+  const busy = useJob(`git:${folder}`);
   const [newBranch, setNewBranch] = React.useState<{
     prefix: string;
     name: string;
@@ -667,10 +668,8 @@ export function ProjectWorkspace({
   const canPush = !!info?.isRepo && ((info.ahead ?? 0) > 0 || (!!info.branch && !info.upstream));
   const needsGithub = canPush && isGithubRemote && !gh?.connected;
 
-  const run = async (label: string, fn: () => Promise<unknown>, done?: string) => {
-    if (busy) return;
-    setBusy(label);
-    try {
+  const run = (label: string, fn: () => Promise<unknown>, done?: string) =>
+    runJob(`git:${folder}`, label, async () => {
       await fn();
       if (done) toast(done);
       refresh();
@@ -686,12 +685,10 @@ export function ProjectWorkspace({
           });
         }
       }
-    } catch (e) {
-      toast.error(String(e));
-    } finally {
-      setBusy('');
-    }
-  };
+    });
+
+  /** The top-bar cell of the command running now: a moving bar, not greyed out. */
+  const busyCell = (label: string) => (busy === label ? 'relative opacity-100!' : 'relative');
 
   const commit = () =>
     run(
@@ -1202,6 +1199,7 @@ export function ProjectWorkspace({
                       width="segment"
                       segmentPixelWidth={fetchWidth}
                       disabled={!!busy}
+                      className={busyCell('fetch')}
                       title="git fetch --all --prune"
                       onClick={() => run('fetch', () => gitAction(folder, 'fetch'), 'Fetched')}
                     >
@@ -1210,12 +1208,14 @@ export function ProjectWorkspace({
                         label="Fetch origin"
                         className="pointer-events-none w-full"
                       >
-                        <RefreshCwIcon
-                          className={`size-4 shrink-0 opacity-70 ${busy === 'fetch' ? 'animate-spin' : ''}`}
-                        />
-                        <span className="min-w-0 flex-1 truncate max-sm:hidden">Fetch origin</span>
-                        <span className="min-w-0 flex-1 truncate sm:hidden">Fetch</span>
+                        <span className="min-w-0 flex-1 truncate max-sm:hidden">
+                          {busy === 'fetch' ? 'Fetching…' : 'Fetch origin'}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate sm:hidden">
+                          {busy === 'fetch' ? 'Fetching…' : 'Fetch'}
+                        </span>
                       </ToolbarSegment>
+                      <BusyBar on={busy === 'fetch'} />
                     </ToolbarSegmentCell>
                   </ResizableToolbarSegment>
 
@@ -1228,6 +1228,7 @@ export function ProjectWorkspace({
                         width="segment"
                         segmentPixelWidth={fetchWidth}
                         disabled={!!busy}
+                        className={busyCell('pull')}
                         title={`Pull ${info.behind ?? 0} commit(s) from origin`}
                         onClick={() => run('pull', () => gitAction(folder, 'pull'), 'Pulled')}
                       >
@@ -1236,11 +1237,13 @@ export function ProjectWorkspace({
                           label="Pull origin"
                           className="pointer-events-none w-full"
                         >
-                          <ArrowDownToLineIcon className="size-4 shrink-0 opacity-70" />
                           <span className="truncate">
-                            Pull{(info.behind ?? 0) > 0 ? ` · ${info.behind}` : ''}
+                            {busy === 'pull'
+                              ? 'Pulling…'
+                              : `Pull${(info.behind ?? 0) > 0 ? ` · ${info.behind}` : ''}`}
                           </span>
                         </ToolbarSegment>
+                        <BusyBar on={busy === 'pull'} />
                       </ToolbarSegmentCell>
                     </ResizableToolbarSegment>
                   )}
@@ -1254,6 +1257,7 @@ export function ProjectWorkspace({
                         width="segment"
                         segmentPixelWidth={actionWidth}
                         disabled={!!busy}
+                        className={busyCell('push')}
                         title={
                           needsGithub
                             ? 'Connect GitHub in Settings to push'
@@ -1281,15 +1285,19 @@ export function ProjectWorkspace({
                           label="Push origin"
                           className="pointer-events-none w-full"
                         >
-                          <UploadIcon className="size-4 shrink-0 opacity-70" />
                           <span className="truncate">
-                            {needsGithub
-                              ? 'Connect'
-                              : info?.upstream
-                                ? `Push${(info.ahead ?? 0) > 0 ? ` · ${info.ahead}` : ''}`
-                                : 'Publish'}
+                            {busy === 'push'
+                              ? info?.upstream
+                                ? 'Pushing…'
+                                : 'Publishing…'
+                              : needsGithub
+                                ? 'Connect'
+                                : info?.upstream
+                                  ? `Push${(info.ahead ?? 0) > 0 ? ` · ${info.ahead}` : ''}`
+                                  : 'Publish'}
                           </span>
                         </ToolbarSegment>
+                        <BusyBar on={busy === 'push'} />
                       </ToolbarSegmentCell>
                     </ResizableToolbarSegment>
                   ) : prUrl ? (

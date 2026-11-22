@@ -7,17 +7,13 @@ import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { toast } from 'sonner';
 import {
-  ArrowDownToLineIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  CloudCheckIcon,
-  CloudUploadIcon,
   FolderInputIcon,
   GitCommitHorizontalIcon,
   PlusIcon,
   RefreshCwIcon,
   Trash2Icon,
-  UploadIcon,
 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -35,6 +31,7 @@ import { PaneEmpty, SourceLogo } from '@/components/workspace/shared';
 import { ToolbarSegment, topBarCellClass } from '@/components/project-picker';
 import { PithubMark } from '@/components/pithub-card';
 import { PIT_FULL_NAME, WEB_NAME } from '@/lib/legal';
+import { BusyBar, runJob, useJob } from '@/lib/jobs';
 import { usePithubConnect } from '@/lib/use-pithub';
 import { fmtAgo, fmtCompact, fmtInt, fmtMoment } from '@/lib/usage';
 import { cn } from '@/lib/utils';
@@ -43,9 +40,9 @@ import {
   pitCommit,
   pitCreateBatch,
   pitDeleteBatch,
-  pitFetch,
   pitMovePrompts,
   pitMoveToBatch,
+  pitPull,
   pitPush,
   pitShow,
   pitStatus,
@@ -65,9 +62,9 @@ type Props = {
   /** Where a prompt can move to: the other projects. */
   others: Named[];
   onOpenPrompt: (prompt: PitPrompt) => void;
-  /** A move or a fetch changed what the rest of the workspace shows. */
+  /** A move or a pull changed what the rest of the workspace shows. */
   onChanged: () => void;
-  /** The workspace top bar's slot for Fetch, Push and Refresh. */
+  /** The workspace top bar's slot for Pull, Push and Refresh. */
   toolbar: HTMLElement | null;
 };
 
@@ -81,7 +78,9 @@ const keyOf = (batch: PitBatch) => batch.id ?? 'main';
 export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolbar }: Props) {
   const [status, setStatus] = React.useState<PitStatus | null>(null);
   const [error, setError] = React.useState('');
-  const [busy, setBusy] = React.useState<'' | 'push' | 'fetch' | 'load'>('load');
+  const [busy, setBusy] = React.useState<'' | 'load'>('load');
+  // Push and pull run outside the pane, so they go on when you leave the tab.
+  const job = useJob(`pit:${projectId}`);
   const [name, setName] = React.useState('');
   const [opened, setOpened] = React.useState('');
   /** Bumped by every command, so an opened batch reads its prompts again. */
@@ -97,7 +96,7 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
         .catch(e => setError(String(e))),
     [projectId]
   );
-  // Connected here, Push and Fetch light up at once.
+  // Connected here, Push and Pull light up at once.
   const pithub = usePithubConnect(() => void load());
 
   React.useEffect(() => {
@@ -107,6 +106,16 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
     setBusy('load');
     void load().finally(() => setBusy(''));
   }, [load]);
+
+  // A push or pull that ended, here or while the pane was closed: read again.
+  const jobWas = React.useRef(job);
+  React.useEffect(() => {
+    if (jobWas.current && !job) {
+      void load();
+      setStamp(n => n + 1);
+    }
+    jobWas.current = job;
+  }, [job, load]);
 
   /** One command, then the state it left. */
   const run = async (what: typeof busy, command: () => Promise<void>) => {
@@ -122,7 +131,7 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
   };
 
   const push = () =>
-    run('push', async () => {
+    void runJob(`pit:${projectId}`, 'push', async () => {
       const out = await pitPush(projectId);
       toast(`Pushed to ${WEB_NAME}`, {
         description: out.sent
@@ -131,12 +140,12 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
       });
     });
 
-  const fetch = () =>
-    run('fetch', async () => {
-      const out = await pitFetch(projectId);
+  const pull = () =>
+    void runJob(`pit:${projectId}`, 'pull', async () => {
+      const out = await pitPull(projectId);
       toast(
         out.prompts
-          ? `Fetched ${plural(out.prompts, 'prompt')} from your other devices`
+          ? `Pulled ${plural(out.prompts, 'prompt')} from your other devices`
           : `Nothing new on ${WEB_NAME}`
       );
       if (out.prompts) onChanged();
@@ -201,47 +210,55 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
   }
 
   const all = [status.main, ...status.batches];
-  const working = busy !== '';
+  const working = busy !== '' || job !== '';
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* In the workspace's top bar, where the git side keeps its Fetch and Push. */}
+      {/* In the workspace's top bar, where the git side keeps its Pull and Push. */}
       {toolbar &&
         createPortal(
           <>
             <button
               type="button"
-              className={topBarCellClass}
+              className={cn(
+                topBarCellClass,
+                'relative w-28',
+                job === 'pull' && 'disabled:opacity-100'
+              )}
               disabled={working || !status.pithub}
-              title="pit fetch: the prompts, batches and commits your other devices pushed"
-              onClick={fetch}
+              aria-busy={job === 'pull'}
+              title={`pit pull: the prompts, batches and commits your other devices pushed to ${WEB_NAME}`}
+              onClick={pull}
             >
-              <ToolbarSegment compact label="Fetch" className="pointer-events-none">
-                <ArrowDownToLineIcon
-                  className={cn('size-4 shrink-0 opacity-70', busy === 'fetch' && 'animate-pulse')}
-                />
-                <span className="min-w-0 truncate">{busy === 'fetch' ? 'Fetching…' : 'Fetch'}</span>
+              <ToolbarSegment compact label="Pull" className="pointer-events-none">
+                <span className="min-w-0 truncate">{job === 'pull' ? 'Pulling…' : 'Pull'}</span>
               </ToolbarSegment>
+              <BusyBar on={job === 'pull'} />
             </button>
             <button
               type="button"
-              className={topBarCellClass}
+              className={cn(
+                topBarCellClass,
+                'relative w-28',
+                job === 'push' && 'disabled:opacity-100'
+              )}
               disabled={working || !status.pithub}
-              title={`pit push: send this project's batches, commits, prompts and usage to ${WEB_NAME}. It pushes no code.`}
+              aria-busy={job === 'push'}
+              title={`pit push: send this project's batches, commits, prompts and usage to ${WEB_NAME}. It pushes no code.\n${
+                status.pushedAt ? `Pushed ${fmtAgo(status.pushedAt, Date.now())}` : 'Not pushed yet'
+              }${status.waiting ? ` · ${plural(status.waiting, 'new prompt')} waiting` : ''}`}
               onClick={push}
             >
               <ToolbarSegment compact label="Push" className="pointer-events-none">
-                <UploadIcon
-                  className={cn('size-4 shrink-0 opacity-70', busy === 'push' && 'animate-pulse')}
-                />
                 <span className="min-w-0 truncate">
-                  {busy === 'push'
+                  {job === 'push'
                     ? 'Pushing…'
                     : status.waiting
                       ? `Push · ${status.waiting}`
                       : 'Push'}
                 </span>
               </ToolbarSegment>
+              <BusyBar on={job === 'push'} />
             </button>
             <button
               type="button"
@@ -270,39 +287,11 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
               their prompts together, and push sends them to {WEB_NAME}.
             </p>
           </header>
-          {/* Push and Fetch are greyed out until then: connect right here, in one line. */}
-          {status.pithub ? (
-            <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card px-4 py-3">
-              {status.waiting > 0 ? (
-                <CloudUploadIcon className="size-4 shrink-0 text-muted-foreground" />
-              ) : (
-                <CloudCheckIcon className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              )}
-              <span className="min-w-0 flex-1 text-sm">
-                {status.pushedAt
-                  ? `Pushed ${fmtAgo(status.pushedAt, Date.now())}`
-                  : 'Not pushed yet'}
-                <span className="text-muted-foreground">
-                  {status.waiting > 0
-                    ? ` · ${plural(status.waiting, 'new prompt')} waiting`
-                    : status.pushedAt
-                      ? ' · up to date'
-                      : ''}
-                </span>
-              </span>
-              <Button variant="outline" size="sm" disabled={working} onClick={fetch}>
-                <ArrowDownToLineIcon className={cn(busy === 'fetch' && 'animate-pulse')} />
-                {busy === 'fetch' ? 'Fetching…' : 'Fetch'}
-              </Button>
-              <Button variant="outline" size="sm" disabled={working} onClick={push}>
-                <UploadIcon className={cn(busy === 'push' && 'animate-pulse')} />
-                {busy === 'push' ? 'Pushing…' : 'Push'}
-              </Button>
-            </div>
-          ) : (
+          {/* Pull and Push in the top bar are greyed out until then: connect here. */}
+          {!status.pithub && (
             <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-card px-4 py-3">
               <PithubMark className="size-4 shrink-0" />
-              <span className="text-sm">Connect {WEB_NAME} to push and fetch</span>
+              <span className="text-sm">Connect {WEB_NAME} to push and pull</span>
               <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
                 {pithub.connecting ? 'Waiting for you to sign in in the browser…' : ''}
               </span>

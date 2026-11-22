@@ -541,9 +541,10 @@ pub fn push(project: &str) -> Result<Value, String> {
     Ok(json!({ "sent": sent, "pushedAt": now }))
 }
 
-/// `pit fetch`: copy what the account's other devices pushed for the project
-/// - their prompts, with the files each changed and its usage, and the
-/// batches they are in. Returns how many prompts were new.
+/// `pit pull`: copy what the account's other devices pushed for the project
+/// - their prompts, with the files each changed and its usage - and make the
+/// batches and commits OpenPrompt web holds, with their prompts, this
+/// device's too (see `adopt`). Returns how many prompts were new.
 pub fn fetch(project: &str) -> Result<Value, String> {
     project_name(project)?;
     let prompts = crate::pithub_sync::bring(project)?;
@@ -670,11 +671,20 @@ pub fn commit_parts(
         .collect()
 }
 
-/// Make the batches and commits the account's other devices pushed (`held`
-/// and `commits`: a part's body each) on this one, and put the prompts copied
-/// from those devices into them. A batch already here keeps its name and its
-/// own prompts.
-pub fn adopt(conn: &Connection, project: &str, held: &[&Value], commits: &[&Value]) {
+/// Make the batches and commits OpenPrompt web holds for the project (`held`
+/// and `commits`: a part's body each) on this device, and put their prompts
+/// back in them. A prompt copied from another device is found by the id it
+/// came with; one captured here is `<mine><row>` (`mine`: this device's
+/// prefix), and it goes back only from main, as when its batch was deleted
+/// here and pulled again. A batch already here keeps its name and its own
+/// prompts.
+pub fn adopt(conn: &Connection, project: &str, mine: &str, held: &[&Value], commits: &[&Value]) {
+    // the row of a prompt captured here, from the id OpenPrompt web knows it by
+    let own = |theirs: &str| {
+        theirs
+            .strip_prefix(mine)
+            .and_then(|row| row.parse::<i64>().ok())
+    };
     for b in held {
         let (Some(id), Some(title)) = (b["id"].as_str(), b["title"].as_str()) else {
             continue;
@@ -694,11 +704,13 @@ pub fn adopt(conn: &Connection, project: &str, held: &[&Value], commits: &[&Valu
             let Some(theirs) = prompt.as_str() else {
                 continue;
             };
-            // only a copied prompt has this id; one captured here stays where it is
             let _ = conn.execute(
-                "UPDATE prompts SET batch_id = ?1
-                 WHERE dedupe_id = ?2 AND project_id = ?3 AND batch_id IS NULL",
-                params![id, format!("{IMPORTED}{theirs}"), project],
+                &format!(
+                    "UPDATE prompts SET batch_id = ?1
+                     WHERE project_id = ?3 AND batch_id IS NULL
+                       AND (dedupe_id = ?2 OR (id = ?4 AND {OWN}))"
+                ),
+                params![id, format!("{IMPORTED}{theirs}"), project, own(theirs)],
             );
         }
     }
@@ -707,25 +719,32 @@ pub fn adopt(conn: &Connection, project: &str, held: &[&Value], commits: &[&Valu
             continue;
         };
         // in its batch if that is here; otherwise in main
+        let batch = c["batchId"].as_str();
         let _ = conn.execute(
             "INSERT OR IGNORE INTO pit_commits(id, project_id, batch_id, message, created_at)
              VALUES (?1, ?2, (SELECT id FROM batches WHERE id = ?3 AND project_id = ?2), ?4, ?5)",
-            params![
-                id,
-                project,
-                c["batchId"].as_str(),
-                message,
-                c["at"].as_i64().unwrap_or(0),
-            ],
+            params![id, project, batch, message, c["at"].as_i64().unwrap_or(0)],
+        );
+        // one already here that went to main with its deleted batch goes back
+        let _ = conn.execute(
+            "UPDATE pit_commits SET batch_id = ?3
+             WHERE id = ?1 AND project_id = ?2 AND batch_id IS NULL
+               AND EXISTS(SELECT 1 FROM batches WHERE id = ?3 AND project_id = ?2)",
+            params![id, project, batch],
         );
         for prompt in c["promptIds"].as_array().into_iter().flatten() {
             let Some(theirs) = prompt.as_str() else {
                 continue;
             };
+            // one captured here, undone since, only from the commit's batch
             let _ = conn.execute(
-                "UPDATE prompts SET pit_commit = ?1
-                 WHERE dedupe_id = ?2 AND project_id = ?3 AND pit_commit IS NULL",
-                params![id, format!("{IMPORTED}{theirs}"), project],
+                &format!(
+                    "UPDATE prompts SET pit_commit = ?1
+                     WHERE project_id = ?3 AND pit_commit IS NULL
+                       AND (dedupe_id = ?2 OR (id = ?4 AND {OWN}
+                         AND batch_id IS (SELECT batch_id FROM pit_commits WHERE id = ?1)))"
+                ),
+                params![id, format!("{IMPORTED}{theirs}"), project, own(theirs)],
             );
         }
     }
@@ -920,8 +939,8 @@ mod tests {
             "id": "c1", "batchId": "b1", "message": "Form", "at": 600,
             "promptIds": ["aaaabbbb-7"],
         });
-        adopt(&conn, "p", &[&held], &[&commit]);
-        adopt(&conn, "p", &[&held], &[&commit]);
+        adopt(&conn, "p", "me-", &[&held], &[&commit]);
+        adopt(&conn, "p", "me-", &[&held], &[&commit]);
         assert_eq!(
             counts(&conn, "p"),
             [
@@ -955,5 +974,46 @@ mod tests {
                 "promptIds": ["aaaabbbb-7"],
             })
         );
+    }
+
+    #[test]
+    fn a_batch_deleted_here_comes_back_from_a_pull_with_the_prompts_captured_here() {
+        let conn = db();
+        let one = capture(&conn, "p", "first", 1_000);
+        let two = capture(&conn, "p", "second", 2_000);
+        capture(&conn, "p", "third", 3_000); // stays in main
+        let made = create_in(&conn, "p", "Phase1", &[one, two], false).unwrap();
+        let id = made["batch"].as_str().unwrap().to_string();
+        commit_in(&conn, "p", Some(&id), "Form").unwrap();
+        // what a push sent
+        let own = |row: i64| format!("me-{row}");
+        let held = parts(&conn, "p", "uid", &own)[0].1.clone();
+        let commit = commit_parts(&conn, "p", "uid", &own)[0].1.clone();
+
+        delete_in(&conn, &id).unwrap();
+        assert_eq!(counts(&conn, "p"), [("main".to_string(), 3, true)]);
+        // a prompt of another device's id shape, or of no row, moves nothing
+        let other = json!({ "id": "b2", "title": "Theirs", "createdAt": 1, "promptIds": ["aaaabbbb-1", "me-99"] });
+        adopt(&conn, "p", "me-", &[&held, &other], &[&commit]);
+        assert_eq!(
+            counts(&conn, "p"),
+            [
+                ("main".to_string(), 1, true),
+                ("Phase1".to_string(), 2, false),
+                ("Theirs".to_string(), 0, false)
+            ]
+        );
+        let shown = show_in(&conn, "p", Some(&id)).unwrap();
+        assert_eq!(
+            (shown["commits"].clone(), shown["uncommitted"].clone()),
+            (json!(1), json!(0))
+        );
+
+        // a commit undone here is made again, from the batch it was in
+        let c = commit["id"].as_str().unwrap();
+        assert_eq!(undo_commit_in(&conn, c).unwrap(), 2);
+        adopt(&conn, "p", "me-", &[&held], &[&commit]);
+        let shown = show_in(&conn, "p", Some(&id)).unwrap();
+        assert_eq!(shown["uncommitted"], json!(0));
     }
 }

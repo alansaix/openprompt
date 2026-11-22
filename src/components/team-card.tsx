@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { UsersIcon } from 'lucide-react';
+import { CreditCardIcon, UsersIcon } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
+import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SettingsSection, settingsBodyTextClass } from '@/components/workspace/shared';
 import {
   getStore,
+  openUrl,
   pithubStatus,
   teamAction,
   type Project,
   type Team,
   type TeamAction,
+  type TeamBilling,
   type TeamArgs,
   type Teams,
 } from '@/store';
@@ -22,7 +25,8 @@ const money = (n: number) => `$${n.toFixed(2)}`;
 /**
  * Settings → Team. A team is made for one of your projects and shares only it;
  * another project is another team. Alone it is free; a team is one monthly plan
- * with some members, and add-ons for more. No payment is taken yet.
+ * with some members, and add-ons for more. The owner pays in Stripe, in the
+ * browser; until then the team cannot invite.
  */
 export function TeamCard() {
   const [connected, setConnected] = useState<boolean | null>(null);
@@ -35,14 +39,15 @@ export function TeamCard() {
   const run = useCallback(async (action: TeamAction, args: TeamArgs = {}, done?: string) => {
     setBusy(true);
     try {
-      setState(await teamAction(action, args));
+      const answer = await teamAction(action, args);
+      setState(answer);
       // the app links a project to the team made for it (pithub_sync::reconcile_teams)
       setProjects((await getStore()).projects ?? []);
       if (done) toast(done);
-      return true;
+      return answer;
     } catch (e) {
       toast.error(String(e));
-      return false;
+      return null;
     } finally {
       setBusy(false);
     }
@@ -56,6 +61,14 @@ export function TeamCard() {
       })
       .catch(() => setConnected(false));
   }, [run]);
+
+  // Back from paying in the browser: read the teams again.
+  useEffect(() => {
+    if (!connected) return;
+    const again = () => void run('mine');
+    window.addEventListener('focus', again);
+    return () => window.removeEventListener('focus', again);
+  }, [connected, run]);
 
   // A project with a team already has the one it can have.
   const free = projects.filter(p => p.uid && !p.team);
@@ -78,7 +91,7 @@ export function TeamCard() {
       title="Your teams"
       description={
         state
-          ? `Free on your own. A team is one project, ${money(state.plan.price)}/month with ${state.plan.members} members.`
+          ? `Free on your own. A team is one project, ${money(state.plan.price)}/month or ${money(state.plan.yearlyPrice)}/year with ${state.plan.members} members.`
           : 'Free on your own.'
       }
     >
@@ -119,7 +132,7 @@ export function TeamCard() {
           ))}
 
           {state.teams.map(team => (
-            <TeamBox key={team.id} team={team} busy={busy} run={run} />
+            <TeamBox key={team.id} team={team} myPlan={state.myPlan} busy={busy} run={run} />
           ))}
 
           {/* A team is made for a project: which one is asked first. */}
@@ -163,20 +176,28 @@ export function TeamCard() {
 
 function TeamBox({
   team,
+  myPlan,
   busy,
   run,
 }: {
   team: Team;
+  myPlan: TeamBilling | null;
   busy: boolean;
-  run: (action: TeamAction, args?: TeamArgs, done?: string) => Promise<boolean>;
+  run: (action: TeamAction, args?: TeamArgs, done?: string) => Promise<Teams | null>;
 }) {
   const [email, setEmail] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [switching, setSwitching] = useState(false);
   const invite = () =>
     void run('invite', { teamId: team.id, email }, `Invited ${email.trim()}`).then(
       ok => ok && setEmail('')
     );
   const used = team.members.length + team.invited.length;
+  // Stripe's own page, in the browser: Checkout to pay, the portal to manage.
+  const pay = (action: 'checkout' | 'portal' | 'period', period?: 'month' | 'year') =>
+    void run(action, { teamId: team.id, period }).then(answer => {
+      if (answer?.url) void openUrl(answer.url);
+    });
 
   return (
     <div className="space-y-2 rounded-md border p-3">
@@ -184,9 +205,75 @@ function TeamBox({
         <p className="text-sm font-medium">{team.name}</p>
         <p className="text-xs text-muted-foreground">
           {team.project ? `${team.project.name} · ` : ''}
-          {money(team.monthly)}/month · billing not on yet
+          {money(team.monthly)}/month · {billingLine(team)}
         </p>
       </div>
+      {team.billingOn && team.owner ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-md bg-muted/50 px-2.5 py-2">
+          <p className={cn(settingsBodyTextClass, 'min-w-0 flex-1')}>
+            {team.paid
+              ? switching
+                ? 'Unused time is credited and the new period starts today, for all your teams.'
+                : 'All your teams are on one bill. Card, invoices and cancelling are in Stripe.'
+              : myPlan
+                ? `Add it to your ${myPlan.period === 'year' ? 'yearly' : 'monthly'} plan: ${
+                    myPlan.period === 'year'
+                      ? `${money(team.yearly)}/year`
+                      : `${money(team.monthly)}/month`
+                  } more, prorated for the days left. Still one bill.`
+                : `Pay for the plan to invite people. Yearly is ${monthsFree(team)} months free.`}
+          </p>
+          {team.paid ? (
+            <>
+              <Button
+                size="sm"
+                variant={switching ? 'default' : 'ghost'}
+                disabled={busy}
+                onClick={() => {
+                  if (!switching) return setSwitching(true);
+                  setSwitching(false);
+                  pay('period', team.billing?.period === 'year' ? 'month' : 'year');
+                }}
+              >
+                {team.billing?.period === 'year'
+                  ? switching
+                    ? 'Switch to monthly now'
+                    : 'Switch to monthly'
+                  : switching
+                    ? 'Pay yearly now'
+                    : 'Switch to yearly'}
+              </Button>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => pay('portal')}>
+                <CreditCardIcon />
+                Manage billing
+              </Button>
+            </>
+          ) : myPlan ? (
+            <Button size="sm" disabled={busy} onClick={() => pay('checkout')}>
+              <CreditCardIcon />
+              Add to my plan
+            </Button>
+          ) : (
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => pay('checkout', 'month')}
+              >
+                <CreditCardIcon />
+                {money(team.monthly)}/month
+              </Button>
+              <Button size="sm" disabled={busy} onClick={() => pay('checkout', 'year')}>
+                <CreditCardIcon />
+                {money(team.yearly)}/year
+              </Button>
+            </>
+          )}
+        </div>
+      ) : !team.paid ? (
+        <p className={settingsBodyTextClass}>Waiting for {team.ownerEmail} to pay for the plan.</p>
+      ) : null}
       <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
         Members {used} of {team.limits.members}
         {team.owner && (
@@ -260,14 +347,20 @@ function TeamBox({
             <Input
               className="h-8 max-w-xs"
               type="email"
-              placeholder="Add by email"
+              placeholder={team.paid ? 'Add by email' : 'Pay first to add people'}
+              disabled={!team.paid}
               value={email}
               onChange={e => setEmail(e.target.value)}
               onKeyDown={e => {
                 if (e.key === 'Enter' && email.trim()) invite();
               }}
             />
-            <Button size="sm" variant="outline" disabled={busy || !email.trim()} onClick={invite}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || !team.paid || !email.trim()}
+              onClick={invite}
+            >
               Add
             </Button>
             <Button
@@ -299,6 +392,22 @@ function TeamBox({
     </div>
   );
 }
+
+/** Where a team's plan stands, after its price. */
+function billingLine(team: Team) {
+  if (!team.billingOn) return 'free here';
+  if (!team.billing || !team.paid) return 'not paid yet';
+  if (team.billing.status === 'past_due') return 'payment failed, Stripe is retrying';
+  const renews = new Date(team.billing.renews * 1000).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+  });
+  const each = team.billing.period === 'year' ? 'yearly' : 'monthly';
+  return `paid ${each}, ${team.billing.ends ? 'ends' : 'renews'} ${renews}`;
+}
+
+/** How many months of twelve a yearly plan saves. */
+const monthsFree = (team: Team) => Math.round(12 - team.yearly / team.monthly);
 
 /** A project's settings: the team made for it, if any. Teams are made in Settings → Team. */
 export function ProjectTeam({ project }: { project: Project }) {

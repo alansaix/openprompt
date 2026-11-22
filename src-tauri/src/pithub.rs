@@ -227,8 +227,8 @@ pub fn team(action: &str, args: &Value) -> Result<Value, String> {
     let s = session()?;
     let v = crate::pithub_sync::graphql(
         &s,
-        "mutation Team($action: String!, $teamId: String, $name: String, $email: String, $member: String, $project: String, $projectName: String, $delta: Int) {
-  team(action: $action, teamId: $teamId, name: $name, email: $email, member: $member, project: $project, projectName: $projectName, delta: $delta)
+        "mutation Team($action: String!, $teamId: String, $name: String, $email: String, $member: String, $project: String, $projectName: String, $delta: Int, $period: String) {
+  team(action: $action, teamId: $teamId, name: $name, email: $email, member: $member, project: $project, projectName: $projectName, delta: $delta, period: $period)
 }",
         {
             let mut vars = if args.is_object() { args.clone() } else { json!({}) };

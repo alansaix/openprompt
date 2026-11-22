@@ -1490,20 +1490,6 @@ export function ProjectWorkspace({
                     </button>
                     <button
                       type="button"
-                      aria-pressed={usageOpen || (promptOpen && promptFrom === 'usage')}
-                      className={cn(
-                        sidebarItemClass,
-                        (usageOpen || (promptOpen && promptFrom === 'usage')) &&
-                          'bg-sidebar-accent font-medium hover:bg-sidebar-accent'
-                      )}
-                      title="AI tool usage across this project - by tool, model and batch"
-                      onClick={() => setPane('usage')}
-                    >
-                      <ChartColumnIcon className="size-4 shrink-0 opacity-70" />
-                      <span className="min-w-0 flex-1 truncate">Usage</span>
-                    </button>
-                    <button
-                      type="button"
                       aria-pressed={batchesOpen || (promptOpen && promptFrom === 'batches')}
                       className={cn(
                         sidebarItemClass,
@@ -1515,6 +1501,20 @@ export function ProjectWorkspace({
                     >
                       <LayersIcon className="size-4 shrink-0 opacity-70" />
                       <span className="min-w-0 flex-1 truncate">Batches</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={usageOpen || (promptOpen && promptFrom === 'usage')}
+                      className={cn(
+                        sidebarItemClass,
+                        (usageOpen || (promptOpen && promptFrom === 'usage')) &&
+                          'bg-sidebar-accent font-medium hover:bg-sidebar-accent'
+                      )}
+                      title="AI tool usage across this project - by tool, model and batch"
+                      onClick={() => setPane('usage')}
+                    >
+                      <ChartColumnIcon className="size-4 shrink-0 opacity-70" />
+                      <span className="min-w-0 flex-1 truncate">Usage</span>
                     </button>
                   </div>
                   <MonitoringList

@@ -365,7 +365,13 @@ export const pithubAccount = () => invoke<PithubAccount>('pithub_account');
  */
 export type TeamMember = { id: string; sub: string; email: string; owner: boolean };
 /** A team plan's terms (`amplify/constants.ts` in the pit repo); a team keeps the ones it was made with. */
-export type TeamPlan = { price: number; members: number; extraMember: number };
+export type TeamPlan = {
+  price: number;
+  members: number;
+  extraMember: number;
+  yearlyPrice: number;
+  yearlyExtraMember: number;
+};
 /** A team is one project's: made for it, and shares only it. */
 export type Team = {
   id: string;
@@ -383,12 +389,31 @@ export type Team = {
   limits: { members: number };
   /** US dollars a month, plan and add-ons. */
   monthly: number;
+  /** US dollars a year, paid yearly. */
+  yearly: number;
+  /** False where Stripe is not set up: teams are then free. */
+  billingOn: boolean;
+  /** The plan is paid, so the team can invite and be joined. */
+  paid: boolean;
+  /** Its Stripe subscription: status, and when it renews (unix seconds). */
+  billing: TeamBilling | null;
+};
+/** An owner's one Stripe plan, shared by their paid teams. */
+export type TeamBilling = {
+  status: string;
+  renews: number;
+  period: 'month' | 'year';
+  ends: boolean;
 };
 export type Teams = {
   teams: Team[];
   invites: { id: string; name: string; ownerEmail: string }[];
   /** The plan a new team gets. */
   plan: TeamPlan;
+  /** The caller's one plan, which their next team joins; null until they pay. */
+  myPlan: TeamBilling | null;
+  /** `checkout`, `portal`, `period`: the Stripe page to open in the browser. */
+  url?: string;
 };
 export type TeamAction =
   | 'mine'
@@ -400,7 +425,10 @@ export type TeamAction =
   | 'remove'
   | 'leave'
   | 'delete'
-  | 'extra';
+  | 'extra'
+  | 'checkout'
+  | 'portal'
+  | 'period';
 export type TeamArgs = {
   teamId?: string;
   name?: string;
@@ -411,6 +439,8 @@ export type TeamArgs = {
   projectName?: string;
   /** `extra`: add a member to the plan, or take one off. */
   delta?: 1 | -1;
+  /** `checkout`: pay monthly or yearly. */
+  period?: 'month' | 'year';
 };
 export const teamAction = (action: TeamAction, args: TeamArgs = {}) =>
   invoke<Teams>('team_action', { action, args });

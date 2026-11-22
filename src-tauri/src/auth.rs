@@ -167,6 +167,14 @@ pub(crate) fn await_code(listener: TcpListener, state: &str, done: &str) -> Resu
                     respond(&mut stream, done);
                     return Err(if err == "access_denied" {
                         CANCELLED.into()
+                    } else if let Some(why) = query_param(line, "error_description") {
+                        // a refusal by the pool's pre sign-up trigger, said plainly
+                        let why = why.trim_start_matches("PreSignUp failed with error ");
+                        // Cognito adds a period after the reason's own
+                        why.strip_suffix('.')
+                            .filter(|w| w.ends_with('.'))
+                            .unwrap_or(why)
+                            .to_string()
                     } else {
                         format!("The sign-in page returned an error: {err}")
                     });

@@ -696,9 +696,7 @@ fn pathspec(rel: &str) -> String {
     format!(":/{rel}")
 }
 
-/// `.gitignore` templates the New Repository form offers.
-/// ponytail: a handful of short lists rather than the full github/gitignore collection.
-// The templates themselves live in `crate::gitignore`, which carries the whole
+// The `.gitignore` templates live in `crate::gitignore`, which carries the whole
 // collection GitHub Desktop offers rather than the five hand-written ones this
 // used to hold. See `gitignore/README.md` for where they come from.
 

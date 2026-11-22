@@ -541,10 +541,10 @@ pub fn push(project: &str) -> Result<Value, String> {
     Ok(json!({ "sent": sent, "pushedAt": now }))
 }
 
-/// `pit pull`: copy what the account's other devices pushed for the project
-/// - their prompts, with the files each changed and its usage - and make the
-/// batches and commits OpenPrompt web holds, with their prompts, this
-/// device's too (see `adopt`). Returns how many prompts were new.
+/// `pit pull`: copy the prompts the account's other devices pushed for the
+/// project, with the files each changed and its usage, and make the batches
+/// and commits OpenPrompt web holds, with their prompts, this device's too
+/// (see `adopt`). Returns how many prompts were new.
 pub fn fetch(project: &str) -> Result<Value, String> {
     project_name(project)?;
     let prompts = crate::pithub_sync::bring(project)?;

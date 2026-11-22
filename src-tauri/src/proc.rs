@@ -1247,6 +1247,7 @@ fn find_git_core() -> Option<OsString> {
 }
 
 /// `…/cmd/git.exe` → `…/mingw64/libexec/git-core/git.exe`, when that file exists.
+#[cfg(windows)]
 fn git_core_beside(installed: &Path) -> Option<PathBuf> {
     let parent = installed.parent()?;
     let candidates = [
@@ -1259,6 +1260,7 @@ fn git_core_beside(installed: &Path) -> Option<PathBuf> {
 
 /// If `program` is an extensionless file and a `.cmd` / `.bat` / `.exe`
 /// sibling exists, return that sibling. Otherwise return `program`.
+#[cfg(windows)]
 pub(crate) fn runnable(program: &OsStr) -> OsString {
     let path = Path::new(program);
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");

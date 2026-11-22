@@ -159,9 +159,6 @@ export function SettingsRow({
 /** A row of exclusive choices, one track instead of a grid of cards. */
 export const settingsChoiceRowClass = 'grid gap-1 rounded-lg bg-muted/60 p-1';
 
-/** In-card section headings - same size as card titles. */
-export const settingsSectionTitleClass = 'text-base font-medium leading-snug';
-
 export const settingsFieldLabelClass = 'text-sm font-normal';
 
 export const settingsBodyTextClass = 'text-sm font-normal leading-relaxed text-muted-foreground';

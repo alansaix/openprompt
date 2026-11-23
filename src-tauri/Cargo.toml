@@ -1,6 +1,6 @@
 [package]
 name = "openprompt"
-version = "1.0.7"
+version = "3.0.0"
 description = "Capture prompts from your AI IDEs into local projects"
 authors = ["you"]
 edition = "2021"

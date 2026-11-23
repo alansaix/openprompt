@@ -531,6 +531,10 @@ pub fn push(project: &str) -> Result<Value, String> {
         return Err("Connect OpenPrompt web in Settings → Connections, then push.".into());
     }
     let sent = crate::pithub_sync::sync(project)?;
+    // A team project: its members get its GitHub repositories, as the team is now.
+    if crate::pithub_sync::team_of(&crate::store::read_store(), project).is_some() {
+        let _ = crate::pithub::teams();
+    }
     let now = crate::store::now_ms() as i64;
     if let Ok(conn) = crate::db::open() {
         let _ = conn.execute(

@@ -363,7 +363,14 @@ export const pithubAccount = () => invoke<PithubAccount>('pithub_account');
  * Teams on the hub (pithub.rs `team`; `amplify/functions/teams` in the pit repo).
  * Using OpenPrompt alone is free; every member of a team is a seat.
  */
-export type TeamMember = { id: string; sub: string; email: string; owner: boolean };
+/** `github`: the login they linked; the owner's app adds it to the project's GitHub repositories. */
+export type TeamMember = {
+  id: string;
+  sub: string;
+  email: string;
+  owner: boolean;
+  github?: string;
+};
 /** A team plan's terms (`amplify/constants.ts` in the pit repo); a team keeps the ones it was made with. */
 export type TeamPlan = {
   price: number;
@@ -410,6 +417,10 @@ export type Teams = {
   invites: { id: string; name: string; ownerEmail: string }[];
   /** The plan a new team gets. */
   plan: TeamPlan;
+  /** The caller's linked GitHub login, as OpenPrompt web has it. */
+  github?: string;
+  /** What this app could not do for its teams' GitHub access (`pithub_sync::share_repos`). */
+  githubProblems?: string[];
 };
 /** The caller's teams, invitations and plan, read only: teams are managed on OpenPrompt web. */
 export const myTeams = () => invoke<Teams>('my_teams');

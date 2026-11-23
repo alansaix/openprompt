@@ -24,6 +24,12 @@
 //! there. A project deleted here stays on Pithub, as a deleted clone leaves
 //! its remote; one deleted on the website stays here, and the next push sends
 //! it whole again ([`forget`]).
+//!
+//! A project is the account's that pushed it first, as a repository is its
+//! owner's on GitHub: Pithub writes parts only through `pushParts`, which
+//! takes a push from that account or from a member of its team for the
+//! project, and refuses any other ([`push_parts`]). So connecting another
+//! account here does not copy this device's projects into it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -122,9 +128,11 @@ pub fn connected() -> bool {
 pub fn status() -> Value {
     let st = load_state();
     let mut v = crate::pithub::status();
-    v["lastSyncAt"] = json!((st.last_sync_at > 0).then_some(st.last_sync_at));
-    v["lastError"] = json!(st.last_error);
-    v["parts"] = json!(st.parts.len());
+    // the last push is the connected account's only: another's is not this one's to show
+    let mine = crate::pithub::connected_sub().as_deref() == Some(st.sub.as_str());
+    v["lastSyncAt"] = json!((mine && st.last_sync_at > 0).then_some(st.last_sync_at));
+    v["lastError"] = json!(st.last_error.filter(|_| mine));
+    v["parts"] = json!(if mine { st.parts.len() } else { 0 });
     v["syncing"] = json!(RUNNING.try_lock().is_err());
     v
 }
@@ -752,23 +760,44 @@ fn patch(before: Option<&str>, after: Option<&str>) -> String {
 
 // -- Pithub's data API ----------------------------------------------------------
 
-enum Answer {
-    Done,
-    /// The API answered, and said no.
-    Refused(String),
+/// Delete one of the account's parts. A refusal means it is not there, which
+/// is what was wanted.
+fn delete_part(s: &Session, key: &str) -> Result<(), String> {
+    graphql(
+        s,
+        "mutation Part($input: DeleteSyncPartInput!) { deleteSyncPart(input: $input) { key } }",
+        json!({ "input": { "account": s.sub, "key": key } }),
+    )?;
+    Ok(())
 }
 
-/// One mutation of the part table: `verb` is `create`, `update` or `delete`.
-fn mutate(s: &Session, verb: &str, input: &Value) -> Result<Answer, String> {
-    let name = format!("{}{}SyncPart", &verb[..1].to_uppercase(), &verb[1..]);
-    let query = format!(
-        "mutation Part($input: {name}Input!) {{ {verb}SyncPart(input: $input) {{ key }} }}"
-    );
-    let v = graphql(s, &query, json!({ "input": input }))?;
-    Ok(match v["errors"][0]["message"].as_str() {
-        Some(why) => Answer::Refused(why.to_string()),
-        None => Answer::Done,
-    })
+/// Parts in one `pushParts` request, and the bodies' characters in it: under
+/// what the data API takes in one request.
+const PARTS_PER_PUSH: usize = 25;
+const BYTES_PER_PUSH: usize = 700_000;
+
+/// Write parts of project `uid` through `pushParts` (Pithub's
+/// `amplify/functions/pushParts`): the only way a part is written. Pithub
+/// refuses a project that is not the account's own or its team's, with a
+/// reason to show. Returns the team the parts now carry, as Pithub decided.
+fn push_parts(s: &Session, uid: &str, parts: &[Value]) -> Result<Option<String>, String> {
+    let v = graphql(
+        s,
+        "mutation Push($project: String, $parts: String!) { pushParts(project: $project, parts: $parts) }",
+        json!({ "project": uid, "parts": Value::Array(parts.to_vec()).to_string() }),
+    )?;
+    if let Some(why) = v["errors"][0]["message"].as_str() {
+        return Err(if why.contains("pushParts") {
+            "This OpenPrompt web is older than this app. Deploy its backend, then push.".into()
+        } else {
+            why.to_string()
+        });
+    }
+    let answer: Value = v["data"]["pushParts"]
+        .as_str()
+        .and_then(|a| serde_json::from_str(a).ok())
+        .ok_or("OpenPrompt's answer to a push was not JSON.")?;
+    Ok(answer["team"].as_str().map(str::to_string))
 }
 
 /// One request to the data API. An answer with `errors` is still an answer.
@@ -977,7 +1006,7 @@ pub fn account() -> Result<Value, String> {
 
 /// The team a project here is shared with (`team-<uuid>`, a group of Pithub's
 /// user pool), if any. Its parts carry it, so the team's members can read them.
-fn team_of(store: &Value, project: &str) -> Option<String> {
+pub(crate) fn team_of(store: &Value, project: &str) -> Option<String> {
     store["projects"]
         .as_array()?
         .iter()
@@ -1044,6 +1073,134 @@ fn team_changes(store: &Value, answer: &Value) -> Vec<(String, Option<String>, O
     out
 }
 
+// -- the team's GitHub access ----------------------------------------------------
+
+/// The GitHub repositories (`owner/name`, lowercase) of project `project` here.
+fn github_repos_of(store: &Value, project: &str) -> Vec<String> {
+    let mut repos: Vec<String> = crate::store::project_folders(store, project)
+        .iter()
+        .filter_map(|f| crate::git::remote_urls(f).first().map(|u| remote_name(u)))
+        .filter_map(|r| github_repo(&r).map(str::to_lowercase))
+        .collect();
+    repos.sort();
+    repos.dedup();
+    repos
+}
+
+/// What to add and what to take off so that `granted` - the `owner/repo login`
+/// pairs this app made collaborators - is each repository × each login.
+fn access_changes(
+    repos: &[String],
+    logins: &[String],
+    granted: &[String],
+) -> (Vec<String>, Vec<String>) {
+    let want: Vec<String> = repos
+        .iter()
+        .flat_map(|r| logins.iter().map(move |l| format!("{r} {l}")))
+        .collect();
+    let add = want
+        .iter()
+        .filter(|w| !granted.contains(w))
+        .cloned()
+        .collect();
+    let remove = granted
+        .iter()
+        .filter(|g| !want.contains(g))
+        .cloned()
+        .collect();
+    (add, remove)
+}
+
+/// The owner's side of a team's repositories: each member of a team this
+/// account owns who linked a GitHub login is made a collaborator on the
+/// project's GitHub repositories, and one who left is taken off. Only the
+/// collaborators this app added are ever taken off (`githubGranted` on the
+/// project). Returns what could not be done, to show.
+///
+/// ponytail: what was granted is kept on this device, so one who leaves is
+/// taken off by the owner's device that added them. Keep it on Pithub if
+/// owners move between machines.
+pub fn share_repos(answer: &Value) -> Vec<String> {
+    let me = crate::github::status()["login"]
+        .as_str()
+        .unwrap_or_default()
+        .to_lowercase();
+    // project uid → the GitHub logins of its team's members, for the teams this account owns
+    let mut members: HashMap<String, Vec<String>> = HashMap::new();
+    for t in answer["teams"].as_array().into_iter().flatten() {
+        let Some(uid) = t["project"]["uid"].as_str().filter(|_| t["owner"] == true) else {
+            continue;
+        };
+        let logins = t["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["owner"] != true)
+            .filter_map(|m| m["github"].as_str())
+            .map(str::to_lowercase)
+            .filter(|l| !l.is_empty() && *l != me)
+            .collect();
+        members.insert(uid.to_lowercase(), logins);
+    }
+    let store = read_store();
+    let mut problems = vec![];
+    for p in store["projects"].as_array().into_iter().flatten() {
+        let (Some(id), Some(uid)) = (p["id"].as_str(), p["uid"].as_str()) else {
+            continue;
+        };
+        let granted: Vec<String> = p["githubGranted"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|g| g.as_str().map(str::to_string))
+            .collect();
+        let want = members
+            .get(&uid.to_lowercase())
+            .cloned()
+            .unwrap_or_default();
+        if want.is_empty() && granted.is_empty() {
+            continue;
+        }
+        let (add, remove) = access_changes(&github_repos_of(&store, id), &want, &granted);
+        if add.is_empty() && remove.is_empty() {
+            continue;
+        }
+        if crate::github::token().is_none() {
+            problems.push(format!(
+                "Connect GitHub in Settings so \"{}\"'s team gets its repositories.",
+                p["name"].as_str().unwrap_or("this project")
+            ));
+            continue;
+        }
+        let mut now = granted.clone();
+        for entry in add {
+            let (repo, login) = entry.split_once(' ').unwrap_or_default();
+            match crate::github::add_collaborator(repo, login) {
+                Ok(()) => now.push(entry),
+                Err(e) => problems.push(format!("Couldn't add @{login} to {repo}: {e}.")),
+            }
+        }
+        for entry in remove {
+            let (repo, login) = entry.split_once(' ').unwrap_or_default();
+            match crate::github::remove_collaborator(repo, login) {
+                Ok(()) => now.retain(|g| *g != entry),
+                Err(e) => problems.push(format!("Couldn't take @{login} off {repo}: {e}.")),
+            }
+        }
+        let id = id.to_string();
+        let _ = crate::store::update(|s| {
+            if let Some(p) = s["projects"]
+                .as_array_mut()
+                .and_then(|a| a.iter_mut().find(|p| p["id"].as_str() == Some(&id)))
+            {
+                p["githubGranted"] = json!(now);
+            }
+            Ok(())
+        });
+    }
+    problems
+}
+
 /// `owner/repo` of a part's `remote`, if it is on GitHub: what can be cloned here.
 fn github_repo(remote: &str) -> Option<&str> {
     remote
@@ -1069,6 +1226,21 @@ pub fn restore(uid: &str, dest_dir: &str) -> Result<Value, String> {
         .ok_or("That project is not on your OpenPrompt account any more.")?;
     let name = project["name"].as_str().unwrap_or_default().to_string();
 
+    // A team project's private repositories: the invitations its owner's app sent
+    let team = project["team"].as_str().is_some();
+    if team && crate::github::token().is_some() {
+        let missing: Vec<&str> = project["repos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["folder"].is_null())
+            .filter_map(|r| r["remote"].as_str().and_then(github_repo))
+            .collect();
+        if let Err(e) = crate::github::accept_invitations(&missing) {
+            log_line(&format!("pithub restore: GitHub invitations: {e}"));
+        }
+    }
+
     let (mut folders, mut cloned, mut skipped) = (vec![], vec![], vec![]);
     for r in project["repos"].as_array().into_iter().flatten() {
         if let Some(folder) = r["folder"].as_str() {
@@ -1079,7 +1251,8 @@ pub fn restore(uid: &str, dest_dir: &str) -> Result<Value, String> {
             skipped.push(r["name"].clone());
             continue;
         };
-        let path = crate::git::clone_github(repo, dest_dir)?["path"]
+        let path = crate::git::clone_github(repo, dest_dir)
+            .map_err(|e| no_access(&e, repo, team))?["path"]
             .as_str()
             .unwrap_or_default()
             .to_string();
@@ -1126,6 +1299,23 @@ pub fn restore(uid: &str, dest_dir: &str) -> Result<Value, String> {
     }
     let prompts = import(&crate::pithub::session()?, &uid, &local)?;
     Ok(json!({ "cloned": cloned, "skipped": skipped, "prompts": prompts }))
+}
+
+/// A clone of a team project's repository that GitHub refused, said so a
+/// member knows how they get it.
+fn no_access(e: &str, repo: &str, team: bool) -> String {
+    if !team || !e.starts_with("Repository not found") {
+        return e.to_string();
+    }
+    if crate::github::token().is_none() {
+        return format!(
+            "{repo} is private. Connect GitHub in Settings: the team's owner then adds you to it."
+        );
+    }
+    format!(
+        "You don't have {repo} on GitHub yet. The team's owner adds you from their OpenPrompt app \
+         now that your GitHub is linked - try again once they have opened it."
+    )
 }
 
 /// What the account's other devices pushed for a project that is on this
@@ -1260,36 +1450,60 @@ fn copy(
 /// Write one part. A part Pithub has is updated and a new one created; the
 /// other verb covers a state file out of step with Pithub - a part deleted
 /// there, or the file lost here.
-fn put(
-    s: &Session,
-    key: &str,
-    hash: &str,
-    body: &str,
-    known: bool,
-    team: Option<&str>,
-) -> Result<(), String> {
-    let input = json!({ "account": s.sub, "key": key, "hash": hash, "body": body, "team": team });
-    let verbs = if known {
-        ["update", "create"]
-    } else {
-        ["create", "update"]
-    };
-    let mut refused = String::new();
-    for verb in verbs {
-        match mutate(s, verb, &input)? {
-            Answer::Done => return Ok(()),
-            Answer::Refused(why) => refused = why,
-        }
+/// What marks a part as Pithub has it: its hash, and the team it carries, so
+/// a part is sent again when the project's team changes.
+fn stamp(hash: &str, team: Option<&str>) -> String {
+    match team {
+        Some(t) => format!("{hash}@{t}"),
+        None => hash.to_string(),
     }
-    Err(format!("OpenPrompt did not save a part: {refused}"))
+}
+
+/// Parts waiting to go in one `pushParts` request: (key, hash, part).
+#[derive(Default)]
+struct Batch {
+    parts: Vec<(String, String, Value)>,
+    bytes: usize,
+}
+
+impl Batch {
+    fn full_for(&self, body: &str) -> bool {
+        !self.parts.is_empty()
+            && (self.parts.len() >= PARTS_PER_PUSH || self.bytes + body.len() > BYTES_PER_PUSH)
+    }
+
+    fn add(&mut self, key: String, hash: String, body: String) {
+        self.bytes += body.len();
+        let part = json!({ "key": key, "hash": hash, "body": body });
+        self.parts.push((key, hash, part));
+    }
+
+    /// Send them, and count them as on Pithub with the team Pithub gave them.
+    fn send(&mut self, st: &mut State, s: &Session, uid: &str) -> Result<usize, String> {
+        if self.parts.is_empty() {
+            return Ok(0);
+        }
+        let bodies: Vec<Value> = self.parts.iter().map(|(_, _, p)| p.clone()).collect();
+        let team = push_parts(s, uid, &bodies)?;
+        let sent = self.parts.len();
+        for (key, hash, _) in self.parts.drain(..) {
+            // the device's part never carries a team
+            let team = team.as_deref().filter(|_| !key.starts_with("device:"));
+            st.parts.insert(key, stamp(&hash, team));
+        }
+        self.bytes = 0;
+        // a first sync is long; what went is not sent again if it stops
+        save_state(st);
+        Ok(sent)
+    }
 }
 
 /// Write the parts of project `uid` that changed, delete the ones of it that
 /// are gone from here, and say when this device synced. What Pithub has of
 /// other projects is left as it is. Returns how many parts it wrote or deleted.
 ///
-/// ponytail: one request per part, so the first sync of a long history takes
-/// minutes. Alias several mutations into one request if that is too slow.
+/// Pithub decides the team the parts carry; `team` is what this device
+/// expects, so a part already sent with it is not sent again.
 fn push(
     st: &mut State,
     s: &Session,
@@ -1304,31 +1518,23 @@ fn push(
     let gone = gone(st.parts.keys(), &wanted, uid);
 
     let mut sent = 0;
+    let mut batch = Batch::default();
     for part in parts {
-        // A part shared with a team is sent again when the project's team changes.
-        let stamp = match team {
-            Some(t) => format!("{}@{t}", part.hash),
-            None => part.hash.clone(),
-        };
-        if st.parts.get(&part.key) == Some(&stamp) {
+        if st.parts.get(&part.key) == Some(&stamp(&part.hash, team)) {
             continue;
         }
         let body = match &part.body {
             Body::Ready(body) => body.clone(),
             Body::Detail(prompt) => detail(conn, prompt),
         };
-        let known = st.parts.contains_key(&part.key);
-        put(s, &part.key, &part.hash, &body, known, team)?;
-        st.parts.insert(part.key, stamp);
-        sent += 1;
-        if sent % 25 == 0 {
-            // a first sync is long; what went is not sent again if it stops
-            save_state(st);
+        if batch.full_for(&body) {
+            sent += batch.send(st, s, uid)?;
         }
+        batch.add(part.key, part.hash, body);
     }
+    sent += batch.send(st, s, uid)?;
     for key in gone {
-        // refused means it is not there, which is what was wanted
-        mutate(s, "delete", &json!({ "account": s.sub, "key": key }))?;
+        delete_part(s, &key)?;
         st.parts.remove(&key);
         sent += 1;
     }
@@ -1336,10 +1542,8 @@ fn push(
     // When this copy last pushed, so the site can keep the newest project and repo.
     if sent > 0 || !st.parts.contains_key(&device_key) {
         let about = json!({ "syncedAt": now_ms() }).to_string();
-        let stamp = hash(&about);
-        let known = st.parts.contains_key(&device_key);
-        put(s, &device_key, &stamp, &about, known, None)?;
-        st.parts.insert(device_key, stamp);
+        batch.add(device_key, hash(&about), about);
+        batch.send(st, s, uid)?;
     }
     Ok(sent)
 }
@@ -1504,6 +1708,27 @@ mod tests {
         );
         // an answer with no teams list (an error) changes nothing
         assert!(team_changes(&store, &json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_team_gets_each_repository_and_who_left_is_taken_off() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let repos = s(&["acme/api", "acme/web"]);
+        // the first time, everyone on everything
+        let (add, remove) = access_changes(&repos, &s(&["bob", "cy"]), &[]);
+        assert_eq!(
+            add,
+            s(&["acme/api bob", "acme/api cy", "acme/web bob", "acme/web cy"])
+        );
+        assert!(remove.is_empty());
+        // cy left and a repository went from the project: only what this app added goes
+        let granted = s(&["acme/api bob", "acme/api cy", "acme/old bob"]);
+        let (add, remove) = access_changes(&repos[..1], &s(&["bob"]), &granted);
+        assert!(add.is_empty());
+        assert_eq!(remove, s(&["acme/api cy", "acme/old bob"]));
+        // a team deleted: all of it
+        let (_, remove) = access_changes(&repos, &[], &granted);
+        assert_eq!(remove, granted);
     }
 
     #[test]

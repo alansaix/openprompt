@@ -79,6 +79,17 @@ export function TeamCard() {
         ) : (
           state.teams.map(team => <TeamRow key={team.id} team={team} web={web} />)
         )}
+        {state.teams.length > 0 && (
+          <p className={`${settingsBodyTextClass} px-4 py-3`}>
+            Members with GitHub connected are added to the project&apos;s GitHub repositories by its
+            owner&apos;s app, and taken off when they leave.
+          </p>
+        )}
+        {state.githubProblems?.map(problem => (
+          <p key={problem} className="px-4 pb-2 text-xs text-destructive">
+            {problem}
+          </p>
+        ))}
       </SettingsSection>
 
       {state.invites.length > 0 && (
@@ -129,7 +140,12 @@ function TeamRow({ team, web }: { team: Team; web: string }) {
       </p>
       <ul className="space-y-0.5">
         {team.members.map(m => (
-          <Person key={m.id} name={m.email || m.id} tag={m.owner ? 'owner' : undefined} />
+          <Person
+            key={m.id}
+            name={m.email || m.id}
+            github={m.github}
+            tag={m.owner ? 'owner' : undefined}
+          />
         ))}
         {team.invited.map(e => (
           <Person key={e} name={e} tag="invited" faded />
@@ -161,7 +177,17 @@ function TeamRow({ team, web }: { team: Team; web: string }) {
 }
 
 /** Someone on a team: an initial, their email, and owner or invited. */
-function Person({ name, tag, faded }: { name: string; tag?: string; faded?: boolean }) {
+function Person({
+  name,
+  github,
+  tag,
+  faded,
+}: {
+  name: string;
+  github?: string;
+  tag?: string;
+  faded?: boolean;
+}) {
   return (
     <li className={`flex items-center gap-2 py-1 text-sm ${faded ? 'text-muted-foreground' : ''}`}>
       <span
@@ -173,6 +199,7 @@ function Person({ name, tag, faded }: { name: string; tag?: string; faded?: bool
         {name.slice(0, 1)}
       </span>
       <span className="min-w-0 flex-1 truncate">{name}</span>
+      {github && <span className="truncate text-xs text-muted-foreground">@{github}</span>}
       {tag && <Badge variant="outline">{tag}</Badge>}
     </li>
   );

@@ -135,6 +135,11 @@ pub fn status() -> Value {
     })
 }
 
+/// The connected account's id in Pithub's user pool, if one is connected.
+pub fn connected_sub() -> Option<String> {
+    text(&read(), "sub").map(str::to_string)
+}
+
 /// Sign in to Pithub in the browser. Blocking: call from an `(async)` command.
 pub fn connect() -> Result<Value, String> {
     let site = site_url()?;
@@ -231,7 +236,7 @@ pub fn teams() -> Result<Value, String> {
     let raw = v["data"]["team"]
         .as_str()
         .ok_or("Teams are not on this OpenPrompt yet. Deploy its backend.")?;
-    let out: Value =
+    let mut out: Value =
         serde_json::from_str(raw).map_err(|_| "The team answer was not JSON.".to_string())?;
     // A team made, joined or left on the web changes the groups the sign-in carries:
     // renew it the first time this run, and whenever the teams are not the ones seen.
@@ -248,8 +253,50 @@ pub fn teams() -> Result<Value, String> {
         expire();
         *seen = Some(ids);
     }
+    // linking answers with the teams as they are after it, the new login on them
+    if let Some(linked) = link_github(&s, &out) {
+        out = linked;
+    }
     crate::pithub_sync::reconcile_teams(&out);
+    out["githubProblems"] = json!(crate::pithub_sync::share_repos(&out));
     Ok(out)
+}
+
+/// Tell Pithub the GitHub login connected here (it asks GitHub whose the
+/// token is, and keeps only the login), so the owners of this account's
+/// teams add it to their projects' repositories. Only for someone on a team,
+/// and only when it is not the one Pithub has. Returns the teams as Pithub
+/// answers after linking.
+fn link_github(s: &Session, answer: &Value) -> Option<Value> {
+    // an OpenPrompt web from before GitHub links has no `github`
+    let linked = answer.get("github")?;
+    let login = crate::github::status()["login"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let on_a_team = answer["teams"].as_array().is_some_and(|t| !t.is_empty());
+    let token = crate::github::token()?;
+    if !on_a_team
+        || login.is_empty()
+        || linked
+            .as_str()
+            .is_some_and(|l| l.eq_ignore_ascii_case(&login))
+    {
+        return None;
+    }
+    let v = crate::pithub_sync::graphql(
+        s,
+        "mutation Link($token: String) { team(action: \"github\", token: $token) }",
+        json!({ "token": token }),
+    )
+    .ok()?;
+    if let Some(why) = v["errors"][0]["message"].as_str() {
+        crate::paths::log_line(&format!("pithub: linking GitHub: {why}"));
+        return None;
+    }
+    v["data"]["team"]
+        .as_str()
+        .and_then(|a| serde_json::from_str(a).ok())
 }
 
 /// Delete the account on Pithub (the `deleteAccount` mutation;

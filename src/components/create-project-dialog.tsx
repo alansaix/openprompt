@@ -12,6 +12,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { FolderPlusIcon, GitBranchIcon, Loader2Icon, PlusIcon, XIcon } from 'lucide-react';
+import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import {
   githubClone,
@@ -70,16 +71,12 @@ export function CreateProjectDialog({
   const [cloning, setCloning] = React.useState(false);
   const [cloneError, setCloneError] = React.useState('');
   const [gh, setGh] = React.useState<GitHubStatus | null>(null);
-  /** Open panel (`tab`) vs the route that supplied folders (`source`). Don't mix. */
   const [tab, setTab] = React.useState<'' | 'new' | 'existing' | 'clone'>('');
-  const [source, setSource] = React.useState<'' | 'new' | 'existing' | 'clone'>('');
   /** The folder being added on the "Add Existing" route, before it is added. */
   const [existingPath, setExistingPath] = React.useState('');
   const [existingError, setExistingError] = React.useState('');
   const [initing, setIniting] = React.useState(false);
   const [initError, setInitError] = React.useState('');
-  /** Set only when git had no identity and the account's was used instead. */
-  const [initIdentity, setInitIdentity] = React.useState('');
   const [repoName, setRepoName] = React.useState('');
   const [parentDir, setParentDir] = React.useState('');
   const [description, setDescription] = React.useState('');
@@ -140,33 +137,12 @@ export function CreateProjectDialog({
     setIgnore('');
     setLicense('');
     setTab('');
-    setSource('');
     setTried(false);
   };
 
   const close = () => {
     reset();
     onOpenChange(false);
-  };
-
-  /** True while another route already provided this project's folders. */
-  const takenBy = (r: 'new' | 'existing' | 'clone') => source !== '' && source !== r;
-  const SOURCE_LABEL: Record<string, string> = {
-    new: 'a new repository',
-    existing: 'folders you already have',
-    clone: 'a clone',
-  };
-  /** Shown inside a panel whose route is not the one this project took. */
-  const takenNote = (r: 'new' | 'existing' | 'clone') =>
-    takenBy(r)
-      ? `This project was started with ${SOURCE_LABEL[source]}. Remove the folders below to use this instead.`
-      : '';
-
-  /** Drop back to no route once the last folder goes. */
-  const removeFolder = (folder: string) => {
-    const next = folders.filter(x => x !== folder);
-    setFolders(next);
-    if (next.length === 0) setSource('');
   };
 
   /** Open one route's panel, or close it if already selected. */
@@ -186,20 +162,21 @@ export function CreateProjectDialog({
     setExistingError('');
   };
 
-  /** Add the folder in the field to this project. */
+  /** The routes only show in repo mode: each one adds its repository and closes. */
+  const addAndClose = async (path: string) => {
+    await onAddRepos?.([path]);
+    close();
+  };
+
+  /** Add the folder in the field to the list. */
   const addExisting = async () => {
     const path = existingPath.trim().replace(/[/\\]+$/, '');
-    if (!path || takenBy('existing') || folders.length >= MAX_PROJECT_FOLDERS) return;
-    if (folders.includes(path)) {
-      setExistingError('That folder is already on this project.');
+    if (!path) return;
+    if (repos.includes(path)) {
+      setExistingError('That folder is already on the list.');
       return;
     }
-    setFolders(f => [...f, path]);
-    setExistingPath('');
-    setExistingError('');
-    setSource('existing');
-    // On the Repos tab this is the add itself, not a draft for the footer button.
-    if (repoMode) void onAddRepos?.([path]);
+    await addAndClose(path);
   };
 
   /** Pick the folder the new repository is created *in*. */
@@ -212,11 +189,9 @@ export function CreateProjectDialog({
   /** git init with the form's files, then add the new folder to this project. */
   const initRepo = async () => {
     const n = (repoName.trim() || name.trim()).trim();
-    if (!n || !parentDir.trim() || initing || takenBy('new')) return;
-    if (folders.length >= MAX_PROJECT_FOLDERS) return;
+    if (!n || !parentDir.trim() || initing) return;
     setIniting(true);
     setInitError('');
-    setInitIdentity('');
     try {
       const made = await gitInitRepository({
         name: n,
@@ -226,11 +201,15 @@ export function CreateProjectDialog({
         gitignore: ignore,
         license,
       });
-      setFolders(f => (f.includes(made.path) ? f : [...f, made.path]));
-      setName(current => current.trim() || made.name.slice(0, MAX_PROJECT_NAME_LEN));
-      setInitIdentity(made.identity ?? '');
-      setSource('new');
-      if (repoMode) void onAddRepos?.([made.path]);
+      // Git had no author of its own, so the account supplied one - say which,
+      // rather than commit under a surprise address.
+      if (made.identity) {
+        toast(`First commit authored as ${made.identity}`, {
+          description: 'Git had no name and email set. Saved to the new repository only.',
+        });
+      }
+      setIniting(false);
+      await addAndClose(made.path);
     } catch (e) {
       setInitError(String(e));
     } finally {
@@ -240,20 +219,15 @@ export function CreateProjectDialog({
 
   const clone = async () => {
     const r = repo.trim();
-    if (!r || cloning || takenBy('clone') || folders.length >= MAX_PROJECT_FOLDERS) return;
+    if (!r || cloning) return;
     const dest = await open({ directory: true, multiple: false, title: 'Clone into folder' });
     if (!dest || Array.isArray(dest)) return;
     setCloning(true);
     setCloneError('');
     try {
       const cloned = await githubClone(r, dest);
-      setFolders(f =>
-        f.includes(cloned.path) || f.length >= MAX_PROJECT_FOLDERS ? f : [...f, cloned.path]
-      );
-      setName(n => n.trim() || cloned.name.slice(0, MAX_PROJECT_NAME_LEN));
-      setRepo('');
-      setSource('clone');
-      if (repoMode) void onAddRepos?.([cloned.path]);
+      setCloning(false);
+      await addAndClose(cloned.path);
     } catch (e) {
       setCloneError(String(e));
     } finally {
@@ -270,13 +244,6 @@ export function CreateProjectDialog({
   const create = () => {
     if (busy) return;
     setTried(true);
-    if (repoMode) {
-      if (folders.length === 0) return;
-      // Each route already saved its repository. This only closes.
-      reset();
-      onOpenChange(false);
-      return;
-    }
     if (!name.trim()) {
       document.getElementById('new-project-name')?.focus();
       return;
@@ -344,25 +311,17 @@ export function CreateProjectDialog({
           </div>
 
           <div className="flex flex-col gap-4">
-            <Label className="font-normal text-muted-foreground">
-              {repoMode ? 'Repositories' : 'Select Repositories'}{' '}
-              <span className="tabular-nums">
-                ({folders.length}/{MAX_PROJECT_FOLDERS})
-              </span>
-            </Label>
+            {!repoMode && (
+              <Label className="font-normal text-muted-foreground">
+                Select Repositories{' '}
+                <span className="tabular-nums">
+                  ({folders.length}/{MAX_PROJECT_FOLDERS})
+                </span>
+              </Label>
+            )}
             {foldersMissing && (
               <p role="alert" className="-mt-2 text-xs text-destructive">
-                {repoMode ? 'Add a folder' : 'Select a repository'}
-              </p>
-            )}
-            {repoMode && source !== '' && (
-              <p className="-mt-2 text-xs text-muted-foreground">
-                {source === 'new'
-                  ? 'Started as a new repository.'
-                  : source === 'clone'
-                    ? 'Cloned from GitHub.'
-                    : 'Using folders you already have.'}{' '}
-                Remove the folders below to start this project a different way.
+                Select a repository
               </p>
             )}
             {!repoMode && repos.length === 0 && (
@@ -447,12 +406,6 @@ export function CreateProjectDialog({
               </div>
               {tab === 'new' && (
                 <div className="space-y-3 rounded-lg border bg-muted/40 p-3">
-                  {takenNote('new') && (
-                    <p className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                      {takenNote('new')}
-                    </p>
-                  )}
-
                   <div className="space-y-1.5">
                     <Label htmlFor="repo-name" className="text-xs text-muted-foreground">
                       Name
@@ -564,13 +517,7 @@ export function CreateProjectDialog({
                   <button
                     type="button"
                     onClick={() => void initRepo()}
-                    disabled={
-                      takenBy('new') ||
-                      folders.length >= MAX_PROJECT_FOLDERS ||
-                      !(repoName.trim() || name.trim()) ||
-                      !parentDir.trim() ||
-                      initing
-                    }
+                    disabled={!(repoName.trim() || name.trim()) || !parentDir.trim() || initing}
                     className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-primary text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
                   >
                     {initing ? (
@@ -585,25 +532,10 @@ export function CreateProjectDialog({
                   {initError && (
                     <p className="text-sm whitespace-pre-line text-destructive">{initError}</p>
                   )}
-                  {/* Git had no author of its own, so the account supplied one —
-                      say which, rather than commit under a surprise address. */}
-                  {initIdentity && (
-                    <p className="text-xs text-muted-foreground">
-                      Git had no name and email set, so the first commit was authored as{' '}
-                      <span className="font-medium">{initIdentity}</span>. This was saved to the new
-                      repository only.
-                    </p>
-                  )}
                 </div>
               )}
               {tab === 'existing' && (
                 <div className="space-y-3 rounded-lg border bg-muted/40 p-3">
-                  {takenNote('existing') && (
-                    <p className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                      {takenNote('existing')}
-                    </p>
-                  )}
-
                   <div className="space-y-1.5">
                     <Label htmlFor="existing-path" className="text-xs text-muted-foreground">
                       Local Path
@@ -631,29 +563,19 @@ export function CreateProjectDialog({
                   <button
                     type="button"
                     onClick={() => void addExisting()}
-                    disabled={
-                      takenBy('existing') ||
-                      !existingPath.trim() ||
-                      folders.length >= MAX_PROJECT_FOLDERS
-                    }
+                    disabled={!existingPath.trim()}
                     className="flex h-9 w-full items-center justify-center rounded-lg bg-primary text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
                   >
                     Add Repository
                   </button>
                   {existingError && <p className="text-sm text-destructive">{existingError}</p>}
                   <p className="text-xs text-muted-foreground">
-                    {`Any folder works - a repository or not. Add up to ${MAX_PROJECT_FOLDERS}.`}
+                    Any folder works - a repository or not.
                   </p>
                 </div>
               )}
               {tab === 'clone' && (
                 <div className="space-y-2 rounded-lg border bg-muted/40 p-3">
-                  {takenNote('clone') && (
-                    <p className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                      {takenNote('clone')}
-                    </p>
-                  )}
-
                   <Input
                     className="h-9"
                     placeholder="owner/repo or https://github.com/owner/repo"
@@ -667,12 +589,7 @@ export function CreateProjectDialog({
                   <button
                     type="button"
                     onClick={() => void clone()}
-                    disabled={
-                      takenBy('clone') ||
-                      folders.length >= MAX_PROJECT_FOLDERS ||
-                      !repo.trim() ||
-                      cloning
-                    }
+                    disabled={!repo.trim() || cloning}
                     className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-primary text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
                   >
                     {cloning ? (
@@ -692,28 +609,6 @@ export function CreateProjectDialog({
                   </p>
                 </div>
               )}
-              {folders.length > 0 && (
-                <ul className="flex max-h-40 shrink-0 flex-col gap-1 overflow-y-auto">
-                  {folders.map(f => (
-                    <li
-                      key={f}
-                      className="flex h-9 items-center gap-2 rounded-lg border bg-muted/40 px-3 text-sm"
-                    >
-                      <span className="truncate" title={f}>
-                        {f}
-                      </span>
-                      <button
-                        type="button"
-                        className="ml-auto shrink-0 text-muted-foreground hover:text-foreground"
-                        title="Remove"
-                        onClick={() => removeFolder(f)}
-                      >
-                        <XIcon className="size-3.5" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
             </div>
           </div>
         </div>
@@ -722,9 +617,12 @@ export function CreateProjectDialog({
           <AlertDialogCancel className="h-9" disabled={busy} onClick={close}>
             Cancel
           </AlertDialogCancel>
-          <AlertDialogAction className="h-9" disabled={busy} onClick={create}>
-            {repoMode ? 'Add' : 'Create'}
-          </AlertDialogAction>
+          {/* Repo mode: each route's own button adds and closes. */}
+          {!repoMode && (
+            <AlertDialogAction className="h-9" disabled={busy} onClick={create}>
+              Create
+            </AlertDialogAction>
+          )}
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

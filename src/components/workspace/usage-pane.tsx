@@ -36,6 +36,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { PaneEmpty, groupFileChanges, sourceMeta } from '@/components/workspace/shared';
+import { ResizableCell, ToolbarSegment, topBarCellClass } from '@/components/project-picker';
 import {
   METRIC_LABELS,
   RANGES,
@@ -251,26 +252,61 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* The batch tabs sit in the workspace's top bar, as Batches' Fetch and Push do. */}
+      {/* Top bar, as Batches lays it out: which prompts, then the actions. The
+          filter row below only changes how they are shown. */}
       {toolbar &&
-        checkedOut !== null &&
         createPortal(
-          <div className="flex h-full shrink-0 items-center border-r bg-card px-2">
-            <Segmented
-              label="Batches"
-              value={scope}
-              options={SCOPES}
-              labels={{ batch: checkedOut || 'main', all: 'All batches' }}
-              titles={{
-                batch: `${checkedOut || 'main'}, the batch checked out in the Batches pane`,
-                all: 'Every batch of this project',
-              }}
-              onChange={v => {
-                setScope(v);
-                remember(SCOPE_KEY, v);
-              }}
-            />
-          </div>,
+          <>
+            {checkedOut !== null && (
+              <ResizableCell id="usage-scope" min={184} initial={188} max={300}>
+                <div className="flex h-full shrink-0 items-center border-r bg-card px-2">
+                  <Segmented
+                    label="Batches"
+                    value={scope}
+                    options={SCOPES}
+                    labels={{ batch: 'This batch', all: 'All batches' }}
+                    titles={{
+                      batch: `${checkedOut || 'main'}, the checked-out batch`,
+                      all: 'Every batch of this project',
+                    }}
+                    onChange={v => {
+                      setScope(v);
+                      remember(SCOPE_KEY, v);
+                    }}
+                  />
+                </div>
+              </ResizableCell>
+            )}
+            <ResizableCell id="usage-refresh" min={88} initial={112} max={220}>
+              <button
+                type="button"
+                className={topBarCellClass}
+                disabled={loading}
+                title={`Updated ${fmtAgo(report.generatedAt, Date.now())}`}
+                onClick={() => void load()}
+              >
+                <ToolbarSegment compact label="Refresh" className="pointer-events-none">
+                  <RefreshCwIcon
+                    className={cn('size-4 shrink-0 opacity-70', loading && 'animate-spin')}
+                  />
+                  <span className="min-w-0 truncate">Refresh</span>
+                </ToolbarSegment>
+              </button>
+            </ResizableCell>
+            <ResizableCell id="usage-reset" min={112} initial={136} max={240}>
+              <button
+                type="button"
+                className={topBarCellClass}
+                title="Usage counts from now. Prompts and batches stay."
+                onClick={() => setConfirmReset(true)}
+              >
+                <ToolbarSegment compact label="Reset" className="pointer-events-none">
+                  <RotateCcwIcon className="size-4 shrink-0 opacity-70" />
+                  <span className="min-w-0 truncate">Reset usage</span>
+                </ToolbarSegment>
+              </button>
+            </ResizableCell>
+          </>,
           toolbar
         )}
       {/* One filter row; every figure below is this slice. */}
@@ -283,7 +319,7 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
           }}
         />
         <ToolFilter value={tool} model={model} options={toolChoices} onChange={setTool} />
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div className="ml-auto shrink-0">
           <Segmented
             label="Measure"
             value={metric}
@@ -295,24 +331,6 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
               remember(METRIC_KEY, m);
             }}
           />
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            title={`Updated ${fmtAgo(report.generatedAt, Date.now())} · refresh`}
-            aria-label="Refresh usage"
-            onClick={() => void load()}
-          >
-            <RefreshCwIcon className={cn(loading && 'animate-spin')} />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            title="Reset this project's usage…"
-            aria-label="Reset this project's usage"
-            onClick={() => setConfirmReset(true)}
-          >
-            <RotateCcwIcon />
-          </Button>
         </div>
       </div>
       <AlertDialog open={confirmReset} onOpenChange={setConfirmReset}>
@@ -347,7 +365,7 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
         <div
           className={cn(
             // sized by the pane, not the window: the sidebar takes a third of it
-            '@container mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-6 transition-opacity md:px-8',
+            '@container flex w-full max-w-6xl flex-col gap-4 px-4 py-6 transition-opacity md:px-8',
             loading && 'opacity-70'
           )}
         >

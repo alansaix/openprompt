@@ -2,18 +2,16 @@
 // column; opening it replaces the prompts/changes panel with the project list.
 
 import * as React from 'react';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { CreateProjectDialog } from '@/components/create-project-dialog';
 import {
   BookOpenIcon,
   ChevronDownIcon,
   ChevronUpIcon,
-  CirclePlusIcon,
-  SearchIcon,
+  PlusIcon,
   Settings2Icon,
 } from 'lucide-react';
-import { PaneEmpty, paneToolbarClass } from '@/components/workspace/shared';
+import { cn } from '@/lib/utils';
+import { sidebarItemClass } from '@/components/workspace/shared';
 import { isActive, type Project } from '@/store';
 import { DEMO } from '@/lib/demo';
 
@@ -321,6 +319,43 @@ export function ResizableToolbarSegment({
   );
 }
 
+/**
+ * A top-bar cell the person can drag wider or narrower, as the Git cells are.
+ * Keeps its own width under `openprompt.toolbar.<id>`; the child fills it.
+ */
+export function ResizableCell({
+  id,
+  min,
+  initial,
+  max,
+  children,
+}: {
+  id: string;
+  min: number;
+  initial: number;
+  max: number;
+  children: React.ReactNode;
+}) {
+  const key = `openprompt.toolbar.${id}`;
+  const [width, setWidth] = React.useState(() => readStoredSegment(key, min, initial, max));
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(key, String(width));
+    } catch {
+      /* ignore */
+    }
+  }, [key, width]);
+  return (
+    <ResizableToolbarSegment
+      segmentWidth={width}
+      onResizePointerDown={makeSegmentResizeHandler(() => width, setWidth, min, max)}
+      className="[&>div>*]:!w-full [&>div>*]:!border-r-0"
+    >
+      {children}
+    </ResizableToolbarSegment>
+  );
+}
+
 /** @deprecated use pixel width for project toolbar cell on sm+ */
 export const WORKSPACE_SIDEBAR_TOOLBAR =
   'w-[9.5rem] min-w-[9.5rem] shrink-0 sm:w-[15rem] md:w-[16rem] lg:w-[17.5rem]';
@@ -459,21 +494,13 @@ type ProjectPickerProps = {
 function useProjectPickerState({
   projects,
   selectedId,
-  open,
   onOpenChange,
   onSelect,
   onCreate,
 }: ProjectPickerProps) {
-  const [filter, setFilter] = React.useState('');
   const [createOpen, setCreateOpen] = React.useState(false);
 
   const current = projects.find(p => p.id === selectedId);
-  const q = filter.trim().toLowerCase();
-  const shown = q ? projects.filter(p => p.name.toLowerCase().includes(q)) : projects;
-
-  React.useEffect(() => {
-    if (!open) setFilter('');
-  }, [open]);
 
   const pick = (id: string) => {
     onSelect(id);
@@ -482,12 +509,8 @@ function useProjectPickerState({
 
   return {
     current,
-    filter,
-    setFilter,
     createOpen,
     setCreateOpen,
-    shown,
-    q,
     pick,
     onCreate,
     selectedId,
@@ -522,7 +545,8 @@ export function ProjectPickerTrigger({
       pixelWidth={sidebarWidthPx}
       className="!border-r-0 bg-sidebar text-sidebar-foreground hover:bg-sidebar"
     >
-      <div className="flex h-10 w-full items-center gap-0.5 px-2">
+      {/* 43px + the wrapper's 1px border = the panes' h-11 second rows, so the lines meet. */}
+      <div className="flex h-[43px] w-full items-center gap-0.5 px-2">
         <button
           type="button"
           className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 text-left outline-none hover:bg-sidebar-accent/70"
@@ -582,71 +606,40 @@ export function ProjectListPanel({
 
   return (
     <>
-      <div className="flex min-h-0 flex-1 flex-col bg-sidebar text-sidebar-foreground">
-        <div className={paneToolbarClass}>
-          <div className="relative min-w-0 flex-1">
-            <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              className="h-9 pl-9 text-sm font-normal"
-              placeholder="Filter"
-              autoFocus
-              value={s.filter}
-              onChange={e => s.setFilter(e.target.value)}
-            />
-          </div>
-          <Button
-            size="sm"
-            className="h-9 shrink-0 gap-1.5 px-2.5 text-sm font-normal"
-            onClick={() => (onNew ? onNew() : s.setCreateOpen(true))}
-          >
-            <CirclePlusIcon className="size-4" />
-            Add
-          </Button>
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-y-auto py-1">
-          {s.shown.length === 0 ? (
-            <PaneEmpty
-              title={s.projects.length === 0 ? 'No projects yet' : 'No matching projects'}
-              description={
-                s.projects.length === 0
-                  ? 'Create a project to start capturing prompts.'
-                  : 'Try a different name or clear the filter.'
-              }
-            />
-          ) : (
-            <>
-              <p className="px-3 py-2 text-xs font-medium text-muted-foreground sm:text-sm">
-                {s.q ? 'Matching' : 'Recent'}
-              </p>
-              {s.shown.map(p => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={
-                    'flex w-full min-w-0 items-center gap-2 py-2 pr-3 pl-3 text-left text-sm ' +
-                    (p.id === s.selectedId ? 'bg-row-selected' : 'hover:bg-muted/80')
-                  }
-                  onClick={() => s.pick(p.id)}
-                >
-                  <BookOpenIcon className="size-4 shrink-0 opacity-60" />
-                  <span className="min-w-0 flex-1 truncate font-normal leading-relaxed">
-                    {p.name}
-                  </span>
-                  {!isActive(p) && (
-                    <span
-                      className="size-2 shrink-0 rounded-full border border-muted-foreground/50"
-                      title="Monitoring paused"
-                    />
-                  )}
-                  {p.id === s.selectedId && (
-                    <ChevronUpIcon className="size-4 shrink-0 text-muted-foreground" />
-                  )}
-                </button>
-              ))}
-            </>
-          )}
-        </div>
+      {/* Laid out like the Repos tab: one row per project, then the add row. */}
+      <div className="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto bg-sidebar px-2 pt-2 text-sidebar-foreground">
+        {s.projects.map(p => {
+          const selected = p.id === s.selectedId;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              aria-pressed={selected}
+              className={cn(
+                sidebarItemClass,
+                selected && 'bg-sidebar-accent font-medium hover:bg-sidebar-accent'
+              )}
+              onClick={() => s.pick(p.id)}
+            >
+              <BookOpenIcon className="size-4 shrink-0 opacity-70" />
+              <span className="min-w-0 flex-1 truncate">{p.name}</span>
+              {!isActive(p) && (
+                <span
+                  className="size-2 shrink-0 rounded-full border border-muted-foreground/50"
+                  title="Monitoring paused"
+                />
+              )}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          className={cn(sidebarItemClass, 'text-muted-foreground')}
+          onClick={() => (onNew ? onNew() : s.setCreateOpen(true))}
+        >
+          <PlusIcon className="size-4 shrink-0 opacity-70" />
+          <span className="min-w-0 flex-1 truncate">Create project</span>
+        </button>
       </div>
 
       <CreateProjectDialog

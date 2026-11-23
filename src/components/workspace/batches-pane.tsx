@@ -9,10 +9,14 @@ import { toast } from 'sonner';
 import {
   ChevronDownIcon,
   ChevronRightIcon,
+  FileIcon,
+  FolderGit2Icon,
   FolderInputIcon,
   GitCommitHorizontalIcon,
+  InboxIcon,
   PlusIcon,
   RefreshCwIcon,
+  SendIcon,
   Trash2Icon,
 } from 'lucide-react';
 
@@ -28,7 +32,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { PaneEmpty, SourceLogo } from '@/components/workspace/shared';
-import { ToolbarSegment, topBarCellClass } from '@/components/project-picker';
+import { ResizableCell, ToolbarSegment, topBarCellClass } from '@/components/project-picker';
 import { PithubMark } from '@/components/pithub-card';
 import { PIT_FULL_NAME, WEB_NAME } from '@/lib/legal';
 import { BusyBar, runJob, useJob } from '@/lib/jobs';
@@ -69,8 +73,6 @@ type Props = {
 };
 
 const plural = (n: number, word: string) => `${fmtInt(n)} ${word}${n === 1 ? '' : 's'}`;
-
-const sectionTitle = 'text-sm font-medium text-foreground';
 
 /** A batch's key in the list: main has no id. */
 const keyOf = (batch: PitBatch) => batch.id ?? 'main';
@@ -218,68 +220,78 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
       {toolbar &&
         createPortal(
           <>
-            <button
-              type="button"
-              className={cn(
-                topBarCellClass,
-                'relative w-28',
-                job === 'pull' && 'disabled:opacity-100'
-              )}
-              disabled={working || !status.pithub}
-              aria-busy={job === 'pull'}
-              title={`pit pull: the prompts, batches and commits your other devices pushed to ${WEB_NAME}`}
-              onClick={pull}
-            >
-              <ToolbarSegment compact label="Pull" className="pointer-events-none">
-                <span className="min-w-0 truncate">{job === 'pull' ? 'Pulling…' : 'Pull'}</span>
-              </ToolbarSegment>
-              <BusyBar on={job === 'pull'} />
-            </button>
-            <button
-              type="button"
-              className={cn(
-                topBarCellClass,
-                'relative w-28',
-                job === 'push' && 'disabled:opacity-100'
-              )}
-              disabled={working || !status.pithub}
-              aria-busy={job === 'push'}
-              title={`pit push: send this project's batches, commits, prompts and usage to ${WEB_NAME}. It pushes no code.\n${
-                status.pushedAt ? `Pushed ${fmtAgo(status.pushedAt, Date.now())}` : 'Not pushed yet'
-              }${status.waiting ? ` · ${plural(status.waiting, 'new prompt')} waiting` : ''}`}
-              onClick={push}
-            >
-              <ToolbarSegment compact label="Push" className="pointer-events-none">
-                <span className="min-w-0 truncate">
-                  {job === 'push'
-                    ? 'Pushing…'
-                    : status.waiting
-                      ? `Push · ${status.waiting}`
-                      : 'Push'}
-                </span>
-              </ToolbarSegment>
-              <BusyBar on={job === 'push'} />
-            </button>
-            <button
-              type="button"
-              className={topBarCellClass}
-              disabled={working}
-              title="pit status: read the project again"
-              onClick={() => run('load', async () => {})}
-            >
-              <ToolbarSegment compact label="Refresh" className="pointer-events-none">
-                <RefreshCwIcon
-                  className={cn('size-4 shrink-0 opacity-70', busy === 'load' && 'animate-spin')}
-                />
-                <span className="min-w-0 truncate">Refresh</span>
-              </ToolbarSegment>
-            </button>
+            <ResizableCell id="pit-pull" min={88} initial={112} max={220}>
+              <button
+                type="button"
+                className={cn(
+                  topBarCellClass,
+                  'relative',
+                  job === 'pull' && 'disabled:opacity-100'
+                )}
+                disabled={working || !status.pithub}
+                aria-busy={job === 'pull'}
+                title={`pit pull: the prompts, batches and commits your other devices pushed to ${WEB_NAME}`}
+                onClick={pull}
+              >
+                <ToolbarSegment compact label="Pull" className="pointer-events-none">
+                  <InboxIcon className="size-4 shrink-0 opacity-70" />
+                  <span className="min-w-0 truncate">{job === 'pull' ? 'Pulling…' : 'Pull'}</span>
+                </ToolbarSegment>
+                <BusyBar on={job === 'pull'} />
+              </button>
+            </ResizableCell>
+            <ResizableCell id="pit-push" min={88} initial={112} max={220}>
+              <button
+                type="button"
+                className={cn(
+                  topBarCellClass,
+                  'relative',
+                  job === 'push' && 'disabled:opacity-100'
+                )}
+                disabled={working || !status.pithub}
+                aria-busy={job === 'push'}
+                title={`pit push: send this project's batches, commits, prompts and usage to ${WEB_NAME}. It pushes no code.\n${
+                  status.pushedAt
+                    ? `Pushed ${fmtAgo(status.pushedAt, Date.now())}`
+                    : 'Not pushed yet'
+                }${status.waiting ? ` · ${plural(status.waiting, 'new prompt')} waiting` : ''}`}
+                onClick={push}
+              >
+                <ToolbarSegment compact label="Push" className="pointer-events-none">
+                  <SendIcon className="size-4 shrink-0 opacity-70" />
+                  <span className="min-w-0 truncate">
+                    {job === 'push'
+                      ? 'Pushing…'
+                      : status.waiting
+                        ? `Push · ${status.waiting}`
+                        : 'Push'}
+                  </span>
+                </ToolbarSegment>
+                <BusyBar on={job === 'push'} />
+              </button>
+            </ResizableCell>
+            <ResizableCell id="pit-refresh" min={88} initial={112} max={220}>
+              <button
+                type="button"
+                className={topBarCellClass}
+                disabled={working}
+                title="pit status: read the project again"
+                onClick={() => run('load', async () => {})}
+              >
+                <ToolbarSegment compact label="Refresh" className="pointer-events-none">
+                  <RefreshCwIcon
+                    className={cn('size-4 shrink-0 opacity-70', busy === 'load' && 'animate-spin')}
+                  />
+                  <span className="min-w-0 truncate">Refresh</span>
+                </ToolbarSegment>
+              </button>
+            </ResizableCell>
           </>,
           toolbar
         )}
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-6 md:px-8">
+        <div className="flex w-full flex-col gap-5 px-4 py-6 md:px-8">
           <header className="px-1">
             <h1 className="text-xl font-semibold tracking-tight">Batches</h1>
             <p className="mt-1 text-sm text-muted-foreground">
@@ -450,6 +462,16 @@ function BatchRow({
 
   const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
   const elsewhere = batches.filter(b => b.id !== batch.id);
+  const [view, setView] = React.useState<'uncommitted' | 'committed' | 'files' | 'models'>(
+    'uncommitted'
+  );
+  // Each part of the batch is a tab, so what is shown is named at the top.
+  const tabs = [
+    { id: 'uncommitted', label: 'Not committed', count: batch.uncommitted, dot: 'bg-gh-modified' },
+    { id: 'committed', label: 'Committed', count: batch.commits, dot: 'bg-gh-added' },
+    { id: 'files', label: 'Files changed', count: batch.files, dot: '' },
+    { id: 'models', label: 'Models', count: batch.usage.length, dot: '' },
+  ] as const;
   return (
     <li>
       <div className="flex items-center gap-2 px-3 py-2.5">
@@ -516,216 +538,283 @@ function BatchRow({
               </Button>
             )}
           </div>
-          {batch.usage.length > 0 && (
-            <table className="w-full text-xs tabular-nums">
-              <thead className="text-muted-foreground">
-                <tr>
-                  <th className="text-left font-normal">Model</th>
-                  <th className="text-right font-normal">Prompts</th>
-                  <th className="text-right font-normal">Input</th>
-                  <th className="text-right font-normal">Output</th>
-                  <th className="text-right font-normal">Cached</th>
-                </tr>
-              </thead>
-              <tbody>
-                {batch.usage.map(u => (
-                  <tr key={u.model}>
-                    <td>{u.model || 'Unknown model'}</td>
-                    <td className="text-right">{fmtInt(u.prompts)}</td>
-                    <td className="text-right">{fmtCompact(u.input)}</td>
-                    <td className="text-right">{fmtCompact(u.output)}</td>
-                    <td className="text-right">{fmtCompact(u.cached)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {shown === null ? (
-            <p className="text-xs text-muted-foreground">Reading its prompts…</p>
-          ) : shown.prompts.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              No prompts here yet.{' '}
-              {batch.current ? 'The next one captured joins it.' : 'Check it out or move one in.'}
-            </p>
-          ) : (
-            <>
-              <div className="flex flex-col gap-1.5">
-                <p className={sectionTitle}>
-                  Not committed{batch.uncommitted > 0 ? ` (${fmtInt(batch.uncommitted)})` : ''}
+          <section className="overflow-hidden rounded-lg border bg-card">
+            <div role="tablist" className="flex h-10 overflow-x-auto border-b">
+              {tabs.map(t => (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={view === t.id}
+                  className={cn(
+                    'relative flex shrink-0 items-center gap-1.5 px-3 text-sm transition-colors',
+                    view === t.id
+                      ? 'font-medium text-foreground after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:bg-primary'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                  onClick={() => setView(t.id)}
+                >
+                  {t.dot && <span className={cn('size-2 rounded-full', t.dot)} aria-hidden />}
+                  {t.label}
+                  <span className="rounded-full bg-muted px-1.5 text-xs text-muted-foreground tabular-nums">
+                    {fmtInt(t.count)}
+                  </span>
+                </button>
+              ))}
+            </div>
+            {view === 'models' ? (
+              batch.usage.length === 0 ? (
+                <p className="px-3 py-2.5 text-xs text-muted-foreground">
+                  No token usage recorded yet.
                 </p>
-                {batch.uncommitted === 0 ? (
-                  <p className="text-xs text-muted-foreground">
-                    Every prompt here is in a commit.{' '}
-                    {batch.current
-                      ? 'The next one captured waits here.'
-                      : 'Check this batch out to add more.'}
-                  </p>
-                ) : (
+              ) : (
+                <table className="w-full text-xs tabular-nums">
+                  <thead className="text-muted-foreground">
+                    <tr className="border-b">
+                      <th className="px-3 py-1.5 text-left font-normal">Model</th>
+                      <th className="px-3 py-1.5 text-right font-normal">Prompts</th>
+                      <th className="px-3 py-1.5 text-right font-normal">Input</th>
+                      <th className="px-3 py-1.5 text-right font-normal">Output</th>
+                      <th className="px-3 py-1.5 text-right font-normal">Cached</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {batch.usage.map(u => (
+                      <tr key={u.model}>
+                        <td className="px-3 py-1.5">{u.model || 'Unknown model'}</td>
+                        <td className="px-3 py-1.5 text-right">{fmtInt(u.prompts)}</td>
+                        <td className="px-3 py-1.5 text-right">{fmtCompact(u.input)}</td>
+                        <td className="px-3 py-1.5 text-right">{fmtCompact(u.output)}</td>
+                        <td className="px-3 py-1.5 text-right">{fmtCompact(u.cached)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )
+            ) : shown === null ? (
+              <p className="px-3 py-2.5 text-xs text-muted-foreground">Reading its prompts…</p>
+            ) : shown.prompts.length === 0 ? (
+              <p className="px-3 py-2.5 text-xs text-muted-foreground">
+                No prompts here yet.{' '}
+                {batch.current ? 'The next one captured joins it.' : 'Check it out or move one in.'}
+              </p>
+            ) : (
+              <>
+                {view === 'uncommitted' && (
                   <>
-                    <form
-                      className="flex gap-2"
-                      onSubmit={e => {
-                        e.preventDefault();
-                        if (!busy && message.trim()) onCommit(message);
-                      }}
-                    >
-                      <Input
-                        value={message}
-                        className="h-8"
-                        placeholder="Commit message: what these prompts did"
-                        aria-label={`Commit message for ${batch.title}`}
-                        onChange={e => setMessage(e.target.value)}
-                      />
-                      <Button
-                        type="submit"
-                        size="sm"
-                        className="h-8 shrink-0"
-                        disabled={busy || !message.trim()}
-                        title="pit commit: keep these prompts together under this message. Nothing is committed in git."
-                      >
-                        <GitCommitHorizontalIcon className="size-3.5" />
-                        Commit ({fmtInt(batch.uncommitted)})
-                      </Button>
-                    </form>
-                    <ul className="flex flex-col">
-                      {shown.prompts
-                        .filter(p => !p.commit)
-                        .map(p => (
-                          <li key={p.id} className="flex items-center gap-1">
-                            <PromptRow prompt={p} onOpen={() => onOpenPrompt(p)} />
-                            {(elsewhere.length > 0 || (p.own && others.length > 0)) && (
-                              <DropdownMenu>
-                                <DropdownMenuTrigger
-                                  render={
-                                    <Button
-                                      variant="ghost"
-                                      size="icon"
-                                      className="size-7 shrink-0"
-                                      disabled={busy}
-                                      title="Move this prompt"
-                                      aria-label="Move this prompt"
-                                    />
-                                  }
-                                >
-                                  <FolderInputIcon className="size-3.5" />
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end" className="min-w-44">
-                                  {elsewhere.length > 0 && (
-                                    <DropdownMenuGroup>
-                                      <DropdownMenuLabel>Move to batch</DropdownMenuLabel>
-                                      {elsewhere.map(b => (
-                                        <DropdownMenuItem
-                                          key={keyOf(b)}
-                                          onClick={() => onMoveToBatch(p, b)}
-                                        >
-                                          {b.title}
-                                        </DropdownMenuItem>
-                                      ))}
-                                    </DropdownMenuGroup>
-                                  )}
-                                  {elsewhere.length > 0 && p.own && others.length > 0 && (
-                                    <DropdownMenuSeparator />
-                                  )}
-                                  {p.own && others.length > 0 && (
-                                    <DropdownMenuGroup>
-                                      <DropdownMenuLabel>Move to project</DropdownMenuLabel>
-                                      {others.map(o => (
-                                        <DropdownMenuItem
-                                          key={o.id}
-                                          onClick={() => onMoveToProject(p, o)}
-                                        >
-                                          {o.name}
-                                        </DropdownMenuItem>
-                                      ))}
-                                    </DropdownMenuGroup>
-                                  )}
-                                </DropdownMenuContent>
-                              </DropdownMenu>
-                            )}
-                          </li>
-                        ))}
-                    </ul>
-                  </>
-                )}
-              </div>
-              {shown.commits.length > 0 && (
-                <div className="flex flex-col gap-1.5">
-                  <p className={sectionTitle}>Commits ({fmtInt(shown.commits.length)})</p>
-                  <ul className="flex flex-col gap-2">
-                    {shown.commits.map(c => (
-                      <li key={c.id} className="rounded-lg border bg-card">
-                        <div className="flex items-center gap-2 px-2 py-1.5">
-                          <GitCommitHorizontalIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                          <span className="min-w-0 flex-1 truncate font-medium" title={c.message}>
-                            {c.message}
-                          </span>
-                          <span className="shrink-0 text-xs text-muted-foreground">
-                            {fmtAgo(c.at, Date.now())} ·
-                          </span>
-                          <Totals totals={c} />
+                    {batch.uncommitted === 0 ? (
+                      <p className="px-3 py-2.5 text-xs text-muted-foreground">
+                        Every prompt here is in a commit.{' '}
+                        {batch.current
+                          ? 'The next one captured waits here.'
+                          : 'Check this batch out to add more.'}
+                      </p>
+                    ) : (
+                      <>
+                        <form
+                          className="flex gap-2 border-b px-3 py-2"
+                          onSubmit={e => {
+                            e.preventDefault();
+                            if (!busy && message.trim()) onCommit(message);
+                          }}
+                        >
+                          <Input
+                            value={message}
+                            className="h-8"
+                            placeholder="Commit message: what these prompts did"
+                            aria-label={`Commit message for ${batch.title}`}
+                            onChange={e => setMessage(e.target.value)}
+                          />
                           <Button
-                            variant="ghost"
+                            type="submit"
                             size="sm"
-                            className="h-6 shrink-0 px-1.5 text-xs"
-                            disabled={busy}
-                            title="Undo this commit. Its prompts stay in the batch, in no commit."
-                            onClick={() => onUndoCommit(c)}
+                            className="h-8 shrink-0"
+                            disabled={busy || !message.trim()}
+                            title="pit commit: keep these prompts together under this message. Nothing is committed in git."
                           >
-                            Undo
+                            <GitCommitHorizontalIcon className="size-3.5" />
+                            Commit ({fmtInt(batch.uncommitted)})
                           </Button>
-                        </div>
-                        <ul className="flex flex-col border-t p-1">
+                        </form>
+                        <ul className="flex flex-col divide-y">
                           {shown.prompts
-                            .filter(p => p.commit === c.id)
+                            .filter(p => !p.commit)
                             .map(p => (
-                              <li key={p.id} className="flex">
+                              <li key={p.id} className="flex items-center gap-1 px-2 py-0.5">
                                 <PromptRow prompt={p} onOpen={() => onOpenPrompt(p)} />
+                                {(elsewhere.length > 0 || (p.own && others.length > 0)) && (
+                                  <DropdownMenu>
+                                    <DropdownMenuTrigger
+                                      render={
+                                        <Button
+                                          variant="ghost"
+                                          size="icon"
+                                          className="size-7 shrink-0"
+                                          disabled={busy}
+                                          title="Move this prompt"
+                                          aria-label="Move this prompt"
+                                        />
+                                      }
+                                    >
+                                      <FolderInputIcon className="size-3.5" />
+                                    </DropdownMenuTrigger>
+                                    <DropdownMenuContent align="end" className="min-w-44">
+                                      {elsewhere.length > 0 && (
+                                        <DropdownMenuGroup>
+                                          <DropdownMenuLabel>Move to batch</DropdownMenuLabel>
+                                          {elsewhere.map(b => (
+                                            <DropdownMenuItem
+                                              key={keyOf(b)}
+                                              onClick={() => onMoveToBatch(p, b)}
+                                            >
+                                              {b.title}
+                                            </DropdownMenuItem>
+                                          ))}
+                                        </DropdownMenuGroup>
+                                      )}
+                                      {elsewhere.length > 0 && p.own && others.length > 0 && (
+                                        <DropdownMenuSeparator />
+                                      )}
+                                      {p.own && others.length > 0 && (
+                                        <DropdownMenuGroup>
+                                          <DropdownMenuLabel>Move to project</DropdownMenuLabel>
+                                          {others.map(o => (
+                                            <DropdownMenuItem
+                                              key={o.id}
+                                              onClick={() => onMoveToProject(p, o)}
+                                            >
+                                              {o.name}
+                                            </DropdownMenuItem>
+                                          ))}
+                                        </DropdownMenuGroup>
+                                      )}
+                                    </DropdownMenuContent>
+                                  </DropdownMenu>
+                                )}
                               </li>
                             ))}
                         </ul>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {batch.prompts > shown.prompts.length && (
-                <p className="text-xs text-muted-foreground">
-                  Newest {fmtInt(shown.prompts.length)} of {fmtInt(batch.prompts)}. The rest are in
-                  Captures.
-                </p>
-              )}
-              {shown.files.length > 0 && (
-                <div className="flex flex-col gap-1">
-                  <p className={sectionTitle}>Files changed</p>
-                  <ul className="flex flex-col">
-                    {shown.files.map(f => (
-                      <li
-                        key={`${f.repo}\0${f.path}`}
-                        className="flex items-center gap-2 px-1 py-0.5"
-                      >
-                        <span
-                          className="min-w-0 flex-1 truncate font-mono text-xs"
-                          title={`${f.repo}/${f.path}`}
-                        >
-                          <span className="text-muted-foreground">{f.repo}/</span>
-                          {f.path}
-                        </span>
-                        <span className="shrink-0 text-xs tabular-nums">
-                          <span className="text-gh-added">+{fmtInt(f.added)}</span>{' '}
-                          <span className="text-gh-deleted">-{fmtInt(f.removed)}</span>
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                  <p className="text-xs text-muted-foreground">
-                    Open a prompt to see the lines it changed.
+                      </>
+                    )}
+                  </>
+                )}
+
+                {view === 'committed' && (
+                  <>
+                    {shown.commits.length === 0 ? (
+                      <p className="px-3 py-2.5 text-xs text-muted-foreground">
+                        No commits yet. Commit prompts from the Not committed tab to keep them
+                        together.
+                      </p>
+                    ) : (
+                      <ul className="flex flex-col divide-y">
+                        {shown.commits.map(c => (
+                          <li key={c.id}>
+                            <div className="flex items-center gap-2 bg-muted/30 px-3 py-1.5">
+                              <GitCommitHorizontalIcon className="size-3.5 shrink-0 text-gh-added" />
+                              <span
+                                className="min-w-0 flex-1 truncate font-medium"
+                                title={c.message}
+                              >
+                                {c.message}
+                              </span>
+                              <span className="shrink-0 text-xs text-muted-foreground">
+                                {fmtAgo(c.at, Date.now())} ·
+                              </span>
+                              <Totals totals={c} />
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-6 shrink-0 px-1.5 text-xs"
+                                disabled={busy}
+                                title="Undo this commit. Its prompts stay in the batch, in no commit."
+                                onClick={() => onUndoCommit(c)}
+                              >
+                                Undo
+                              </Button>
+                            </div>
+                            <ul className="flex flex-col py-0.5 pr-2 pl-7">
+                              {shown.prompts
+                                .filter(p => p.commit === c.id)
+                                .map(p => (
+                                  <li key={p.id} className="flex">
+                                    <PromptRow prompt={p} onOpen={() => onOpenPrompt(p)} />
+                                  </li>
+                                ))}
+                            </ul>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                )}
+
+                {view !== 'files' && batch.prompts > shown.prompts.length && (
+                  <p className="border-t px-3 py-1.5 text-xs text-muted-foreground">
+                    Newest {fmtInt(shown.prompts.length)} of {fmtInt(batch.prompts)}. The rest are
+                    in Captures.
                   </p>
-                </div>
-              )}
-            </>
-          )}
+                )}
+
+                {view === 'files' &&
+                  (shown.files.length === 0 ? (
+                    <p className="px-3 py-2.5 text-xs text-muted-foreground">No files changed.</p>
+                  ) : (
+                    <>
+                      {byRepo(shown.files).map(([repo, files]) => (
+                        <div key={repo} className="border-b last:border-0">
+                          <div className="flex items-center gap-2 bg-muted/30 px-3 py-1.5 text-xs">
+                            <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                            <span className="min-w-0 flex-1 truncate font-medium">{repo}</span>
+                            <span className="shrink-0 text-muted-foreground tabular-nums">
+                              {plural(files.length, 'file')}
+                            </span>
+                          </div>
+                          <ul className="flex flex-col py-0.5">
+                            {files.map(f => {
+                              const cut = f.path.lastIndexOf('/') + 1;
+                              return (
+                                <li
+                                  key={f.path}
+                                  className="flex items-center gap-2 py-0.5 pr-3 pl-8"
+                                  title={`${f.repo}/${f.path}`}
+                                >
+                                  <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                                  <span className="min-w-0 flex-1 truncate text-xs">
+                                    <span className="font-medium">{f.path.slice(cut)}</span>
+                                    {cut > 0 && (
+                                      <span className="ml-1.5 text-muted-foreground">
+                                        {f.path.slice(0, cut - 1)}
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="shrink-0 text-xs tabular-nums">
+                                    <span className="text-gh-added">+{fmtInt(f.added)}</span>{' '}
+                                    <span className="text-gh-deleted">-{fmtInt(f.removed)}</span>
+                                  </span>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      ))}
+                      <p className="border-t px-3 py-1.5 text-xs text-muted-foreground">
+                        Open a prompt to see the lines it changed.
+                      </p>
+                    </>
+                  ))}
+              </>
+            )}
+          </section>
         </div>
       )}
     </li>
   );
+}
+
+/** Files under their repository, in the order pit gave them. */
+function byRepo(files: PitFile[]): [string, PitFile[]][] {
+  const groups = new Map<string, PitFile[]>();
+  for (const f of files) groups.set(f.repo, [...(groups.get(f.repo) ?? []), f]);
+  return [...groups];
 }

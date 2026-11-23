@@ -12,6 +12,8 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   GitBranchIcon,
+  RadarIcon,
+  SendIcon,
   GitMergeIcon,
   GitPullRequestIcon,
   FilterIcon,
@@ -57,6 +59,7 @@ import { AppUserMenu } from '@/components/app-user-menu';
 import {
   ProjectListPanel,
   ProjectPickerTrigger,
+  ResizableCell,
   ResizableToolbarSegment,
   ToolbarSegment,
   ToolbarSegmentCell,
@@ -121,6 +124,7 @@ import {
   deletePrompts,
   isActive,
   openUrl,
+  pitCheckout,
   pitStatus,
   projectOfRepo,
   revertPrompt,
@@ -138,6 +142,7 @@ import {
   type Prompt,
   type Store,
   type PitPrompt,
+  type PitBatch,
   type PitStatus,
   type UsagePrompt,
 } from '@/store';
@@ -617,6 +622,8 @@ export function ProjectWorkspace({
   // Captures show the batch checked out in the Batches pane, and only it: another batch is
   // seen by checking it out there. Until pit answers, no batch is filtered out.
   const [pit, setPit] = React.useState<PitStatus | null>(null);
+  /** Bumped after a checkout from the toolbar, so the status is read again. */
+  const [pitRev, setPitRev] = React.useState(0);
   React.useEffect(() => setPit(null), [project.id]);
   React.useEffect(() => {
     // Checkout happens in the Batches pane: read again on each move between panes and on
@@ -628,7 +635,7 @@ export function ProjectWorkspace({
     return () => {
       live = false;
     };
-  }, [project.id, pane, captureCount, activeSession?.at]);
+  }, [project.id, pane, captureCount, activeSession?.at, pitRev]);
   const checkedOut = pit ? (pit.batches.find(b => b.current) ?? pit.main) : null;
   /** The checked-out batch's name; '' is main (its prompts carry no batch name). */
   const captureBatch = checkedOut ? (checkedOut.id ? checkedOut.title : '') : null;
@@ -1089,7 +1096,12 @@ export function ProjectWorkspace({
                           <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
                         </ToolbarSegment>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="max-h-96 w-72 overflow-y-auto">
+                      {/* Like GitHub Desktop: the list drops over the whole pane below the button. */}
+                      <DropdownMenuContent
+                        align="start"
+                        sideOffset={0}
+                        className="h-(--available-height) w-(--anchor-width) min-w-64 rounded-t-none overflow-y-auto"
+                      >
                         <DropdownMenuItem
                           onClick={() =>
                             setNewBranch({
@@ -1178,7 +1190,7 @@ export function ProjectWorkspace({
                                   }}
                                 >
                                   <GitBranchIcon className="opacity-30" />
-                                  <span className="truncate">{b.name}</span>
+                                  <span className="min-w-0 flex-1 truncate">{b.name}</span>
                                   <BranchRowMenuButton
                                     onOpen={at => openBranchMenu(b.name, true, at)}
                                   />
@@ -1208,6 +1220,7 @@ export function ProjectWorkspace({
                         label="Fetch origin"
                         className="pointer-events-none w-full"
                       >
+                        <RadarIcon className="size-4 shrink-0 opacity-70" />
                         <span className="min-w-0 flex-1 truncate max-sm:hidden">
                           {busy === 'fetch' ? 'Fetching…' : 'Fetch origin'}
                         </span>
@@ -1237,6 +1250,7 @@ export function ProjectWorkspace({
                           label="Pull origin"
                           className="pointer-events-none w-full"
                         >
+                          <InboxIcon className="size-4 shrink-0 opacity-70" />
                           <span className="truncate">
                             {busy === 'pull'
                               ? 'Pulling…'
@@ -1285,6 +1299,7 @@ export function ProjectWorkspace({
                           label="Push origin"
                           className="pointer-events-none w-full"
                         >
+                          <SendIcon className="size-4 shrink-0 opacity-70" />
                           <span className="truncate">
                             {busy === 'push'
                               ? info?.upstream
@@ -1342,38 +1357,62 @@ export function ProjectWorkspace({
                 </ToolbarSegmentCell>
               ) : null}
             </div>
+            {(capturesOpen || usageOpen) && pit && checkedOut && (
+              <ResizableCell id="batch" min={160} initial={256} max={400}>
+                <BatchMenu
+                  pit={pit}
+                  current={checkedOut}
+                  onCheckout={async b => {
+                    try {
+                      await pitCheckout(project.id, b.id);
+                      toast(`On ${b.title}`, { description: 'New prompts join it from now on.' });
+                    } catch (e) {
+                      toast.error(String(e));
+                    }
+                    setPitRev(n => n + 1);
+                  }}
+                  onManage={() => setPane('batches')}
+                />
+              </ResizableCell>
+            )}
             {capturesOpen && (
               <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                <MonitoringMenu
-                  monitoring={monitoring}
-                  paused={!isActive(project)}
-                  onOpenSettings={onOpenCaptureSettings}
-                  onOpenProject={() => onOpenContext(project.id)}
-                />
-                <CaptureViewMenu
-                  sourceFilter={sourceFilter}
-                  onSourceFilter={onSourceFilter}
-                  dateSort={dateSort}
-                  onDateSort={onDateSort}
-                  query={query}
-                  onQuery={onQuery}
-                  favOnly={favOnly}
-                  onFavOnly={onFavOnly}
-                />
-                <button
-                  type="button"
-                  disabled={scanning}
-                  className={topBarCellClass}
-                  title="Read your tools' sessions again and add any prompts, file changes or usage that were missed"
-                  onClick={onRescan}
-                >
-                  <ToolbarSegment compact label="Rescan" className="pointer-events-none">
-                    <RefreshCwIcon
-                      className={cn('size-4 shrink-0 opacity-70', scanning && 'animate-spin')}
-                    />
-                    <span className="min-w-0 truncate">{scanning ? 'Scanning…' : 'Rescan'}</span>
-                  </ToolbarSegment>
-                </button>
+                <ResizableCell id="monitoring" min={120} initial={176} max={280}>
+                  <MonitoringMenu
+                    monitoring={monitoring}
+                    paused={!isActive(project)}
+                    onOpenSettings={onOpenCaptureSettings}
+                    onOpenProject={() => onOpenContext(project.id)}
+                  />
+                </ResizableCell>
+                <ResizableCell id="view" min={88} initial={112} max={220}>
+                  <CaptureViewMenu
+                    sourceFilter={sourceFilter}
+                    onSourceFilter={onSourceFilter}
+                    dateSort={dateSort}
+                    onDateSort={onDateSort}
+                    query={query}
+                    onQuery={onQuery}
+                    favOnly={favOnly}
+                    onFavOnly={onFavOnly}
+                  />
+                </ResizableCell>
+                <ResizableCell id="rescan" min={88} initial={120} max={220}>
+                  <button
+                    type="button"
+                    disabled={scanning}
+                    className={topBarCellClass}
+                    title="Read your tools' sessions again and add any prompts, file changes or usage that were missed"
+                    onClick={onRescan}
+                  >
+                    <ToolbarSegment compact label="Rescan" className="pointer-events-none">
+                      <RefreshCwIcon
+                        className={cn('size-4 shrink-0 opacity-70', scanning && 'animate-spin')}
+                      />
+                      <span className="min-w-0 truncate">{scanning ? 'Scanning…' : 'Rescan'}</span>
+                    </ToolbarSegment>
+                  </button>
+                </ResizableCell>
               </div>
             )}
             {usageOpen && (
@@ -1501,6 +1540,8 @@ export function ProjectWorkspace({
                     >
                       <LayersIcon className="size-4 shrink-0 opacity-70" />
                       <span className="min-w-0 flex-1 truncate">Batches</span>
+                      {/* Like a repo's changes: prompts not pushed to the web yet. */}
+                      <ChangeBadge count={pit?.waiting ?? 0} />
                     </button>
                     <button
                       type="button"
@@ -2389,6 +2430,67 @@ export function ProjectWorkspace({
 /**
  * One bar button for the capture filters: search, favourites, source, and sort.
  */
+/** The checked-out batch, as the Git side shows its branch: switch here, manage in Batches. */
+function BatchMenu({
+  pit,
+  current,
+  onCheckout,
+  onManage,
+}: {
+  pit: PitStatus;
+  current: PitBatch;
+  onCheckout: (b: PitBatch) => void;
+  onManage: () => void;
+}) {
+  return (
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            className={topBarCellClass}
+            title="pit checkout: the batch new prompts join"
+          />
+        }
+      >
+        <ToolbarSegment compact label="Current batch" className="pointer-events-none w-full">
+          <LayersIcon className="size-4 shrink-0 opacity-70" />
+          <span className="min-w-0 flex-1 truncate">{current.title}</span>
+          <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
+        </ToolbarSegment>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        sideOffset={0}
+        className="h-(--available-height) w-(--anchor-width) rounded-t-none"
+      >
+        <DropdownMenuItem onClick={onManage}>
+          <PlusIcon />
+          New batch…
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Batches</DropdownMenuLabel>
+          {[pit.main, ...pit.batches].map(b => (
+            <DropdownMenuItem
+              key={b.id ?? 'main'}
+              onClick={() => b.id !== current.id && onCheckout(b)}
+            >
+              <LayersIcon className={b.id === current.id ? 'opacity-100' : 'opacity-30'} />
+              <span className="min-w-0 flex-1 truncate">{b.title}</span>
+              {b.uncommitted > 0 && (
+                <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                  {b.uncommitted}
+                </span>
+              )}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function CaptureViewMenu({
   sourceFilter,
   onSourceFilter,

@@ -34,8 +34,8 @@ value and a hardcoded one are exactly as public as each other.
 | ----------------------- | ---------------- | ------------------------------------------------------ |
 | `VITE_GITHUB_CLIENT_ID` | yes              | yes — public identifier; the device flow has no secret |
 
-There is no OpenPrompt account: the app opens without signing in, and nothing
-limits it. The one sign-in is Pithub's (Settings → Hub connection): the site
+The app opens without signing in, and nothing limits it on your own. The one
+OpenPrompt sign-in is Pithub's (Settings → Connections): the site
 (`GET <site>/api/desktop/auth-config`) says which Cognito hosted-UI domain and
 app client to use, and `pithub.rs` runs authorization code + PKCE against it.
 There is no client secret anywhere in the bundle.
@@ -59,7 +59,14 @@ keys, the updater key and (eventually) the Windows certificate are
 
 ## App settings
 
-- **GitHub** — sign in so fetch/push can authenticate (GitHub no longer accepts
+Settings is split into Capture, Notch, Connections, Team, Appearance,
+Permissions and App (`settings-view.tsx`).
+
+- **Connections → OpenPrompt web** — the Pithub sign-in (push, pull, Enhance,
+  commit messages, teams). **Delete account** is here too: it deletes what Pit
+  pushed from every computer, the teams you own, the sign-in, and this
+  computer's OpenPrompt data, then restarts signed out.
+- **Connections → GitHub** — sign in so fetch/push can authenticate (GitHub no longer accepts
   passwords for git). **Connect with GitHub** runs the OAuth device flow: the
   browser opens, you approve a short code, and the token is stored in
   `~/.openprompt/github.json` — never in `store.json`. Needs
@@ -68,6 +75,13 @@ keys, the updater key and (eventually) the Windows certificate are
 - **Run on boot** — start OpenPrompt at login.
 - **Keep running in background** (default on) — closing the window keeps capture
   and the tray alive; quit from the menu-bar item.
+- **Team** — read only: your teams, your role, members, seats and whether the
+  plan is paid. Making teams, inviting and billing are on OpenPrompt web
+  (**Manage on the web**).
+- **App → Uninstall OpenPrompt** (`uninstall.rs`, type `uninstall` to confirm) —
+  removes prompt history, settings, sealed sign-ins and their key, the MCP
+  server and its notes in every IDE, the Claude Code hooks, the login item and
+  the app. OpenPrompt web is left as it is.
 
 ## Shipping a build (GitHub sign-in)
 

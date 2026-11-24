@@ -265,7 +265,10 @@ Two attribution paths converge on the `changes` table (`track.rs`):
   `record_edit` stores the exact before/after and rolls the `baseline`.
 - **Disk scans** - `track::scan` walks the folder (skipping `node_modules`,
   `target`, `dist`, binaries, > 512 KB), diffs against `baseline`, and
-  attributes differences to the **newest prompt** for that folder. A scan also
+  attributes differences to the prompt whose **turn** was open when they
+  happened: from when the prompt is sent until its turn ends (2.5 s quiet
+  after the assistant's last line, `TURN_QUIET_MS`). The prompt is then
+  sealed, so an edit made by hand afterwards belongs to no prompt. A scan also
   runs right before each new prompt is inserted, so pending edits go to the
   prompt that caused them, not the next one.
 
@@ -333,11 +336,10 @@ a prompt opens its file changes in the prompt pane.
 
 **On the account.** Nothing goes to the user's Pithub account on its own. A project goes
 when it is pushed: _Push_ in its Batches pane (`pit.rs::push` → `pithub_sync.rs::sync`),
-while the app is connected. Settings → _Hub connection_ takes the site's address and signs in
+while the app is connected. Settings → _Connections_ takes the site's address and signs in
 to it in the browser, by email or Google (`pithub.rs`: Cognito hosted UI + PKCE on
 `localhost:17891`, the session sealed in `~/.openprompt/pithub.json`). It is the app's
-only sign-in: there is no OpenPrompt account, plan, limit or team, and Enhance and
-commit messages run on Pithub with it. The site says which sign-in page and data API it
+only OpenPrompt sign-in, and Enhance, commit messages and teams run on Pithub with it. The site says which sign-in page and data API it
 uses (`GET <site>/api/desktop/auth-config`), so none of that is built in. Connecting
 sends nothing, and neither does a timer or a captured prompt. Disconnect leaves what was
 pushed on Pithub. The GitHub
@@ -359,20 +361,24 @@ with git, in Repos. What goes, as parts of one table in Pithub's Amplify data AP
 | `device:<device>`            | This machine's name, OS, app version, and when it last pushed something                                       |
 
 File paths are inside their repository, never a path of this machine. Each part is hashed
-and only changed ones are written (`~/.openprompt/pithub-sync.json`); a part of the pushed
+and only changed ones are written (`~/.openprompt/pithub-sync.json`), through Pithub's
+`pushParts` mutation only (`push_parts`), up to 25 parts or 700 KB per request. Pithub, not
+the app, checks the account may write the project (its owner, or a current member of the
+owner's team for it; anyone else is refused with the owner's email) and decides which team
+the parts carry (`amplify/functions/pushParts` in the `pit` repo). A part of the pushed
 project gone from here is deleted there. A detail is built only when it is sent, because
 that reads every file the prompt changed. A project deleted on the website stays on the
 device: the next push sees that Pithub no longer holds it, forgets what it counted as sent
 (`forget`), and sends the project whole.
 
-**On a new device.** Settings → _Hub connection_ lists the account's projects that are not all
+**On a new device.** Settings → _Connections_ lists the account's projects that are not all
 here (`pithub_account`): one this device does not have, or one with a repository missing.
 _Bring here_ (`pithub_restore`) asks for a folder when something has to be cloned, clones
 each missing repository from GitHub into it with this device's GitHub sign-in
 (`git::clone_github`, under the team's clone rule), then makes the project with the same
 `uid` - or adds the folders to the one already here - and copies its earlier prompts from
 the other devices into the local history, in the batches and commits they were pushed in
-(`pit::adopt`). _Fetch_ in the Batches pane does that copy again later. A repository with no
+(`pit::adopt`). _Pull_ in the Batches pane does that copy again later. A repository with no
 GitHub remote is skipped and named. A copied prompt carries what Pithub lists: the first 600
 characters, the files with their line counts, the tokens. It is marked (`dedupe_id` starting
 `pithub:`), so it is never sent back as a prompt, never counted twice on the website, and
@@ -381,22 +387,33 @@ From there the project is indexed like any other, and an agent reads it through 
 server.
 
 **Teams** (`pithub.rs::team`, `pithub_sync.rs`). A team is made for one project, picked when
-it is made, and shares only that one; another project is another team. Settings → Team makes
-one (project first, then a name), adds people by email and joins a team that invited you;
-the hub runs it (`team` mutation, the `pit` repo's `amplify/functions/teams`), and a team is
-a group of its user pool. After every team call the app links each project here to the team
-made for it, and unlinks one whose team is gone (`reconcile_teams`, `project.team`), so a
-team made on the site links too. A push then writes the project's parts with that team on
-them, so every member may read them; each member writes only their own. Fetch and Bring here
-read every member's parts of a team project (`list_in` with the team). Joining or leaving
-renews the sign-in, so it carries the team. Alone the app is free. A team is one monthly
-plan: by default $4.90 with 3 members, extra members an add-on on the same bill
+it is made, and shares only that one; another project is another team. Teams are made and
+run on OpenPrompt web (`/protected/team`, `/protected/billing`): create, invite by email,
+accept or decline, remove, leave, delete, and pay through Stripe (the `pit` repo's
+`amplify/functions/teams` and `docs/5-stripe.md`). A team is a group of its user pool.
+Settings → Team in the app is read only (`team-card.tsx`, `my_teams`): each team, your role,
+its members with their GitHub logins, empty seats, invitations and whether its plan is
+paid, with **Manage on the web**; it reads again when the window gets focus. Each read links
+each project here to the team made for it, and unlinks one whose team is gone
+(`reconcile_teams`, `project.team`). A push then writes the project's parts with that team on
+them, so every member may read them; each member writes only their own. Pull and Bring here
+read every member's parts of a team project (`list_in` with the team). Alone the app is free;
+a team is $4.90/month or $49/year with 3 members, extra members an add-on on the same bill
 (`amplify/constants.ts` in the `pit` repo). The app shows what the hub answers, so it holds no
-prices of its own. No payment is taken yet.
+prices of its own.
+
+**A team's GitHub repositories** (`github.rs`, `pithub_sync::share_repos`). Members clone a
+team project's private repositories with their own GitHub. The app links each member's
+connected GitHub login to their account (`custom:github`). The owner's app, when it reads
+teams and after it pushes a team project, adds each linked member as a collaborator with
+push access on the project's GitHub repositories, and takes off one who left. It only removes
+collaborators it added (the list stays on the owner's device), and needs admin rights on
+each repository; a refusal is shown under Settings → Team. A member's app accepts the
+GitHub invitations before _Bring here_ clones.
 
 **One project across devices** (`identity.rs`). A project's local `id` keys everything on
 this device; what leaves it is its `uid`, a UUID made when the project is created. A
-project brought from another device (Settings → Hub connection → _Bring here_) keeps that
+project brought from another device (Settings → Connections → _Bring here_) keeps that
 device's uid, so the two are one project on Pithub. Nothing else links projects across
 devices: two with the same name or a repository in common stay two, and there is no
 Devices tab or matching question when creating a project. Each folder has a repository id
@@ -417,16 +434,20 @@ works on one project and what was asked in it. The two are kept apart: no pit co
 or runs git, and nothing here shows a git commit, a branch or a working tree. A project's
 Batches pane is where pit's commands are:
 
-| Command                   | In the pane                                                                                                              |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `pit status`, `pit log`   | Main and the made batches, which one is current, and what was captured since the last push                               |
-| `pit batch <name>`        | _New batch_: makes a batch and checks it out. _Delete batch_ puts its prompts back in main.                              |
-| `pit checkout <batch>`    | _Check out_, the last column of each batch row. The checked-out batch has none and its row is green; new prompts join it |
-| `pit commit -m <message>` | _Commit_, in an opened batch: its prompts in no commit yet, under one message. _Undo_ on one                             |
-| `pit move`                | The menu on an uncommitted prompt: to another batch, or to another project                                               |
-| `pit show <batch>`        | An opened batch: usage per model, the prompts not committed, its commits, the files changed                              |
-| `pit push`                | _Push_: the project to Pithub, as above                                                                                  |
-| `pit fetch`               | _Fetch_: the prompts, batches and commits the account's other devices pushed                                             |
+| Command                   | In the pane                                                                                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `pit status`, `pit log`   | Main and the made batches, which one is current, and what was captured since the last push                                                       |
+| `pit batch <name>`        | _New batch_: makes a batch and checks it out. _Delete batch_ puts its prompts back in main.                                                      |
+| `pit checkout <batch>`    | _Check out_ on a batch row, or the **Current batch** menu in the Captures toolbar. The checked-out batch says _Checked out_; new prompts join it |
+| `pit commit -m <message>` | _Commit_, in an opened batch: its prompts in no commit yet, under one message. _Undo_ on one                                                     |
+| `pit move`                | The menu on an uncommitted prompt: to another batch, or to another project                                                                       |
+| `pit show <batch>`        | An opened batch: usage per model, the prompts not committed, its commits, the files changed                                                      |
+| `pit push`                | _Push_ (_Push · N_ when N prompts wait): the project to Pithub, as above                                                                         |
+| `pit pull`                | _Pull_: the prompts, batches and commits the account's other devices, and the team's members, pushed                                             |
+
+Push and Pull run outside the pane (`src/lib/jobs.tsx`): one job per project at a time, so
+leaving the tab does not stop one, its toast still shows, and the pane opened again shows it
+running.
 
 A **batch** works as a branch does. Every project has **main**: its prompts in no other
 batch (`prompts.batch_id IS NULL`), with no row of its own. A made batch is a row in
@@ -442,6 +463,7 @@ Deleting a batch moves its prompts and its commits to main.
 
 A prompt's page names its batch, and the Usage pane lists usage by batch. Captures shows
 the checked-out batch's prompts and no others, as `git log` shows the branch that is checked
-out; another batch is seen by checking it out in the Batches pane, and Captures has no batch
-switch of its own. The sidebar's Captures item counts the checked-out batch's prompts. The
+out; another batch is seen by checking it out, from the Captures toolbar's **Current batch**
+menu or the Batches pane (where batches are also made, committed and deleted). The
+sidebar's Captures item counts the checked-out batch's prompts. The
 model is `docs/git-and-pit.md` in the `pit` repo.

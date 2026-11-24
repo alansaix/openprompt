@@ -6,11 +6,12 @@ you can reuse across chats and tools.
 
 **Tauri 2** (Rust) + **React 19** + **SQLite**. Nothing leaves the machine for
 capture or storage: projects live in `~/.openprompt/store.json`, prompts in
-`~/.openprompt/prompts.db`. There is no OpenPrompt account, plan or limit: the
-app is one person's, and opens without signing in. Enhance and commit messages
-are written by Claude on your Pithub's backend (AWS Bedrock): the draft with its
-project context, or the diff, is sent there when you ask for one, with the
-Pithub sign-in from Settings → Hub connection.
+`~/.openprompt/prompts.db`. The app opens without signing in and is free on
+your own. Enhance and commit messages are written by Claude on your Pithub's
+backend (AWS Bedrock): the draft with its project context, or the diff, is sent
+there when you ask for one, with the Pithub sign-in from Settings →
+Connections. Teams and their billing live on OpenPrompt web (the `pit` repo);
+Settings → Team only shows them.
 
 ## How it works
 
@@ -38,8 +39,9 @@ saved. File changes follow the same rule.
 
 Capture sources: Cursor, Claude Code, Codex, Antigravity, VS Code (Copilot
 Chat) and the Copilot CLI (on-disk transcripts, so a tool used in a terminal is
-captured like one used in an IDE); Claude Desktop on macOS (Accessibility).
-Settings → Capture turns each one on or off. OpenPrompt sends no prompt through
+captured like one used in an IDE), including Claude Desktop's Code and Cowork
+sessions. Claude Desktop's plain chat is not captured: Accessibility reads a
+chat draft only for Enhance. Settings → Capture turns each one on or off. OpenPrompt sends no prompt through
 any of them. Enhance rewrites the current draft using the matching project's
 saved context.
 
@@ -55,7 +57,8 @@ component calls `invoke` directly.
 | `commands/`                      | Tauri bridge, one file per surface (`projects`, `repo`, `context`, `settings`, `system`, `scan`, `usage`)   |
 | `capture/` / `platform/`         | Transcript watching and per-OS Accessibility                                                                |
 | `context/` / `db.rs`             | Per-project index (BM25 + recency), SQLite                                                                  |
-| `git.rs` / `github.rs`           | Repository state/ops and GitHub device-flow                                                                 |
+| `git.rs` / `github.rs`           | Repository state/ops, GitHub device-flow, and a team's repo collaborators                                   |
+| `uninstall.rs`                   | Settings → App → Uninstall: local data, MCP entries, hooks, login item, the app                             |
 | `mcp.rs` / `mcp/install.rs`      | The MCP server IDE agents read the project index through, and registering it in each IDE                    |
 | `limits.rs` / `tools.rs`         | Each tool's plan and limits as its provider reports them; which tools are on this machine                   |
 | `enhance.rs` / `hosted.rs`       | Enhance and commit messages, written by the model on Pithub (`enhanceWithContext`, `generateCommitMessage`) |
@@ -67,7 +70,8 @@ component calls `invoke` directly.
 
 `App.tsx` is the shell. The workspace is `project-workspace.tsx` plus one file
 per pane under `components/workspace/`. Settings cards (`settings-view`,
-`ide-index-card`, `github-card`, `profile-view`) are independent.
+`ide-index-card`, `github-card`, `pithub-card`, `team-card`,
+`notch-settings-card`, `danger-zone`) are independent.
 
 ## Docs
 
@@ -86,6 +90,7 @@ the parts in more depth.
 | [8. Publish](docs/8-publish.md)               | Sync CI secrets, tag a release, local Mac and Windows builds |
 | [9. Windows](docs/9-windows-distribution.md)  | Code signing, SmartScreen, NSIS installer                    |
 | [10. Linux](docs/10-linux-distribution.md)    | deb / rpm / AppImage, runtime deps, Wayland                  |
+| [11. Test cases](docs/11-test-cases.md)       | End-to-end checks: capture, git, pit, usage, teams, billing  |
 
 ```sh
 npm install

@@ -180,3 +180,10 @@ polling); a miss is remembered for a minute. Sub-pool windows (Claude's
 per-model buckets, Cursor's named-model pool, Antigravity's third-party pool)
 are _soft_: the notch draws them beside the tool's main limit. Refresh drops
 the caches and asks the providers again.
+
+**Settings → Notch** (`notch-settings-card.tsx`): _Show the notch_ (with _Show
+now_ while it is snoozed), size (Small / Medium / Large), screen edge (Left /
+Right; may not apply on Wayland), which tools get a ring (at least one stays
+on; none ticked means all), **Reset position** (back to the middle of the edge)
+and **Refresh usage now**. A ring's working state needs IDE monitoring in
+Permissions.

@@ -26,6 +26,19 @@ extern "system" {
     ) -> i32;
 }
 
+/// The window's `HWND`, as our `windows` release spells it.
+///
+/// `WebviewWindow::hwnd` returns the type from whichever `windows` release tao
+/// builds against, and that moves on its own schedule: tauri 2.12 went to 0.62
+/// while uiautomation keeps this crate on 0.61. Both are a newtype over the
+/// same raw handle, so rewrap the pointer instead of tying the two together.
+fn hwnd_of(window: &tauri::WebviewWindow) -> Option<windows::Win32::Foundation::HWND> {
+    window
+        .hwnd()
+        .ok()
+        .map(|h| windows::Win32::Foundation::HWND(h.0))
+}
+
 /// How far up the ancestors to look for the text element, as macOS walks
 /// `AXParent`: the focused node is often an inner span of the real input.
 const PARENT_WALK: usize = 5;
@@ -443,7 +456,7 @@ pub fn conceal_notch(window: &tauri::WebviewWindow) {
         LWA_ALPHA, SW_HIDE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
-    let Ok(hwnd) = window.hwnd() else { return };
+    let Some(hwnd) = hwnd_of(window) else { return };
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -467,7 +480,7 @@ pub fn reveal_notch(window: &tauri::WebviewWindow) {
         WS_EX_LAYERED,
     };
 
-    let Ok(hwnd) = window.hwnd() else { return };
+    let Some(hwnd) = hwnd_of(window) else { return };
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
@@ -500,7 +513,7 @@ pub fn set_click_through(window: &tauri::WebviewWindow, ignore: bool) {
         WS_EX_TRANSPARENT,
     };
 
-    let Ok(hwnd) = window.hwnd() else { return };
+    let Some(hwnd) = hwnd_of(window) else { return };
     let (layered, transparent) = (WS_EX_LAYERED.0 as isize, WS_EX_TRANSPARENT.0 as isize);
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -560,7 +573,7 @@ pub fn hide_title_bar_icon(window: &tauri::WebviewWindow) {
         DefSubclassProc(hwnd, msg, wparam, lparam)
     }
 
-    let Ok(hwnd) = window.hwnd() else { return };
+    let Some(hwnd) = hwnd_of(window) else { return };
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_DLGMODALFRAME.0 as isize);

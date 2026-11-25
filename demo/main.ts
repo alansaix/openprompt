@@ -82,7 +82,7 @@ function answer(cmd: string, args: Args = {}): unknown {
       return {};
     case 'pithub_status':
       return {
-        url: 'https://pit.openprompt.tech',
+        url: 'https://openprompt.tech',
         connected: true,
         email: `${data.viewer.toLowerCase()}@example.com`,
         lastSyncAt: now,

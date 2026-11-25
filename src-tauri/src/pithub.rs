@@ -27,7 +27,7 @@ const EXPIRY_SKEW_SECS: u64 = 120;
 
 /// Where Pithub is. People can't change it; a development build points at
 /// Pit's dev server with `PIT_URL=http://localhost:3000` in the environment or `.env`.
-const SITE: &str = "https://pit.openprompt.tech";
+const SITE: &str = "https://openprompt.tech";
 
 fn site_url() -> Result<String, String> {
     site(&std::env::var("PIT_URL").unwrap_or_else(|_| SITE.into()))

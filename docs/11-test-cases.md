@@ -420,7 +420,7 @@ BILL-16.
 ## For the automation agent
 
 - Sandbox only: the sandbox backend, a Stripe sandbox and test accounts. Stop if
-  a page or key looks live (`sk_live_`, `rk_live_`, `pit.openprompt.tech`).
+  a page or key looks live (`sk_live_`, `rk_live_`, `openprompt.tech`).
 - Drive CLIs from a terminal; drive desktop tools (Claude Desktop, Cursor,
   Codex Desktop, Antigravity, VS Code) and the app itself with computer use;
   drive the web with a browser.

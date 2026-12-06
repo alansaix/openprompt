@@ -4,23 +4,62 @@ import { toast } from 'sonner';
 
 import { SwitchToggle } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
-import { SettingsSection, StatusBadge, type BadgeTone } from '@/components/workspace/shared';
+import {
+  SettingsRow,
+  SettingsSection,
+  SourceLogo,
+  StatusBadge,
+  type BadgeTone,
+} from '@/components/workspace/shared';
+import { cn } from '@/lib/utils';
 import { fmtAgo } from '@/lib/usage';
 import { ideIndexSet, ideIndexStatus, type IdeIndexRow, type IdeIndexStatus } from '@/store';
 
 /**
- * The project index as an MCP server in every installed IDE, so their agents
- * can search a whole project - every folder - not just the one they opened.
+ * Each tool the server can be added to (`IDES` in mcp/install.rs), in the
+ * order Monitored tools lists them: its mark, and where its agent runs.
  */
-export function IdeIndexCard() {
+const AGENTS: Record<string, { source: string; where: string }> = {
+  claude: { source: 'claude', where: 'Claude Code in the terminal, IDEs and the Claude app' },
+  cursor: { source: 'cursor', where: 'The editor’s agent, and cursor-agent in the terminal' },
+  antigravity: { source: 'antigravity', where: 'The editor and its agent manager' },
+  'antigravity-cli': { source: 'antigravity', where: 'agy in the terminal' },
+  codex: { source: 'codex', where: 'Codex in the terminal, the IDE extension and the app' },
+  vscode: { source: 'vscode', where: 'Copilot Chat in VS Code' },
+  copilot: { source: 'copilot', where: 'GitHub Copilot in the terminal' },
+};
+const ORDER = Object.keys(AGENTS);
+const rank = (id: string) => (ORDER.includes(id) ? ORDER.indexOf(id) : ORDER.length);
+
+/**
+ * OpenPrompt as an MCP server in every supported IDE and CLI, so each agent
+ * works from the same project: every folder of it, the prompts sent from the
+ * other tools, and its saved context. Every supported tool is listed, the
+ * ones not installed too, each with whether its agent has connected.
+ */
+export function IdeIndexCard({
+  rescanned,
+}: {
+  /** What Settings' Rescan found, which may have added the server to a new IDE. */
+  rescanned?: IdeIndexStatus | null;
+} = {}) {
   const [status, setStatus] = useState<IdeIndexStatus | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    ideIndexStatus()
-      .then(setStatus)
-      .catch(() => {});
+    // Again on focus: an IDE installed while Settings was open is listed on return.
+    const load = () => {
+      ideIndexStatus()
+        .then(setStatus)
+        .catch(() => {});
+    };
+    load();
+    window.addEventListener('focus', load);
+    return () => window.removeEventListener('focus', load);
   }, []);
+  useEffect(() => {
+    if (rescanned) setStatus(rescanned);
+  }, [rescanned]);
 
   const toggle = async (on: boolean) => {
     setBusy(true);
@@ -29,8 +68,8 @@ export function IdeIndexCard() {
       setStatus(next);
       for (const f of next.failed ?? []) toast.error(`${f.label}: ${f.error}`);
       if (!next.failed?.length) {
-        if (on) toast('Added to your IDEs', { description: RESTART_HINT });
-        else toast('Removed from your IDEs');
+        if (on) toast('Connected to your agents', { description: RESTART_HINT });
+        else toast('Disconnected from your agents');
       }
     } catch (e) {
       toast.error(String(e));
@@ -39,58 +78,95 @@ export function IdeIndexCard() {
     }
   };
 
-  const found = status?.ides.filter(i => i.found) ?? [];
   const on = status?.on ?? true;
-  const rows = [
-    status?.problem && (
-      <p key="problem" className="px-4 py-3 text-sm text-amber-700 dark:text-amber-400">
-        {status.problem}
-      </p>
-    ),
-    status && on && found.length === 0 && (
-      <p key="none" className="px-4 py-3 text-sm text-muted-foreground">
-        No supported IDE found on this machine.
-      </p>
-    ),
-    ...(on
-      ? found.map(ide => {
-          const state = ideState(ide);
-          return (
-            <div key={ide.id} className="px-4 py-2.5" title={state.detail}>
-              <div className="flex items-center justify-between gap-3">
-                <span className="min-w-0 truncate text-sm">{ide.label}</span>
-                <StatusBadge tone={state.tone}>{state.label}</StatusBadge>
-              </div>
-              {state.tone === 'warn' && (
-                <p className="pt-1 text-xs text-amber-700 dark:text-amber-400">{state.detail}</p>
-              )}
-            </div>
-          );
-        })
-      : []),
-  ].filter(Boolean);
+  const ides = [...(status?.ides ?? [])].sort((a, b) => rank(a.id) - rank(b.id));
+  const installed = ides.filter(i => i.found);
   return (
     <SettingsSection
       flush
-      title="Share projects with IDE agents"
-      description="Let IDE agents search every project folder."
+      title="Share context with every agent"
+      description={
+        <>
+          OpenPrompt connects to each IDE and CLI below as an MCP server, so every agent works from
+          the same project: it can search all of the project’s folders, see the prompts sent from
+          the other tools, and read its saved context.
+        </>
+      }
       action={
         <SwitchToggle
           id="ide-index"
-          label="Share projects with IDE agents"
+          label="Share context with every agent"
           checked={on}
           disabled={!status || busy}
           onCheckedChange={v => void toggle(v)}
         />
       }
     >
-      {rows.length ? rows : undefined}
+      {status?.problem && (
+        <p className="px-4 py-3 text-sm text-amber-700 dark:text-amber-400">{status.problem}</p>
+      )}
+      {ides.map(ide => {
+        const meta = AGENTS[ide.id];
+        const state = ideState(ide);
+        const warn = on && ide.found && state.tone === 'warn';
+        return (
+          <SettingsRow
+            key={ide.id}
+            label={
+              <>
+                <SourceLogo
+                  source={meta?.source ?? ide.id}
+                  className={cn(!ide.found && 'opacity-40 grayscale')}
+                />
+                <span className={cn(!ide.found && 'text-muted-foreground')}>{ide.label}</span>
+              </>
+            }
+            description={
+              warn ? (
+                <span className="text-amber-700 dark:text-amber-400">{state.detail}</span>
+              ) : (
+                meta?.where
+              )
+            }
+          >
+            {!ide.found ? (
+              <span className="text-xs text-muted-foreground">Not installed</span>
+            ) : !on ? (
+              <span className="text-xs text-muted-foreground">Off</span>
+            ) : !ide.registered ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!status || busy}
+                title={`Add OpenPrompt to ${ide.label}`}
+                onClick={() => void toggle(true)}
+              >
+                Connect
+              </Button>
+            ) : (
+              <span title={state.detail}>
+                <StatusBadge tone={state.tone}>{state.label}</StatusBadge>
+              </span>
+            )}
+          </SettingsRow>
+        );
+      })}
+      {status && (
+        <p className="px-4 py-3 text-xs leading-relaxed text-muted-foreground">
+          {installed.length === 0
+            ? 'None of these is installed. Installed one since? Use Rescan above.'
+            : on
+              ? RESTART_HINT
+              : 'Off: each agent sees only the folder it opened, and nothing from the other tools.'}
+        </p>
+      )}
     </SettingsSection>
   );
 }
 
-/** An IDE reads its MCP servers when a chat starts. */
-const RESTART_HINT = 'New chats pick it up. Restart chats that are already open.';
+/** A tool reads its MCP servers when a chat starts. */
+const RESTART_HINT =
+  'A tool connects when a new chat starts; restart chats that were already open.';
 
 /** Installed IDEs the server is not added to, by label. */
 function missingFrom(status: IdeIndexStatus): string[] {
@@ -103,7 +179,7 @@ export async function shareIndexWithIdes(): Promise<boolean> {
     const next = await ideIndexSet(true);
     for (const f of next.failed ?? []) toast.error(`${f.label}: ${f.error}`);
     if (next.failed?.length) return false;
-    toast('Added to your IDEs', { description: RESTART_HINT });
+    toast('Connected to your agents', { description: RESTART_HINT });
     return true;
   } catch (e) {
     toast.error(String(e));
@@ -190,7 +266,7 @@ export function IdeIndexNotice() {
  * before the server was added never starts it.
  */
 function ideState(ide: IdeIndexRow): { label: string; tone: BadgeTone; detail?: string } {
-  if (!ide.registered) return { label: 'Not added', tone: 'idle' };
+  if (!ide.registered) return { label: 'Not connected', tone: 'idle' };
   const seen = ide.seen;
   const now = Date.now();
   if (seen?.callAt && seen.error) {
@@ -220,6 +296,6 @@ function ideState(ide: IdeIndexRow): { label: string; tone: BadgeTone; detail?: 
     tone: 'idle',
     detail: ide.elsewhere
       ? 'Added for another copy of OpenPrompt. It moves here next launch.'
-      : 'Start a new chat in it to load the server.',
+      : 'Added. Start a new chat in it to connect.',
   };
 }

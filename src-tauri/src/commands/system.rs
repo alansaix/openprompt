@@ -11,8 +11,9 @@ pub fn open_url(url: String) -> Result<(), String> {
 /// Same thing, callable from Rust: the OpenPrompt sign-in flow
 pub fn open_browser(url: &str) -> Result<(), String> {
     // ponytail: the OS opener instead of a plugin - three lines, no dependency
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("Only http(s) links can be opened".into());
+    // `mailto:` too: the bug report's way out when the site can't be reached.
+    if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:")) {
+        return Err("Only web and mail links can be opened".into());
     }
     #[cfg(target_os = "windows")]
     return windows_open(url);
@@ -163,28 +164,60 @@ pub fn reveal_path(path: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Editors we know how to hand a path to, in the order they're offered.
 /// (id, label, CLI on PATH, macOS app name)
-const EDITORS: &[(&str, &str, &str, &str)] = &[
+type Editor = (&'static str, &'static str, &'static str, &'static str);
+
+/// Editors we know how to hand a path to, in the order they're offered.
+/// One id can have more than one row, for an editor that was renamed: the
+/// first row installed is the one offered and opened.
+const EDITORS: &[Editor] = &[
     ("vscode", "Visual Studio Code", "code", "Visual Studio Code"),
-    ("cursor", "Cursor", "cursor", "Cursor"),
+    // Cursor is Grok Build now (see `tools::CURSOR_EDITIONS`), newest first.
+    (
+        "cursor",
+        crate::tools::GROK_BUILD.label,
+        crate::tools::GROK_BUILD.cli,
+        crate::tools::GROK_BUILD.mac_app,
+    ),
+    (
+        "cursor",
+        crate::tools::CURSOR.label,
+        crate::tools::CURSOR.cli,
+        crate::tools::CURSOR.mac_app,
+    ),
     ("antigravity", "Antigravity", "antigravity", "Antigravity"),
     ("windsurf", "Windsurf", "windsurf", "Windsurf"),
     ("zed", "Zed", "zed", "Zed"),
 ];
 
+fn editor_installed((_, _, bin, app): &Editor) -> bool {
+    crate::tools::locate(bin).is_some() || mac_app_installed(app)
+}
+
+/// The row of [`EDITORS`] to use for `id`: the first one installed, else the
+/// first one, whose name the "not installed" error then gives.
+fn editor(id: &str) -> Result<&'static Editor, String> {
+    let mut rows = EDITORS.iter().filter(|(eid, ..)| *eid == id).peekable();
+    let first = *rows.peek().ok_or_else(|| format!("Unknown editor: {id}"))?;
+    Ok(rows.find(|row| editor_installed(row)).unwrap_or(first))
+}
+
 /// Editors installed on this machine, for the "Open in …" items.
 #[tauri::command(async)]
 pub fn editors() -> Value {
-    let found: Vec<Value> = EDITORS
-        .iter()
-        .filter(|(_, _, bin, app)| crate::tools::locate(bin).is_some() || mac_app_installed(app))
-        .map(|(id, label, _, _)| serde_json::json!({ "id": id, "label": label }))
-        .collect();
+    let mut found: Vec<Value> = Vec::new();
+    for row in EDITORS {
+        let (id, label, _, _) = row;
+        if found.iter().any(|e| e["id"] == *id) || !editor_installed(row) {
+            continue;
+        }
+        found.push(serde_json::json!({ "id": id, "label": label }));
+    }
     Value::Array(found)
 }
 
-fn mac_app_installed(app: &str) -> bool {
+/// `<app>.app` in `/Applications` or `~/Applications` (macOS only).
+pub(crate) fn mac_app_installed(app: &str) -> bool {
     if !cfg!(target_os = "macos") {
         return false;
     }
@@ -204,10 +237,7 @@ fn mac_app_installed(app: &str) -> bool {
 /// since its usage is read from the running app.
 #[tauri::command(async)]
 pub fn open_editor(editor: String) -> Result<(), String> {
-    let (_, label, bin, app) = EDITORS
-        .iter()
-        .find(|(id, ..)| *id == editor)
-        .ok_or_else(|| format!("Unknown editor: {editor}"))?;
+    let (_, label, bin, app) = self::editor(&editor)?;
     #[cfg(target_os = "macos")]
     if mac_app_installed(app) {
         crate::proc::command("open")
@@ -235,10 +265,7 @@ pub fn open_path(path: String, editor: Option<String>) -> Result<(), String> {
         return Err("That file is not on disk any more".into());
     }
     if let Some(id) = editor.as_deref().filter(|e| !e.is_empty()) {
-        let (_, label, bin, app) = EDITORS
-            .iter()
-            .find(|(eid, ..)| *eid == id)
-            .ok_or_else(|| format!("Unknown editor: {id}"))?;
+        let (_, label, bin, app) = self::editor(id)?;
         if let Some(cli) = crate::tools::locate(bin) {
             // The CLIs all take a path; a folder becomes the workspace, a file a tab.
             crate::proc::command(cli)

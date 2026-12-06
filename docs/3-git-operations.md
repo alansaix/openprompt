@@ -52,7 +52,7 @@ deleted, stays on the list (`store::keep_repos`): leaving a project only ends
 the monitoring. One project monitors a repository (`folder_owner`), so a
 repository's row shows that project or "No project", and its menu offers
 **Open project**, or **Monitor in a project** with the projects to pick from,
-**New project…** and **Remove from list**.
+**New project…** and **Remove from list…**, which asks first: the folder stays on disk.
 
 A new project is made from repositories: the Create dialog asks for a name
 and lists the repositories no project monitors yet, and the ticked ones become

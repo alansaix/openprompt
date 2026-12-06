@@ -13,20 +13,8 @@ import {
   FolderGit2Icon,
   LayersIcon,
   RefreshCwIcon,
-  RotateCcwIcon,
 } from 'lucide-react';
-import { toast } from 'sonner';
 
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -74,7 +62,7 @@ import {
   type Unit,
 } from '@/lib/usage';
 import { cn } from '@/lib/utils';
-import { getUsage, resetUsage, windowOnScreen, type UsagePrompt, type UsageReport } from '@/store';
+import { getUsage, windowOnScreen, type UsagePrompt, type UsageReport } from '@/store';
 
 /** How often the open tab re-reads the report. */
 const REFRESH_MS = 30_000;
@@ -193,7 +181,6 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
     setToolOnly(t);
     setModel(m);
   };
-  const [confirmReset, setConfirmReset] = React.useState(false);
 
   const load = React.useCallback(() => {
     const quiet = usageCache.has(projectId);
@@ -293,19 +280,6 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
                 </ToolbarSegment>
               </button>
             </ResizableCell>
-            <ResizableCell id="usage-reset" min={112} initial={136} max={240}>
-              <button
-                type="button"
-                className={topBarCellClass}
-                title="Usage counts from now. Prompts and batches stay."
-                onClick={() => setConfirmReset(true)}
-              >
-                <ToolbarSegment compact label="Reset" className="pointer-events-none">
-                  <RotateCcwIcon className="size-4 shrink-0 opacity-70" />
-                  <span className="min-w-0 truncate">Reset usage</span>
-                </ToolbarSegment>
-              </button>
-            </ResizableCell>
           </>,
           toolbar
         )}
@@ -333,32 +307,6 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
           />
         </div>
       </div>
-      <AlertDialog open={confirmReset} onOpenChange={setConfirmReset}>
-        <AlertDialogContent className="data-[size=default]:sm:max-w-md">
-          <AlertDialogHeader>
-            <AlertDialogTitle>Reset this project&apos;s usage?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Usage counts from now. Prompts and batches stay. This cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              className="h-9 bg-destructive text-white hover:bg-destructive/90"
-              onClick={() =>
-                resetUsage(projectId)
-                  .then(() => {
-                    toast('Usage reset for this project');
-                    return load();
-                  })
-                  .catch(e => toast.error(String(e)))
-              }
-            >
-              Reset usage
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {/* A refetch keeps the frame: the last render dims, nothing jumps. */}
@@ -373,7 +321,7 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
             <h1 className="text-xl font-semibold tracking-tight">Usage</h1>
             <p className="mt-1 text-sm text-muted-foreground">
               {report.countedFrom && all.length > 0
-                ? `What your AI tools did in this project since ${fmtMoment(report.countedFrom)}, when usage was reset.`
+                ? `What your AI tools did in this project since ${fmtMoment(report.countedFrom)}, when usage was reset in Settings → App.`
                 : 'What your AI tools did in this project: prompts, tokens, and code changed.'}
             </p>
           </header>

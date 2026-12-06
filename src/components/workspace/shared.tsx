@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { CheckIcon } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
+import { installedLabel } from '@/lib/tool-labels';
 import { cn } from '@/lib/utils';
 import type { GitFile } from '@/store';
 
@@ -218,6 +219,8 @@ export const SOURCE_META: Record<
     logo: '/sources/claude.svg',
     covers: 'Claude Code in the terminal, an IDE or the desktop app, and Cowork',
   },
+  // Grok Build where the renamed app is installed (see `sourceMeta`). It kept
+  // Cursor's logo.
   cursor: {
     label: 'Cursor',
     logo: '/sources/cursor.svg',
@@ -250,9 +253,17 @@ export const SOURCE_META: Record<
   agent: { label: 'Agent Mode', logo: '/logo-mark.png', invertDark: true },
 };
 
+/**
+ * A source's name, mark and what it covers. The name is the installed one
+ * where that varies: `cursor` reads "Grok Build" on a machine with the
+ * renamed app (`lib/tool-labels.ts`).
+ */
 export function sourceMeta(source: string): (typeof SOURCE_META)[string] {
   const key = source.trim().toLowerCase();
-  return SOURCE_META[key] ?? { label: source || 'Unknown', logo: '' };
+  const meta = SOURCE_META[key];
+  if (!meta) return { label: source || 'Unknown', logo: '' };
+  const label = installedLabel(key);
+  return label ? { ...meta, label } : meta;
 }
 
 /** A capture source's own mark; an empty box of the same size when it has none. */

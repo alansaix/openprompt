@@ -227,6 +227,10 @@ jobs:
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          # The bug report's mail fallback (src/app-config.ts), a repository
+          # variable, not a secret: it is compiled into the app. Unset, the app
+          # offers no mail.
+          VITE_BUG_REPORT_EMAIL: ${{ vars.VITE_BUG_REPORT_EMAIL }}
           # Signs the update payload. Unrelated to Apple - without it the
           # in-app updater rejects everything this workflow produces.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}

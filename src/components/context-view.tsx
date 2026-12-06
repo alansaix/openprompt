@@ -71,6 +71,7 @@ import {
 } from '@/store';
 import { exportProjectPrompts } from '@/lib/export-prompts';
 import { MAX_PROJECT_FOLDERS, MAX_PROJECT_NAME_LEN } from '@/components/create-project-dialog';
+import { useConfirm } from '@/components/confirm-dialog';
 import { IdeIndexNotice } from '@/components/ide-index-card';
 import { IndexRepos } from '@/components/index-details';
 import { fmtInt } from '@/lib/usage';
@@ -183,6 +184,7 @@ export function ContextView({
   const current = PROJECT_SETTINGS_NAV.find(n => n.id === section) ?? PROJECT_SETTINGS_NAV[0];
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmDeleteProject, setConfirmDeleteProject] = useState(false);
+  const [confirmDialog, confirm] = useConfirm();
 
   // Folders are the routing key: save to the backend, not local state.
   const folders = projectFolders(project);
@@ -412,6 +414,7 @@ export function ContextView({
       )}
       style={{ '--sidebar-width': '14rem' } as React.CSSProperties}
     >
+      {confirmDialog}
       <Sidebar
         collapsible="none"
         className="border-r"
@@ -556,7 +559,14 @@ export function ContextView({
                             ? 'A project needs at least one folder'
                             : 'Stop watching this folder'
                         }
-                        onClick={() => saveFolders(folders.filter(x => x !== f))}
+                        onClick={() =>
+                          confirm({
+                            title: 'Stop watching this folder?',
+                            description: `${f} leaves ${project.name}: prompts and changes made there are no longer captured. What was already captured stays, and nothing on disk is deleted. You can add it back from your list.`,
+                            action: 'Stop watching',
+                            onConfirm: () => void saveFolders(folders.filter(x => x !== f)),
+                          })
+                        }
                       >
                         <XIcon />
                         <span className="sr-only">Remove {f}</span>
@@ -740,10 +750,16 @@ export function ContextView({
                             title="Remove from index"
                             disabled={busy}
                             onClick={() =>
-                              void startJob(
-                                () => removeContextFiles(project.id, [p.path]),
-                                'Updated'
-                              )
+                              confirm({
+                                title: 'Remove from the index?',
+                                description: `${p.path} is no longer searched by IDE agents or Enhance. Nothing on disk is deleted; add it again to index it.`,
+                                action: 'Remove',
+                                onConfirm: () =>
+                                  void startJob(
+                                    () => removeContextFiles(project.id, [p.path]),
+                                    'Updated'
+                                  ),
+                              })
                             }
                           >
                             <XIcon />

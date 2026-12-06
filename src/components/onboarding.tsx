@@ -16,8 +16,8 @@ import {
 } from '@/lib/setup-sections';
 import { grantPermission, type Store } from '@/store';
 
-/** The tools capture can read, as the first screen offers them. */
-const TOOLS = CAPTURE_SOURCES.map(key => ({ key, ...sourceMeta(key) }));
+/** The tools capture can read, as the first screen offers them, by their installed names. */
+const tools = () => CAPTURE_SOURCES.map(key => ({ key, ...sourceMeta(key) }));
 
 type Step = SetupStep | 'done';
 
@@ -105,7 +105,7 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
     finished.current = true;
     setStep('done');
     try {
-      const sources = Object.fromEntries(TOOLS.map(t => [t.key, chosen[t.key] === true]));
+      const sources = Object.fromEntries(tools().map(t => [t.key, chosen[t.key] === true]));
       // What the user left unset here - the home page nags about exactly these.
       const left: Record<string, boolean> = {
         ides: !Object.values(chosen).some(Boolean),
@@ -139,7 +139,7 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
 
   const anyInstalled = detected !== null && Object.values(detected).some(Boolean);
   // Show installed tools; if none were detected, show all dimmed.
-  const shown = TOOLS.filter(t => !detected || !anyInstalled || detected[t.key]);
+  const shown = tools().filter(t => !detected || !anyInstalled || detected[t.key]);
 
   return (
     <div className="relative h-full w-full overflow-x-hidden overflow-y-auto bg-background">

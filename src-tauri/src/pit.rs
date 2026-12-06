@@ -27,6 +27,8 @@
 //!
 //! The model is `docs/git-and-pit.md` in the `pit` repo.
 
+use std::collections::HashMap;
+
 use rusqlite::{params, Connection, ToSql};
 use serde_json::{json, Value};
 
@@ -305,6 +307,115 @@ fn status_in(conn: &Connection, project: &str, pushed: Option<i64>) -> Value {
         "pushedAt": pushed,
         "waiting": waiting,
     })
+}
+
+/// What the notch shows of a project's batches: the current one, and every
+/// one to switch to, main first - without the totals [`status`] adds up.
+pub fn brief(project: &str) -> Option<Value> {
+    let name = project_name(project).ok()?;
+    let conn = crate::db::open().ok()?;
+    let made: Vec<(String, String, bool)> = conn
+        .prepare(
+            "SELECT id, title, current FROM batches WHERE project_id = ?1
+             ORDER BY created_at DESC, id",
+        )
+        .and_then(|mut st| {
+            let rows = st.query_map([project], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<rusqlite::Result<Vec<(String, String, bool)>>>()
+        })
+        .unwrap_or_default();
+    let checked_out = made.iter().find(|(_, _, current)| *current);
+    let current = checked_out.map_or(MAIN, |(_, title, _)| title.as_str());
+    let main = json!({ "id": null, "title": MAIN, "current": checked_out.is_none() });
+    let batches: Vec<Value> =
+        std::iter::once(main)
+            .chain(made.iter().map(
+                |(id, title, current)| json!({ "id": id, "title": title, "current": current }),
+            ))
+            .collect();
+    Some(json!({
+        "projectId": project,
+        "project": name,
+        "current": current,
+        "batches": batches,
+    }))
+}
+
+/// Every project on this device, for the notch's project list: its name, the
+/// batch new prompts join there, and how many batches it has, main included.
+/// The one a prompt was last captured in comes first; a project with none
+/// keeps its place in the store, after them.
+pub fn projects_brief() -> Vec<Value> {
+    let store = crate::store::read_store();
+    let Ok(conn) = crate::db::open() else {
+        return Vec::new();
+    };
+    // Batches are few: read them all at once. (count, current title)
+    let mut made: HashMap<String, (i64, Option<String>)> = HashMap::new();
+    if let Ok(mut st) = conn.prepare(
+        "SELECT project_id, COUNT(*), MAX(CASE WHEN current THEN title END)
+         FROM batches GROUP BY project_id",
+    ) {
+        if let Ok(rows) = st.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get(2)?))
+        }) {
+            for (project, count, current) in rows.flatten() {
+                made.insert(project, (count, current));
+            }
+        }
+    }
+    let mut out: Vec<(i64, usize, Value)> = store["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let id = p["id"].as_str()?;
+            let name = p["name"]
+                .as_str()
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or(id);
+            let last: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(MAX(at), 0) FROM prompts WHERE project_id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let (count, current) = made.get(id).cloned().unwrap_or((0, None));
+            let item = json!({
+                "id": id,
+                "name": name,
+                "current": current.as_deref().unwrap_or(MAIN),
+                "batches": count + 1,
+            });
+            Some((last, i, item))
+        })
+        .collect();
+    out.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    out.into_iter().map(|(_, _, item)| item).collect()
+}
+
+/// The project a prompt was last captured in, of those on this device.
+pub fn newest_project() -> Option<String> {
+    let store = crate::store::read_store();
+    let conn = crate::db::open().ok()?;
+    store["projects"]
+        .as_array()?
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .filter_map(|id| {
+            let at: Option<i64> = conn
+                .query_row(
+                    "SELECT MAX(at) FROM prompts WHERE project_id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .ok()?;
+            Some((at?, id.to_string()))
+        })
+        .max()
+        .map(|(_, id)| id)
 }
 
 /// Whether `batch` is a made batch of `project`.

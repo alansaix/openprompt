@@ -5,6 +5,7 @@
 // tree. That is the Repos side.
 import * as React from 'react';
 import { createPortal } from 'react-dom';
+import { listen } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
 import {
   ChevronDownIcon,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
+import { useConfirm } from '@/components/confirm-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -40,6 +42,7 @@ import { usePithubConnect } from '@/lib/use-pithub';
 import { fmtAgo, fmtCompact, fmtInt, fmtMoment } from '@/lib/usage';
 import { cn } from '@/lib/utils';
 import {
+  PIT_CHANGED_EVENT,
   pitCheckout,
   pitCommit,
   pitCreateBatch,
@@ -87,6 +90,7 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
   const [opened, setOpened] = React.useState('');
   /** Bumped by every command, so an opened batch reads its prompts again. */
   const [stamp, setStamp] = React.useState(0);
+  const [confirmDialog, confirm] = useConfirm();
 
   const load = React.useCallback(
     () =>
@@ -108,6 +112,14 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
     setBusy('load');
     void load().finally(() => setBusy(''));
   }, [load]);
+
+  // A batch switched or made elsewhere - the notch can switch one: read again.
+  React.useEffect(() => {
+    const un = listen<string | null>(PIT_CHANGED_EVENT, e => {
+      if (e.payload === null || e.payload === projectId) void load();
+    });
+    return () => void un.then(f => f());
+  }, [projectId, load]);
 
   // A push or pull that ended, here or while the pane was closed: read again.
   const jobWas = React.useRef(job);
@@ -167,15 +179,34 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
       toast(`On ${batch.title}`, { description: 'New prompts join it from now on.' });
     });
 
-  const remove = (batch: PitBatch) =>
-    run('load', async () => {
-      if (!batch.id) return;
-      const back = await pitDeleteBatch(batch.id);
-      toast(`Batch "${batch.title}" deleted`, {
-        description: back ? `${plural(back, 'prompt')} went back to main.` : undefined,
-      });
-      onChanged();
+  /** Asked first: the batch itself cannot be brought back. */
+  const remove = (batch: PitBatch) => {
+    const id = batch.id;
+    if (!id) return;
+    const moving = [
+      batch.prompts ? plural(batch.prompts, 'prompt') : '',
+      batch.commits ? plural(batch.commits, 'commit') : '',
+    ].filter(Boolean);
+    confirm({
+      title: `Delete batch "${batch.title}"?`,
+      description: `${
+        moving.length
+          ? `Its ${moving.join(' and ')} ${
+              batch.prompts + batch.commits === 1 ? 'goes' : 'go'
+            } back to main; nothing is deleted. `
+          : ''
+      }${batch.current ? 'New prompts join main from now on. ' : ''}The batch itself cannot be brought back.`,
+      action: 'Delete batch',
+      onConfirm: () =>
+        void run('load', async () => {
+          const back = await pitDeleteBatch(id);
+          toast(`Batch "${batch.title}" deleted`, {
+            description: back ? `${plural(back, 'prompt')} went back to main.` : undefined,
+          });
+          onChanged();
+        }),
     });
+  };
 
   const commit = (batch: PitBatch, message: string) =>
     run('load', async () => {
@@ -185,10 +216,22 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
       });
     });
 
+  /** Asked first: the commit and its message are gone once undone. */
   const undoCommit = (undone: PitCommit) =>
-    run('load', async () => {
-      const back = await pitUndoCommit(undone.id);
-      toast('Commit undone', { description: `${plural(back, 'prompt')} not committed again.` });
+    confirm({
+      title: 'Undo this commit?',
+      description: `"${undone.message}" is deleted. Its ${plural(
+        undone.prompts,
+        'prompt'
+      )} ${undone.prompts === 1 ? 'stays' : 'stay'} in the batch, in no commit, and can be committed again.`,
+      action: 'Undo commit',
+      onConfirm: () =>
+        void run('load', async () => {
+          const back = await pitUndoCommit(undone.id);
+          toast('Commit undone', {
+            description: `${plural(back, 'prompt')} not committed again.`,
+          });
+        }),
     });
 
   const moveToBatch = (prompt: PitPrompt, to: PitBatch) =>
@@ -216,6 +259,7 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {confirmDialog}
       {/* In the workspace's top bar, where the git side keeps its Pull and Push. */}
       {toolbar &&
         createPortal(

@@ -100,6 +100,7 @@ pub fn run() {
             commands::usage_reset,
             commands::pithub_status,
             commands::pithub_connect,
+            commands::report_bug,
             commands::pithub_cancel_connect,
             commands::pithub_disconnect,
             commands::pithub_account,
@@ -153,6 +154,8 @@ pub fn run() {
             commands::set_settings,
             commands::platform,
             commands::detect_ides,
+            commands::rescan_ides,
+            commands::tool_labels,
             commands::monitored_tools,
             commands::complete_onboarding,
             commands::ax_trusted,
@@ -170,6 +173,7 @@ pub fn run() {
             notch::notch_hooks_installed,
             notch::notch_set_hooks,
             notch::notch_open,
+            notch::notch_batches,
             notch::notch_menu,
             notch::notch_drag_begin,
             notch::notch_drag_end,
@@ -236,6 +240,8 @@ pub fn run() {
             // primary capture: IDE transcript files (macOS / Windows / Linux)
             capture::seed_offsets_to_eof();
             capture::spawn();
+            // Cursor (Grok Build) logs no tokens; its usage list has them.
+            capture::spawn_cursor_usage();
 
             // The project index as an MCP server in every installed IDE (Settings switch).
             std::thread::spawn(mcp::install::ensure);

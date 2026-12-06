@@ -317,6 +317,44 @@ pub fn delete_account() -> Result<Value, String> {
     serde_json::from_str(raw).map_err(|_| "The deletion answer was not JSON.".to_string())
 }
 
+/// Send a bug report to the OpenPrompt team through the site
+/// (`app/api/bug-report` in the `pit` repo). The site keeps the address it
+/// goes to (`BUG_REPORT_EMAIL` there), so the app never names a recipient.
+/// Needs no sign-in: a report can be about signing in.
+pub fn report_bug(summary: &str, details: &str, email: &str) -> Result<(), String> {
+    let site = site_url()?;
+    let url = format!("{site}/api/bug-report");
+    let body = json!({
+        "summary": summary.trim(),
+        "details": details.trim(),
+        "email": email.trim(),
+        "app": "desktop",
+        "version": env!("APP_VERSION"),
+        "platform": format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+    });
+    let resp = ureq::post(&url)
+        .config()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(20)))
+        .build()
+        .header(
+            "User-Agent",
+            concat!("OpenPrompt/", env!("APP_VERSION"), " (desktop)"),
+        )
+        .header("Content-Type", "application/json")
+        .send(body.to_string().as_bytes())
+        .map_err(|e| format!("Couldn't reach {site}: {e}"))?;
+    let status = resp.status().as_u16();
+    let raw = resp.into_body().read_to_string().unwrap_or_default();
+    let v: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if (200..300).contains(&status) && v["ok"].as_bool() == Some(true) {
+        return Ok(());
+    }
+    Err(text(&v, "error")
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{site} could not take the report (HTTP {status}).")))
+}
+
 /// Renew the token at the next request, so it carries the teams as they are now.
 fn expire() {
     let mut v = read();

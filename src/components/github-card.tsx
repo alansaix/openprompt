@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { toast } from 'sonner';
 
+import { useConfirm } from '@/components/confirm-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -21,6 +22,7 @@ export function GithubCard() {
     connectToken,
     disconnect: disconnectGithub,
   } = useGithubConnect();
+  const [confirmDialog, confirm] = useConfirm();
 
   const connectGithubToken = async () => {
     if (await connectToken(ghToken)) {
@@ -31,6 +33,7 @@ export function GithubCard() {
 
   return (
     <SettingsSection title="GitHub" description="Sign in to fetch and push.">
+      {confirmDialog}
       {gh?.connected ? (
         <div className="flex flex-wrap items-center gap-3">
           {gh.avatar ? (
@@ -47,7 +50,15 @@ export function GithubCard() {
             variant="outline"
             size="sm"
             disabled={ghBusy}
-            onClick={() => void disconnectGithub()}
+            onClick={() =>
+              confirm({
+                title: 'Disconnect GitHub?',
+                description:
+                  'Pulling and pushing to GitHub stop until you sign in again, and teammates stop getting your projects’ private repositories from this computer. Nothing on GitHub is changed.',
+                action: 'Disconnect',
+                onConfirm: () => void disconnectGithub(),
+              })
+            }
           >
             Disconnect
           </Button>

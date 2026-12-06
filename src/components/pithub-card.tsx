@@ -3,6 +3,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { toast } from 'sonner';
 import { ExternalLinkIcon } from 'lucide-react';
 
+import { useConfirm } from '@/components/confirm-dialog';
 import { DeleteAccountButton } from '@/components/danger-zone';
 import { Button } from '@/components/ui/button';
 import {
@@ -65,6 +66,7 @@ export function PithubConnectForm({
  */
 export function PithubCard() {
   const pithub = usePithubConnect();
+  const [confirmDialog, confirm] = useConfirm();
   const { status, connected } = pithub;
   const [account, setAccount] = useState<PithubAccount | null>(null);
   const [bringing, setBringing] = useState<string | null>(null);
@@ -127,13 +129,25 @@ export function PithubCard() {
       description="Where Pit pushes your projects' prompts, and what runs Enhance."
     >
       <div className="space-y-4">
+        {confirmDialog}
         {status?.connected ? (
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" size="sm" onClick={() => void openUrl(status.url)}>
               <ExternalLinkIcon />
               Open OpenPrompt web
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => void pithub.disconnect()}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() =>
+                confirm({
+                  title: `Disconnect from ${WEB_NAME}?`,
+                  description: `Pushing, Enhance and team sharing stop on this computer until you connect again. Nothing is deleted, here or on ${WEB_NAME}.`,
+                  action: 'Disconnect',
+                  onConfirm: () => void pithub.disconnect(),
+                })
+              }
+            >
               Disconnect
             </Button>
             <span

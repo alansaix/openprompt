@@ -30,9 +30,23 @@ the JavaScript bundle at build time, so anything you put there ships in
 plaintext inside the distributed app and can be read by unzipping it. A `.env`
 value and a hardcoded one are exactly as public as each other.
 
-| value                   | ships in the app | safe?                                                  |
-| ----------------------- | ---------------- | ------------------------------------------------------ |
-| `VITE_GITHUB_CLIENT_ID` | yes              | yes — public identifier; the device flow has no secret |
+| value                   | ships in the app | safe?                                                   |
+| ----------------------- | ---------------- | ------------------------------------------------------- |
+| `VITE_GITHUB_CLIENT_ID` | yes              | yes — public identifier; the device flow has no secret  |
+| `VITE_BUG_REPORT_EMAIL` | yes              | yes — a public mailbox, used only by "Email it instead" |
+
+Neither has to be set. `VITE_GITHUB_CLIENT_ID` has OpenPrompt's own app as its
+default. `VITE_BUG_REPORT_EMAIL` has none: no address is written in the code, and
+unset the dialog offers no mail. Release builds take it from the repository
+variable of the same name (Settings → Secrets and variables → Actions →
+Variables), which `release.yml` passes to the build.
+
+The bug button at the bottom of the sidebar sends a report through the site
+(`POST <site>/api/bug-report`, `pithub.rs` `report_bug`), which needs no
+sign-in. The site decides where it goes (`BUG_REPORT_EMAIL` in the `pit` repo),
+so the app cannot be made to mail anyone else; with no address set there, the
+site mails nothing and says reports are not set up. `VITE_BUG_REPORT_EMAIL` is
+only the address of the mail the dialog offers when the site can't take it.
 
 The app opens without signing in, and nothing limits it on your own. The one
 OpenPrompt sign-in is Pithub's (Settings → Connections): the site
@@ -125,5 +139,12 @@ the way around a locked-down org.
   CLI) works on every platform from the files each tool writes, whether it is
   used in an IDE or in a terminal. OpenPrompt sends no prompt through any of
   them.
+- Cursor is called Grok Build since November 2026. Both are supported, and
+  the app shows the name of the one installed (Grok Build when both are).
+  Prompts keep the `cursor` source id either way. Only the outside was
+  renamed - `Grok Build.app`, the `grok-build` launcher, the app name macOS
+  reports - so `~/.cursor`, `Application Support/Cursor` and the `Cursor`
+  executable are read as before. The separate `grok` terminal CLI is not
+  captured: where it writes its sessions is not known yet.
 - Claude's closed Electron UI can't host an in-app button; the menu-bar item is
   the equivalent.

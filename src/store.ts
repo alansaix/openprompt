@@ -41,6 +41,8 @@ export type Project = {
   indexOn?: boolean;
   /** User-added file/folder roots for the project index. */
   indexPaths?: string[];
+  /** When its usage was last started over (Settings → App); the Usage tab counts from then. */
+  usageResetAt?: number;
   /**
    * Account-wide id (src-tauri/src/identity.rs): what Pithub knows the project
    * by. A project brought from another device keeps that device's. `id` stays
@@ -181,6 +183,24 @@ export type IdeIndexStatus = {
 };
 export const ideIndexStatus = () => invoke<IdeIndexStatus>('ide_index_status');
 export const ideIndexSet = (on: boolean) => invoke<IdeIndexStatus>('ide_index_set', { on });
+
+/** Which capture tools look installed, by source id (`CAPTURE_SOURCES`). */
+export const detectIdes = () => invoke<Record<string, boolean>>('detect_ides');
+/**
+ * Look for tools again from scratch, for one installed while the app was open:
+ * re-reads the PATH and, with IDE sharing on, adds the index to new IDEs.
+ */
+export const rescanIdes = () =>
+  invoke<{
+    tools: Record<string, boolean>;
+    index: IdeIndexStatus;
+    labels: Record<string, string>;
+  }>('rescan_ides').then(captureChanged);
+/**
+ * Tool names that depend on what is installed, by source id: `cursor` is
+ * "Grok Build" where the renamed app is. See `lib/tool-labels.ts`.
+ */
+export const toolLabels = () => invoke<Record<string, string>>('tool_labels');
 
 /** Patch app settings. Only the keys passed here change; the backend keeps the rest. */
 export const saveSettings = (patch: Partial<Settings>) =>
@@ -325,6 +345,9 @@ export type PithubStatus = {
 export const pithubStatus = () => invoke<PithubStatus>('pithub_status');
 /** Opens the browser and resolves when the user has signed in to Pithub. */
 export const connectPithub = () => invoke<PithubStatus>('pithub_connect');
+/** The sidebar's bug report, sent to the team through the site (pithub.rs `report_bug`). */
+export const reportBug = (summary: string, details: string, email: string) =>
+  invoke<void>('report_bug', { summary, details, email });
 export const cancelPithubConnect = () => invoke<void>('pithub_cancel_connect');
 export const disconnectPithub = () => invoke<PithubStatus>('pithub_disconnect');
 /** Delete the Pithub account, there and here (uninstall.rs); the app then restarts signed out. */
@@ -515,6 +538,11 @@ export const pitStatus = (projectId: string) => invoke<PitStatus>('pit_status', 
 /** `pit batch <name>`: make a batch, and check it out if `current`. */
 export const pitCreateBatch = (projectId: string, title: string, current: boolean) =>
   invoke<{ batch: string; prompts: number }>('pit_create_batch', { projectId, title, current });
+/**
+ * Fired in every window when a batch was made, switched or deleted - the
+ * notch can switch one. The payload is the project id, or null when unknown.
+ */
+export const PIT_CHANGED_EVENT = 'pit-changed';
 /** `pit checkout`: the batch new prompts join. Null is main. */
 export const pitCheckout = (projectId: string, batchId: string | null) =>
   invoke<void>('pit_checkout', { projectId, batchId });
@@ -950,7 +978,28 @@ export type NotchSnapshot = {
   /** False while IDE monitoring is not granted - sessions cannot be read. */
   monitoring: boolean;
   platform: string;
+  /** The project being worked in and its pit batches; null with no project. */
+  batch: NotchBatch | null;
 };
+/**
+ * The notch's batch cell: the project of the newest session that names one,
+ * else the one a prompt was last captured in.
+ */
+export type NotchBatch = {
+  projectId: string;
+  project: string;
+  /** The current batch's title - `main` when no made batch is checked out. */
+  current: string;
+  /** Main first (`id` null), then the made batches, newest first. */
+  batches: { id: string | null; title: string; current: boolean }[];
+  /**
+   * Every project on this device, the most recently used first, to show
+   * another's batches (`notchBatches`). Only on the snapshot's batch.
+   */
+  projects?: NotchProject[];
+};
+/** A project in the batch card's list: its current batch, and how many it has with main. */
+export type NotchProject = { id: string; name: string; current: string; batches: number };
 export const NOTCH_EVENT = 'notch-state';
 /** Main window: the notch asked to open a project or a Settings section. */
 export const NOTCH_OPEN_EVENT = 'notch-open';
@@ -959,6 +1008,9 @@ export type NotchOpenRequest = { projectId: string | null; section: string | nul
 export const notchState = () => invoke<NotchSnapshot>('notch_state');
 /** The notch page has painted; Rust can show the window without a white flash. */
 export const notchReady = () => invoke<void>('notch_ready');
+/** Another project's batches for the notch's batch card; null when it is gone. */
+export const notchBatches = (projectId: string) =>
+  invoke<NotchBatch | null>('notch_batches', { projectId });
 export const setNotchConfig = (config: NotchConfig) =>
   invoke<NotchConfig>('notch_set_config', { config });
 export const refreshNotch = () => invoke<void>('notch_refresh');

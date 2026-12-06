@@ -134,16 +134,23 @@ fn list_processes() -> String {
 /// macOS `pgrep -x Cursor` misses it: Darwin's process name is the full
 /// binary path (`/Applications/Cursor.app/Contents/MacOS/Cursor`), so an
 /// exact `Cursor` match is always false while you are in a live agent.
+///
+/// Renamed Grok Build, the bundle is `Grok Build.app` and the binary in it is
+/// still `Cursor`. The path is read past `.app/Contents/MacOS/`: split on
+/// spaces from the start, it ended at `/Applications/Grok`.
 fn is_cursor_app_process(cmd: &str) -> bool {
     let n = cmd.replace('\\', "/").to_ascii_lowercase();
     if n.contains("helper") || n.contains("crashpad") || n.contains("cursorui") {
         return false;
     }
     let cleaned = n.replace('"', "");
-    let bin = cleaned
+    let rest = cleaned
+        .rsplit_once(".app/contents/macos/")
+        .map_or(cleaned.as_str(), |(_, bin)| bin);
+    let bin = rest
         .split(|c: char| c == ',' || c.is_whitespace())
         .find(|s| !s.is_empty())
-        .unwrap_or(cleaned.as_str());
+        .unwrap_or(rest);
     let name = bin.rsplit('/').next().unwrap_or(bin).trim();
     name == "cursor" || name == "cursor.exe" || name == "cursor nightly"
 }
@@ -335,5 +342,25 @@ pub fn changed() -> bool {
     } else {
         *prev = Some(now);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_cursor_app_process;
+
+    #[test]
+    fn the_editor_is_found_under_either_name() {
+        assert!(is_cursor_app_process(
+            "/Applications/Cursor.app/Contents/MacOS/Cursor"
+        ));
+        assert!(is_cursor_app_process(
+            "/Applications/Grok Build.app/Contents/MacOS/Cursor --enable-features=x"
+        ));
+        assert!(is_cursor_app_process("Cursor.exe"));
+        assert!(!is_cursor_app_process(
+            "/Applications/Grok Build.app/Contents/Frameworks/Cursor Helper (Renderer).app/Contents/MacOS/Cursor Helper (Renderer)"
+        ));
+        assert!(!is_cursor_app_process("/usr/bin/grok"));
     }
 }

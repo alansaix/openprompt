@@ -30,12 +30,17 @@ export const toolOf = (source: string): Tool => {
 
 export const toolColor = (t: Tool) => `var(--tool-${t})`;
 
-/** Tools whose logs report token counts. Cursor and Antigravity log none. */
+/**
+ * Tools whose token counts are captured. Cursor (Grok Build) logs none in its
+ * transcripts; they come from its usage list while it is signed in
+ * (`capture/cursor_usage.rs`). Antigravity logs none.
+ */
 export const TOKEN_TOOLS: ReadonlySet<Tool> = new Set<Tool>([
   'claude',
   'codex',
   'vscode',
   'copilot',
+  'cursor',
   'agent',
 ]);
 

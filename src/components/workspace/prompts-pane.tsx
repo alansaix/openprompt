@@ -7,10 +7,9 @@ import {
   type SourceFilter,
 } from '@/components/workspace/shared';
 
-export const SOURCE_LABELS: Record<SourceFilter, string> = {
-  all: 'All sources',
-  ...Object.fromEntries(CAPTURE_SOURCES.map(id => [id, sourceMeta(id).label])),
-} as Record<SourceFilter, string>;
+/** A source filter's name: the tool's installed one (Cursor or Grok Build). */
+export const sourceFilterLabel = (filter: SourceFilter): string =>
+  filter === 'all' ? 'All sources' : sourceMeta(filter).label;
 
 export const SOURCE_OPTIONS: SourceFilter[] = ['all', ...CAPTURE_SOURCES];
 

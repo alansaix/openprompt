@@ -314,8 +314,15 @@ OpenPrompt already records, and reads nothing of git's:
   thread total (`token_count`), billed by how far it grew; VS Code (Copilot)
   puts `promptTokens` / `completionTokens` on each finished request; the
   Copilot CLI logs one total when its session closes (`session.shutdown`), so a
-  run's tokens land on the session's last prompt. Cursor and
-  Antigravity log no token counts - their prompts show as prompts and code only.
+  run's tokens land on the session's last prompt. Cursor (Grok Build) logs no
+  token counts in its transcripts: `capture/cursor_usage.rs` reads them every
+  five minutes from its usage list (the dashboard's, with the same sign-in as
+  its usage ring), one entry per model call with the conversation it ran for.
+  That id names the transcript, so each call goes to the prompt of that
+  conversation running at the time; a subagent's to its parent's. Each call is
+  counted once (`cursor_usage_events`), and nothing is asked for while there
+  is no Cursor prompt from the last two days. Antigravity logs no token
+  counts - its prompts show as prompts and code only.
   A user turn that is not kept (a paused project) stops the billing until the
   next prompt.
 - **Code** - the prompt-attributed `changes` rows, counted into lines added and
@@ -426,8 +433,9 @@ history. Nothing is written into the repository.
 project (epoch ms, `usage::counted_from`; an older reset of the whole device in
 `settings.usageResetAt` still counts). `usage::report` counts only prompts captured from
 then, so the Usage tab starts over; the prompts and batches stay (Captures, diffs, revert).
-The Usage pane's reset button (`usage_reset`) sets it for the open project, under the team
-rule that guards turning capture off (`changeCapture`). It does not change what is on Pithub.
+Settings → App → Usage (`ResetUsageCard`) lists every project with a Reset button;
+`usage_reset` sets it for that project, under the team rule that guards turning capture off
+(`changeCapture`). The Usage pane itself has no reset. It does not change what is on Pithub.
 
 **Pit: batches and commits** (`pit.rs`). Git works on one repository and its code; pit
 works on one project and what was asked in it. The two are kept apart: no pit command reads
@@ -459,7 +467,8 @@ A **commit** is pit's own (`pit_commits`), not git's: a message over the batch's
 that were in no commit yet (`prompts.pit_commit`). A batch takes any number, one after
 another, and main takes them too. Nothing is staged and no repository is touched. A prompt
 in a commit is not moved; _Undo_ deletes the commit and leaves its prompts in the batch.
-Deleting a batch moves its prompts and its commits to main.
+Deleting a batch moves its prompts and its commits to main. Both ask first: the batch, or
+the commit and its message, cannot be brought back.
 
 A prompt's page names its batch, and the Usage pane lists usage by batch. Captures shows
 the checked-out batch's prompts and no others, as `git log` shows the branch that is checked

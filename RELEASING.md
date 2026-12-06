@@ -408,6 +408,9 @@ the platforms build one after another on purpose (see below), and macOS
 notarization alone blocks for 2–15 minutes.
 
 **4. Done.** The workflow creates a draft release, fills it, then publishes it.
+Then set `NEXT_PUBLIC_DESKTOP_VERSION` to the new version (`0.1.5`) where the
+site builds (the Amplify console's environment variables, or the pit repo's
+`.env`) and redeploy it, so its Download page offers the new installers.
 If any platform fails, it stays a draft, so nobody is offered a broken update.
 You can re-run the workflow — it reuses the existing draft instead of stranding
 a second one.

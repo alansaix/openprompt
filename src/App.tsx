@@ -21,6 +21,7 @@ import {
 import type { DateSort, SourceFilter } from '@/components/workspace/shared';
 import { GuideCard } from '@/components/welcome-guide';
 import { GUIDE_TABS, useWelcomeGuide, type GuideProgress } from '@/lib/guide-steps';
+import { useToolLabels } from '@/lib/tool-labels';
 import { forgetDrafts } from '@/lib/use-draft';
 import { shareIndexWithIdes } from '@/components/ide-index-card';
 import {
@@ -52,6 +53,8 @@ import { DEMO } from '@/lib/demo';
 const NO_PROJECT: Project = { id: '', name: '', createdAt: 0, prompts: [] };
 
 function App() {
+  // Cursor or Grok Build, by what is installed: every tool name below reads it.
+  useToolLabels();
   const [onboarding, setOnboarding] = useState(false);
   /** False until the onboarding check finishes, so the window does not flash. */
   const [gateChecked, setGateChecked] = useState(false);
@@ -370,8 +373,8 @@ function App() {
         void ideIndexStatus()
           .then(st => {
             if (st.on || !st.ides.some(i => i.found)) return;
-            toast.warning("IDE agents can't see this project yet", {
-              description: 'Sharing the project index with IDE agents is off.',
+            toast.warning("Your agents can't see this project yet", {
+              description: 'Share context with every agent is off in Settings → Capture.',
               action: { label: 'Turn on', onClick: () => void shareIndexWithIdes() },
             });
           })
@@ -517,6 +520,7 @@ function App() {
             <SettingsView
               initialSection={settingsSection}
               settings={store.settings}
+              projects={store.projects}
               onSaved={next => setStore(prev => ({ ...prev, settings: next.settings }))}
               // From step one: with a project, that moves on to Captures by itself.
               onStartTour={() => moveGuide('project')}

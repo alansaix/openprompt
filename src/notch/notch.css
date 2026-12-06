@@ -544,3 +544,204 @@ html.notch-root #root {
   color: var(--dim);
   padding: 2px 0;
 }
+
+/* ---- Batch ---- */
+
+/* The current batch's name under its cell: as wide as the pill, then cut. */
+.notch-batch-name {
+  max-width: 62px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The project the batches belong to, on top: its name, which opens the
+   project list when there are several, and a way into the app. */
+.notch-proj {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin: 8px 0 10px;
+}
+.notch-pbtn {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  border: 1px solid #2a2a2a;
+  border-radius: 8px;
+  background: #161616;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+}
+.notch-pbtn:hover,
+.notch-pbtn.open {
+  background: #1f1f1f;
+  border-color: #3a3a3a;
+}
+/* A long name takes two lines, then is cut; it reads whole on hover. */
+.notch-pname {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+.notch-chev {
+  color: var(--dim);
+  transition: transform 0.15s;
+}
+.notch-pbtn.open .notch-chev {
+  transform: rotate(180deg);
+}
+.notch-iconbtn {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+}
+.notch-iconbtn:hover {
+  background: #1f1f1f;
+  color: #fff;
+}
+/* Many batches or projects scroll inside the card, which itself never does.
+   Eight rows (24px and a 2px gap) and half of the ninth show, so the cut
+   says there is more; an edge with more past it fades. */
+.notch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0 -6px;
+  padding: 0 6px;
+  scrollbar-width: thin;
+  scrollbar-color: #3a3a3a transparent;
+}
+.notch-list::-webkit-scrollbar {
+  width: 6px;
+}
+.notch-list::-webkit-scrollbar-thumb {
+  background: #3a3a3a;
+  border-radius: 3px;
+}
+.notch-list > * {
+  flex: 0 0 auto;
+}
+.notch-list[data-below] {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent);
+}
+.notch-list[data-above] {
+  -webkit-mask-image: linear-gradient(to top, #000 calc(100% - 18px), transparent);
+  mask-image: linear-gradient(to top, #000 calc(100% - 18px), transparent);
+}
+.notch-list[data-above][data-below] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 18px,
+    #000 calc(100% - 18px),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 18px,
+    #000 calc(100% - 18px),
+    transparent
+  );
+}
+.notch-brow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 12px;
+  color: #c8c8c8;
+  text-align: left;
+  cursor: pointer;
+}
+.notch-brow:hover:not(:disabled) {
+  background: #1f1f1f;
+  color: #fff;
+}
+.notch-brow:disabled {
+  cursor: default;
+}
+.notch-brow.on {
+  background: #161616;
+  color: #fff;
+  font-weight: 600;
+}
+.notch-bname {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A batch's name has the row to itself: two lines before it is cut, so
+   names that differ only at the end still tell apart. */
+.notch-bname.wrap {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+/* A project's current batch: whole when short, else cut at 40% of the row,
+   so a long project name can't push it out. */
+.notch-bmeta {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 40%;
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The project being worked in now. */
+.notch-live {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.notch-live::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: #00ff88;
+}
+.notch-error {
+  color: #ff8a65;
+}

@@ -52,11 +52,18 @@ holds is left out - one shared word is not the same subject. Enhance uses the
 same focused digest and line excerpts (without the tool hints: it has no tools
 to call).
 
-The same server is registered once per IDE (Settings → Capture → _Share projects with IDE agents_, `settings.ideIndex`, on by default): Cursor and `cursor-agent`
-(`~/.cursor/mcp.json`), Claude Code (`claude mcp add-json --scope user`), Codex
+The same server is registered once per IDE and CLI (Settings → Capture → _Share context with every agent_, `settings.ideIndex`, on by default): Cursor and `cursor-agent`
+(`~/.cursor/mcp.json`), Claude Code (`claude mcp add-json --scope user`; with
+no `claude` command - Claude Code that came with the Claude app - our entry in
+`~/.claude.json`'s `mcpServers`, written whole through a temp file), Codex
 (only our `[mcp_servers.openprompt]` table in `~/.codex/config.toml`), VS Code
 (`Code/User/mcp.json`), Antigravity and the `agy` CLI
-(`~/.gemini/antigravity/mcp_config.json`, `~/.gemini/config/mcp_config.json`).
+(`~/.gemini/antigravity/mcp_config.json`, `~/.gemini/config/mcp_config.json`),
+and the Copilot CLI (`~/.copilot/mcp-config.json`, or under `COPILOT_HOME`, as a
+`"type": "local"` server with `"tools": ["*"]`; the cross-folder rule goes in a
+fenced block of its `copilot-instructions.md`). Settings lists every one of
+them, installed or not, so it is plain which agents share the project and
+which could.
 VS Code also gets `Code/User/prompts/openprompt.instructions.md` (`applyTo:
 '**'`, so it rides along with every chat): VS Code shows a model MCP tools by
 name only, in a "load before use" list, drops the server's instructions, and
@@ -148,7 +155,7 @@ Settings shows it under each IDE - _Last used 3m ago in Project-API_, _Not
 connected yet_, or _Last call found no project_ - because "added" is not
 "reached".
 
-Sharing can be off (Settings → Capture → _Share projects with IDE agents_), and an
+Sharing can be off (Settings → Capture → _Share context with every agent_), and an
 installed IDE can lack the entry. The project's settings page then says so
 above every section, with **Turn on** / **Add** (`IdeIndexNotice`), and
 creating a project while sharing is off raises the same warning as a toast -
@@ -166,6 +173,13 @@ Every number comes from the user's own sign-in, read the same way each tool's
 own usage screen reads it. Nothing is sent anywhere except the provider that
 issued the credential. The notch draws these windows as rings
 (`limits::provider_windows`).
+
+The Claude app's own sign-in gets a second Claude ring only when it is another
+account. When its `lastKnownAccountUuid` (in the app's `config.json`) is an
+account Claude Code is signed in to (`oauthAccount.accountUuid` in
+`~/.claude.json`, or a `~/.claude-<name>` profile's), the two read the same
+numbers, so the notch and its settings show one Claude ring
+(`notch::usage::roster`).
 
 | Tool           | Live limit windows                                                                                                                                                                                                                                                  |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

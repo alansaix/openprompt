@@ -37,8 +37,8 @@ saved. File changes follow the same rule.
 | Git      | Prompt-based diffs, repo Changes / History, Enhance. See [Git Mode](docs/2-git-mode.md).                                                                       |
 | Usage    | AI tool usage across the project: tokens, code and pit commits per tool, model and batch. See [Git Mode](docs/2-git-mode.md#7-usage).                          |
 
-Capture sources: Cursor, Claude Code, Codex, Antigravity, VS Code (Copilot
-Chat) and the Copilot CLI (on-disk transcripts, so a tool used in a terminal is
+Capture sources: Cursor (now Grok Build), Claude Code, Codex, Antigravity, VS
+Code (Copilot Chat) and the Copilot CLI (on-disk transcripts, so a tool used in a terminal is
 captured like one used in an IDE), including Claude Desktop's Code and Cowork
 sessions. Claude Desktop's plain chat is not captured: Accessibility reads a
 chat draft only for Enhance. Settings → Capture turns each one on or off. OpenPrompt sends no prompt through

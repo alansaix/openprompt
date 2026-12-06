@@ -2,9 +2,21 @@
 //! None of them reads or runs git.
 
 use serde_json::Value;
+use tauri::{AppHandle, Emitter};
+
+/// Heard by every window when a batch was made, switched or deleted, so an
+/// open Batches pane follows a switch made in the notch. The payload is the
+/// project, or null when the command did not name one.
+const CHANGED: &str = "pit-changed";
 
 fn rows(ids: &[String]) -> Vec<i64> {
     ids.iter().filter_map(|id| id.parse().ok()).collect()
+}
+
+/// After a command that changed which batches there are or which is current.
+fn changed(app: &AppHandle, project: Option<&str>) {
+    crate::notch::batches_changed();
+    let _ = app.emit(CHANGED, project);
 }
 
 /// `pit status` and `pit log`: main, the made batches, and which is current.
@@ -17,23 +29,32 @@ pub fn pit_status(project_id: String) -> Result<Value, String> {
 /// if `current`.
 #[tauri::command(async)]
 pub fn pit_create_batch(
+    app: AppHandle,
     project_id: String,
     title: String,
     ids: Option<Vec<String>>,
     current: bool,
 ) -> Result<Value, String> {
-    crate::pit::create(
+    let made = crate::pit::create(
         &project_id,
         &title,
         &rows(&ids.unwrap_or_default()),
         current,
-    )
+    )?;
+    changed(&app, Some(project_id.as_str()));
+    Ok(made)
 }
 
 /// `pit checkout <batch>`: the batch new prompts join. No `batch_id` is main.
 #[tauri::command(async)]
-pub fn pit_checkout(project_id: String, batch_id: Option<String>) -> Result<(), String> {
-    crate::pit::checkout(&project_id, batch_id.as_deref())
+pub fn pit_checkout(
+    app: AppHandle,
+    project_id: String,
+    batch_id: Option<String>,
+) -> Result<(), String> {
+    crate::pit::checkout(&project_id, batch_id.as_deref())?;
+    changed(&app, Some(project_id.as_str()));
+    Ok(())
 }
 
 /// `pit commit`: the batch's prompts that are in no commit yet, under one
@@ -65,8 +86,10 @@ pub fn pit_move_to_batch(
 
 /// Delete a made batch. Its prompts go back to main.
 #[tauri::command(async)]
-pub fn pit_delete_batch(batch_id: String) -> Result<usize, String> {
-    crate::pit::delete(&batch_id)
+pub fn pit_delete_batch(app: AppHandle, batch_id: String) -> Result<usize, String> {
+    let back = crate::pit::delete(&batch_id)?;
+    changed(&app, None);
+    Ok(back)
 }
 
 /// `pit push`: send the project to Pithub. It pushes no code.
@@ -77,8 +100,11 @@ pub fn pit_push(project_id: String) -> Result<Value, String> {
 
 /// `pit fetch`: what the account's other devices pushed for the project.
 #[tauri::command(async)]
-pub fn pit_fetch(project_id: String) -> Result<Value, String> {
-    crate::pit::fetch(&project_id)
+pub fn pit_fetch(app: AppHandle, project_id: String) -> Result<Value, String> {
+    // Another device's batches may have come with it.
+    let got = crate::pit::fetch(&project_id)?;
+    changed(&app, Some(project_id.as_str()));
+    Ok(got)
 }
 
 /// `pit show`: one batch with its prompts, files and usage. No `batch_id` is main.

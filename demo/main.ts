@@ -80,6 +80,8 @@ function answer(cmd: string, args: Args = {}): unknown {
       return permissions;
     case 'detect_ides':
       return {};
+    case 'tool_labels':
+      return { cursor: 'Cursor' };
     case 'pithub_status':
       return {
         url: 'https://openprompt.tech',
@@ -92,6 +94,8 @@ function answer(cmd: string, args: Args = {}): unknown {
       };
     case 'pithub_account':
       return { projects: [], github: true };
+    case 'report_bug':
+      return null;
     case 'github_status':
       return {
         connected: true,
@@ -146,6 +150,7 @@ function answer(cmd: string, args: Args = {}): unknown {
         enhance,
         monitoring: true,
         platform: 'macos',
+        batch: null,
       };
     case 'notch_set_config':
       return args.config;

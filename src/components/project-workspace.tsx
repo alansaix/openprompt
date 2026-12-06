@@ -6,6 +6,7 @@ import {
   ArrowDownUpIcon,
   ArrowUpIcon,
   BookOpenIcon,
+  BugIcon,
   ChartColumnIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -38,6 +39,8 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { useConfirm } from '@/components/confirm-dialog';
+import { BugReportDialog } from '@/components/bug-report-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -100,7 +103,7 @@ import { DEMO } from '@/lib/demo';
 import {
   SORT_LABELS,
   SORT_OPTIONS,
-  SOURCE_LABELS,
+  sourceFilterLabel,
   SOURCE_OPTIONS,
 } from '@/components/workspace/prompts-pane';
 import {
@@ -299,6 +302,7 @@ export function ProjectWorkspace({
   }, [newBranch !== null]);
 
   const [confirmDiscard, setConfirmDiscard] = React.useState<string[] | null>(null);
+  const [confirmDialog, confirm] = useConfirm();
   // Branch-menu dialogs (null = closed). Rename/delete any local branch.
   const [rename, setRename] = React.useState<{ from: string; to: string } | null>(null);
   const [mergeFrom, setMergeFrom] = React.useState<string | null>(null);
@@ -347,6 +351,7 @@ export function ProjectWorkspace({
     }
   }, [navOpen]);
   const { width: sidebarWidth, onResizePointerDown } = useWorkspaceSidebarWidth();
+  const [bugReportOpen, setBugReportOpen] = React.useState(false);
   const navWidth = navOpen ? sidebarWidth : COLLAPSED_NAV_WIDTH;
   const { width: gitFilesWidth, onResizePointerDown: onGitFilesResize } =
     useGitFilesWidth(navWidth);
@@ -845,7 +850,17 @@ export function ProjectWorkspace({
       })),
       { label: 'New project…', icon: PlusIcon, onSelect: () => onNewProject(f) },
       sep,
-      { label: 'Remove from list', destructive: true, onSelect: () => onRemoveRepo(f) },
+      {
+        label: 'Remove from list…',
+        destructive: true,
+        onSelect: () =>
+          confirm({
+            title: 'Remove from the list?',
+            description: `${f} leaves OpenPrompt's list of repositories. The folder and its git history stay on disk; add it again any time.`,
+            action: 'Remove',
+            onConfirm: () => onRemoveRepo(f),
+          }),
+      },
     ];
   };
   const openFolderMenu = (f: string, at: MenuAt) =>
@@ -1447,6 +1462,8 @@ export function ProjectWorkspace({
             <div
               className={cn(
                 'flex min-h-0 flex-1 flex-col overflow-y-auto pb-12',
+                // Collapsed, the bug button sits over the chevron: keep the list clear of both.
+                !navOpen && 'sm:pb-20',
                 !navOpen &&
                   !projectPickerOpen &&
                   'sm:px-1 sm:[&_button]:justify-center sm:[&_button]:px-0 sm:[&_span]:hidden'
@@ -1573,6 +1590,20 @@ export function ProjectWorkspace({
                 </div>
               )}
             </div>
+            {/* Bottom left, beside the chevron; above it when the column is icons only. */}
+            <button
+              type="button"
+              title="Report a bug"
+              aria-label="Report a bug"
+              className={cn(
+                'absolute bottom-2 left-1.5 z-40 flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground',
+                !navOpen && 'sm:right-1.5 sm:bottom-10 sm:left-auto'
+              )}
+              onClick={() => setBugReportOpen(true)}
+            >
+              <BugIcon className="size-4" />
+            </button>
+            <BugReportDialog open={bugReportOpen} onOpenChange={setBugReportOpen} />
             {/* Footer cards stack instead of covering each other; empty when none show. */}
             <button
               type="button"
@@ -2108,6 +2139,7 @@ export function ProjectWorkspace({
           </AlertDialogContent>
         </AlertDialog>
 
+        {confirmDialog}
         <AlertDialog open={deleteTarget !== null} onOpenChange={o => !o && setDeleteTarget(null)}>
           <AlertDialogContent>
             <AlertDialogHeader>
@@ -2559,7 +2591,7 @@ function CaptureViewMenu({
                 className={sourceFilter === o ? 'font-medium' : ''}
               >
                 <SourceMark source={o} />
-                <span className="min-w-0 flex-1 truncate">{SOURCE_LABELS[o]}</span>
+                <span className="min-w-0 flex-1 truncate">{sourceFilterLabel(o)}</span>
                 {sourceFilter === o && <CheckIcon className="size-3.5 shrink-0" />}
               </DropdownMenuItem>
             ))}

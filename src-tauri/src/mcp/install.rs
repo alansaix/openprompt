@@ -4,10 +4,13 @@
 //! only inside a monitored project (see the module docs above), so a workspace
 //! OpenPrompt doesn't know gets a one-line "not a project" and nothing else.
 //!
-//! JSON configs (Cursor - which `cursor-agent` shares - VS Code, Antigravity)
-//! are edited in place with a backup first, like the Claude Code hooks. Claude
-//! Code and Codex are asked through their own `mcp add` / `mcp remove`, which
-//! know their config's format and locking better than we do. An IDE that is
+//! JSON configs (Cursor - which `cursor-agent` shares - VS Code, Antigravity,
+//! the Copilot CLI) are edited in place with a backup first, like the Claude
+//! Code hooks. Claude Code is asked through its own `mcp add` / `mcp remove`,
+//! which know its config's format and locking better than we do - or, when
+//! it came with the Claude app and has no `claude` command, its
+//! `~/.claude.json` is edited like the others. Codex's TOML is edited one
+//! table at a time. An IDE that is
 //! not installed is skipped, and one whose config we cannot read is reported,
 //! never replaced.
 
@@ -37,7 +40,18 @@ enum How {
         remove: &'static [&'static str],
         /// The command it has registered for us, read without starting it.
         registered: fn() -> Option<String>,
+        /// The JSON file the CLI writes, edited in place when the CLI is not
+        /// on the PATH but the tool is here - Claude Code that came with the
+        /// Claude app has no `claude` command.
+        file: JsonFile,
     },
+}
+
+/// A JSON config holding servers under `key`, each `entry(exe)`.
+struct JsonFile {
+    path: fn() -> Option<PathBuf>,
+    key: &'static str,
+    entry: fn(&str) -> Value,
 }
 
 struct Ide {
@@ -46,6 +60,18 @@ struct Ide {
     how: How,
     /// A file written beside the server entry and removed with it.
     companion: Option<Companion>,
+}
+
+impl Ide {
+    /// Cursor's is the name of the edition installed: Cursor or Grok Build,
+    /// which keeps `~/.cursor/mcp.json` all the same.
+    fn label(&self) -> &'static str {
+        if self.id == "cursor" {
+            crate::tools::cursor_edition().label
+        } else {
+            self.label
+        }
+    }
 }
 
 /// Text an IDE reads on its own, to point its model at the server.
@@ -128,6 +154,30 @@ fn typed_entry(exe: &str) -> Value {
     json!({ "type": "stdio", "command": exe, "args": [FLAG] })
 }
 
+/// Claude Code's user config, where `claude mcp add --scope user` writes:
+/// there once Claude Code has run, from the terminal or the Claude app.
+fn claude_json() -> Option<PathBuf> {
+    Some(home().join(".claude.json")).filter(|p| p.is_file())
+}
+
+fn claude_entry(exe: &str) -> Value {
+    json!({ "type": "stdio", "command": exe, "args": [FLAG], "env": {} })
+}
+
+/// The Copilot CLI's folder: `COPILOT_HOME` replaces `~/.copilot` whole.
+fn copilot_home() -> PathBuf {
+    std::env::var_os("COPILOT_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".copilot"))
+}
+
+/// The Copilot CLI's server entry: `local` is its name for stdio, and
+/// `tools: ["*"]` lets its agent call every tool.
+fn copilot_entry(exe: &str) -> Value {
+    json!({ "type": "local", "command": exe, "args": [FLAG], "env": {}, "tools": ["*"] })
+}
+
 /// Global rules for the Antigravity IDE and the `agy` CLI alike (checked:
 /// `agy` reads this file, and the IDE's config root is `~/.gemini/config`).
 const ANTIGRAVITY_RULES: Companion = Companion {
@@ -153,11 +203,10 @@ const IDES: &[Ide] = &[
         how: How::Cli {
             bin: "claude",
             add: |exe| {
-                let entry = json!({ "type": "stdio", "command": exe, "args": [FLAG], "env": {} });
                 ["mcp", "add-json", "--scope", "user", NAME]
                     .iter()
                     .map(|s| s.to_string())
-                    .chain([entry.to_string()])
+                    .chain([claude_entry(exe).to_string()])
                     .collect()
             },
             remove: &["mcp", "remove", "--scope", "user", NAME],
@@ -167,6 +216,11 @@ const IDES: &[Ide] = &[
                 root["mcpServers"][NAME]["command"]
                     .as_str()
                     .map(str::to_string)
+            },
+            file: JsonFile {
+                path: claude_json,
+                key: "mcpServers",
+                entry: claude_entry,
             },
         },
         companion: None,
@@ -236,6 +290,21 @@ const IDES: &[Ide] = &[
             entry: plain_entry,
         },
         companion: Some(ANTIGRAVITY_RULES),
+    },
+    // Copilot in the terminal; Copilot Chat in VS Code reads VS Code's entry.
+    Ide {
+        id: "copilot",
+        label: "Copilot CLI",
+        how: How::Json {
+            path: || when_dir(copilot_home().join("mcp-config.json")),
+            key: "mcpServers",
+            entry: copilot_entry,
+        },
+        companion: Some(Companion {
+            path: || when_dir(copilot_home().join("copilot-instructions.md")),
+            text: GLOBAL_RULES,
+            shared: true,
+        }),
     },
 ];
 
@@ -449,8 +518,21 @@ fn backup(path: &Path) -> Result<(), String> {
 
 fn backup_and_write(path: &Path, root: &Value) -> Result<(), String> {
     backup(path)?;
-    let text = serde_json::to_string_pretty(root).map_err(|e| e.to_string())?;
-    std::fs::write(path, text + "\n").map_err(|e| e.to_string())
+    let text = serde_json::to_string_pretty(root).map_err(|e| e.to_string())? + "\n";
+    // Whole or not at all: the tool may read its config at any moment, and
+    // Claude Code takes a half-written `~/.claude.json` for a broken one. A
+    // link (a dotfiles repo) is written through, so it stays a link.
+    if path.is_symlink() {
+        return std::fs::write(path, text).map_err(|e| e.to_string());
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".openprompt.tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
 }
 
 /// `root` with our server set to `exe`, or removed with `None`.
@@ -495,8 +577,14 @@ fn state(ide: &Ide) -> (bool, Option<String>) {
             None => (false, None),
         },
         How::Cli {
-            bin, registered, ..
-        } => (crate::tools::locate(bin).is_some(), registered()),
+            bin,
+            registered,
+            file,
+            ..
+        } => (
+            crate::tools::locate(bin).is_some() || (file.path)().is_some(),
+            registered(),
+        ),
     }
 }
 
@@ -609,13 +697,7 @@ fn write_companion(path: &Path, text: Option<&str>) -> Result<(), String> {
 fn apply_server(ide: &Ide, exe: Option<&str>) -> Result<(), String> {
     match &ide.how {
         How::Json { path, key, entry } => {
-            let path = path().ok_or("not installed")?;
-            let root = load(&path)?;
-            let next = with_server(root.clone(), key, exe.map(entry));
-            if next != root {
-                backup_and_write(&path, &next)?;
-            }
-            Ok(())
+            apply_json(&path().ok_or("not installed")?, key, *entry, exe)
         }
         How::Toml { path } => {
             let path = path().ok_or("not installed")?;
@@ -639,8 +721,12 @@ fn apply_server(ide: &Ide, exe: Option<&str>) -> Result<(), String> {
             add,
             remove,
             registered,
+            file,
         } => {
-            let cli = crate::tools::locate(bin).ok_or("not installed")?;
+            let Some(cli) = crate::tools::locate(bin) else {
+                let path = (file.path)().ok_or("not installed")?;
+                return apply_json(&path, file.key, file.entry, exe);
+            };
             // Neither CLI replaces an entry in place, so a move is remove + add.
             if registered().is_some() {
                 run(
@@ -654,6 +740,22 @@ fn apply_server(ide: &Ide, exe: Option<&str>) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// Our server set to `exe` in the JSON config at `path`, or taken out with
+/// `None`; the file is left alone when it already says so.
+fn apply_json(
+    path: &Path,
+    key: &str,
+    entry: fn(&str) -> Value,
+    exe: Option<&str>,
+) -> Result<(), String> {
+    let root = load(path)?;
+    let next = with_server(root.clone(), key, exe.map(entry));
+    if next != root {
+        backup_and_write(path, &next)?;
+    }
+    Ok(())
 }
 
 fn run(cli: &str, args: &[String]) -> Result<(), String> {
@@ -686,7 +788,7 @@ pub fn status() -> Value {
             let (found, cmd) = state(ide);
             json!({
                 "id": ide.id,
-                "label": ide.label,
+                "label": ide.label(),
                 "found": found,
                 "registered": cmd.is_some(),
                 // Registered, but for another copy of OpenPrompt.
@@ -746,7 +848,7 @@ pub fn set(on: bool) -> Result<Value, String> {
             apply_companion(ide, false)
         };
         if let Err(e) = done {
-            failed.push(json!({ "id": ide.id, "label": ide.label, "error": e }));
+            failed.push(json!({ "id": ide.id, "label": ide.label(), "error": e }));
         }
     }
     let mut out = status();
@@ -788,7 +890,53 @@ pub fn ensure() {
             apply(ide, Some(&exe))
         };
         if let Err(e) = done {
-            crate::paths::log_line(&format!("mcp: {} not registered: {e}", ide.label));
+            crate::paths::log_line(&format!("mcp: {} not registered: {e}", ide.label()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copilot_gets_a_local_server_beside_the_others() {
+        let root = json!({ "mcpServers": { "playwright": { "command": "npx" } } });
+        let next = with_server(root, "mcpServers", Some(copilot_entry("/bin/op")));
+        assert_eq!(next["mcpServers"]["playwright"]["command"], "npx");
+        let ours = &next["mcpServers"][NAME];
+        assert_eq!(ours["type"], "local");
+        assert_eq!(ours["command"], "/bin/op");
+        assert_eq!(ours["args"], json!([FLAG]));
+        assert_eq!(ours["tools"], json!(["*"]));
+        // Off again: only ours goes.
+        let off = with_server(next, "mcpServers", None);
+        assert!(off["mcpServers"].get(NAME).is_none());
+        assert_eq!(off["mcpServers"]["playwright"]["command"], "npx");
+    }
+
+    #[test]
+    fn a_config_is_written_whole_and_backed_up() {
+        let dir = std::env::temp_dir().join(format!("op-mcp-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".claude.json");
+        std::fs::write(
+            &path,
+            r#"{"oauthAccount":{"accountUuid":"a"},"mcpServers":{}}"#,
+        )
+        .unwrap();
+        apply_json(&path, "mcpServers", claude_entry, Some("/bin/op")).unwrap();
+        let root: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(root["oauthAccount"]["accountUuid"], "a");
+        assert_eq!(root["mcpServers"][NAME]["type"], "stdio");
+        // No temp file left beside it.
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".openprompt.tmp"))
+            .collect();
+        assert!(left.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

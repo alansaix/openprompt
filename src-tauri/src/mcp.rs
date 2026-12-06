@@ -178,12 +178,12 @@ fn activity_dir() -> PathBuf {
 
 /// The IDE id Settings shows a client under, from the name it gives in
 /// `initialize`. Cursor calls itself `cursor-vscode`, so it is matched before
-/// VS Code.
+/// VS Code. Grok Build is Cursor renamed, under the same id.
 fn client_id(name: &str) -> String {
     let n = name.to_lowercase();
     let id = if n.contains("claude") {
         "claude"
-    } else if n.contains("cursor") {
+    } else if n.contains("cursor") || n.contains("grok build") || n.contains("grok-build") {
         "cursor"
     } else if n.contains("codex") {
         "codex"
@@ -191,8 +191,11 @@ fn client_id(name: &str) -> String {
         "antigravity"
     } else if n.contains("gemini") || n.contains("agy") {
         "antigravity-cli"
-    } else if n.contains("visual studio code") || n.contains("vscode") || n.contains("copilot") {
+    } else if n.contains("visual studio code") || n.contains("vscode") {
         "vscode"
+    } else if n.contains("copilot") {
+        // Copilot in the terminal; Copilot Chat names VS Code, above.
+        "copilot"
     } else {
         return n
             .chars()
@@ -655,4 +658,18 @@ fn tools(scope: &str) -> Value {
             "annotations": { "readOnlyHint": true, "openWorldHint": false },
         },
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::client_id;
+
+    #[test]
+    fn each_client_counts_for_its_own_tool() {
+        assert_eq!(client_id("claude-code"), "claude");
+        assert_eq!(client_id("cursor-vscode"), "cursor");
+        assert_eq!(client_id("Visual Studio Code"), "vscode");
+        assert_eq!(client_id("github-copilot-cli"), "copilot");
+        assert_eq!(client_id("agy"), "antigravity-cli");
+    }
 }

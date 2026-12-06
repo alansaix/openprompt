@@ -58,9 +58,7 @@ pub struct Config {
     pub size: String,
     /// Screen edge the pill sits on: `left` or `right`.
     pub edge: String,
-    /// Where the weekly limit's own ring goes: `off`, `inside` or `outside`.
-    pub weekly_ring: String,
-    /// Agents that get a cell; empty means every connected one.
+    /// Tools that get a cell; empty means every installed one.
     pub agents: Vec<String>,
     /// "Hide for 1 hour" - epoch ms, 0 when not hidden.
     pub snoozed_until: u64,
@@ -77,7 +75,6 @@ impl Default for Config {
             y: 0.5,
             size: "medium".into(),
             edge: "right".into(),
-            weekly_ring: "off".into(),
             agents: vec![],
             snoozed_until: 0,
             minimized: false,
@@ -92,9 +89,6 @@ impl Config {
             self.size = "medium".into();
         }
         self.edge = edge_or_right(&self.edge).into();
-        if !["off", "inside", "outside"].contains(&self.weekly_ring.as_str()) {
-            self.weekly_ring = "off".into();
-        }
         self.y = if self.y.is_finite() {
             self.y.clamp(0.0, 1.0)
         } else {
@@ -105,11 +99,12 @@ impl Config {
         self
     }
 
+    /// Large is what Small used to be; keep in step with `SCALE` in `src/notch/notch-app.tsx`.
     pub fn scale(&self) -> f64 {
         match self.size.as_str() {
-            "small" => 0.85,
-            "large" => 1.2,
-            _ => 1.0,
+            "small" => 0.7,
+            "large" => 0.85,
+            _ => 0.78,
         }
     }
 
@@ -123,11 +118,6 @@ static APP: OnceLock<AppHandle> = OnceLock::new();
 /// The page has painted the pill. Until then the window stays hidden so the
 /// webview's default white fill never flashes on the screen edge.
 static READY: AtomicBool = AtomicBool::new(false);
-
-/// The app handle, once the notch is set up (it is at startup).
-pub fn app() -> Option<&'static AppHandle> {
-    APP.get()
-}
 
 pub fn config() -> Config {
     let mut guard = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
@@ -160,10 +150,10 @@ pub fn enabled() -> bool {
 
 pub fn agent_label(id: &str) -> &'static str {
     match id {
-        "copilot" => "Copilot",
         "claude-desktop" => "Claude Desktop",
-        "openprompt" => "OpenPrompt",
-        other => crate::acp::agent(other).map(|a| a.label).unwrap_or("Agent"),
+        other => crate::tools::tool(other)
+            .map(|t| t.label)
+            .unwrap_or("Agent"),
     }
 }
 
@@ -913,7 +903,7 @@ pub fn setup(app: &AppHandle) {
     hooks::spawn();
     std::thread::spawn(hooks::ensure_installed);
 
-    // Usage: every minute while on; the gateway caches provider reads for five.
+    // Usage: every minute while on; provider reads are cached for five.
     std::thread::spawn(|| loop {
         if enabled() && usage::poll(false) {
             broadcast();
@@ -947,4 +937,3 @@ pub fn setup(app: &AppHandle) {
 
     apply(app);
 }
-

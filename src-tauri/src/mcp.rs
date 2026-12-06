@@ -2,17 +2,16 @@
 //!
 //! Three tools, cheapest first: `project_context` (the saved context, trimmed
 //! to a `focus`), `search_project` (where something is, and the lines around
-//! it) and `read_project` (exact lines of one indexed file, prompt or note).
+//! it) and `read_project` (exact lines of one indexed file or prompt).
 //!
-//! `<exe> --openprompt-mcp [--folder <path>]` speaks the Model Context Protocol
-//! over stdio. Agent Mode attaches it to every ACP session it opens, and the
+//! `<exe> --openprompt-mcp` speaks the Model Context Protocol over stdio. The
 //! IDEs get it from their own MCP config (see [`install`]), so an agent in
 //! Cursor, Claude Code, Codex, VS Code or Antigravity can search the whole
-//! project - every folder of it, plus past prompts, notes and agent transcripts
-//! - not just the folder it was opened in.
+//! project - every folder of it, plus past prompts - not just the
+//! folder it was opened in.
 //!
 //! Which project a call reads comes from, in order: the tool's `folder`
-//! argument, `--folder`, the workspace roots the client reports, and the
+//! argument, the workspace roots the client reports, and the
 //! directory the client started us in. A workspace that is not in a monitored
 //! project gets a one-line answer saying so, which is what makes it safe to
 //! register once per IDE rather than per project.
@@ -57,21 +56,18 @@ const ROOTS_ID: &str = "openprompt-roots";
 
 /// Shown to the model by clients that pass server instructions along.
 const INSTRUCTIONS: &str = "OpenPrompt indexes the project this workspace belongs to - every \
-     folder of it (a frontend and a backend can be separate folders), plus past prompts, notes \
-     and agent transcripts. At the start of a task, call `project_context` with `focus` set to \
-     the task in a few words: you get the project's goal, instructions and folders, and only \
-     the notes and earlier work that task is about - not everything saved. Call it again when \
-     the user mentions their notes: the notes they wrote in OpenPrompt are there, not in any \
-     memory of your own. To find code or earlier work anywhere in the project, including \
-     folders outside this workspace, call `search_project` (`detail: \"paths\"` for just where \
-     things are), then `read_project` for the exact lines you need.";
+     folder of it (a frontend and a backend can be separate folders), plus past prompts. \
+     At the start of a task, call `project_context` with `focus` set to \
+     the task in a few words: you get the project's folders and only the earlier work that \
+     task is about - not everything saved. To find code or earlier work anywhere in the \
+     project, including folders outside this workspace, call `search_project` \
+     (`detail: \"paths\"` for just where things are), then `read_project` for the exact lines \
+     you need.";
 
 /// How often the server checks whether its tools should say something new.
 const SCOPE_POLL: Duration = Duration::from_secs(4);
 
 struct Server {
-    /// `--folder`: the workspace Agent Mode started this session in.
-    folder: Option<String>,
     /// The client can tell us its workspace roots.
     roots_capable: bool,
     /// Folder paths from the last `roots/list` answer.
@@ -93,9 +89,8 @@ struct Watch {
 }
 
 impl Server {
-    fn new(folder: Option<String>) -> Self {
+    fn new() -> Self {
         let server = Self {
-            folder,
             roots_capable: false,
             roots: vec![],
             watch: Arc::default(),
@@ -109,18 +104,13 @@ impl Server {
         self.watch.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Where the client works: `--folder`, its roots, the directory it started
-    /// us in - the folders a call with no `folder` of its own is resolved from.
+    /// Where the client works: its roots, then the directory it started us
+    /// in - the folders a call with no `folder` of its own is resolved from.
     fn candidates(&self) -> Vec<String> {
         let cwd = std::env::current_dir()
             .ok()
             .map(|d| crate::paths::plain(&d.to_string_lossy()));
-        self.folder
-            .iter()
-            .cloned()
-            .chain(self.roots.iter().cloned())
-            .chain(cwd)
-            .collect()
+        self.roots.iter().cloned().chain(cwd).collect()
     }
 }
 
@@ -254,15 +244,8 @@ fn project_name(project: &str) -> String {
 }
 
 /// Serve MCP on stdin/stdout until the client closes stdin.
-pub fn run(args: impl Iterator<Item = String>) {
-    let mut folder = None;
-    let mut args = args;
-    while let Some(a) = args.next() {
-        if a == "--folder" {
-            folder = args.next().filter(|f| !f.trim().is_empty());
-        }
-    }
-    let mut server = Server::new(folder);
+pub fn run() {
+    let mut server = Server::new();
     let out = Arc::new(Mutex::new(std::io::stdout()));
     let send = |out: &Mutex<std::io::Stdout>, msg: &Value| -> bool {
         let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
@@ -344,24 +327,21 @@ impl Server {
         match method {
             "initialize" => {
                 self.roots_capable = msg["params"]["capabilities"]["roots"].is_object();
-                // Agent Mode passes `--folder`; it is not an IDE to report on.
-                if self.folder.is_none() {
-                    let info = &msg["params"]["clientInfo"];
-                    let name = info["name"].as_str().unwrap_or("").to_string();
-                    let workspace = resolve(&self.candidates());
-                    self.seen = Some((
-                        client_id(&name),
-                        json!({
-                            "client": name,
-                            "version": info["version"],
-                            "connectedAt": crate::store::now_ms(),
-                            "roots": self.roots_capable,
-                            "project": workspace.as_ref().map(|(p, _)| project_name(p)),
-                            "folder": workspace.map(|(_, f)| f),
-                        }),
-                    ));
-                    record(&self.seen);
-                }
+                let info = &msg["params"]["clientInfo"];
+                let name = info["name"].as_str().unwrap_or("").to_string();
+                let workspace = resolve(&self.candidates());
+                self.seen = Some((
+                    client_id(&name),
+                    json!({
+                        "client": name,
+                        "version": info["version"],
+                        "connectedAt": crate::store::now_ms(),
+                        "roots": self.roots_capable,
+                        "project": workspace.as_ref().map(|(p, _)| project_name(p)),
+                        "folder": workspace.map(|(_, f)| f),
+                    }),
+                ));
+                record(&self.seen);
                 let asked = msg["params"]["protocolVersion"].as_str().unwrap_or("");
                 let protocol = PROTOCOLS
                     .iter()
@@ -589,11 +569,9 @@ fn tools(scope: &str) -> Value {
             "name": "project_context",
             "title": "OpenPrompt project context",
             "description": lead("The saved context of the OpenPrompt project this workspace \
-                belongs to: the project's goal and instructions, every folder of it, its tech \
-                stack, the notes the user wrote in OpenPrompt, and where the work left off. \
-                Pass `focus` - the task in a few words - to get only the notes and earlier work \
-                that task is about; without it you get an overview. Read it at the start of a \
-                task, and whenever the user mentions their notes."),
+                belongs to: every folder of it, its tech stack, and where the work left off. \
+                Pass `focus` - the task in a few words - to get only the earlier work that \
+                task is about; without it you get an overview. Read it at the start of a task."),
             "inputSchema": {
                 "type": "object",
                 "required": ["folder"],
@@ -617,7 +595,7 @@ fn tools(scope: &str) -> Value {
             "name": "search_project",
             "title": "Search the OpenPrompt project index",
             "description": lead("Search the OpenPrompt index of this project - source files \
-                from every folder of the project, past prompts, notes and agent transcripts. \
+                from every folder of the project, and past prompts. \
                 Returns the lines around each match with their paths and line numbers. Use it \
                 to find code outside your working folder - an API's routes, a model, a shared \
                 type - or how something was done before. Search with identifiers, file names \
@@ -649,8 +627,8 @@ fn tools(scope: &str) -> Value {
             "name": "read_project",
             "title": "Read from the OpenPrompt project index",
             "description": "Open lines of one file in the OpenPrompt project index - from any \
-                folder of the project - or one of its past prompts, notes or agent transcripts \
-                (`openprompt://note/12` and the like, as `search_project` and \
+                folder of the project - or one of its past prompts \
+                (`openprompt://prompt/12` and the like, as `search_project` and \
                 `project_context` name them). Use it after a search, for the lines you need.",
             "inputSchema": {
                 "type": "object",
@@ -678,31 +656,3 @@ fn tools(scope: &str) -> Value {
         },
     ])
 }
-
-/// The server entry for an ACP `session/new` in `cwd`: the index of the
-/// project that folder belongs to, or nothing when it belongs to none.
-pub fn acp_servers(cwd: &str) -> Value {
-    let folder = crate::paths::plain(cwd);
-    if crate::context::shared_project(&folder).is_err() {
-        return json!([]);
-    }
-    // The same copy the IDEs run, so a session never holds the app's own exe.
-    let exe = install::server_exe();
-    if exe.is_empty() {
-        return json!([]);
-    }
-    json!([{
-        "name": NAME,
-        "command": exe,
-        "args": [FLAG, "--folder", folder],
-        "env": [],
-    }])
-}
-
-/// True for a permission request about one of this server's tools. They only
-/// read the index, so a read-only session may still run them.
-pub fn is_own_tool(permission: &Value) -> bool {
-    let call = permission["toolCall"].to_string().to_ascii_lowercase();
-    call.contains(NAME) && TOOLS.iter().any(|t| call.contains(t))
-}
-

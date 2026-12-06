@@ -1,5 +1,5 @@
-//! The project index as agents see it: Agent Mode's context for each message,
-//! and the tools OpenPrompt's MCP server hands to any agent (see `mcp.rs`).
+//! The project index as agents see it: the tools OpenPrompt's MCP server
+//! hands to any agent (see `mcp.rs`).
 //! One project, every folder - a frontend and a backend in separate folders
 //! are one project here.
 //!
@@ -11,15 +11,10 @@ use serde_json::Value;
 
 use crate::store::read_store;
 
-use super::file::{ide_digest, trim_digest, with_files};
+use super::file::{ide_digest, trim_digest};
 use super::focus::{focused_digest, read_indexed, render_paths, render_snippets};
-use super::index::{index_on, settings};
+use super::index::{context_on, index_on};
 
-/// Agent Mode: the saved context's share of a message's context...
-const AGENT_DIGEST_BUDGET: usize = 3_000;
-/// ...and the whole of it, the rest going to the indexed lines that match.
-/// The session has the MCP tools for anything more.
-const AGENT_CONTEXT_BUDGET: usize = 8_000;
 /// `project_context` with `full`: the saved context, whole unless very long.
 const BRIEF_BUDGET: usize = 12_000;
 /// `project_context` otherwise: the part of it a task needs.
@@ -93,7 +88,7 @@ pub fn shared_project(folder: &str) -> Result<String, String> {
     if !crate::store::is_active(&store, &id) {
         return Err("OpenPrompt is not monitoring this project right now.".into());
     }
-    if !settings(&store, &id).1 {
+    if !context_on(&store, &id) {
         return Err("Project context is switched off for this project in OpenPrompt.".into());
     }
     Ok(id)
@@ -197,7 +192,7 @@ pub fn multi_folder_projects(store: &Value) -> Vec<(String, String, Vec<String>)
         .filter_map(|p| {
             let id = p["id"].as_str()?;
             let folders = crate::store::project_folders(store, id);
-            (folders.len() >= 2 && crate::store::is_active(store, id) && settings(store, id).1)
+            (folders.len() >= 2 && crate::store::is_active(store, id) && context_on(store, id))
                 .then(|| {
                     let name = p["name"].as_str().unwrap_or(id).to_string();
                     (id.to_string(), name, folders)
@@ -265,28 +260,6 @@ fn folders_block(store: &Value, project_id: &str, here: Option<&str>, min: usize
     out
 }
 
-/// Agent Mode's context for one message in `here`: the project's other folders,
-/// the saved context the message is about, and the indexed lines - from any
-/// folder - that match it. A single-folder project with context off gets
-/// nothing.
-pub fn agent_context(project_id: &str, here: &str, message: &str) -> String {
-    let store = read_store();
-    let mut out = folders_block(&store, project_id, Some(here), 2);
-    if settings(&store, project_id).1 {
-        let digest =
-            focused_digest(project_id, message, AGENT_DIGEST_BUDGET, true).unwrap_or_default();
-        let body = with_files(&store, project_id, &digest, message, AGENT_CONTEXT_BUDGET);
-        if !body.trim().is_empty() {
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(body.trim_end());
-            out.push('\n');
-        }
-    }
-    out
-}
-
 /// The `project_context` tool: the saved context, then every folder. `focus`
 /// (the task, in a few words) trims it to what that task needs; without one
 /// it is the overview; `full` is everything saved.
@@ -305,8 +278,8 @@ pub fn project_brief(project_id: &str, here: Option<&str>, focus: &str, full: bo
         out.push_str(folders.trim_end());
     }
     out.push_str(if full {
-        "\n\nThe `search_project` tool searches the project index - every folder, past \
-         prompts, notes and agent transcripts - for anything this summary leaves out.\n"
+        "\n\nThe `search_project` tool searches the project index - every folder and past \
+         prompts - for anything this summary leaves out.\n"
     } else {
         "\n\nFor more: `project_context` again with another `focus` (or `full: true` for \
          everything saved), `search_project` to find code and earlier work in any folder, \
@@ -336,8 +309,8 @@ impl Detail {
     }
 }
 
-/// The `search_project` tool: the indexed files, prompts, notes and agent
-/// transcripts that best match `query`, from every folder of the project.
+/// The `search_project` tool: the indexed files and prompts that best
+/// match `query`, from every folder of the project.
 pub fn search_index(project_id: &str, query: &str, limit: usize, detail: Detail) -> String {
     let store = read_store();
     if !index_on(&store, project_id) {
@@ -402,7 +375,7 @@ fn chunks(conn: &rusqlite::Connection, project_id: &str, query: &str, limit: usi
     out
 }
 
-/// The `read_project` tool: lines of one file, prompt, note or chat in the
+/// The `read_project` tool: lines of one file or prompt in the
 /// project's index - the next step after a search said where to look.
 pub fn read_project(
     project_id: &str,
@@ -417,4 +390,3 @@ pub fn read_project(
         crate::db::open().map_err(|e| format!("The OpenPrompt index could not be opened: {e}"))?;
     read_indexed(&conn, project_id, path, start, end)
 }
-

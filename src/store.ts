@@ -7,6 +7,8 @@ export type Prompt = {
   id: string;
   text: string;
   source: string;
+  /** The model its turn ran on, once the tool's log names one (Cursor and Antigravity never do). */
+  model?: string | null;
   at: number;
   favorite?: boolean;
   // file-change tracking (projects with a linked folder)
@@ -19,6 +21,8 @@ export type Prompt = {
   /** Git branch and short commit at the moment it was captured (see git.rs). */
   branch?: string;
   commit?: string;
+  /** The name of the batch it is in; none while it is in main. */
+  batch?: string | null;
 };
 export type Project = {
   id: string;
@@ -31,66 +35,25 @@ export type Project = {
   path?: string;
   /** Whether this project is being monitored. */
   active?: boolean;
-  /** Over the plan's project cap. Computed on `get_store`, never stored. */
-  locked?: boolean;
-  // per-project context (see src-tauri/src/context.rs); missing = "" / on
-  instructions?: string;
+  /** When false, Enhance and agents skip this project's saved context. Missing means on. */
   contextOn?: boolean;
-  /** When false, Enhance skips indexed files (instructions/prompts still apply). */
+  /** When false, Enhance skips indexed files. Missing means on. */
   indexOn?: boolean;
   /** User-added file/folder roots for the project index. */
   indexPaths?: string[];
   /**
-   * Account-wide id (src-tauri/src/identity.rs): the same on every device that
-   * holds this project, and what openprompt.tech counts its usage under. `id`
-   * stays this device's own.
+   * Account-wide id (src-tauri/src/identity.rs): what Pithub knows the project
+   * by. A project brought from another device keeps that device's. `id` stays
+   * this device's own.
    */
   uid?: string;
-  /** False once the user linked it, or kept it separate, by hand. */
-  autoLink?: boolean;
   /** Folder → repository id: `g…` from git history, or a UUID outside git. */
   repos?: Record<string, string>;
+  /** The team it is shared with (`team-<uuid>`) and that team's name; none is private. */
+  team?: string | null;
+  teamName?: string | null;
 };
 
-/** Another device of this account, as its last usage sync described it. */
-export type AccountDevice = {
-  deviceId: string;
-  os: string | null;
-  appVersion: string | null;
-  syncedAt: string | null;
-};
-
-/** A project on the account's other devices, against one on this device. */
-export type ProjectMatch = {
-  uid: string;
-  name: string;
-  devices: string[];
-  repos: { id: string; name: string; git: boolean; devices: string[] }[];
-  /** Folder names of the repositories it has in common with this one. */
-  shared: string[];
-  sameName: boolean;
-  /** The same name and a repository in common: plainly the same project. */
-  plain: boolean;
-};
-
-/** A project as the account's devices know it - its Devices settings. */
-export type ProjectIdentity = {
-  uid: string;
-  since: number;
-  autoLink: boolean;
-  repos: { folder: string; name: string; id: string; git: boolean }[];
-  device: { id: string; os: string };
-  syncOn: boolean;
-  /** Set when the other devices could not be read; the rest below is then missing. */
-  error: string | null;
-  devices?: AccountDevice[];
-  /** The other devices holding this same project. */
-  linked?: ProjectMatch | null;
-  /** Projects there that may be this one. */
-  suggestions?: ProjectMatch[];
-  /** Every project there not already on this device, for linking by hand. */
-  others?: { uid: string; name: string; devices: string[] }[];
-};
 export type Settings = {
   autostart: boolean;
   background: boolean;
@@ -98,108 +61,15 @@ export type Settings = {
   sources?: Record<string, boolean>;
   // capture-engine toggles (disk and ax); a missing key means "on"
   engines?: Record<string, boolean>;
-  /** Connected agent roster written by `connectAgent`. */
-  agents?: AgentBinding[];
-  /** Legacy single binding - still read until migrated into `agents`. */
-  agent?: AgentBinding;
-  /** Jobs connected agents do. Absent = on if anyone is connected; else hosted API. */
-  enhanceAgent?: boolean;
-  commitAgent?: boolean;
-  /** Agent Mode: preferred Build/Test agents and quota failover. */
-  agentMode?: AgentModeSettings;
-};
-/**
- * The stages of a run, in order: Plan reads the repo and writes the plan, Build
- * implements it, Test verifies. All three run together unless switched off.
- */
-export type AgentWorkStage = 'plan' | 'build' | 'test';
-/** The brief the agents work under - set by which stages are on. */
-export type AgentWorkMode = AgentWorkStage;
-export const AGENT_WORK_STAGES: { id: AgentWorkStage; label: string; hint: string }[] = [
-  { id: 'plan', label: 'Plan', hint: 'Read the repo and write the plan the next stages follow.' },
-  { id: 'build', label: 'Build', hint: 'Implement the plan: edit the real files.' },
-  { id: 'test', label: 'Test', hint: 'Run and write tests, report pass or fail.' },
-];
-export type AgentModeSettings = {
-  /** Default stages for the composer's next run. Missing = Plan and Build. */
-  stages?: AgentWorkStage[];
-  /** Pre-stages default mode, still honoured when `stages` is missing. */
-  workMode?: AgentWorkMode;
-  /** Rounds a team may take to reach the goal (1–8). Missing = 4. */
-  teamRounds?: number;
-  /**
-   * Preferred Plan agent — the one that reads the repo and decides what the
-   * sub-tasks are. Empty = Automatic. May be `agent:model`.
-   */
-  planAgent?: string | null;
-  /** Preferred Build agent. Empty = Automatic. May be `agent:model`. */
-  build?: string | null;
-  /** Set per run from the Test stage; kept for older settings files. */
-  test?: boolean;
-  /** Preferred Test agent. Empty = Automatic. May be `agent:model`. */
-  testAgent?: string | null;
-  /** Continue on the next connected model when quota runs out. Missing = on. */
-  failover?: boolean;
-  /**
-   * Pro and Team: Enhance and commit messages go to OpenPrompt's hosted models
-   * before the connected agents. Missing = on. Agent Mode never uses them.
-   */
-  preferOpenPrompt?: boolean;
-};
-export type AgentBinding = {
-  /** The validated command, e.g. `npx -y @agentclientprotocol/claude-agent-acp`. */
-  command: string;
-  /** Which row of the agent table this is - `claude`, `gemini`, `codex`… */
-  agentId: string;
-  label?: string | null;
-  /** ACP protocol version the agent negotiated. */
-  protocol: number;
-  /** What the agent called itself during `initialize`. */
-  agent?: string | null;
-  agentVersion?: string | null;
-  /** Version of the underlying CLI, when it is on PATH. */
-  cliVersion?: string | null;
-  /** Models this agent offered at connect time — empty if it offers no choice. */
-  models?: { id: string; label: string }[];
-  /** The one the user picked, or absent for the CLI's own default. */
-  model?: string | null;
-  /**
-   * The CLI's own words when it refused for want of a sign-in. Present means
-   * the agent is connected but has no account behind it, so prompts will fail;
-   * absent means no evidence of a problem, not proof of a good session.
-   */
-  authError?: string | null;
-  /** Why the last health probe got no answer from it (not a sign-in), if it didn't. */
-  problem?: string | null;
-  /** When the handshake last succeeded. */
-  at: number;
-};
-/** An agent OpenPrompt can launch. Commands come from the ACP registry. */
-export type AgentRow = {
-  id: string;
-  label: string;
-  /** The CLI it fronts - what you install and sign in to. */
-  cli: string;
-  cliFound: boolean;
-  cliPath: string | null;
-  /** What to run to install this CLI - shown when it isn't on PATH. */
-  install: string;
-  cliVersion?: string | null;
-  /** How it would start here, or null when there is no way to. */
-  command: string | null;
-  via: 'path' | 'npx' | null;
-  /** The team does not allow this agent: it cannot be connected, and never runs. */
-  blocked?: boolean;
-  /** Its CLI refused Connect's flags (too old, or another program by that name). */
-  outdated?: boolean;
-  connected: boolean;
-  /** Handshake metadata when this row is connected. */
-  binding?: Partial<AgentBinding> | null;
-  /** Connected, but its usage needs something only the user can do (open the app). */
-  usageHint?: string | null;
 };
 export type Store = {
   projects: Project[];
+  /**
+   * Every repository on the list, by folder: the ones added on their own and
+   * every project's folders. A repository is worked in with git; a project
+   * monitors the repositories it is given.
+   */
+  repos?: string[];
   settings?: Settings;
   /** Post-signup onboarding has run. Root-level so set_settings cannot drop it. */
   onboarded?: boolean;
@@ -231,59 +101,53 @@ export function retainPrompts(prev: Store, next: Store, projectId: string): Stor
   };
 }
 
-/** Changes when the open project's prompts, files, or plan do. */
+/** Changes when the open project's prompts or files do. */
 export const storeRevision = (projectId: string) =>
   invoke<string>('store_revision', { forProject: projectId });
 
-export { PRIVACY_URL, TERMS_URL } from '@/lib/legal';
-
-/** Whether this build's policy was accepted; onboarding reruns if not. */
-export const legalAccepted = (version: string) =>
-  invoke<{ accepted: boolean; version: string; acceptedAt: number }>('legal_accepted', { version });
-
 // -- permissions: what the user has agreed to (see permissions.rs) --
 
-/** Grants, keyed as `project:<projectId>` / `cli:<agentId>` / `ide`. */
+/** Grants, keyed as `project:<projectId>` / `ide`. */
 export type PermissionState = { granted: Record<string, { grantedAt: number }> };
 export const permissionStatus = () => invoke<PermissionState>('permission_status');
 export const grantPermission = (key: string) =>
-  invoke<PermissionState>('permission_grant', { key });
+  invoke<PermissionState>('permission_grant', { key }).then(captureChanged);
 export const revokePermission = (key: string) =>
-  invoke<PermissionState>('permission_revoke', { key });
+  invoke<PermissionState>('permission_revoke', { key }).then(captureChanged);
 
-/** The metered operations: a daily allowance each, whichever model writes it. */
-export type MeteredOp = 'commit' | 'enhance' | 'wording';
+/**
+ * Fired in this window when what capture reads may have changed: a tool or
+ * engine switched, or IDE monitoring granted or taken back.
+ */
+export const CAPTURE_CHANGED = 'openprompt:capture-changed';
+function captureChanged<T>(value: T): T {
+  window.dispatchEvent(new CustomEvent(CAPTURE_CHANGED));
+  return value;
+}
 
-/** Plan and quota from the website (see `lib/quota.ts` in openprompt-web). */
-export type AccountState = {
-  /** `team` is a seat on someone's team plan - or, for its root user, the team. */
-  tier: 'free' | 'pro' | 'team';
-  used: Record<MeteredOp, number>;
-  limits: Record<MeteredOp, number | null>;
-  remaining: Record<MeteredOp, number | null>;
-  projects: { count: number; limit: number | null };
-  /** Named agents a project may define; `null` is unlimited. */
-  teamAgents?: { limit: number | null };
-  features: { promptContext: boolean; codebaseIndexing: boolean };
-  /** Set only on the team plan: which team, and whether this account runs it. */
-  team?: { teamId: string; owner: boolean } | null;
-  /** When the daily allowances start over; null offline, before any window began. */
-  resetsAt: string | null;
-  resetSeconds: number;
-  stale?: boolean;
+/** One tool capture can read, and what it has captured for the project asked about. */
+export type MonitoredTool = {
+  /** The capture source id prompts carry: `claude`, `cursor`, `copilot`… */
+  id: string;
+  /** The tool keeps its sessions on this machine. */
+  found: boolean;
+  /** Its capture switch (Settings → Capture). */
+  on: boolean;
+  /** Prompts captured from it for the project, and when the newest was. */
+  prompts: number;
+  lastAt: number | null;
 };
+export type Monitoring = {
+  /** IDE monitoring is granted. Without it nothing is read. */
+  granted: boolean;
+  /** The engine that reads the tools' session files is on. */
+  engine: boolean;
+  tools: MonitoredTool[];
+};
+/** Which IDEs and CLI tools are monitored, with their activity in one project. */
+export const monitoredTools = (projectId?: string) =>
+  invoke<Monitoring>('monitored_tools', { projectId: projectId ?? null });
 
-/** `refresh` forces a fetch rather than answering from the ~30s cache. */
-export const accountState = (refresh = false) => invoke<AccountState>('account_state', { refresh });
-
-/** Debounced plan check - same path the app uses on project/git/agent events. */
-export const ACCOUNT_EVENT = 'account';
-/** A background probe changed what is known about an agent's sign-in or health. */
-export const AGENT_HEALTH_EVENT = 'agent-health';
-export const syncAccount = () => invoke<AccountState>('account_sync');
-
-/** Patch app settings. Only the keys passed here change; the backend keeps the rest. */
-export const SETTINGS_CHANGED = 'openprompt:settings-changed';
 /** One IDE the project index MCP server can be registered with. */
 export type IdeIndexRow = {
   id: string;
@@ -318,34 +182,16 @@ export type IdeIndexStatus = {
 export const ideIndexStatus = () => invoke<IdeIndexStatus>('ide_index_status');
 export const ideIndexSet = (on: boolean) => invoke<IdeIndexStatus>('ide_index_set', { on });
 
+/** Patch app settings. Only the keys passed here change; the backend keeps the rest. */
 export const saveSettings = (patch: Partial<Settings>) =>
-  invoke<Store>('set_settings', patch).then(s => {
-    window.dispatchEvent(new CustomEvent<Store>(SETTINGS_CHANGED, { detail: s }));
-    return s;
-  });
+  invoke<Store>('set_settings', patch).then(captureChanged);
 
 /** Folders a project owns, tolerating the pre-multi-folder `path` field. */
 export const projectFolders = (p: Project): string[] =>
   p.folders?.length ? p.folders : p.path ? [p.path] : [];
 
-/**
- * `link` is what the user chose about their other devices: the uid of the
- * project to join, `''` to keep this one separate, or undefined when there was
- * nothing to choose.
- */
-export const createProject = (name: string, folders: string[], link?: string) =>
-  invoke<Store>('create_project', { name, folders, link: link ?? null });
-/** This project across the account's devices. `refresh` skips the last minute's copy. */
-export const projectIdentity = (id: string, refresh = false) =>
-  invoke<ProjectIdentity>('project_identity', { id, refresh });
-/** Projects on the other devices a project about to be created may be. */
-export const projectMatches = (name: string, folders: string[]) =>
-  invoke<{ suggestions: ProjectMatch[]; devices: AccountDevice[]; error: string | null }>(
-    'project_matches',
-    { name, folders }
-  );
-export const linkProject = (id: string, uid: string) => invoke<Store>('link_project', { id, uid });
-export const unlinkProject = (id: string) => invoke<Store>('unlink_project', { id });
+export const createProject = (name: string, folders: string[]) =>
+  invoke<Store>('create_project', { name, folders });
 /** What the New Repository form fills in, mirroring GitHub Desktop's dialog. */
 export type NewRepository = {
   name: string;
@@ -383,11 +229,15 @@ export const gitRepositoryOptions = () =>
   );
 export const setProjectFolders = (id: string, folders: string[]) =>
   invoke<Store>('set_project_folders', { id, folders });
+export const addRepo = (folder: string) => invoke<Store>('add_repo', { folder });
+/** Off the list only: the folder stays on disk. Refused while a project monitors it. */
+export const removeRepo = (folder: string) => invoke<Store>('remove_repo', { folder });
+/** The project monitoring a repository, if one is. */
+export const projectOfRepo = (projects: Project[], folder: string) =>
+  projects.find(p => projectFolders(p).includes(folder));
 
 /** Missing `active` means monitored - keeps pre-existing projects working. */
-export const isActive = (p: Project) => p.active !== false && !p.locked;
-/** Over the plan's cap: still listed, still on disk, but not workable. */
-export const isLocked = (p: Project) => p.locked === true;
+export const isActive = (p: Project) => p.active !== false;
 export const setProjectActive = (id: string, active: boolean) =>
   invoke<Store>('set_project_active', { id, active });
 
@@ -395,23 +245,6 @@ export const setProjectActive = (id: string, active: boolean) =>
 export type PagedPrompt = Prompt & { projectId: string };
 export const getPrompts = (projectId: string | null, beforeAt: number, beforeId: number) =>
   invoke<PagedPrompt[]>('get_prompts', { projectId, beforeAt, beforeId });
-
-export type NoteListItem = { id: string; title: string; updatedAt: number };
-export type Note = {
-  id: string;
-  projectId: string;
-  title: string;
-  delta: string;
-  text: string;
-  updatedAt: number;
-};
-export const listNotes = (projectId: string) => invoke<NoteListItem[]>('list_notes', { projectId });
-export const getNote = (id: string) => invoke<Note>('get_note', { id });
-export const createNote = (projectId: string) => invoke<Note>('create_note', { projectId });
-export const saveNote = (id: string, title: string, delta: string, text: string) =>
-  invoke<Note>('save_note', { id, title, delta, text });
-export const renameNote = (id: string, title: string) => invoke<Note>('rename_note', { id, title });
-export const deleteNote = (id: string) => invoke<void>('delete_note', { id });
 
 // -- per-prompt file change tracking --
 
@@ -432,8 +265,6 @@ export const rescanCaptures = (id: string) =>
 /** Delete captured prompts and the file changes they recorded. */
 export const deletePrompts = (ids: string[]) => invoke<Store>('delete_prompts', { ids });
 export const getChanges = (promptId: string) => invoke<FileChange[]>('get_changes', { promptId });
-/** A running Agent Mode turn's changes so far, refreshed from its mini-git window. */
-export const syncChanges = (promptId: string) => invoke<FileChange[]>('sync_changes', { promptId });
 export const revertPrompt = (id: string) =>
   invoke<{ reverted: string[]; skipped: string[] }>('revert_prompt', { id });
 /** Per-file discard: undo a single change row of one prompt. */
@@ -441,7 +272,7 @@ export const revertChange = (changeId: string) =>
   invoke<{ reverted: string[]; skipped: string[] }>('revert_change', { changeId });
 
 // Usage tab (usage.rs): every prompt of a project as a compact row - tokens,
-// file changes and the commit that carried them - plus each repo's branches.
+// file changes, its pit batch and pit commit. Nothing of git's.
 /** `[path index, folder index, lines added, lines removed, reverted]` */
 export type UsageFile = [number, number | null, number, number, 0 | 1];
 export type UsagePrompt = {
@@ -450,12 +281,8 @@ export type UsagePrompt = {
   at: number;
   /** The prompt's opening characters. */
   text: string;
-  /** Branch it was typed on (null outside a repo or before branches were stamped). */
-  branch: string | null;
   /** Index into `UsageReport.folders`. */
   folder: number | null;
-  /** Short HEAD commit when it was typed. */
-  head: string | null;
   model: string | null;
   input: number;
   output: number;
@@ -464,34 +291,11 @@ export type UsagePrompt = {
   requests: number;
   /** The tool reported tokens for this prompt; false = none known. */
   tallied: boolean;
+  /** The name of the pit batch it is in. Null is the project's main. */
+  batch: string | null;
   files: UsageFile[];
-  /** Full hash of the first commit after it that carried its files. */
+  /** The pit commit it is in; null = not committed. */
   commit: string | null;
-};
-export type UsageBranch = {
-  name: string;
-  at: number;
-  current: boolean;
-  default: boolean;
-  merged: boolean;
-  /** Commits of its own (not on the default branch) since the first prompt. */
-  commits: number;
-  /** The newest of those, full hashes, newest first. */
-  recent: string[];
-};
-export type UsageRepo = {
-  folder: number;
-  isRepo: boolean;
-  current?: string | null;
-  default?: string | null;
-  branches: UsageBranch[];
-};
-export type UsageCommit = {
-  short: string;
-  subject: string;
-  at: number;
-  folder: number;
-  files: number;
 };
 export type UsageReport = {
   generatedAt: number;
@@ -500,64 +304,244 @@ export type UsageReport = {
   folders: string[];
   paths: string[];
   prompts: UsagePrompt[];
-  repos: UsageRepo[];
-  commits: Record<string, UsageCommit>;
 };
 export const getUsage = (projectId: string) => invoke<UsageReport>('get_usage', { projectId });
 
-/** Syncing those numbers (counts only) to openprompt.tech - usage_sync.rs. */
-export type UsageSyncStatus = {
-  enabled: boolean;
-  signedIn: boolean;
+/**
+ * The connection to Pithub and what a push sends to it - pithub.rs,
+ * pithub_sync.rs. It is the app's one sync, and it sends prompts and code.
+ */
+export type PithubStatus = {
+  /** Pithub's address: the one connected to, else the one to offer. */
+  url: string;
+  connected: boolean;
+  email: string | null;
   lastSyncAt: number | null;
   lastError: string | null;
-  /** Project-days the website has from this device. */
-  days: number;
-  /** When usage last started over (epoch ms), here or for the whole account. Null if never. */
-  countedFrom: number | null;
-  /** Reset here, but the website's copy is still to be deleted on the next sync. */
-  resetPending: boolean;
+  /** Parts of the snapshot Pithub has from this device. */
+  parts: number;
+  syncing: boolean;
 };
-export const usageSyncStatus = () => invoke<UsageSyncStatus>('usage_sync_status');
+export const pithubStatus = () => invoke<PithubStatus>('pithub_status');
+/** Opens the browser and resolves when the user has signed in to Pithub. */
+export const connectPithub = () => invoke<PithubStatus>('pithub_connect');
+export const cancelPithubConnect = () => invoke<void>('pithub_cancel_connect');
+export const disconnectPithub = () => invoke<PithubStatus>('pithub_disconnect');
+/** Delete the Pithub account, there and here (uninstall.rs); the app then restarts signed out. */
+export const deletePithubAccount = () =>
+  invoke<{ deleted: boolean; rows: number; failed: UninstallFailure[] }>('pithub_delete_account');
 
-/**
- * What a team owner lets this seat do (policy.rs; the contract is openprompt-web
- * lib/shared/team-rules.ts). Each rule is also enforced in its command.
- */
-export type TeamRuleKey =
-  | 'deleteChats'
-  | 'deletePrompts'
-  | 'deleteNotes'
-  | 'deleteProjects'
-  | 'createChats'
-  | 'createNotes'
-  | 'manageTeamAgents'
-  | 'connectAgents'
-  | 'connectGitHub'
-  | 'connectApps'
-  | 'pauseProjects'
-  | 'changeCapture'
-  /** Enforced in the app (export is a download from this window), not a command. */
-  | 'exportPrompts';
-export type TeamRules = {
-  /** A team's rules are in force on this app. */
-  managed: boolean;
-  deny: TeamRuleKey[];
-  /** Agent ids that may run; null = any. */
-  agents: string[] | null;
-  /** GitHub `owner/repo` a project folder must be a clone of; null = any folder. */
-  repos: string[] | null;
-  /** Email of the account whose team set them; only that account can lift them. */
-  from: string | null;
+/** One thing an uninstall or account deletion could not remove. */
+export type UninstallFailure = { what: string; error: string };
+/** Take OpenPrompt off this computer (uninstall.rs). `finishUninstall` then quits. */
+export const uninstallApp = () => invoke<{ failed: UninstallFailure[] }>('uninstall_app');
+export const finishUninstall = () => invoke<void>('uninstall_finish');
+
+/** One of the account's projects against this device - pithub_sync.rs `account`. */
+export type AccountProject = {
+  uid: string;
+  name: string;
+  prompts: number;
+  /** The project here with this uid, if there is one. */
+  localId: string | null;
+  /** Set when it is a team's project. */
+  team?: string | null;
+  teamName?: string | null;
+  repos: {
+    id: string;
+    name: string;
+    /** `github.com/owner/repo`, or empty when it has no remote. */
+    remote: string;
+    /** Where it is on this device, if it is here. */
+    folder: string | null;
+  }[];
 };
-export const teamRules = () => invoke<TeamRules>('team_rules');
-/** Rejects with the reason when a folder is not a clone of a repository the team lists. */
-export const teamCheckFolders = (folders: string[]) =>
-  invoke<void>('team_check_folders', { folders });
-export const setUsageSync = (on: boolean) => invoke<UsageSyncStatus>('usage_sync_set', { on });
-export const syncUsageNow = () => invoke<UsageSyncStatus>('usage_sync_now');
-/** Count usage from now on this device, and delete what it synced to openprompt.tech. */
-export const resetUsage = () => invoke<UsageSyncStatus>('usage_reset');
+export type PithubAccount = { projects: AccountProject[]; github: boolean };
+export const pithubAccount = () => invoke<PithubAccount>('pithub_account');
+/** Clone what is missing into `destDir`, make the project here, copy its earlier prompts. */
+/**
+ * Teams on the hub (pithub.rs `team`; `amplify/functions/teams` in the pit repo).
+ * Using OpenPrompt alone is free; every member of a team is a seat.
+ */
+/** `github`: the login they linked; the owner's app adds it to the project's GitHub repositories. */
+export type TeamMember = {
+  id: string;
+  sub: string;
+  email: string;
+  owner: boolean;
+  github?: string;
+};
+/** A team plan's terms (`amplify/constants.ts` in the pit repo); a team keeps the ones it was made with. */
+export type TeamPlan = {
+  price: number;
+  members: number;
+  extraMember: number;
+  yearlyPrice: number;
+  yearlyExtraMember: number;
+};
+/** A team is one project's: made for it, and shares only it. */
+export type Team = {
+  id: string;
+  name: string;
+  /** The caller owns it. */
+  owner: boolean;
+  ownerEmail: string;
+  project: { uid: string; name: string } | null;
+  members: TeamMember[];
+  invited: string[];
+  plan: TeamPlan;
+  /** Members added to the plan. */
+  extra: { members: number };
+  /** What the plan and its add-ons allow. */
+  limits: { members: number };
+  /** US dollars a month, plan and add-ons. */
+  monthly: number;
+  /** US dollars a year, paid yearly. */
+  yearly: number;
+  /** False where Stripe is not set up: teams are then free. */
+  billingOn: boolean;
+  /** The plan is paid, so the team can invite and be joined. */
+  paid: boolean;
+  /** Its Stripe subscription: status, and when it renews (unix seconds). */
+  billing: TeamBilling | null;
+};
+/** A team's Stripe subscription: the owner's one plan, shared by their paid teams. */
+export type TeamBilling = {
+  status: string;
+  renews: number;
+  period: 'month' | 'year';
+  ends: boolean;
+};
+export type Teams = {
+  teams: Team[];
+  invites: { id: string; name: string; ownerEmail: string }[];
+  /** The plan a new team gets. */
+  plan: TeamPlan;
+  /** The caller's linked GitHub login, as OpenPrompt web has it. */
+  github?: string;
+  /** What this app could not do for its teams' GitHub access (`pithub_sync::share_repos`). */
+  githubProblems?: string[];
+};
+/** The caller's teams, invitations and plan, read only: teams are managed on OpenPrompt web. */
+export const myTeams = () => invoke<Teams>('my_teams');
+export const restoreFromPithub = (uid: string, destDir: string) =>
+  invoke<{ cloned: string[]; skipped: string[]; prompts: number }>('pithub_restore', {
+    uid,
+    destDir,
+  });
+
+/** Count usage from now on this device. Prompts stay. */
+/** Start one project's usage over on this device. Its prompts and batches stay. */
+export const resetUsage = (projectId: string) =>
+  invoke<{ countedFrom: number }>('usage_reset', { projectId });
+
+// -- pit: a project's prompts in batches, and the commits made in them (pit.rs).
+// -- A pit commit is a message over some prompts. Nothing of git's is here.
+
+export type PitPrompt = {
+  id: string;
+  /** Its first 240 characters. */
+  text: string;
+  source: string;
+  at: number;
+  model: string | null;
+  tokens: number;
+  files: number;
+  /** False for one another device captured, copied here by a fetch. */
+  own: boolean;
+  /** The pit commit it is in. Null while it is in none. */
+  commit: string | null;
+};
+
+export type PitUsage = {
+  model: string;
+  input: number;
+  output: number;
+  cached: number;
+  requests: number;
+  prompts: number;
+};
+
+/** What a set of prompts adds up to. */
+export type PitTotals = {
+  prompts: number;
+  files: number;
+  added: number;
+  removed: number;
+  tokens: number;
+  usage: PitUsage[];
+};
+
+/** A batch. Main is every prompt in no other batch: its `id` is null. */
+export type PitBatch = PitTotals & {
+  id: string | null;
+  title: string;
+  /** New prompts join the current batch. */
+  current: boolean;
+  createdAt?: number;
+  /** When the project was last pushed with it. Main goes by the project's. */
+  pushedAt?: number | null;
+  /** How many commits it has, and how many of its prompts are in none. */
+  commits: number;
+  uncommitted: number;
+};
+
+/** A pit commit: a message over the prompts of a batch that were in no commit yet. */
+export type PitCommit = PitTotals & { id: string; message: string; at: number };
+
+/** A file a batch's prompts changed: its repository's name and its path there. */
+export type PitFile = {
+  repo: string;
+  path: string;
+  added: number;
+  removed: number;
+  prompts: number;
+};
+
+export type PitStatus = {
+  project: string;
+  /** Whether the app is connected to Pithub, so a push can go. */
+  pithub: boolean;
+  main: PitBatch;
+  /** The made batches, newest first: `pit log`. */
+  batches: PitBatch[];
+  /** When this device last pushed the project to Pithub, if ever. */
+  pushedAt: number | null;
+  /** This device's prompts captured since then. */
+  waiting: number;
+};
+
+export const pitStatus = (projectId: string) => invoke<PitStatus>('pit_status', { projectId });
+/** `pit batch <name>`: make a batch, and check it out if `current`. */
+export const pitCreateBatch = (projectId: string, title: string, current: boolean) =>
+  invoke<{ batch: string; prompts: number }>('pit_create_batch', { projectId, title, current });
+/** `pit checkout`: the batch new prompts join. Null is main. */
+export const pitCheckout = (projectId: string, batchId: string | null) =>
+  invoke<void>('pit_checkout', { projectId, batchId });
+/** Move prompts into a batch of their project. Null is main. */
+export const pitMoveToBatch = (projectId: string, ids: string[], batchId: string | null) =>
+  invoke<number>('pit_move_to_batch', { projectId, ids, batchId });
+/** Delete a made batch. Its prompts go back to main. */
+export const pitDeleteBatch = (batchId: string) => invoke<number>('pit_delete_batch', { batchId });
+/** `pit push`: send the project to OpenPrompt web. It pushes no code. */
+export const pitPush = (projectId: string) =>
+  invoke<{ sent: number; pushedAt: number }>('pit_push', { projectId });
+/** `pit pull`: what the account's other devices pushed for the project. */
+export const pitPull = (projectId: string) =>
+  invoke<{ prompts: number }>('pit_fetch', { projectId });
+/** `pit show`: one batch with its commits, prompts and files. Null is main. */
+export const pitShow = (projectId: string, batchId: string | null) =>
+  invoke<PitBatch & { commitList: PitCommit[]; promptList: PitPrompt[]; fileList: PitFile[] }>(
+    'pit_show',
+    { projectId, batchId }
+  );
+/** `pit commit`: the batch's prompts in no commit yet, under one message. Null is main. */
+export const pitCommit = (projectId: string, batchId: string | null, message: string) =>
+  invoke<{ commit: string; prompts: number }>('pit_commit', { projectId, batchId, message });
+/** Undo a commit. Returns how many prompts are in no commit again. */
+export const pitUndoCommit = (commitId: string) => invoke<number>('pit_undo_commit', { commitId });
+export const pitMovePrompts = (ids: string[], projectId: string) =>
+  invoke<number>('pit_move_prompts', { ids, projectId });
 
 // Git working-tree of watched folders (git.rs). Not FileChange — trees can differ.
 
@@ -672,14 +656,12 @@ export const revealPath = (path: string) => invoke('reveal_path', { path });
 /** Open in the OS default app, or in an installed editor (`editors()` ids). */
 export const openPath = (path: string, editor?: string) =>
   invoke('open_path', { path, editor: editor ?? null });
-/** Start an installed editor (`editors()` ids) with nothing open. */
-export const openEditor = (editor: string) => invoke('open_editor', { editor });
 export type EditorRow = { id: string; label: string };
 export const editors = () => invoke<EditorRow[]>('editors');
 
 /**
  * True while this window is up - not hidden to the tray, not minimized. A timer
- * whose refresh starts programs (git, agent CLIs) skips its tick otherwise, so
+ * whose refresh starts programs (git) skips its tick otherwise, so
  * an app sitting in the tray starts nothing.
  */
 export async function windowOnScreen(): Promise<boolean> {
@@ -722,455 +704,25 @@ export const gitCommitFileDiff = (folder: string, commit: string, path: string) 
     commit,
     path,
   });
-/** Agent setup on this machine: who can run, who is connected, and what is stored. */
-export type AgentStatus = {
-  /** At least one validated binding is stored. */
-  bound: boolean;
-  /** Every connected binding (the universal roster). */
-  bindings: AgentBinding[];
-  /** First connected binding, or `{}` - kept for older callers. */
-  binding: Partial<AgentBinding>;
-  /** Every agent OpenPrompt can launch, and its state on this machine. */
-  agents: AgentRow[];
-  /** Toggles: on while anyone is connected, unless off. Off if the roster is empty. */
-  enhanceAgent: boolean;
-  commitAgent: boolean;
-  /** npx is available, so adapters can be fetched on demand. */
-  npx: boolean;
-};
-/**
- * Window event carrying the newest AgentStatus, whoever fetched it - so a Connect
- * in Settings shows in the top bar without anything asking again.
- */
-export const AGENT_STATUS_CHANGED = 'openprompt:agent-status';
-let lastAgentStatus: AgentStatus | null = null;
-let agentStatusInFlight: Promise<AgentStatus> | null = null;
-/** The last status any screen received, so a screen can render it at once on return. */
-export const cachedAgentStatus = () => lastAgentStatus;
-/** Someone who can answer a prompt: connected, and signed in. */
-export const anyAgentReady = (status: AgentStatus) =>
-  status.agents.some(a => a.connected && !a.binding?.authError);
-/** Keep `status` as the last known one and tell every open screen. */
-export const rememberAgentStatus = (status: AgentStatus) => {
-  lastAgentStatus = status;
-  window.dispatchEvent(new CustomEvent<AgentStatus>(AGENT_STATUS_CHANGED, { detail: status }));
-  return status;
-};
-/**
- * One request at a time: several open screens asking together share the answer.
- * `refresh` starts each CLI to recheck version and sign-in. A tab opening the
- * list passes false, so switching panes does not launch those programs.
- */
-export const agentStatus = (refresh = false) => {
-  if (!refresh && agentStatusInFlight) return agentStatusInFlight;
-  const request = invoke<AgentStatus>('acp_status', { refresh })
-    .then(rememberAgentStatus)
-    .finally(() => {
-      if (!refresh) agentStatusInFlight = null;
-    });
-  if (!refresh) agentStatusInFlight = request;
-  return request;
-};
-
-// Agent Mode: CLIs on one task (agents.rs). Plan, route, fail over, persist.
-
-export type AgentTaskKind =
-  | 'plan'
-  | 'reasoning'
-  | 'review'
-  | 'code'
-  | 'test'
-  | 'docs'
-  | 'research'
-  /** A conversational reply - one agent answers, nothing is planned or built. */
-  | 'chat';
-export type AgentAttempt = {
-  agent: string;
-  error: string;
-  /** True when the error was a quota / rate / token limit - the failover case. */
-  limit: boolean;
-  at: number;
-};
-export type AgentSubTask = {
-  id: number;
-  title: string;
-  kind: AgentTaskKind;
-  instruction: string;
-  /** Agent currently assigned (may change on failover), null before routing. */
-  agent: string | null;
-  /**
-   * Model this step ran on when Automatic sized one (`model`) or a team agent
-   * named one (`agent:model`); null for the agent's own default.
-   */
-  model?: string | null;
-  /** Team-agent role description, set only on @mention runs. */
-  role?: string;
-  /** Team runs: the last round this member reported in. */
-  round?: number;
-  /** Set when this member is a remote A2A agent, to its base URL. */
-  remote?: string | null;
-  status: 'pending' | 'running' | 'done' | 'failed';
-  output: string;
-  attempts: AgentAttempt[];
-  /** Bedrock tokens for this step. 0 when a local CLI ran it (they don't report). */
-  inputTokens?: number;
-  outputTokens?: number;
-};
-/** One entry of the agent-to-agent channel: hand-offs, failovers, plan notes. */
-export type AgentPipelineMessage = {
-  from: string;
-  to: string;
-  /** `request` = one team member asking another; `review` = the coordinator's verdict. */
-  kind: 'plan' | 'handoff' | 'failover' | 'context' | 'error' | 'request' | 'review';
-  text: string;
-  at: number;
-};
-/** The whole pipeline run. */
-export type AgentTask = {
-  id: number;
-  projectId: string;
-  folder: string;
-  goal: string;
-  /**
-   * The brief this turn ran under - or `chat` for a conversational reply that
-   * planned and built nothing. Older saved chats have none (Build).
-   */
-  mode?: AgentWorkMode | 'chat';
-  /** The stages this turn ran, in order. Older saved chats have none. */
-  stages?: AgentWorkStage[];
-  /** The Plan stage's words, when the planner wrote some ahead of its steps. */
-  plan?: string | null;
-  /** Team runs: rounds worked so far. */
-  rounds?: number;
-  /** Team runs: the coordinator's latest plain-language verdict. */
-  summary?: string;
-  /** Prompt row this turn was stored as; its file changes are the turn's diff. */
-  promptId?: string | null;
-  /** The tools a finished chat turn used, as its saved parts recorded them. */
-  tools?: AgentLiveTool[];
-  /** Earlier turns of this chat, oldest first. The task itself is the last one. */
-  history?: AgentTask[];
-  phase: 'planning' | 'running' | 'done' | 'error' | 'cancelled';
-  planner: string | null;
-  plannerInputTokens?: number;
-  plannerOutputTokens?: number;
-  startedAt: number;
-  finishedAt: number | null;
-  subtasks: AgentSubTask[];
-  /** Names of the @mentioned team agents, when this run was one. */
-  team?: string[];
-  /** A2A contextId every member of this run files its task under. */
-  a2aContextId?: string;
-  /** Base URL of the local A2A server that served this run. */
-  a2aBase?: string;
-  messages: AgentPipelineMessage[];
-  contextUri: string;
-  error: string | null;
-};
-/** One provider-reported rate-limit gauge. */
-export type AgentUsageWindow = {
-  /** "5-hour", "current session", "monthly · auto", "Gemini · weekly"… */
+/** One limit window a tool reports: 5-hour, weekly, per model… */
+export type LimitWindow = {
   label: string;
   usedPercent: number;
   /** Epoch ms when the window resets, when the provider reported it. */
-  resetsAt: number | null;
-  /** A per-model or sub-pool window - running dry doesn't exhaust the agent. */
+  resetsAt?: number | null;
+  /** A per-model or sub-pool window. */
   soft?: boolean;
-  /** Absolute tokens, when the meter is a pool rather than a provider percent. */
+  /** Absolute amounts, when the meter is a pool rather than a provider percent. */
   used?: number;
   limit?: number;
 };
-/** Per-agent usage from the gateway: plan, provider windows, and our meters. */
-export type AgentUsage = {
-  id: string;
-  label: string;
-  installed: boolean;
-  /** Subscription tier ("Pro", "Pro+", "Plus", "Max"…) or null if not signed in. */
-  plan: string | null;
-  /** Why a run on this agent would fail right now (sign-in gone), or null. */
-  problem?: string | null;
-  /** What kind of limit this provider meters, e.g. "5-hour + weekly windows". */
-  limitKinds: string;
-  windows: AgentUsageWindow[];
-  /** No live gauges: Claude's session logs, or Copilot's turns run through OpenPrompt. */
-  measured: MeasuredUsage | null;
-  prompts24h: number;
-  prompts7d: number;
-  pipelineCalls24h: number;
-  pipelineCalls7d: number;
-  limitHits7d: number;
-  /** Set while the agent sits out routing after a limit error. */
-  cooldownUntil: number | null;
-  /** Quota ≥95% used on a window — routing switches away before a call fails. */
-  exhaustedUntil: number | null;
-};
-export type AgentContextItem = {
-  id: string;
-  at: number;
-  goal: string;
-  /** Name the user gave this chat; null means it is titled by its goal. */
-  title?: string | null;
-  mode?: 'plan' | 'build';
-  cli?: string;
-};
-
-export type AgentSessionMode = 'plan' | 'build';
-export type AgentSessionStatus = 'idle' | 'running' | 'error' | 'cancelled';
-export type AgentSessionPart =
-  | { type: 'text'; text: string }
-  | {
-      type: 'tool';
-      id: string;
-      kind:
-        'read' | 'edit' | 'delete' | 'move' | 'search' | 'execute' | 'think' | 'fetch' | 'other';
-      title: string;
-      path: string | null;
-      status: string;
-    }
-  | { type: 'todo'; text: string; status: string }
-  | { type: 'error'; text: string }
-  | { type: 'prompt'; id: string };
-export type AgentSessionMessage = {
-  id: string;
-  role: 'user' | 'assistant';
-  parts: AgentSessionPart[];
-  createdAt: number;
-};
-export type AgentSession = {
-  id: string;
-  projectId: string;
-  folder: string;
-  title: string;
-  mode: AgentSessionMode;
-  cli: string;
-  status: AgentSessionStatus;
-  error: string | null;
-  promptId?: string | null;
-  createdAt: number;
-  updatedAt: number;
-  messages: AgentSessionMessage[];
-};
-export const AGENT_SESSION_EVENT = 'agent-session';
-
-export const promptAgentSession = (
-  projectId: string,
-  folder: string,
-  text: string,
-  sessionId?: string | null,
-  mode?: AgentSessionMode | null,
-  cli?: string | null
-) =>
-  invoke<{ started: boolean; sessionId: string }>('agent_session_prompt', {
-    projectId,
-    folder,
-    text,
-    sessionId: sessionId ?? null,
-    mode: mode ?? null,
-    cli: cli ?? null,
-  });
-export const getAgentSession = (sessionId: string) =>
-  invoke<AgentSession>('agent_session_get', { sessionId });
-export const setAgentSessionMode = (sessionId: string, mode: AgentSessionMode) =>
-  invoke<AgentSession>('agent_session_set_mode', { sessionId, mode });
-export const setAgentSessionCli = (sessionId: string, cli: string) =>
-  invoke<AgentSession>('agent_session_set_cli', { sessionId, cli });
-
-export type AgentModeStatus = {
-  running: boolean;
-  task: AgentTask | null;
-  session?: AgentSession | null;
-  /** Agent ids installed on this machine - the pipeline's roster. */
-  available: string[];
-  /** Sub-task kind → agent preference order (first installed wins). */
-  routes: { kind: AgentTaskKind; agents: string[] }[];
-  stages: AgentWorkStage[];
-  /** The stages the next run uses when the composer sends none. */
-  activeStages: AgentWorkStage[];
-  /** Per-agent plan, windows, activity and cooldown - the usage panel. */
-  usage: AgentUsage[];
-  /** Where the persistent context lives (OpenViking file-system paradigm). */
-  contextUri: string;
-  contextTasks: number;
-  contextItems: AgentContextItem[];
-  contextAbstract: string;
-};
-
-export const agentModeStatus = (projectId: string, refresh = false) =>
-  invoke<AgentModeStatus>('agent_mode_status', { projectId, refresh });
-
-/** One tool the running agent used: what, on which file, and whether it is done. */
-export type AgentLiveTool = {
-  id: string;
-  /** ACP kinds: read, edit, delete, move, search, execute, think, fetch, other. */
-  kind: 'read' | 'edit' | 'delete' | 'move' | 'search' | 'execute' | 'think' | 'fetch' | 'other';
-  title: string;
-  path: string | null;
-  status: 'running' | 'done' | 'error';
-  at: number;
-};
-/** The agent's own to-do list, when it keeps one. */
-export type AgentLiveTodo = { text: string; status: 'pending' | 'running' | 'done' };
-/**
- * Live view of one step while it runs - the payload of every `agent-stream`
- * event. Text is everything said so far; tools and files accumulate; `done`
- * marks the last snapshot before the step's result lands.
- */
-export type AgentStream = {
-  projectId: string;
-  taskId: number;
-  sessionId?: string;
-  /** Sub-task id (1-based); 0 is a team run's coordinator. */
-  step: number;
-  agent: string;
-  text: string;
-  tools: AgentLiveTool[];
-  files: string[];
-  todos: AgentLiveTodo[];
-  done: boolean;
-  at: number;
-};
-export const AGENT_STREAM_EVENT = 'agent-stream';
-export const cancelAgentTask = () => invoke<{ cancelled: boolean }>('agent_cancel_task');
-/** Forget the project's persisted viking:// agent context. */
-export const clearAgentContext = (projectId: string) =>
-  invoke<{ cleared: number }>('agent_clear_context', { projectId });
-export const deleteAgentContextTask = (projectId: string, taskId: string) =>
-  invoke<{ deleted: boolean }>('agent_delete_context_task', { projectId, taskId });
-/** Rename a saved chat. An empty title reverts to the goal-based one. */
-export const renameAgentContextTask = (projectId: string, taskId: string, title: string) =>
-  invoke<{ title: string | null }>('agent_rename_context_task', { projectId, taskId, title });
-/** Clear the in-memory task. Viking context is kept; fails while a task runs. */
-export const newAgentChat = () => invoke<{ cleared: boolean }>('agent_new_chat');
-/** A named agent ("Frontend Developer") the composer can @mention. Per project. */
-export type TeamAgent = {
-  id: string;
-  projectId: string;
-  name: string;
-  description: string;
-  /** Set when this is a remote A2A agent we call rather than run locally. */
-  url: string;
-  /**
-   * The agent this one runs on, optionally `agent:model` — the same shape the
-   * pipeline roles use, and the equivalent of an agent definition naming its
-   * model in front matter. Empty means the pipeline picks.
-   */
-  model: string;
-  createdAt: number;
-};
-export const listTeamAgents = (projectId: string) =>
-  invoke<TeamAgent[]>('list_team_agents', { projectId });
-/** Create (no id) or update one named agent. Names are unique per project. */
-export const saveTeamAgent = (
-  projectId: string,
-  name: string,
-  description: string,
-  url: string,
-  id?: string,
-  model?: string
-) =>
-  invoke<TeamAgent>('save_team_agent', {
-    projectId,
-    name,
-    description,
-    url,
-    id: id ?? null,
-    model: model ?? '',
-  }).then(r => {
-    notifyTeamAgentsChanged();
-    return r;
-  });
-
-/** One team agent as an addressable A2A agent. */
-export type A2AEndpoint = {
-  name: string;
-  /** True when the agent lives elsewhere and we only call it. */
-  remote: boolean;
-  url: string;
-  card: string;
-};
-/** Start the local A2A server and report where each agent is reachable. */
-export const a2aEndpoints = (projectId: string) =>
-  invoke<{ base: string; agents: A2AEndpoint[] }>('a2a_endpoints', { projectId });
-export const deleteTeamAgent = (id: string) =>
-  invoke<void>('delete_team_agent', { id }).then(r => {
-    notifyTeamAgentsChanged();
-    return r;
-  });
-
-/** Fired after any team-agent write, so every list on screen reloads. */
-export const TEAM_AGENTS_CHANGED = 'openprompt:team-agents-changed';
-export const notifyTeamAgentsChanged = () =>
-  window.dispatchEvent(new CustomEvent(TEAM_AGENTS_CHANGED));
-
-/** Unmatched `@Name` tokens in the composer, mirrored as chips in the Agents list. */
-export const PENDING_TEAM_AGENTS = 'openprompt:pending-team-agents';
-export type PendingTeamAgentsDetail = { projectId: string; names: string[] };
-export const notifyPendingTeamAgents = (projectId: string, names: string[]) => {
-  window.dispatchEvent(
-    new CustomEvent<PendingTeamAgentsDetail>(PENDING_TEAM_AGENTS, { detail: { projectId, names } })
-  );
-};
-/** Smart Enhance for a role brief - rewritten as a role, not as a task to do. */
-export const enhanceTeamAgent = (
-  projectId: string,
-  folder: string,
-  name: string,
-  description: string
-) => invoke<{ text: string }>('enhance_team_agent', { projectId, folder, name, description });
-
-/** Smart (project context) or Quick (draft alone) Enhance for the Agent Mode composer. */
-export const enhanceAgentDraft = (projectId: string, folder: string, text: string, quick = false) =>
-  invoke<{ text: string }>('agent_enhance_draft', { projectId, folder, text, quick });
-export const cancelEnhanceAgentDraft = () => invoke<void>('agent_cancel_enhance');
-
-/** rtk (github.com/rtk-ai/rtk): CLI proxy that compresses bash output agents read. */
-export type RtkStatus = {
-  installed: boolean;
-  version: string | null;
-  on: boolean;
-  /** First lines of `rtk gain` - the savings dashboard. */
-  gain: string | null;
-};
-export const rtkStatus = () => invoke<RtkStatus>('rtk_status');
-export const rtkEnable = (folder: string | null) =>
-  invoke<{ agents: Record<string, string>; status: RtkStatus }>('rtk_enable', { folder });
-export const rtkDisable = () => invoke<{ status: RtkStatus }>('rtk_disable');
-/** One output line from a running install: `{ agent, line }`. */
-export const AGENT_INSTALL_EVENT = 'agent-install';
-/** Install this agent's CLI (and adapter) with its row's command; `update` reinstalls it. */
-export const installAgent = (agent: string, update = false) =>
-  invoke<AgentStatus>('acp_install', { agent, update }).then(rememberAgentStatus);
-/** Disconnect and remove this agent's CLI; `stillAt` is another copy left on PATH. */
-export const uninstallAgent = (agent: string) =>
-  invoke<AgentStatus & { stillAt?: string | null }>('acp_uninstall', { agent }).then(s => {
-    rememberAgentStatus(s);
-    return s;
-  });
-/** Run the ACP handshake and store the agent only if it answers. */
-export const connectAgent = (agent: string) =>
-  invoke<AgentStatus>('acp_bind', { agent, command: null }).then(rememberAgentStatus);
-/**
- * Re-run the handshake for an already-connected agent and replace what is
- * stored. The same call as connecting: signing a CLI in happens outside this
- * app, so re-asking is the only way to notice that it worked — and the reason
- * disconnecting and reconnecting used to be the only cure.
- */
-export const refreshAgent = (agent: string) =>
-  invoke<AgentStatus>('acp_bind', { agent, command: null }).then(rememberAgentStatus);
-/** Drop one agent from the shared roster (or every agent when omitted). */
-export const disconnectAgent = (agent?: string) =>
-  invoke<AgentStatus>('acp_unbind', { agent: agent ?? null }).then(rememberAgentStatus);
-/** Run this agent's CLI on a model; '' hands the choice back to the CLI. */
-export const setAgentModel = (agent: string, model: string) =>
-  invoke<AgentStatus>('acp_set_model', { agent, model }).then(rememberAgentStatus);
-
-/** Commit message for selected files, from a connected agent's CLI via their diff. */
+/** Commit message for selected files: from the model on Pithub, or from the prompts that changed them. */
 export const suggestCommit = (folder: string, paths: string[]) =>
   invoke<{
     summary: string;
     description: string;
     prompts: number;
-    source: 'agent' | 'prompts';
+    source: 'api' | 'prompts';
     error?: string;
   }>('suggest_commit', { folder, paths });
 export const gitAction = (
@@ -1231,20 +783,16 @@ export const enhanceTrigger = (mode: 'full' | 'wording') =>
 /** Stop the running notch Enhance; the draft is left as typed. */
 export const enhanceCancel = () => invoke<void>('enhance_cancel');
 
-// -- per-project context: instructions + index (prompts/changes + user paths) --
+// -- per-project context: index (prompts/changes + user paths) --
 
 export type IndexPath = { path: string; kind: 'file' | 'folder' };
 export type ProjectContext = {
-  instructions: string;
   enabled: boolean;
   indexOn: boolean;
   promptCount: number;
   changeFileCount: number;
-  noteCount: number;
   paths: IndexPath[];
   fileCount: number;
-  /** Agent Mode chats folded into the same universal index. */
-  agentTaskCount: number;
 };
 /** A path we couldn't add, with the reason shown to the user. */
 export type SkippedFile = { path: string; why: string };
@@ -1324,7 +872,7 @@ export type IndexDetails = {
   roots: (IndexSize & { path: string; kind: 'file' | 'folder' })[];
   /** Indexed files in no project folder and no added path. */
   outside: IndexSize & { sample: string[] };
-  saved: { prompts: IndexSize; notes: IndexSize; chats: IndexSize; agentTasks: IndexSize };
+  saved: { prompts: IndexSize };
   /** Prompts captured with no folder, or one outside every project folder. */
   unplacedPrompts: number;
   total: IndexSize & { chunks: number };
@@ -1332,10 +880,8 @@ export type IndexDetails = {
 /** What the index holds, folder by folder. Walks each folder on disk. */
 export const indexDetails = (projectId: string) =>
   invoke<IndexDetails>('index_details', { projectId });
-export const setProjectContext = (
-  id: string,
-  patch: { instructions?: string; enabled?: boolean; indexOn?: boolean }
-) => invoke<Store>('set_project_context', { id, ...patch });
+export const setProjectContext = (id: string, patch: { enabled?: boolean; indexOn?: boolean }) =>
+  invoke<Store>('set_project_context', { id, ...patch });
 
 /** Start a background index job. Progress arrives on the `context-index` event. */
 export const addContextFiles = (projectId: string, paths: string[]) =>
@@ -1356,7 +902,6 @@ export const syncContext = (projectId: string) =>
 // ---- Usage notch: the pill pinned to the screen edge (see src-tauri/src/notch) ----
 
 export type NotchSize = 'small' | 'medium' | 'large';
-export type NotchWeeklyRing = 'off' | 'inside' | 'outside';
 export type NotchEdge = 'left' | 'right';
 export type NotchConfig = {
   visible: boolean;
@@ -1365,8 +910,7 @@ export type NotchConfig = {
   size: NotchSize;
   /** Screen edge the pill sits on. */
   edge: NotchEdge;
-  weeklyRing: NotchWeeklyRing;
-  /** Agents that get a cell; empty means every connected one. */
+  /** Tools that get a cell; empty means every one found on this machine. */
   agents: string[];
   /** "Hide for 1 hour" - epoch ms, 0 when not hidden. */
   snoozedUntil: number;
@@ -1374,36 +918,14 @@ export type NotchConfig = {
   minimized?: boolean;
 };
 export type NotchWorkState = 'attention' | 'running' | 'done' | 'idle';
-export type NotchWindow = {
-  label: string;
-  usedPercent: number;
-  resetsAt?: number | null;
-  /** A per-model or sub-pool window. */
-  soft?: boolean;
-  used?: number;
-  limit?: number;
-};
-/** Tokens and requests over the last 5 hours / week, when no quota is reported. */
-export type MeasuredUsage = {
-  tokens5h: number;
-  requests5h: number;
-  tokens7d: number;
-  requests7d: number;
-  /** `chats`: our own turns through the agent (Copilot); absent: Claude session logs. */
-  source?: 'chats';
-};
 export type NotchCell = {
   id: string;
   label: string;
   /** `stale` keeps the last reading; `none` has never read one. */
   status: 'ok' | 'stale' | 'none';
-  windows: NotchWindow[];
+  windows: LimitWindow[];
   /** Index of the window the ring shows. */
   headline: number | null;
-  /** Index of the weekly window, for the optional second ring. */
-  weekly: number | null;
-  /** Relay-measured usage when the provider reports no windows (Copilot). */
-  measured: MeasuredUsage | null;
   fetchedAt: number;
   note: string;
   state: NotchWorkState;
@@ -1417,14 +939,12 @@ export type NotchSession = {
   detail: string;
   prompt: string;
   projectId: string | null;
-  /** Agent Mode runs: the agents the run is using right now. */
-  agents: string[];
 };
 export type NotchSnapshot = {
   cells: NotchCell[];
   sessions: NotchSession[];
   config: NotchConfig;
-  /** Every agent that can have a cell, for the Settings picker. */
+  /** Every tool that can have a cell, for the Settings picker. */
   roster: { id: string; label: string }[];
   enhance: EnhanceStatus;
   /** False while IDE monitoring is not granted - sessions cannot be read. */

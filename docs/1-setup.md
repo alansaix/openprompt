@@ -30,23 +30,23 @@ the JavaScript bundle at build time, so anything you put there ships in
 plaintext inside the distributed app and can be read by unzipping it. A `.env`
 value and a hardcoded one are exactly as public as each other.
 
-| value                   | ships in the app | safe?                                                          |
-| ----------------------- | ---------------- | -------------------------------------------------------------- |
-| `VITE_GITHUB_CLIENT_ID` | yes              | yes — public identifier; the device flow has no secret         |
-| `OPENPROMPT_API_BASE`   | no               | Rust reads process env or project `.env` at startup (not Vite) |
+| value                   | ships in the app | safe?                                                  |
+| ----------------------- | ---------------- | ------------------------------------------------------ |
+| `VITE_GITHUB_CLIENT_ID` | yes              | yes — public identifier; the device flow has no secret |
 
-Signing in to OpenPrompt needs no configuration at all. `src-tauri/src/auth.rs`
-asks the website (`GET /api/desktop/auth-config`) which Cognito hosted-UI domain
-and app client to use, then runs authorization code + PKCE against it with
-`identity_provider=Google`. There is no client secret anywhere in the bundle, and
-the Google credentials live only in the Amplify backend of `openprompt-web`.
+The app opens without signing in, and nothing limits it on your own. The one
+OpenPrompt sign-in is Pithub's (Settings → Connections): the site
+(`GET <site>/api/desktop/auth-config`) says which Cognito hosted-UI domain and
+app client to use, and `pithub.rs` runs authorization code + PKCE against it.
+There is no client secret anywhere in the bundle.
 
 If your `.env` still has `VITE_GOOGLE_CLIENT_ID` or `VITE_GOOGLE_CLIENT_SECRET`,
 delete them — nothing reads them.
 
-Anything that bills you, signs something, or grants server-side access does not
-belong in the desktop bundle — put it behind the hosted API
-(`src-tauri/src/hosted.rs` → openprompt.tech).
+Anything that costs money, signs something, or grants server-side access does
+not belong in the desktop bundle — put it behind Pithub's backend, as Enhance
+and commit messages are (`src-tauri/src/hosted.rs` → the `pit` repo's
+`amplify/functions`).
 
 Release-signing secrets are the other half of that rule. The Apple Developer ID
 keys, the updater key and (eventually) the Windows certificate are
@@ -59,7 +59,14 @@ keys, the updater key and (eventually) the Windows certificate are
 
 ## App settings
 
-- **GitHub** — sign in so fetch/push can authenticate (GitHub no longer accepts
+Settings is split into Capture, Notch, Connections, Team, Appearance,
+Permissions and App (`settings-view.tsx`).
+
+- **Connections → OpenPrompt web** — the Pithub sign-in (push, pull, Enhance,
+  commit messages, teams). **Delete account** is here too: it deletes what Pit
+  pushed from every computer, the teams you own, the sign-in, and this
+  computer's OpenPrompt data, then restarts signed out.
+- **Connections → GitHub** — sign in so fetch/push can authenticate (GitHub no longer accepts
   passwords for git). **Connect with GitHub** runs the OAuth device flow: the
   browser opens, you approve a short code, and the token is stored in
   `~/.openprompt/github.json` — never in `store.json`. Needs
@@ -68,6 +75,13 @@ keys, the updater key and (eventually) the Windows certificate are
 - **Run on boot** — start OpenPrompt at login.
 - **Keep running in background** (default on) — closing the window keeps capture
   and the tray alive; quit from the menu-bar item.
+- **Team** — read only: your teams, your role, members, seats and whether the
+  plan is paid. Making teams, inviting and billing are on OpenPrompt web
+  (**Manage on the web**).
+- **App → Uninstall OpenPrompt** (`uninstall.rs`, type `uninstall` to confirm) —
+  removes prompt history, settings, sealed sign-ins and their key, the MCP
+  server and its notes in every IDE, the Claude Code hooks, the login item and
+  the app. OpenPrompt web is left as it is.
 
 ## Shipping a build (GitHub sign-in)
 
@@ -107,7 +121,9 @@ the way around a locked-down org.
 
 - Claude Desktop AX capture is macOS-only (`lsappinfo` + Accessibility +
   listen-only CGEventTap).
-- Transcript capture (Cursor, Claude Code, Codex, Antigravity) works on every
-  platform from the IDE's on-disk project folder.
+- Transcript capture (Cursor, Claude Code, Codex, Antigravity, VS Code, Copilot
+  CLI) works on every platform from the files each tool writes, whether it is
+  used in an IDE or in a terminal. OpenPrompt sends no prompt through any of
+  them.
 - Claude's closed Electron UI can't host an in-app button; the menu-bar item is
   the equivalent.

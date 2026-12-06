@@ -51,15 +51,21 @@ pub(super) fn load_offsets() -> HashMap<PathBuf, u64> {
         .collect()
 }
 
-fn save_offsets(states: &HashMap<PathBuf, FileState>) {
+/// Every transcript's place, as the offsets file holds it. Built under the
+/// lock and written after it: saving while the watcher held the mutex stalled
+/// every other transcript behind a disk write.
+fn offsets_body(states: &HashMap<PathBuf, FileState>) -> Option<String> {
     let map: HashMap<String, u64> = states
         .iter()
         .filter_map(|(p, st)| st.offset.map(|o| (p.to_string_lossy().into_owned(), o)))
         .collect();
-    let Ok(body) = serde_json::to_string(&map) else {
-        return;
-    };
-    persist_offsets(&body);
+    serde_json::to_string(&map).ok()
+}
+
+fn save_offsets(states: &HashMap<PathBuf, FileState>) {
+    if let Some(body) = offsets_body(states) {
+        persist_offsets(&body);
+    }
 }
 
 fn persist_offsets(body: &str) {
@@ -189,6 +195,37 @@ fn first_sight(path: &Path) -> FileState {
     }
 }
 
+/// Leave what `path` holds unread: its place moves to its end. `true` when
+/// there was something to leave.
+fn skip_to_end(path: &Path, st: &mut FileState) -> bool {
+    let len = std::fs::metadata(crate::paths::readable(path)).map_or(0, |m| m.len());
+    let unread = st.offset != Some(len) || !st.pending.is_empty() || st.skip_line;
+    *st = FileState {
+        offset: Some(len),
+        ..FileState::default()
+    };
+    unread
+}
+
+/// Monitoring is off, and off means off: what a tool writes meanwhile is not
+/// read now and not once monitoring is back on either. Left where it stopped,
+/// a transcript handed over every prompt typed in between the moment it was
+/// switched on again. Capture resumes with the next prompt typed after that;
+/// Rescan is how a user asks for the gap.
+fn skip_while_off(path: &Path, states: &States) -> bool {
+    let Ok(mut guard) = states.lock() else {
+        return false;
+    };
+    let skipped = skip_to_end(path, guard.entry(path.to_path_buf()).or_default());
+    drop(guard);
+    if skipped {
+        // The turn that was open is over as far as billing goes: what the
+        // transcript says next belongs to a prompt that was never read.
+        super::tokens::begin_turn(path, None);
+    }
+    skipped
+}
+
 /// Attribute the file writes an agent reported in one transcript line.
 static TRANSCRIPT_FOLDER: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
 
@@ -297,6 +334,7 @@ fn handle_path(path: &Path, states: &States) {
         return;
     };
     if !engine_on() {
+        skip_while_off(path, states);
         return;
     }
     let mut guard = match states.lock() {
@@ -307,17 +345,10 @@ fn handle_path(path: &Path, states: &States) {
         .entry(path.to_path_buf())
         .or_insert_with(|| first_sight(path));
     let lines = read_new_lines(path, st);
-    // Copy the offsets, then write them after the lock is gone. Saving while
-    // the watcher held the mutex stalled every other transcript behind a disk
-    // write.
     let offsets = if lines.is_empty() {
         None
     } else {
-        let map: HashMap<String, u64> = guard
-            .iter()
-            .filter_map(|(p, st)| st.offset.map(|o| (p.to_string_lossy().into_owned(), o)))
-            .collect();
-        serde_json::to_string(&map).ok()
+        offsets_body(&guard)
     };
     drop(guard);
     if let Some(body) = offsets {
@@ -359,8 +390,10 @@ fn handle_path(path: &Path, states: &States) {
                 .then(|| stored_prompt(&id, path))
                 .flatten();
             // VS Code's agent host keeps the request's tokens outside this log.
-            if let (Some(p), Some(ev)) = (stored, super::copilot::event_id(&v)) {
-                super::copilot::asked(path, p, ev);
+            if source == "vscode" {
+                if let (Some(p), Some(ev)) = (stored, super::copilot::event_id(&v)) {
+                    super::copilot::asked(path, p, ev);
+                }
             }
             super::tokens::begin_turn(path, stored);
             super::tokens::observe(source, path, &v, &mut billed);
@@ -619,6 +652,20 @@ fn note_folder_mention(_source: &str, transcript: &Path, raw: &str) {
 
 fn reconcile(states: &States) {
     if !engine_on() {
+        let mut skipped = false;
+        for root in transcript_roots().into_iter().filter(|r| r.exists()) {
+            for path in walkdir_jsonl(&root) {
+                if source_for(&path).is_some() {
+                    skipped |= skip_while_off(&path, states);
+                }
+            }
+        }
+        if skipped {
+            let offsets = states.lock().ok().and_then(|guard| offsets_body(&guard));
+            if let Some(body) = offsets {
+                persist_offsets(&body);
+            }
+        }
         return;
     }
     if let Ok(conn) = crate::db::open() {
@@ -880,5 +927,34 @@ mod tests {
         assert_eq!(read_new_lines(&p, &mut st), ["{\"c\":3}"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
 
+    /// Off means off: what a tool writes while monitoring is off is not read
+    /// once it is back on.
+    #[test]
+    fn what_is_written_while_monitoring_is_off_is_never_read() {
+        let dir = std::env::temp_dir().join(format!("op-watch-off-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.jsonl");
+        std::fs::write(&p, "{\"a\":1}\n").unwrap();
+        let append = |s: &str| {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+            f.write_all(s.as_bytes()).unwrap();
+        };
+        let mut st = FileState::default();
+        assert_eq!(read_new_lines(&p, &mut st), ["{\"a\":1}"]);
+        // nothing new: nothing to leave
+        assert!(!skip_to_end(&p, &mut st));
+        // written while off, the second line not finished yet
+        append("{\"b\":2}\n{\"c\":");
+        assert!(skip_to_end(&p, &mut st));
+        assert!(!skip_to_end(&p, &mut st));
+        // back on: the rest of the unfinished line, then the first whole one
+        append("3}\n{\"d\":4}\n");
+        assert_eq!(read_new_lines(&p, &mut st), ["3}", "{\"d\":4}"]);
+        // a transcript first seen while off starts at its end as well
+        let mut fresh = FileState::default();
+        assert!(skip_to_end(&p, &mut fresh));
+        assert!(read_new_lines(&p, &mut fresh).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

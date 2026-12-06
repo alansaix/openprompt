@@ -10,15 +10,15 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { PERMISSION_COPY, permissionKey, type PermissionKind } from '@/lib/legal';
-import { grantPermission, openUrl, PRIVACY_URL } from '@/store';
+import { grantPermission } from '@/store';
 
 /** Permission prompt: what is allowed, what can go wrong, and a first-class Decline. */
 export function PermissionDialog({
   open,
   kind,
-  /** Project or agent id, for the per-project and per-CLI permissions. */
+  /** Project id, for the per-project permission. */
   id,
-  /** Names the thing being allowed: a project name, a CLI label. */
+  /** Names the thing being allowed: a project name. */
   subject,
   onOpenChange,
   onGranted,
@@ -84,14 +84,7 @@ export function PermissionDialog({
           </div>
 
           <p className="text-sm text-muted-foreground">
-            You can take this back at any time in Settings › Permissions.{' '}
-            <button
-              type="button"
-              className="underline underline-offset-4 hover:text-foreground"
-              onClick={() => void openUrl(PRIVACY_URL).catch(() => {})}
-            >
-              Privacy Policy
-            </button>
+            You can take this back at any time in Settings › Permissions.
           </p>
         </div>
 

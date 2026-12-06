@@ -1,4 +1,4 @@
-//! Per-project instructions and file index; progress via `context-index` events.
+//! Per-project context and file index; progress via `context-index` events.
 
 use serde_json::{json, Value};
 
@@ -6,11 +6,10 @@ use crate::store::read_store;
 
 use super::{projects::get_store, INDEXING};
 
-/// Custom instructions and context / index switches. Each field is optional.
+/// Context and index switches. Each field is optional.
 #[tauri::command]
 pub fn set_project_context(
     id: String,
-    instructions: Option<String>,
     enabled: Option<bool>,
     index_on: Option<bool>,
 ) -> Result<Value, String> {
@@ -21,9 +20,6 @@ pub fn set_project_context(
             .iter_mut()
             .find(|p| p["id"].as_str() == Some(id.as_str()))
             .ok_or("Project not found")?;
-        if let Some(text) = instructions {
-            proj["instructions"] = json!(text.trim());
-        }
         if let Some(on) = enabled {
             proj["contextOn"] = json!(on);
         }
@@ -39,11 +35,10 @@ pub fn set_project_context(
 #[tauri::command(async)]
 pub fn get_context(project_id: String) -> Result<Value, String> {
     let store = read_store();
-    let (instructions, enabled) = crate::context::settings(&store, &project_id);
+    let enabled = crate::context::context_on(&store, &project_id);
     let index_on = crate::context::index_on(&store, &project_id);
     let conn = crate::db::open()?;
     let mut out = crate::context::summary(&conn, &store, &project_id);
-    out["instructions"] = json!(instructions);
     out["enabled"] = json!(enabled);
     out["indexOn"] = json!(index_on);
     Ok(out)
@@ -192,8 +187,7 @@ pub fn ide_index_status() -> Value {
 /// Register (or remove) the project index MCP server in every installed IDE.
 #[tauri::command(async)]
 pub fn ide_index_set(on: bool) -> Result<Value, String> {
-    if on {
-        crate::policy::check(crate::policy::Rule::ConnectApps)?;
-    }
+    // A CLI installed since the app started is on a PATH not read yet.
+    crate::tools::reload_login_path();
     crate::mcp::install::set(on)
 }

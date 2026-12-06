@@ -1,0 +1,191 @@
+// The hero demo's entry (vite.demo.config.ts): the real app, with Tauri's own
+// IPC mock answering every command from data.json, which the Pit site writes
+// from its example team. Read-only: what changes nothing is answered from it,
+// and anything else gets the store back.
+import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
+
+type Args = Record<string, unknown>;
+type Data = {
+  viewer: string;
+  store: { projects: { id: string; prompts: { id: string; favorite?: boolean }[] }[] };
+  changes: Record<string, unknown>;
+  usage: Record<string, unknown>;
+  pit: Record<string, unknown>;
+  pitShow: Record<string, unknown>;
+  git: Record<
+    string,
+    {
+      info: unknown;
+      log: unknown[];
+      branches: unknown;
+      diffs: Record<string, unknown>;
+      commitDiffs: Record<string, unknown>;
+    }
+  >;
+  gitProject: Record<string, unknown>;
+  monitoring: Record<string, unknown>;
+};
+
+const data: Data = await fetch('./data.json').then(r => r.json());
+const now = Date.now();
+const permissions = {
+  granted: Object.fromEntries([
+    ['ide', { grantedAt: now }],
+    ...data.store.projects.map(p => [`project:${p.id}`, { grantedAt: now }]),
+  ]),
+};
+const emptyDiff = (path: unknown) => ({ path: String(path), before: '', after: '' });
+const enhance = { available: true, busy: false, draft: '', source: '', outcome: '' };
+let revision = 0;
+
+function answer(cmd: string, args: Args = {}): unknown {
+  const repo = data.git[String(args.folder ?? '')];
+  const project = data.store.projects.find(p => p.id === args.projectId);
+  switch (cmd) {
+    case 'platform':
+      return 'macos';
+    case 'ax_trusted':
+      return true;
+    case 'get_store':
+      return data.store;
+    case 'store_revision':
+      return String(revision);
+    case 'get_prompts':
+      return [];
+    case 'get_changes':
+      return data.changes[String(args.promptId)] ?? [];
+    case 'get_usage':
+      return data.usage[String(args.projectId)];
+    case 'pit_status':
+      return data.pit[String(args.projectId)];
+    case 'pit_show':
+      return data.pitShow[`${args.projectId}:${args.batchId ?? 'main'}`];
+    case 'git_project':
+      return data.gitProject[String(args.projectId)];
+    case 'git_info':
+      return repo?.info ?? { folder: args.folder, isRepo: false, changed: 0, files: [] };
+    case 'git_log':
+      return repo?.log ?? [];
+    case 'git_branches':
+      return repo?.branches ?? { local: [], remote: [] };
+    case 'git_file_diff':
+      return repo?.diffs[String(args.path)] ?? emptyDiff(args.path);
+    case 'git_commit_file_diff':
+      return repo?.commitDiffs[`${args.commit}:${args.path}`] ?? emptyDiff(args.path);
+    case 'git_compare':
+      return { base: args.base, head: args.head, ahead: 0, behind: 0, commits: [] };
+    case 'monitored_tools':
+      return data.monitoring[String(args.projectId ?? '')] ?? data.monitoring[''];
+    case 'permission_status':
+      return permissions;
+    case 'detect_ides':
+      return {};
+    case 'pithub_status':
+      return {
+        url: 'https://openprompt.tech',
+        connected: true,
+        email: `${data.viewer.toLowerCase()}@example.com`,
+        lastSyncAt: now,
+        lastError: null,
+        parts: 0,
+        syncing: false,
+      };
+    case 'pithub_account':
+      return { projects: [], github: true };
+    case 'github_status':
+      return {
+        connected: true,
+        login: data.viewer.toLowerCase(),
+        name: data.viewer,
+        method: 'oauth',
+      };
+    case 'enhance_status':
+      return enhance;
+    case 'ide_index_status':
+      return { on: true, ides: [], problem: null, failed: [] };
+    case 'editors':
+      return [
+        { id: 'cursor', label: 'Cursor' },
+        { id: 'vscode', label: 'VS Code' },
+      ];
+    case 'team_action':
+      return { teams: [], invites: [], plan: { price: 4.9, members: 3, extraMember: 1.49 } };
+    case 'get_context':
+      return {
+        enabled: true,
+        indexOn: true,
+        promptCount: project?.prompts.length ?? 0,
+        changeFileCount: 0,
+        paths: [],
+        fileCount: 0,
+      };
+    case 'index_details':
+      return {
+        repos: [],
+        cap: 4000,
+        maxFileKb: 256,
+        roots: [],
+        outside: { files: 0, chars: 0, sample: [] },
+        saved: { prompts: { files: 0, chars: 0 } },
+        unplacedPrompts: 0,
+        total: { files: 0, chars: 0, chunks: 0 },
+      };
+    case 'notch_state':
+      return {
+        cells: [],
+        sessions: [],
+        config: {
+          visible: true,
+          y: 0.5,
+          size: 'medium',
+          edge: 'right',
+          agents: [],
+          snoozedUntil: 0,
+        },
+        roster: [],
+        enhance,
+        monitoring: true,
+        platform: 'macos',
+      };
+    case 'notch_set_config':
+      return args.config;
+    case 'plugin:app|version':
+      return '1.0.7';
+    case 'plugin:app|name':
+      return 'OpenPrompt';
+    case 'plugin:updater|check':
+      return null;
+    case 'plugin:window|is_visible':
+      return true;
+    case 'plugin:window|is_minimized':
+      return false;
+    case 'set_favorite':
+      for (const p of data.store.projects.flatMap(x => x.prompts)) {
+        if (p.id === args.id) p.favorite = !!args.favorite;
+      }
+      revision++;
+      return data.store;
+  }
+  return data.store;
+}
+
+mockWindows('main');
+mockIPC((cmd, args) => answer(cmd, args as Args), { shouldMockEvents: true });
+
+// Follow the site's light or dark theme while it is shown in an iframe.
+try {
+  const site = window.parent !== window ? window.parent.document.documentElement : null;
+  if (site) {
+    const follow = () => {
+      const theme = site.classList.contains('dark') ? 'dark' : 'light';
+      localStorage.setItem('theme', theme);
+      window.dispatchEvent(new StorageEvent('storage', { key: 'theme', newValue: theme }));
+    };
+    follow();
+    new MutationObserver(follow).observe(site, { attributes: true, attributeFilter: ['class'] });
+  }
+} catch {
+  // another origin's page: keep the app's own theme
+}
+
+await import('../src/main');

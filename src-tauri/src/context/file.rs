@@ -6,9 +6,9 @@ use serde_json::{json, Value};
 
 use crate::store::read_store;
 
-use super::bundle::{evolution, project_name, render_notes, render_work_log, tech_stack};
+use super::bundle::{evolution, project_name, render_work_log, tech_stack};
 use super::focus::{focused_digest, focused_files};
-use super::index::{index_on, settings};
+use super::index::{context_on, index_on};
 use super::walk::reindex;
 
 /// Workspace the user is currently typing in.
@@ -39,7 +39,7 @@ pub fn enhance_context(source: &str, draft: &str, budget: usize) -> Option<(Stri
     let conn = crate::db::open().ok()?;
     let folder = current_workspace(&store, &conn, source)?;
     let project = crate::store::project_for_folder(&store, &folder)?;
-    if !settings(&store, &project).1 {
+    if !context_on(&store, &project) {
         return None; // "Send with Enhance" is off for this project
     }
     // the hosted API and a one-shot CLI call have no tools to fetch the rest
@@ -47,36 +47,9 @@ pub fn enhance_context(source: &str, draft: &str, budget: usize) -> Option<(Stri
     Some((folder, with_files(&store, &project, &digest, draft, budget)))
 }
 
-/// Context for a request made inside a project (Agent Mode drafts, role briefs,
-/// commit messages): the live digest - goal, instructions, stack, and the work
-/// across every folder that `draft` is about - plus the indexed lines that
-/// match it. Empty when the project has context switched off.
-pub fn request_context(project_id: &str, draft: &str, budget: usize) -> String {
-    let store = read_store();
-    if !settings(&store, project_id).1 {
-        return String::new();
-    }
-    let digest =
-        focused_digest(project_id, draft, FOCUSED_DIGEST_BUDGET, false).unwrap_or_default();
-    with_files(&store, project_id, &digest, draft, budget)
-}
-
 /// A focused digest's share of an Enhance or request payload. Half the full
 /// digest's: it holds what the draft is about, not everything saved.
 const FOCUSED_DIGEST_BUDGET: usize = 6_000;
-
-/// The project's own instructions for the IDE the user is typing in, or for
-/// the project `folder` belongs to.
-pub fn instructions_for(source: &str, folder: Option<&str>) -> Option<String> {
-    let store = read_store();
-    let folder = match folder {
-        Some(f) if !f.is_empty() => f.to_string(),
-        _ => current_workspace(&store, &crate::db::open().ok()?, source)?,
-    };
-    let project = crate::store::project_for_folder(&store, &folder)?;
-    let (instructions, on) = settings(&store, &project);
-    (on && !instructions.is_empty()).then_some(instructions)
-}
 
 /// `digest`, trimmed, followed by the lines of the indexed files that match
 /// `draft` while `budget` allows and the project has its index switched on.
@@ -136,13 +109,11 @@ const MIN_FILE_EXCERPT: usize = 400;
 /// not a tour of the project.
 const MAX_RELEVANT_FILES: usize = 4;
 
-/// The project's saved context: goal and instructions, notes, stack, how the
-/// work evolved and where it left off - what Enhance, Agent Mode and the MCP
-/// server's `project_context` hand an agent.
+/// The project's saved context: stack, how the work evolved and where it left
+/// off — what Enhance and the MCP server's `project_context` hand an agent.
 pub fn ide_digest(project_id: &str) -> Result<String, String> {
     let store = read_store();
     let name = project_name(&store, project_id)?;
-    let (instructions, _) = settings(&store, project_id);
     let folders = crate::store::project_folders(&store, project_id);
     let conn = crate::db::open()?;
 
@@ -151,10 +122,6 @@ pub fn ide_digest(project_id: &str) -> Result<String, String> {
          OpenPrompt across chats and IDEs. Treat it as where the work already is - pick up \
          from it rather than starting over, and ask before redoing anything listed below.\n"
     );
-    if !instructions.is_empty() {
-        out.push_str(&format!("\n## Goal & instructions\n\n{instructions}\n"));
-    }
-    out.push_str(&render_notes(&conn, project_id));
     out.push_str(&tech_stack(&conn, project_id));
     out.push_str(&evolution(&conn, project_id, &folders));
     out.push_str(&render_work_log(&conn, project_id, &folders));
@@ -271,4 +238,3 @@ fn strip_pointer(p: &std::path::Path) -> bool {
         std::fs::write(p, rest + "\n").is_ok()
     }
 }
-

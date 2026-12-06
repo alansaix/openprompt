@@ -6,28 +6,6 @@ import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import type { GitFile } from '@/store';
 
-/** Brand marks per agent id; the dark ones are inverted on a dark background. */
-const AGENT_LOGOS: Record<string, { src: string; invertDark?: boolean }> = {
-  claude: { src: '/sources/claude.svg' },
-  codex: { src: '/sources/codex.svg', invertDark: true },
-  cursor: { src: '/sources/cursor.svg', invertDark: true },
-  antigravity: { src: '/sources/antigravity.svg' },
-  copilot: { src: '/sources/copilot.svg', invertDark: true },
-  openprompt: { src: '/logo-mark.png', invertDark: true },
-};
-
-export function AgentLogo({ id, className }: { id: string; className?: string }) {
-  const logo = AGENT_LOGOS[id];
-  if (!logo) return <span className={cn('size-4 shrink-0', className)} aria-hidden />;
-  return (
-    <img
-      src={logo.src}
-      alt=""
-      className={cn('size-4 shrink-0', logo.invertDark && 'dark:invert', className)}
-    />
-  );
-}
-
 const BADGE_TONES = {
   ok: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700! dark:text-emerald-400!',
   warn: 'border-amber-500/30 bg-amber-500/10 text-amber-700! dark:text-amber-400!',
@@ -66,8 +44,21 @@ export function PaneEmpty({
   );
 }
 
-export type SourceFilter =
-  'all' | 'claude' | 'cursor' | 'antigravity' | 'codex' | 'vscode' | 'agent';
+/**
+ * Every tool capture reads, by the source id its prompts carry, in the order
+ * the app lists them (`CAPTURE_TOOLS` in settings.rs). One id covers a tool's
+ * app and its CLI: `claude` is Claude Desktop and Claude Code.
+ */
+export const CAPTURE_SOURCES = [
+  'claude',
+  'cursor',
+  'antigravity',
+  'codex',
+  'vscode',
+  'copilot',
+] as const;
+export type CaptureSource = (typeof CAPTURE_SOURCES)[number];
+export type SourceFilter = 'all' | CaptureSource;
 export type DateSort = 'newest' | 'oldest';
 
 /** Horizontal toolbar row - matches Changes / Prompts filter bars. */
@@ -75,47 +66,104 @@ export const paneToolbarClass =
   'flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto overscroll-x-contain border-b px-3 py-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden';
 
 /** Settings / profile / project context - same scale as workspace UI. */
-export const settingsPageClass = 'mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 py-6 md:px-6';
+export const settingsPageClass = 'mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-8 md:px-8';
 
-/** One settings block: a title, a line of explanation, then the controls. */
+/**
+ * One settings block, as a card: the title sits above it, or - with no
+ * controls but an `action` - beside the action in a one-row card. `flush`
+ * drops the padding for a list of SettingsRows; `tone="danger"` marks what
+ * can't be undone. Used by Settings and Project settings only.
+ */
 export function SettingsSection({
   title,
   description,
   action,
   children,
+  flush,
+  tone,
 }: {
   title: ReactNode;
   description?: ReactNode;
   action?: ReactNode;
   children?: ReactNode;
+  flush?: boolean;
+  tone?: 'danger';
+}) {
+  const danger = tone === 'danger';
+  const heading = (
+    <div className="min-w-0">
+      <h2 className={cn('text-sm font-medium leading-snug', danger && 'text-destructive')}>
+        {title}
+      </h2>
+      {description ? (
+        <div className="mt-1 text-sm leading-relaxed text-muted-foreground">{description}</div>
+      ) : null}
+    </div>
+  );
+  const side = action ? <div className="shrink-0">{action}</div> : null;
+  const card = cn(
+    'rounded-xl border bg-card text-card-foreground',
+    danger && 'border-destructive/30'
+  );
+  if (!children) {
+    return (
+      <section className={cn(card, 'flex items-center justify-between gap-4 px-4 py-3')}>
+        {heading}
+        {side}
+      </section>
+    );
+  }
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex items-end justify-between gap-3 px-1">
+        {heading}
+        {side}
+      </div>
+      <div className={cn(card, flush ? 'divide-y' : 'p-4')}>{children}</div>
+    </section>
+  );
+}
+
+/** The quiet red button of a step that can't be undone (with `variant="outline"`). */
+export const settingsDangerButtonClass =
+  'border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive';
+
+/** One setting in a flush card: what it is on the left, its control on the right. */
+export function SettingsRow({
+  label,
+  description,
+  htmlFor,
+  children,
+}: {
+  label: ReactNode;
+  description?: ReactNode;
+  /** The control's id, so clicking the label works it. */
+  htmlFor?: string;
+  children?: ReactNode;
 }) {
   return (
-    <section className="flex flex-col gap-3">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-sm font-medium leading-snug">{title}</h2>
-          {description ? (
-            <div className="mt-1 text-sm leading-relaxed text-muted-foreground">{description}</div>
-          ) : null}
-        </div>
-        {action ? <div className="shrink-0">{action}</div> : null}
+    <div className="flex items-center justify-between gap-4 px-4 py-3">
+      <div className="min-w-0">
+        <label htmlFor={htmlFor} className="flex items-center gap-2 text-sm">
+          {label}
+        </label>
+        {description ? (
+          <p className="mt-0.5 text-sm leading-relaxed text-muted-foreground">{description}</p>
+        ) : null}
       </div>
-      {children}
-    </section>
+      {children ? <div className="shrink-0">{children}</div> : null}
+    </div>
   );
 }
 
 /** A row of exclusive choices, one track instead of a grid of cards. */
 export const settingsChoiceRowClass = 'grid gap-1 rounded-lg bg-muted/60 p-1';
 
-/** In-card section headings - same size as card titles. */
-export const settingsSectionTitleClass = 'text-base font-medium leading-snug';
-
 export const settingsFieldLabelClass = 'text-sm font-normal';
 
 export const settingsBodyTextClass = 'text-sm font-normal leading-relaxed text-muted-foreground';
 
-/** Exclusive choice tile — Appearance theme, Notch size/edge/weekly. */
+/** Exclusive choice tile — Appearance theme, Notch size and edge. */
 export function SettingsChoiceTile({
   active,
   icon,
@@ -155,18 +203,69 @@ export function SettingsChoiceTile({
   );
 }
 
-export const SOURCE_META: Record<string, { label: string; logo: string; invertDark?: boolean }> = {
-  claude: { label: 'Claude', logo: '/sources/claude.svg' },
-  cursor: { label: 'Cursor', logo: '/sources/cursor.svg', invertDark: true },
-  antigravity: { label: 'Antigravity', logo: '/sources/antigravity.svg' },
-  codex: { label: 'Codex', logo: '/sources/codex.svg', invertDark: true },
-  vscode: { label: 'VS Code', logo: '/sources/vscode.svg' },
-  agent: { label: 'Agent Mode', logo: '' },
+export const SOURCE_META: Record<
+  string,
+  {
+    label: string;
+    logo: string;
+    invertDark?: boolean;
+    /** Where the tool is used and still captured: its app, its extension, its CLI. */
+    covers?: string;
+  }
+> = {
+  claude: {
+    label: 'Claude',
+    logo: '/sources/claude.svg',
+    covers: 'Claude Code in the terminal, an IDE or the desktop app, and Cowork',
+  },
+  cursor: {
+    label: 'Cursor',
+    logo: '/sources/cursor.svg',
+    invertDark: true,
+    covers: 'The editor’s agent, and cursor-agent in the terminal',
+  },
+  antigravity: {
+    label: 'Antigravity',
+    logo: '/sources/antigravity.svg',
+    covers: 'The editor, the agent manager and its CLI',
+  },
+  codex: {
+    label: 'Codex',
+    logo: '/sources/codex.svg',
+    invertDark: true,
+    covers: 'Codex in the terminal, the IDE extension and the app',
+  },
+  vscode: {
+    label: 'VS Code',
+    logo: '/sources/vscode.svg',
+    covers: 'Copilot Chat in VS Code and VS Code Insiders',
+  },
+  copilot: {
+    label: 'Copilot CLI',
+    logo: '/sources/copilot.svg',
+    invertDark: true,
+    covers: 'GitHub Copilot in the terminal',
+  },
+  // Not captured any more: prompts the app's own Agent Mode once recorded.
+  agent: { label: 'Agent Mode', logo: '/logo-mark.png', invertDark: true },
 };
 
-export function sourceMeta(source: string) {
+export function sourceMeta(source: string): (typeof SOURCE_META)[string] {
   const key = source.trim().toLowerCase();
   return SOURCE_META[key] ?? { label: source || 'Unknown', logo: '' };
+}
+
+/** A capture source's own mark; an empty box of the same size when it has none. */
+export function SourceLogo({ source, className }: { source: string; className?: string }) {
+  const meta = sourceMeta(source);
+  if (!meta.logo) return <span className={cn('size-4 shrink-0', className)} aria-hidden />;
+  return (
+    <img
+      src={meta.logo}
+      alt=""
+      className={cn('size-4 shrink-0', meta.invertDark && 'dark:invert', className)}
+    />
+  );
 }
 
 export function folderBasename(path: string) {
@@ -200,15 +299,7 @@ export function groupFileChanges<T extends { folder?: string | null }>(
  * selected outline swap in place instead of changing the item's size.
  */
 export const sidebarItemClass =
-  'flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-left text-sm hover:bg-sidebar-accent/60';
-
-/** Agents / Recent chats — same type size as Git, Notes, and Captures. */
-export const sidebarSectionLabelClass =
-  'flex min-w-0 items-center gap-1 text-sm text-muted-foreground hover:text-foreground';
-
-/** Rows under those sections — one step smaller than Git / Notes. */
-export const sidebarNestedItemClass =
-  'flex w-full items-center gap-2 rounded-md border border-transparent py-1.5 pr-2 pl-5 text-left text-[13px] font-normal hover:bg-sidebar-accent/60';
+  'flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1 text-left text-sm hover:bg-sidebar-accent/60';
 
 export const STATUS_MARK: Record<
   GitFile['status'],

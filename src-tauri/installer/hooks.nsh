@@ -18,6 +18,37 @@
 !define MUI_HEADERIMAGE_RIGHT
 
 ; ---------------------------------------------------------------------------
+; Welcome and finish pages: words as window text, the logo at 1:1
+;
+; The sidebar bitmap is logo only. The name is in the page titles ("Welcome to
+; OpenPrompt Setup", "Completing OpenPrompt Setup") and the tagline goes here,
+; as real text, which stays sharp at any display scale where text drawn into a
+; bitmap blurs. The rest is MUI's stock welcome text.
+!define MUI_WELCOMEPAGE_TEXT "Capture prompts from your AI IDEs into local projects.$\r$\n$\r$\n$(MUI_TEXT_WELCOME_INFO_TEXT)"
+
+; MUI stretches the sidebar bitmap to fill its control, which grows with the
+; display scale (the installer is per-monitor DPI aware), so on anything but
+; 100% the logo was resampled - soft, and slightly squashed, since the control
+; does not grow evenly in both directions. Instead: load it at its own size
+; (NOSTRETCH), and give the control SS_CENTERIMAGE (0x200) so it neither shrinks
+; to the bitmap nor pins it top-left, but centres it and fills the rest with the
+; bitmap's corner pixel - the same white. OpenPromptGUIInit below swaps in the
+; sidebar drawn for the monitor's scale. The only nsDialogs bitmap control in
+; Tauri's template is this sidebar, on the welcome and finish pages.
+;
+; nsDialogs bakes the style into NSD_CreateBitmap when it is included, so the
+; style alone is not enough: NSD_CreateBitmap is rebuilt from it with nsDialogs'
+; own macro. MUI expands it later, when Tauri's template declares the pages.
+!define MUI_WELCOMEFINISHPAGE_BITMAP_NOSTRETCH
+!ifmacrodef __NSD_DefineControl
+  !define /redef __NSD_Bitmap_STYLE "${__NSD_Bitmap_STYLE}|0x00000200"
+  !undef NSD_CreateBitmap
+  !insertmacro __NSD_DefineControl Bitmap
+!else
+  !warning "nsDialogs changed: the installer sidebar logo will sit top-left, not centred"
+!endif
+
+; ---------------------------------------------------------------------------
 ; No icon in the installer's and uninstaller's title bars
 ;
 ; Both windows name the app in their title, and the icon beside it only ever
@@ -25,7 +56,7 @@
 ; bar has none (see hide_title_bar_icon in src/platform/windows/mod.rs). The
 ; taskbar keeps the icon either way: with nothing set on the window, it takes it
 ; from the setup.exe itself.
-!define MUI_CUSTOMFUNCTION_GUIINIT OpenPromptHideCaptionIcon
+!define MUI_CUSTOMFUNCTION_GUIINIT OpenPromptGUIInit
 !define MUI_CUSTOMFUNCTION_UNGUIINIT un.OpenPromptHideCaptionIcon
 
 !macro OPENPROMPT_HIDE_CAPTION_ICON
@@ -51,8 +82,27 @@
   Pop $0
 !macroend
 
-Function OpenPromptHideCaptionIcon
+Function OpenPromptGUIInit
   !insertmacro OPENPROMPT_HIDE_CAPTION_ICON
+  ; MUI's own GUI init, which runs just before this, extracted sidebar.bmp
+  ; (100%) to modern-wizard.bmp. Overwrite it with the sidebar drawn for this
+  ; monitor's scale, the largest not above it (110% gets the 100% one).
+  ; ponytail: chosen once, for the monitor the window opens on; dragging it
+  ; to a monitor at another scale keeps this logo, still sharp, just sized for
+  ; the first. 200% is the largest drawn; above that the logo is crisp but
+  ; smaller than the page around it.
+  Push $0
+  System::Call "user32::GetDpiForWindow(p $HWNDPARENT) i .r0"
+  ${If} $0 >= 192
+    File "/oname=$PLUGINSDIR\modern-wizard.bmp" "${__FILEDIR__}\sidebar-200.bmp"
+  ${ElseIf} $0 >= 168
+    File "/oname=$PLUGINSDIR\modern-wizard.bmp" "${__FILEDIR__}\sidebar-175.bmp"
+  ${ElseIf} $0 >= 144
+    File "/oname=$PLUGINSDIR\modern-wizard.bmp" "${__FILEDIR__}\sidebar-150.bmp"
+  ${ElseIf} $0 >= 120
+    File "/oname=$PLUGINSDIR\modern-wizard.bmp" "${__FILEDIR__}\sidebar-125.bmp"
+  ${EndIf}
+  Pop $0
 FunctionEnd
 
 Function un.OpenPromptHideCaptionIcon

@@ -196,6 +196,120 @@ fn api_user(token: &str) -> Result<Option<Value>, String> {
         .map_err(|e| format!("GitHub API response: {e}"))
 }
 
+// -- a team's access to the project's repositories ------------------------------
+//
+// A team project's private repositories are cloned by its members with their
+// own GitHub. The owner's app adds each member who linked a GitHub login as a
+// collaborator (`pithub_sync::share_repos`), and takes them off when they
+// leave; a member's app accepts the invitation before it clones (`restore`).
+
+/// One call to GitHub's REST API with the connected token: its status and JSON.
+fn rest(method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
+    let token = token().ok_or("Connect GitHub in Settings first.")?;
+    let req = ureq::http::Request::builder()
+        .method(method)
+        .uri(format!("https://api.github.com{path}"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", "OpenPrompt");
+    let agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+    let res = match body {
+        Some(b) => agent.run(
+            req.header("Content-Type", "application/json")
+                .body(b.to_string())
+                .map_err(|e| e.to_string())?,
+        ),
+        None => agent.run(req.body(()).map_err(|e| e.to_string())?),
+    }
+    .map_err(|e| format!("Couldn't reach GitHub: {e}"))?;
+    let status = res.status().as_u16();
+    let json = res.into_body().read_json::<Value>().unwrap_or(Value::Null);
+    Ok((status, json))
+}
+
+/// GitHub's reason for a refusal, in words a project owner can act on.
+fn refused(status: u16, v: &Value, repo: &str) -> String {
+    match status {
+        403 | 404 => {
+            format!("your GitHub account can't manage {repo}'s collaborators - only its admins can")
+        }
+        _ => v["message"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("GitHub returned HTTP {status}")),
+    }
+}
+
+/// Invite `login` to push to `repo` (`owner/name`). Already on it is done.
+pub fn add_collaborator(repo: &str, login: &str) -> Result<(), String> {
+    let (status, v) = rest(
+        "PUT",
+        &format!("/repos/{repo}/collaborators/{login}"),
+        Some(&json!({ "permission": "push" })),
+    )?;
+    match status {
+        201 | 204 => Ok(()),
+        _ => Err(refused(status, &v, repo)),
+    }
+}
+
+/// Take `login` off `repo`, with an invitation they have not accepted yet.
+pub fn remove_collaborator(repo: &str, login: &str) -> Result<(), String> {
+    let (status, invites) = rest(
+        "GET",
+        &format!("/repos/{repo}/invitations?per_page=100"),
+        None,
+    )?;
+    if status == 200 {
+        for i in invites.as_array().into_iter().flatten() {
+            if i["invitee"]["login"]
+                .as_str()
+                .is_some_and(|l| l.eq_ignore_ascii_case(login))
+            {
+                rest(
+                    "DELETE",
+                    &format!("/repos/{repo}/invitations/{}", i["id"]),
+                    None,
+                )?;
+            }
+        }
+    }
+    let (status, v) = rest(
+        "DELETE",
+        &format!("/repos/{repo}/collaborators/{login}"),
+        None,
+    )?;
+    match status {
+        204 | 404 => Ok(()),
+        _ => Err(refused(status, &v, repo)),
+    }
+}
+
+/// Accept the GitHub invitations to any of `repos` (`owner/name`) waiting for
+/// the connected account. Returns how many it accepted.
+pub fn accept_invitations(repos: &[&str]) -> Result<usize, String> {
+    let (status, invites) = rest("GET", "/user/repository_invitations?per_page=100", None)?;
+    if status != 200 {
+        return Ok(0);
+    }
+    let mut accepted = 0;
+    for i in invites.as_array().into_iter().flatten() {
+        let name = i["repository"]["full_name"].as_str().unwrap_or_default();
+        if repos.iter().any(|r| r.eq_ignore_ascii_case(name)) {
+            let (status, _) = rest(
+                "PATCH",
+                &format!("/user/repository_invitations/{}", i["id"]),
+                None,
+            )?;
+            accepted += usize::from(status == 204);
+        }
+    }
+    Ok(accepted)
+}
+
 /// Base64 (standard) for `Authorization: Basic …`.
 pub fn basic_auth_header(token: &str) -> String {
     let raw = format!("x-access-token:{token}");
@@ -206,4 +320,3 @@ fn b64(data: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(data)
 }
-

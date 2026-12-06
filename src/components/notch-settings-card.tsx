@@ -3,9 +3,7 @@
 import * as React from 'react';
 import { listen } from '@tauri-apps/api/event';
 import {
-  CircleDotIcon,
   CircleIcon,
-  CircleOffIcon,
   Maximize2Icon,
   Minimize2Icon,
   PanelLeftIcon,
@@ -34,7 +32,6 @@ import {
   type NotchEdge,
   type NotchSize,
   type NotchSnapshot,
-  type NotchWeeklyRing,
 } from '@/store';
 
 const SIZES: {
@@ -83,32 +80,6 @@ const EDGES: {
   },
 ];
 
-const WEEKLY: {
-  id: NotchWeeklyRing;
-  title: string;
-  description: string;
-  icon: React.ReactNode;
-}[] = [
-  {
-    id: 'off',
-    title: 'Off',
-    description: 'Only the main limit.',
-    icon: <CircleOffIcon className="size-4 text-primary" />,
-  },
-  {
-    id: 'inside',
-    title: 'Inside',
-    description: 'A thin inner ring.',
-    icon: <CircleDotIcon className="size-4 text-primary" />,
-  },
-  {
-    id: 'outside',
-    title: 'Outside',
-    description: 'A thin outer ring.',
-    icon: <CircleIcon className="size-4 text-primary" />,
-  },
-];
-
 export function NotchSettingsCard({ platform }: { platform: string }) {
   const [snap, setSnap] = React.useState<NotchSnapshot | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -130,7 +101,7 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
     return (
       <SettingsSection
         title="Usage notch"
-        description="A pill on the screen edge showing each agent's usage."
+        description="A pill on the screen edge showing each AI tool's usage."
       >
         <p className={settingsBodyTextClass}>Loading...</p>
       </SettingsSection>
@@ -151,13 +122,13 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
     }
   };
 
-  // An empty list shows every agent, so the first untick starts from all of them.
+  // An empty list shows every tool, so the first untick starts from all of them.
   const shown = (id: string) => cfg.agents.length === 0 || cfg.agents.includes(id);
-  const toggleAgent = (id: string, on: boolean) => {
+  const toggleTool = (id: string, on: boolean) => {
     const current = cfg.agents.length ? cfg.agents : snap.roster.map(a => a.id);
     const next = on ? [...new Set([...current, id])] : current.filter(a => a !== id);
     if (next.length === 0) {
-      toast('Keep at least one agent on the notch.');
+      toast('Keep at least one tool on the notch.');
       return;
     }
     const all = snap.roster.every(a => next.includes(a.id));
@@ -172,7 +143,7 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
     <>
       <SettingsSection
         title="Usage notch"
-        description="A pill on the screen edge showing each agent's usage."
+        description="A pill on the screen edge showing each AI tool's usage."
       >
         <div className="space-y-4">
           <div className="flex items-start gap-3">
@@ -217,7 +188,7 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
 
       <SettingsSection
         title="Display"
-        description="Size, which edge, and the weekly ring. Drag still moves the pill up or down."
+        description="Size and which edge. Drag still moves the pill up or down."
       >
         <div className="space-y-4">
           <div className="space-y-2">
@@ -256,42 +227,23 @@ export function NotchSettingsCard({ platform }: { platform: string }) {
               <p className={settingsBodyTextClass}>On Wayland, Left and Right may not apply.</p>
             )}
           </div>
-
-          <div className="space-y-2">
-            <p className={settingsFieldLabelClass}>Weekly limit ring</p>
-            <div className={cn(settingsChoiceRowClass, 'sm:grid-cols-3')}>
-              {WEEKLY.map(o => (
-                <SettingsChoiceTile
-                  key={o.id}
-                  active={cfg.weeklyRing === o.id}
-                  icon={o.icon}
-                  title={o.title}
-                  description={o.description}
-                  disabled={busy}
-                  onClick={() => void save({ weeklyRing: o.id })}
-                />
-              ))}
-            </div>
-          </div>
         </div>
       </SettingsSection>
 
-      <SettingsSection title="Agents on the notch" description="Which agents get a ring.">
+      <SettingsSection title="Tools on the notch" description="Which AI tools get a ring.">
         <div className="space-y-3">
           {snap.roster.length === 0 ? (
-            <p className={settingsBodyTextClass}>
-              Connect an agent CLI in Settings › Agents to give it a ring.
-            </p>
+            <p className={settingsBodyTextClass}>No AI tool set up on this machine yet.</p>
           ) : (
             snap.roster.map(a => (
               <div key={a.id} className="flex items-center gap-3">
                 <Checkbox
-                  id={`notch-agent-${a.id}`}
+                  id={`notch-tool-${a.id}`}
                   checked={shown(a.id)}
                   disabled={busy}
-                  onCheckedChange={v => toggleAgent(a.id, v === true)}
+                  onCheckedChange={v => toggleTool(a.id, v === true)}
                 />
-                <Label htmlFor={`notch-agent-${a.id}`} className={settingsFieldLabelClass}>
+                <Label htmlFor={`notch-tool-${a.id}`} className={settingsFieldLabelClass}>
                   {a.label}
                 </Label>
               </div>

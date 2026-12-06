@@ -12,11 +12,6 @@ export type PromptBlock =
 
 type Hit = { start: number; end: number; block: PromptBlock };
 
-/** True when the bubble should use the column width so code can scroll. */
-export function capturePromptIsWide(text: string): boolean {
-  return segmentPrompt(text).some(b => b.kind !== 'text' || b.text.includes('\n'));
-}
-
 export function segmentPrompt(text: string): PromptBlock[] {
   const src = text.replace(/\r\n/g, '\n');
   const hits = collect(src);

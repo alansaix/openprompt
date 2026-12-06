@@ -2,17 +2,15 @@ import { useEffect, useState } from 'react';
 import { useTheme } from 'next-themes';
 import {
   AppWindowIcon,
-  BotIcon,
-  CreditCardIcon,
-  GitBranchIcon,
+  CableIcon,
   MonitorIcon,
   MoonIcon,
   PanelRightIcon,
-  ScaleIcon,
   ScanTextIcon,
   ShieldIcon,
   SunIcon,
   type LucideIcon,
+  UsersIcon,
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
@@ -21,19 +19,15 @@ import { check } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { getVersion } from '@tauri-apps/api/app';
 
-import { AgentSetup } from '@/components/agent-setup';
 import { GithubCard } from '@/components/github-card';
+import { UninstallCard } from '@/components/danger-zone';
+import { PithubCard } from '@/components/pithub-card';
+import { TeamCard } from '@/components/team-card';
 import { IdeIndexCard } from '@/components/ide-index-card';
-import { LegalView } from '@/components/legal-view';
 import { NotchSettingsCard } from '@/components/notch-settings-card';
 import { PermissionsCard } from '@/components/permissions-card';
-import { PlanCard } from '@/components/plan-card';
-import { UsageSyncCard } from '@/components/usage-sync-card';
-import { TeamRulesCard } from '@/components/team-rules-card';
-import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
-import { Label } from '@/components/ui/label';
+import { SwitchToggle } from '@/components/ui/switch';
 import {
   Sidebar,
   SidebarContent,
@@ -46,78 +40,91 @@ import {
   SidebarProvider,
 } from '@/components/ui/sidebar';
 import {
+  CAPTURE_SOURCES,
   SettingsChoiceTile,
+  SettingsRow,
   SettingsSection,
-  settingsBodyTextClass,
+  SourceLogo,
   settingsChoiceRowClass,
-  settingsFieldLabelClass,
   settingsPageClass,
+  sourceMeta,
 } from '@/components/workspace/shared';
 import { cn } from '@/lib/utils';
 import { getStore, saveSettings, type Settings, type Store } from '@/store';
 
-/** The Settings page: appearance, Enhance/Commit, GitHub, capture, app behaviour. */
-const CAPTURE_SOURCES = [
-  ['claude', 'Claude Desktop'],
-  ['cursor', 'Cursor'],
-  ['antigravity', 'Antigravity'],
-  ['codex', 'Codex'],
-  ['vscode', 'VS Code'],
-] as const;
-
 export type SettingsNavId =
-  | 'plan'
-  | 'agents'
-  | 'capture'
-  | 'notch'
-  | 'appearance'
-  | 'app'
-  | 'github'
-  | 'permissions'
-  | 'privacy';
+  'capture' | 'notch' | 'appearance' | 'app' | 'hub' | 'team' | 'permissions';
 
-const SETTINGS_NAV: { id: SettingsNavId; label: string; icon: LucideIcon }[] = [
-  { id: 'plan', label: 'Plan', icon: CreditCardIcon },
-  { id: 'agents', label: 'Agents', icon: BotIcon },
-  { id: 'capture', label: 'Capture', icon: ScanTextIcon },
-  { id: 'notch', label: 'Notch', icon: PanelRightIcon },
-  { id: 'appearance', label: 'Appearance', icon: SunIcon },
-  { id: 'app', label: 'App', icon: AppWindowIcon },
-  { id: 'github', label: 'GitHub', icon: GitBranchIcon },
-  { id: 'permissions', label: 'Permissions', icon: ShieldIcon },
-  { id: 'privacy', label: 'Privacy', icon: ScaleIcon },
+const SETTINGS_NAV: { id: SettingsNavId; label: string; about: string; icon: LucideIcon }[] = [
+  {
+    id: 'capture',
+    label: 'Capture',
+    about: 'What OpenPrompt reads, and from which tools.',
+    icon: ScanTextIcon,
+  },
+  {
+    id: 'notch',
+    label: 'Notch',
+    about: 'The usage pill on the edge of your screen.',
+    icon: PanelRightIcon,
+  },
+  {
+    id: 'hub',
+    label: 'Connections',
+    about: 'The accounts OpenPrompt signs in to.',
+    icon: CableIcon,
+  },
+  {
+    id: 'team',
+    label: 'Team',
+    about: 'Share a project with the people you work with.',
+    icon: UsersIcon,
+  },
+  { id: 'appearance', label: 'Appearance', about: 'How OpenPrompt looks.', icon: SunIcon },
+  { id: 'permissions', label: 'Permissions', about: 'What OpenPrompt may read.', icon: ShieldIcon },
+  {
+    id: 'app',
+    label: 'App',
+    about: 'Startup, updates, and removing OpenPrompt.',
+    icon: AppWindowIcon,
+  },
 ];
 
+/** The Settings page: capture, the notch, appearance, app behaviour, Pithub and GitHub, permissions. */
 export function SettingsView({
   settings,
   onSaved,
   onStartTour,
-  initialSection = 'plan',
+  initialSection = 'capture',
 }: {
   settings?: Settings;
   onSaved: (s: Store) => void;
   /** Run the welcome guide again, whatever became of it the first time. */
   onStartTour: () => void;
-  /** Deep link target, e.g. the nav's "Connect to OpenPrompt". */
+  /** Deep link target, e.g. the workspace's way to the capture switches. */
   initialSection?: SettingsNavId;
 }) {
   const s: Settings = settings ?? { autostart: false, background: true };
   const { theme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
   const [section, setSection] = useState<SettingsNavId>(initialSection);
+  const current = SETTINGS_NAV.find(n => n.id === section) ?? SETTINGS_NAV[0];
   // A deep link while Settings is already open still moves to its section.
   useEffect(() => setSection(initialSection), [initialSection]);
   // Stored settings can predate either key (onboarding writes only `sources`),
   // so the displayed value falls back to the same defaults the backend uses.
   const autostartOn = s.autostart === true;
   const backgroundOn = s.background !== false;
-  // A team can keep capture on: a switch that is on cannot be turned off.
-  const captureLocked = !useTeamRules().can('changeCapture');
   const [platform, setPlatform] = useState('');
+  /** Which tools are on this machine; a tool is assumed present until this says otherwise. */
+  const [found, setFound] = useState<Record<string, boolean>>({});
   useEffect(() => {
     setMounted(true);
     invoke<string>('platform')
       .then(setPlatform)
+      .catch(() => {});
+    invoke<Record<string, boolean>>('detect_ides')
+      .then(setFound)
       .catch(() => {});
   }, []);
   const save = async (patch: Partial<Settings>) => {
@@ -141,6 +148,7 @@ export function SettingsView({
       <Sidebar collapsible="none" className="border-r" role="navigation" aria-label="Settings">
         <SidebarContent>
           <SidebarGroup>
+            <p className="px-2 pt-2 pb-3 text-base font-semibold tracking-tight">Settings</p>
             <SidebarGroupContent>
               <SidebarMenu>
                 {SETTINGS_NAV.map(item => (
@@ -161,36 +169,15 @@ export function SettingsView({
       </Sidebar>
       <SidebarInset className="min-h-0 overflow-y-auto overscroll-none">
         <div className={settingsPageClass}>
-          {section === 'plan' && (
-            <>
-              <PlanCard />
-              <TeamRulesCard />
-            </>
-          )}
-
-          {section === 'agents' && (
-            <>
-              <SettingsSection
-                title="Agent CLIs"
-                description="Connect a CLI to OpenPrompt to use it in the chat. Nothing is downloaded."
-              >
-                <AgentSetup />
-              </SettingsSection>
-              <SettingsSection
-                title="Enhance & Commit"
-                description="Use a connected CLI, or the OpenPrompt API."
-              >
-                <AgentSetup showRoster={false} onFeature={patch => void save(patch)} />
-              </SettingsSection>
-              <IdeIndexCard />
-            </>
-          )}
-
+          <header className="px-1">
+            <h1 className="text-xl font-semibold tracking-tight">{current.label}</h1>
+            <p className="mt-1 text-sm text-muted-foreground">{current.about}</p>
+          </header>
           {section === 'notch' && <NotchSettingsCard platform={platform} />}
 
           {section === 'appearance' && (
             <>
-              <SettingsSection title="Appearance" description="Light, dark, or match the system.">
+              <SettingsSection title="Theme" description="Light, dark, or match the system.">
                 <div className={cn(settingsChoiceRowClass, 'sm:grid-cols-3')}>
                   <SettingsChoiceTile
                     active={mounted && theme === 'light'}
@@ -217,7 +204,7 @@ export function SettingsView({
               </SettingsSection>
               <SettingsSection
                 title="Tour"
-                description="Walk through each tab, then connecting an agent."
+                description="Walk through each tab of a project."
                 action={
                   <Button variant="outline" size="sm" onClick={onStartTour}>
                     Start tour
@@ -229,122 +216,115 @@ export function SettingsView({
 
           {section === 'app' && (
             <>
-              <SettingsSection title="App behavior" description="Startup and closing the window.">
-                <div className="space-y-4">
-                  <div className="flex items-start gap-3">
-                    <Checkbox
-                      id="autostart"
-                      checked={autostartOn}
-                      onCheckedChange={v => save({ autostart: v === true })}
-                    />
-                    <div className="space-y-1">
-                      <Label htmlFor="autostart" className={settingsFieldLabelClass}>
-                        Run on boot
-                      </Label>
-                      <p className={settingsBodyTextClass}>Launch at login.</p>
-                    </div>
-                  </div>
-                  <div className="flex items-start gap-3">
-                    <Checkbox
-                      id="background"
-                      checked={backgroundOn}
-                      onCheckedChange={v => save({ background: v === true })}
-                    />
-                    <div className="space-y-1">
-                      <Label htmlFor="background" className={settingsFieldLabelClass}>
-                        Keep running in background
-                      </Label>
-                      <p className={settingsBodyTextClass}>
-                        Stay in the menu bar when this window closes.
-                      </p>
-                    </div>
-                  </div>
-                </div>
+              <SettingsSection title="Behavior" flush>
+                <SettingsRow label="Run on boot" description="Launch at login." htmlFor="autostart">
+                  <SwitchToggle
+                    id="autostart"
+                    checked={autostartOn}
+                    onCheckedChange={v => save({ autostart: v })}
+                  />
+                </SettingsRow>
+                <SettingsRow
+                  label="Keep running in background"
+                  description="Stay in the menu bar when this window closes."
+                  htmlFor="background"
+                >
+                  <SwitchToggle
+                    id="background"
+                    checked={backgroundOn}
+                    onCheckedChange={v => save({ background: v })}
+                  />
+                </SettingsRow>
               </SettingsSection>
-              <UsageSyncCard />
               <UpdatesCard />
+              <UninstallCard />
             </>
           )}
 
-          {section === 'github' && <GithubCard />}
+          {/* Both accounts the app signs in to: Pithub for pit, GitHub for git. */}
+          {section === 'hub' && (
+            <>
+              <PithubCard />
+              <GithubCard />
+            </>
+          )}
+
+          {section === 'team' && <TeamCard />}
 
           {section === 'permissions' && (
-            <PermissionsCard
-              kinds={['ide', 'cli']}
-              description="Connected CLIs and IDE monitoring. Revoke asks again next time."
-            />
+            <PermissionsCard kinds={['ide', 'project']} title="Access" />
           )}
 
           {section === 'capture' && (
             <>
               <SettingsSection
                 title="Capture engines"
-                description="How prompts are saved from your IDEs."
+                description="How OpenPrompt reads what you type."
+                flush
               >
-                <div className="space-y-4">
-                  <div className="flex items-start gap-3">
-                    <Checkbox
-                      id="engine-disk"
-                      checked={s.engines?.disk !== false}
-                      disabled={captureLocked && s.engines?.disk !== false}
-                      title={captureLocked ? LOCKED_BY_TEAM : undefined}
-                      onCheckedChange={v => save({ engines: { ...s.engines, disk: v === true } })}
-                    />
-                    <div className="space-y-1">
-                      <Label htmlFor="engine-disk" className={settingsFieldLabelClass}>
-                        IDE transcripts
-                      </Label>
-                      <p className={settingsBodyTextClass}>Watch on-disk chat logs.</p>
-                    </div>
-                  </div>
-                  <div className="flex items-start gap-3">
-                    <Checkbox
-                      id="engine-ax"
-                      checked={s.engines?.ax !== false}
-                      disabled={captureLocked && s.engines?.ax !== false}
-                      title={captureLocked ? LOCKED_BY_TEAM : undefined}
-                      onCheckedChange={v => save({ engines: { ...s.engines, ax: v === true } })}
-                    />
-                    <div className="space-y-1">
-                      <Label htmlFor="engine-ax" className={settingsFieldLabelClass}>
-                        Enhance (accessibility)
-                      </Label>
-                      <p className={settingsBodyTextClass}>
-                        Tray Enhance only.
-                        {platform === 'macos' && ' Needs Accessibility on this Mac.'}
-                        {platform === 'linux' && ' Needs python3-gi and AT-SPI.'}
-                      </p>
-                    </div>
-                  </div>
-                </div>
+                <SettingsRow
+                  label="Session files"
+                  description="Where captured prompts come from."
+                  htmlFor="engine-disk"
+                >
+                  <SwitchToggle
+                    id="engine-disk"
+                    checked={s.engines?.disk !== false}
+                    onCheckedChange={v => save({ engines: { ...s.engines, disk: v } })}
+                  />
+                </SettingsRow>
+                <SettingsRow
+                  label="Enhance (accessibility)"
+                  description={
+                    <>
+                      Tray Enhance only.
+                      {platform === 'macos' && ' Needs Accessibility on this Mac.'}
+                      {platform === 'linux' && ' Needs python3-gi and AT-SPI.'}
+                    </>
+                  }
+                  htmlFor="engine-ax"
+                >
+                  <SwitchToggle
+                    id="engine-ax"
+                    checked={s.engines?.ax !== false}
+                    onCheckedChange={v => save({ engines: { ...s.engines, ax: v } })}
+                  />
+                </SettingsRow>
               </SettingsSection>
               <SettingsSection
-                title="Capture sources"
-                description="Which apps save prompts to the active project."
+                title="Monitored tools"
+                description="The tools to capture prompts from."
+                flush
               >
-                <div className="space-y-3">
-                  {CAPTURE_SOURCES.map(([key, label]) => (
-                    <div key={key} className="flex items-center gap-3">
-                      <Checkbox
+                {CAPTURE_SOURCES.map(key => {
+                  const meta = sourceMeta(key);
+                  return (
+                    <SettingsRow
+                      key={key}
+                      htmlFor={`src-${key}`}
+                      label={
+                        <>
+                          <SourceLogo source={key} />
+                          {meta.label}
+                          {found[key] === false && (
+                            <span className="text-xs text-muted-foreground">Not installed</span>
+                          )}
+                        </>
+                      }
+                      description={meta.covers}
+                    >
+                      <SwitchToggle
                         id={`src-${key}`}
                         checked={s.sources?.[key] !== false}
-                        disabled={captureLocked && s.sources?.[key] !== false}
-                        title={captureLocked ? LOCKED_BY_TEAM : undefined}
-                        onCheckedChange={v =>
-                          save({ sources: { ...s.sources, [key]: v === true } })
-                        }
+                        onCheckedChange={v => save({ sources: { ...s.sources, [key]: v } })}
                       />
-                      <Label htmlFor={`src-${key}`} className={settingsFieldLabelClass}>
-                        {label}
-                      </Label>
-                    </div>
-                  ))}
-                </div>
+                    </SettingsRow>
+                  );
+                })}
               </SettingsSection>
+              <IdeIndexCard />
             </>
           )}
-
-          {section === 'privacy' && <LegalView />}
         </div>
       </SidebarInset>
     </SidebarProvider>
@@ -381,16 +361,11 @@ function UpdatesCard() {
     <SettingsSection
       title="Updates"
       description={version ? `Version ${version}.` : 'Check for a newer version.'}
-    >
-      <Button
-        variant="outline"
-        size="sm"
-        className="w-48 shrink-0"
-        disabled={busy}
-        onClick={() => void run()}
-      >
-        {busy ? 'Checking...' : 'Check for updates'}
-      </Button>
-    </SettingsSection>
+      action={
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => void run()}>
+          {busy ? 'Checking…' : 'Check for updates'}
+        </Button>
+      }
+    />
   );
 }

@@ -31,15 +31,13 @@ fn wipe_without_projects() {
         Ok(rows) => log_line(&format!("no projects: wiped {rows} leftover rows")),
         Err(e) => log_line(&format!("no projects: wipe failed: {e}")),
     }
-    let swept = crate::prompt_git::drop_orphans(&[]) + crate::agents::drop_orphan_sessions(&[]);
+    let swept = crate::prompt_git::drop_orphans(&[]) + crate::legacy::drop_orphans(&[]);
     if swept > 0 {
         log_line(&format!("no projects: swept {swept} orphaned folders"));
     }
 }
 
 fn scan_forever() -> ! {
-    // Where each watched folder's repository stood on the last tick.
-    let mut tips: std::collections::HashMap<String, Option<String>> = Default::default();
     loop {
         std::thread::sleep(std::time::Duration::from_secs(15));
         let store = read_store();
@@ -64,18 +62,10 @@ fn scan_forever() -> ! {
             if crate::track::scan_in_project(&conn, &folder, &project).unwrap_or(0) > 0 {
                 mark_dirty(&project);
             }
-            // A commit, checkout or reset, in the app or a terminal: the prompts
-            // it carried count as committed on the website now.
-            let tip = crate::git::tip(&folder);
-            if tips.get(&folder).is_some_and(|was| *was != tip) {
-                crate::usage_sync::changed();
-            }
-            tips.insert(folder, tip);
         }
         let _ = crate::track::seal_idle_prompts(&conn);
         crate::store::purge_unassigned(&conn);
         gc_orphans(&conn, &store);
-        sync_locked_indexes(&conn, &store);
 
         // Rebuild stale indexes once per tick; rewrite the context file.
         for project in take_dirty() {
@@ -103,47 +93,6 @@ fn scan_forever() -> ! {
     }
 }
 
-/// Locked-project ids whose index was dropped, so they can be rebuilt on unlock.
-// ponytail: in-memory, so a restart while a project is locked forgets it.
-// Rebuild then waits for the next dirty mark.
-static PURGED: std::sync::Mutex<std::collections::BTreeSet<String>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
-
-/// Drop the index of every locked project, and restore the ones that came back.
-fn sync_locked_indexes(conn: &rusqlite::Connection, store: &Value) {
-    let locked = crate::store::locked_project_ids(store, crate::account::lock_limit());
-    let Ok(mut purged) = PURGED.lock() else {
-        return;
-    };
-
-    for id in &locked {
-        if purged.contains(id) {
-            continue; // already dropped; nothing rebuilds it while it stays locked
-        }
-        match crate::context::purge_index(conn, id) {
-            Ok(rows) => {
-                if rows > 0 {
-                    log_line(&format!("locked {id}: dropped {rows} indexed files"));
-                }
-                purged.insert(id.clone());
-            }
-            Err(e) => log_line(&format!("locked {id}: could not drop the index: {e}")),
-        }
-    }
-
-    // Unlocked again: re-index from sources that were never touched.
-    let restored: Vec<String> = purged
-        .iter()
-        .filter(|id| !locked.iter().any(|l| l == *id))
-        .cloned()
-        .collect();
-    for id in restored {
-        purged.remove(&id);
-        log_line(&format!("unlocked {id}: re-indexing"));
-        mark_dirty(&id);
-    }
-}
-
 /// Projects whose index and context file no longer match reality.
 // ponytail: id set, not event queue — rebuild is idempotent and collapses.
 static DIRTY: std::sync::Mutex<std::collections::BTreeSet<String>> =
@@ -159,13 +108,10 @@ pub fn mark_dirty(project_id: &str) {
     }
 }
 
-/// A deleted project: no pending re-index, nothing to restore on unlock.
+/// A deleted project: no pending re-index.
 pub fn forget(project_id: &str) {
     if let Ok(mut d) = DIRTY.lock() {
         d.remove(project_id);
-    }
-    if let Ok(mut p) = PURGED.lock() {
-        p.remove(project_id);
     }
 }
 

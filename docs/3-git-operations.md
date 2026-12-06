@@ -1,7 +1,8 @@
 # Git operations - technology stack and how the code works
 
-The repository half of Git Mode: the branch toolbar, the Changes and History
-tabs, commit-message generation, and the GitHub connection. Prompt capture,
+The sidebar's **Repos** tab: the repository list, the branch toolbar, the
+Changes and History tabs, commit-message generation, and the GitHub connection.
+Git works in any repository on the list, whether or not a project monitors it. Prompt capture,
 indexing and Enhance are documented in [`2-git-mode.md`](./2-git-mode.md).
 
 ```
@@ -28,9 +29,35 @@ project-workspace.tsx (toolbar · 5s poll)      changes-pane / history-pane / di
 | Env hardening   | `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`                                                                               | No hanging prompts, no lock contention with the IDE |
 | GitHub auth     | OAuth **device flow** (`github.com/login/device/code`) or pasted PAT; `ureq` for the API calls                                | Push/fetch/clone on private repos                   |
 | Token storage   | `~/.openprompt/github.json`, `0o600`, atomic tmp+rename                                                                       | Kept out of `store.json`                            |
-| Commit messages | Connected agent CLI over ACP → hosted `openprompt.tech` API → prompt-history heuristic                                        | Three-level fallback                                |
+| Commit messages | Claude on Pithub (`generateCommitMessage`) → prompt-history heuristic                                                         | Two-level fallback                                  |
 | Frontend        | React 19, shadcn/ui (base-ui), custom SVG commit graph (`src/lib/commit-graph.ts`)                                            | Toolbar, panes, history rail                        |
 | Diff rendering  | Hand-rolled unified diff (`diff-sheet.tsx`): common prefix/suffix trim + LCS (capped at `m*n ≤ 250 000`), collapsible context | No external diff library                            |
+
+## 0. The repository list (`commands/projects.rs`, `store.rs`)
+
+A repository is added first, on its own: the welcome screen and the Repos
+tab's **Add repository** open the Create dialog in its `repo` mode (new
+repository, existing folder, or clone), which ends in `add_repo`. Nothing in a
+repository is monitored until a project takes it.
+
+| Command       | What it does                                                                                           |
+| ------------- | ------------------------------------------------------------------------------------------------------ |
+| `add_repo`    | Puts a folder on the list (`store.json` → `repos`). The folder is canonicalised like a project folder. |
+| `remove_repo` | Takes it off the list. The folder on disk is not touched. Refused while a project monitors it.         |
+| `get_store`   | Returns `repos`: the stored list, then any project folder not on it (`store::repo_list`).              |
+
+A project's folders are always on the list, so projects made before the list
+existed need no migration. A folder that leaves a project, or whose project is
+deleted, stays on the list (`store::keep_repos`): leaving a project only ends
+the monitoring. One project monitors a repository (`folder_owner`), so a
+repository's row shows that project or "No project", and its menu offers
+**Open project**, or **Monitor in a project** with the projects to pick from,
+**New project…** and **Remove from list**.
+
+A new project is made from repositories: the Create dialog asks for a name
+and lists the repositories no project monitors yet, and the ticked ones become
+its folders. It has no routes of its own. **Add repository** in it opens the
+`repo` step, and comes back with what that step added, ticked.
 
 ## 1. Reading repository state (`src-tauri/src/git.rs`)
 
@@ -41,14 +68,14 @@ config via `GIT_CONFIG_KEY_0=http.https://github.com/.extraheader` /
 That is the whole auth story - no credential helper, no URL rewriting, scoped
 to `github.com` over HTTPS.
 
-| Command                | Implementation                                                                  | Returns                                                                                                          |
-| ---------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `git_info`             | `status --porcelain=v1 -b -z` + repo root, prefix, origin URL, stash count      | `GitInfo`: branch, upstream, ahead/behind, per-file `x`/`y` status letters, staged/untracked/conflicted flags    |
-| `git_log`              | one `git log --numstat --topo-order -n 50` with `%x1e`/`%x1f` record separators | `GitCommit[]`: hash, author, timestamp (ms), refs, **full parent hashes**, subject, body, per-file added/removed |
-| `git_branches`         | `branch` / `branch -r` with a custom format + default-branch detection          | `{ current, default, local[], remote[] }`                                                                        |
-| `git_file_diff`        | `show HEAD:<path>` vs the file on disk                                          | text `{before, after}`, image `{beforeB64, afterB64, mime}`, or size-only for other binaries                     |
-| `git_commit_file_diff` | `show <commit>^:<path>` vs `show <commit>:<path>`                               | same shape                                                                                                       |
-| `git_project`          | `git_info` across all project folders                                           | aggregate totals                                                                                                 |
+| Command                | Implementation                                                                                                      | Returns                                                                                                          |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `git_info`             | `status --porcelain=v1 -b -z` + repo root, prefix, origin URL, stash count                                          | `GitInfo`: branch, upstream, ahead/behind, per-file `x`/`y` status letters, staged/untracked/conflicted flags    |
+| `git_log`              | one `git log --numstat --topo-order -n 50` with `%x1e`/`%x1f` record separators                                     | `GitCommit[]`: hash, author, timestamp (ms), refs, **full parent hashes**, subject, body, per-file added/removed |
+| `git_branches`         | `branch` / `branch -r` with a custom format + default-branch detection                                              | `{ current, default, local[], remote[] }`                                                                        |
+| `git_file_diff`        | `show HEAD:<path>` vs the file on disk                                                                              | text `{before, after}`, image `{beforeB64, afterB64, mime}`, or size-only for other binaries                     |
+| `git_commit_file_diff` | `show <commit>^:<path>` vs `show <commit>:<path>`                                                                   | same shape                                                                                                       |
+| `git_project`          | `git_info` across all project folders (the window no longer calls it: the Repos tab asks `git_info` per repository) | aggregate totals                                                                                                 |
 
 Errors go through `friendly_error`: auth failures become "Connect GitHub in
 Settings…" (no token) or "GitHub sign-in failed - reconnect in Settings."
@@ -98,32 +125,28 @@ a project folder.
 The Sparkles button in the commit form. The diff is built by `git::diff`:
 `git diff HEAD` for tracked files (or `--cached` on an unborn branch) plus
 synthetic patches for untracked files, truncated at 48 k chars total / 4 k per
-new file. The project's context comes along: `context::request_context` gives
-the instructions, the digest and the indexed files the diff touches, from every
-folder of the project. Then `acp::oneshot` runs the providers in the order
-"Prioritize OpenPrompt" decides (on Pro and Team the hosted route first, unless
-it just hit a limit), continuing past one that is out of quota when "Continue
-when quota runs out" is on:
+new file. Then two routes, in order:
 
-1. **Agent** - when `commitAgent` is on: `acp::commit_message` sends the diff
-   and the context to a connected CLI (the diff is unpublished source; it never
-   leaves the machine). Reply is split into summary + description
-   (`split_message` strips fences, quotes and lead-ins).
-2. **Hosted API** - `POST openprompt.tech/api/desktop/commit` with the base64
-   diff, led by the project's instructions as diff comments
-   (`acp::diff_with_conventions`) so commit-message rules in them are honoured.
-3. **Prompt history** - `suggest_from_prompts` joins the `prompts` and
+1. **Pithub** - the `generateCommitMessage` query on Pithub's data API
+   (`hosted.rs`), asked with the Pithub sign-in: Claude on Bedrock writes it
+   from the diff, led by the project's instructions as diff comments
+   (`diff_with_conventions`) so commit-message rules in them are honoured. No
+   quota. There is no local model and no CLI route, so this is the only one
+   that reads the diff. Not connected to Pithub, it falls through to 2.
+2. **Prompt history** - `suggest_from_prompts` joins the `prompts` and
    `changes` tables for the selected paths: the newest matching prompt becomes
    the summary (≤ 72 chars), others become bullets; with no matching prompts
-   it degrades to `Update <path>` / `Update N files`.
+   it degrades to `Update <path>` / `Update N files`. Nothing leaves the
+   machine on this route.
 
-The response says which source answered (`source: "agent" | "api" |
-"prompts"`) and carries the agent's error when it fell back - the UI shows
-that reason honestly instead of pretending the fallback was the plan.
+The response says which source answered (`source: "api" | "prompts"`) and
+carries Pithub's error when it fell back - the UI shows that reason
+honestly instead of pretending the fallback was the plan.
 
 ## 5. Frontend
 
-- **Toolbar** (`project-workspace.tsx`) - resizable segments: folder picker,
+- **Toolbar** (`project-workspace.tsx`) - shown on the Repos tab. The
+  repository is picked in the sidebar; the resizable segments are the
   branch dropdown (new / rename / merge / delete, local + remote checkout),
   Fetch (always), Pull (only when `behind > 0` with an upstream), Push (when
   `ahead > 0` or the branch is unpublished; blocked with a toast when the

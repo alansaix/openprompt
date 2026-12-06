@@ -97,7 +97,6 @@ pub fn rescan(project_id: &str) -> Result<Value, String> {
     }
     if found.prompts + found.changes + found.usage > 0 {
         crate::commands::mark_dirty(project_id);
-        crate::usage_sync::changed();
     }
     log_line(&format!(
         "rescan {project_id}: {} prompts, {} file changes, {} usage",
@@ -135,7 +134,10 @@ fn replay(ctx: &Ctx, upto: u64, found: &mut Found) -> Result<(), String> {
             let bill = next.as_ref().and_then(|(t, bill)| bill.then_some(t.prompt));
             tally.begin(bill);
             // VS Code's agent host keeps the request's tokens in its own store.
-            if let (Some(p), Some(ev)) = (bill, super::copilot::event_id(&v)) {
+            let event = (ctx.source == "vscode")
+                .then(|| super::copilot::event_id(&v))
+                .flatten();
+            if let (Some(p), Some(ev)) = (bill, event) {
                 if let Some((t, model)) = super::copilot::usage(&ev) {
                     super::tokens::bill(&mut billed, p, t, model);
                 }
@@ -378,4 +380,3 @@ fn modified_ms(path: &Path) -> u64 {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis() as u64)
 }
-

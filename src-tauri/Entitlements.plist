@@ -10,8 +10,9 @@
 -->
 <plist version="1.0">
 <dict>
-    <!-- The app spawns git and the coding-agent CLIs the user installed, which
-         are not bundled and not signed by us. -->
+    <!-- The app spawns git, the editors a file is opened in, and `claude` (to
+         register the MCP server and read its limits). None is bundled or
+         signed by us. -->
     <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
     <true/>
     <key>com.apple.security.cs.disable-library-validation</key>

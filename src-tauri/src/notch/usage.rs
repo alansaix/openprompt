@@ -1,7 +1,7 @@
-//! The notch's rings: one cell per agent, reading the same provider windows
-//! the Agent Mode usage panel shows ([`crate::gateway::provider_windows`]).
+//! The notch's rings: one cell per AI tool, reading the same provider windows
+//! ([`crate::limits::provider_windows`]).
 //!
-//! Each agent declares which window its ring shows, as the Codenotch
+//! Each tool declares which window its ring shows, as the Codenotch
 //! providers declare a headline: a window missing from a reply is a dash, not
 //! a stand-in. A failed read keeps the last one, marked stale by its age.
 
@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::store::now_ms;
 
-/// Agents that can have a cell, top to bottom. `claude-desktop` is the
+/// Tools that can have a cell, top to bottom. `claude-desktop` is the
 /// Claude app's sign-in, which can be another account than Claude Code's.
 pub const AGENT_IDS: [&str; 6] = [
     "claude",
@@ -35,15 +35,10 @@ pub struct Cell {
     pub label: String,
     /// `ok`, `stale` (last reading kept), or `none` (nothing read yet).
     pub status: String,
-    /// `{label, usedPercent, resetsAt, soft}` rows, as the gateway writes them.
+    /// `{label, usedPercent, resetsAt, soft}` rows, as [`crate::limits`] writes them.
     pub windows: Vec<Value>,
     /// Index of the window the ring shows.
     pub headline: Option<usize>,
-    /// Index of the weekly window, for the optional second ring.
-    pub weekly: Option<usize>,
-    /// Tokens our own turns spent, for an agent with no provider windows
-    /// (Copilot) - the Agent Usage card's `measured`.
-    pub measured: Option<Value>,
     pub fetched_at: u64,
     /// Why there is nothing to show, when there is nothing.
     pub note: String,
@@ -126,48 +121,10 @@ pub fn headline(agent: &str, windows: &[Value]) -> Option<usize> {
     }
 }
 
-/// The weekly window, where the agent reports one apart from its headline.
-pub fn weekly(agent: &str, windows: &[Value]) -> Option<usize> {
-    let agent = same_agent(agent);
-    let find = |f: &dyn Fn(&Value) -> bool| windows.iter().position(f);
-    match agent {
-        "claude" => {
-            find(&|w| id_is(w, "seven_day") || id_is(w, "weekly_all") || id_is(w, "weekly"))
-                .or_else(|| find(&|w| label(w).starts_with("weekly · all")))
-        }
-        "codex" => find(&|w| label(w) == "weekly"),
-        "antigravity" => tightest(
-            windows
-                .iter()
-                .enumerate()
-                .filter(|(_, w)| w["soft"] != true && label(w).contains("weekly")),
-        ),
-        _ => None,
-    }
-}
-
-fn empty_note(agent: &str) -> &'static str {
-    match agent {
-        "copilot" => "Run Copilot once to see usage.",
-        "claude" => "Sign in to Claude Code to see usage.",
-        "claude-desktop" => "Open the Claude app to see its usage.",
-        "codex" => "Run Codex once to see usage.",
-        "cursor" => "Sign in to Cursor to see usage.",
-        "antigravity" => "Usage shows while the Antigravity app is open.",
-        _ => "Waiting for the first reading…",
-    }
-}
-
-/// Agents that get a cell: the connected roster, as the usage panel shows it,
-/// or what is installed when nothing is connected yet.
+/// Tools that get a cell: the ones found on this machine.
 pub fn roster() -> Vec<&'static str> {
-    let connected = crate::acp::available_agent_ids();
-    let mut pool = if connected.is_empty() {
-        crate::acp::installed_agent_ids()
-    } else {
-        connected
-    };
-    // Not an agent we run, but its sign-in has usage of its own.
+    let mut pool = crate::tools::present_ids();
+    // Not a CLI, but its sign-in has usage of its own.
     if crate::claude_desktop::signed_in() {
         pool.push("claude-desktop");
     }
@@ -185,12 +142,12 @@ fn roster_of(pool: &[&str]) -> Vec<&'static str> {
 /// Read every agent's windows again. True when a ring could have moved.
 pub fn poll(refresh: bool) -> bool {
     if refresh {
-        crate::gateway::invalidate_usage_cache();
+        crate::limits::invalidate_usage_cache();
     }
     let now = now_ms();
     let fresh: Vec<(&'static str, Vec<Value>)> = roster()
         .into_iter()
-        .map(|id| (id, crate::gateway::provider_windows(id)))
+        .map(|id| (id, crate::limits::provider_windows(id)))
         .collect();
     let mut guard = READINGS.lock().unwrap_or_else(|e| e.into_inner());
     let readings = guard.get_or_insert_with(HashMap::new);
@@ -198,7 +155,7 @@ pub fn poll(refresh: bool) -> bool {
     // sat on an old percentage while every other agent kept moving.
     let signed_out: Vec<&str> = fresh
         .iter()
-        .filter(|(id, windows)| windows.is_empty() && crate::acp::auth_error_of(id).is_some())
+        .filter(|(id, windows)| windows.is_empty() && crate::limits::sign_in_problem(id).is_some())
         .map(|(id, _)| *id)
         .collect();
     let mut changed = false;
@@ -264,14 +221,8 @@ pub fn cells(pick: &[String], sessions: &[super::sessions::Session]) -> Vec<Cell
                 label: super::agent_label(id).into(),
                 status: status.into(),
                 headline: headline(id, &windows),
-                weekly: weekly(id, &windows),
-                measured: if windows.is_empty() {
-                    crate::gateway::relay_measured(id)
-                } else {
-                    None
-                },
                 note: if windows.is_empty() {
-                    empty_note(id).into()
+                    crate::limits::empty_note(id).into()
                 } else {
                     String::new()
                 },
@@ -313,7 +264,5 @@ mod tests {
         assert!(!same_account(&code, &other));
         assert!(!same_account(&[], &[]));
         assert_eq!(headline("claude-desktop", &other), Some(0));
-        assert_eq!(weekly("claude-desktop", &other), Some(1));
     }
 }
-

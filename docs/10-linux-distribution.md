@@ -111,7 +111,7 @@ Be straight about this in the release notes rather than letting users find it.
   `gi.repository.Atspi` to read the focused text box. Without `python3-gi` and
   `gir1.2-atspi-2.0` the watcher finds no focus and logs
   `enhance linux: no AT-SPI focus` once to `~/.openprompt/openprompt.log`.
-  Everything else — capture, projects, Git Mode, Agent Mode — is unaffected.
+  Everything else — capture, projects, Git Mode — is unaffected.
 - **Wayland.** The clipboard (`arboard`) and the synthetic paste (`enigo`) both
   speak X11. Under XWayland they work; on a pure Wayland session the write-back
   can silently do nothing. Prompt _capture_ is file-based and does not care.

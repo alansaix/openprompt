@@ -2,19 +2,18 @@
 // column; opening it replaces the prompts/changes panel with the project list.
 
 import * as React from 'react';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { CreateProjectDialog } from '@/components/create-project-dialog';
 import {
   BookOpenIcon,
   ChevronDownIcon,
   ChevronUpIcon,
-  CirclePlusIcon,
-  SearchIcon,
+  PlusIcon,
   Settings2Icon,
 } from 'lucide-react';
-import { PaneEmpty, paneToolbarClass } from '@/components/workspace/shared';
-import { isActive, isLocked, type Project } from '@/store';
+import { cn } from '@/lib/utils';
+import { sidebarItemClass } from '@/components/workspace/shared';
+import { isActive, type Project } from '@/store';
+import { DEMO } from '@/lib/demo';
 
 /** Resizable sidebar bounds (px). Current = min; default & max step up from there. */
 export const SIDEBAR_WIDTH_MIN = 280;
@@ -22,11 +21,8 @@ export const SIDEBAR_WIDTH_DEFAULT = 320;
 export const SIDEBAR_WIDTH_MAX = 380;
 const SIDEBAR_WIDTH_STORAGE_KEY = 'openprompt.workspaceSidebarWidth';
 
-/** Icon-only navigation rail, dragged from its right edge. */
-export const COLLAPSED_NAV_MIN = 48;
-export const COLLAPSED_NAV_DEFAULT = 56;
-export const COLLAPSED_NAV_MAX = 88;
-const COLLAPSED_NAV_STORAGE_KEY = 'openprompt.navSidebarCollapsedWidth';
+/** Icon-only navigation rail. Fixed, so a drag cannot leave it wide. */
+export const COLLAPSED_NAV_WIDTH = 48;
 
 /** Git tab's Changes / History column (px). Wider max: long paths live there. */
 export const GIT_FILES_WIDTH_MIN = 220;
@@ -34,23 +30,11 @@ export const GIT_FILES_WIDTH_DEFAULT = SIDEBAR_WIDTH_DEFAULT;
 export const GIT_FILES_WIDTH_MAX = 720;
 const GIT_FILES_WIDTH_STORAGE_KEY = 'openprompt.gitFilesWidth';
 
-/** Notes tab's note list (px). */
-export const NOTES_LIST_WIDTH_MIN = 220;
-export const NOTES_LIST_WIDTH_DEFAULT = SIDEBAR_WIDTH_DEFAULT;
-export const NOTES_LIST_WIDTH_MAX = 560;
-const NOTES_LIST_WIDTH_STORAGE_KEY = 'openprompt.notesListWidth';
-
 /** What a list pane leaves for the detail beside it, however wide it is dragged. */
 const PANE_DETAIL_MIN = 256;
 
 type WidthBounds = { min: number; initial: number; max: number; storageKey: string };
 
-const COLLAPSED_NAV_BOUNDS: WidthBounds = {
-  min: COLLAPSED_NAV_MIN,
-  initial: COLLAPSED_NAV_DEFAULT,
-  max: COLLAPSED_NAV_MAX,
-  storageKey: COLLAPSED_NAV_STORAGE_KEY,
-};
 const SIDEBAR_BOUNDS: WidthBounds = {
   min: SIDEBAR_WIDTH_MIN,
   initial: SIDEBAR_WIDTH_DEFAULT,
@@ -62,12 +46,6 @@ const GIT_FILES_BOUNDS: WidthBounds = {
   initial: GIT_FILES_WIDTH_DEFAULT,
   max: GIT_FILES_WIDTH_MAX,
   storageKey: GIT_FILES_WIDTH_STORAGE_KEY,
-};
-const NOTES_LIST_BOUNDS: WidthBounds = {
-  min: NOTES_LIST_WIDTH_MIN,
-  initial: NOTES_LIST_WIDTH_DEFAULT,
-  max: NOTES_LIST_WIDTH_MAX,
-  storageKey: NOTES_LIST_WIDTH_STORAGE_KEY,
 };
 
 function clampWidth(px: number, b: WidthBounds) {
@@ -91,22 +69,12 @@ export function useWorkspaceSidebarWidth() {
   return useResizableWidth(SIDEBAR_BOUNDS);
 }
 
-/** Width of the icon-only navigation rail. */
-export function useCollapsedNavWidth() {
-  return useResizableWidth(COLLAPSED_NAV_BOUNDS);
-}
-
 /**
  * Width of the Git tab's file list, dragged from its right edge or from the
  * toolbar cell above it. `leftOf` is what sits to its left (the sidebar).
  */
 export function useGitFilesWidth(leftOf: number) {
   return useResizableWidth(GIT_FILES_BOUNDS, usePaneRoom(leftOf));
-}
-
-/** Width of the Notes tab's note list, dragged from its right edge or the toolbar cell above it. */
-export function useNotesListWidth(leftOf: number) {
-  return useResizableWidth(NOTES_LIST_BOUNDS, usePaneRoom(leftOf));
 }
 
 /** Widest a list pane may be now, so the detail beside it keeps its minimum. */
@@ -351,6 +319,43 @@ export function ResizableToolbarSegment({
   );
 }
 
+/**
+ * A top-bar cell the person can drag wider or narrower, as the Git cells are.
+ * Keeps its own width under `openprompt.toolbar.<id>`; the child fills it.
+ */
+export function ResizableCell({
+  id,
+  min,
+  initial,
+  max,
+  children,
+}: {
+  id: string;
+  min: number;
+  initial: number;
+  max: number;
+  children: React.ReactNode;
+}) {
+  const key = `openprompt.toolbar.${id}`;
+  const [width, setWidth] = React.useState(() => readStoredSegment(key, min, initial, max));
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(key, String(width));
+    } catch {
+      /* ignore */
+    }
+  }, [key, width]);
+  return (
+    <ResizableToolbarSegment
+      segmentWidth={width}
+      onResizePointerDown={makeSegmentResizeHandler(() => width, setWidth, min, max)}
+      className="[&>div>*]:!w-full [&>div>*]:!border-r-0"
+    >
+      {children}
+    </ResizableToolbarSegment>
+  );
+}
+
 /** @deprecated use pixel width for project toolbar cell on sm+ */
 export const WORKSPACE_SIDEBAR_TOOLBAR =
   'w-[9.5rem] min-w-[9.5rem] shrink-0 sm:w-[15rem] md:w-[16rem] lg:w-[17.5rem]';
@@ -479,7 +484,9 @@ type ProjectPickerProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: (id: string) => void;
-  onCreate: (name: string, folders: string[], link?: string) => void;
+  onCreate: (name: string, folders: string[]) => void;
+  /** Opens the app's own dialog, which offers the repositories on the list. */
+  onNew?: () => void;
   onOpenContext: (id: string) => void;
   sidebarWidthPx?: number;
 };
@@ -487,21 +494,13 @@ type ProjectPickerProps = {
 function useProjectPickerState({
   projects,
   selectedId,
-  open,
   onOpenChange,
   onSelect,
   onCreate,
 }: ProjectPickerProps) {
-  const [filter, setFilter] = React.useState('');
   const [createOpen, setCreateOpen] = React.useState(false);
 
   const current = projects.find(p => p.id === selectedId);
-  const q = filter.trim().toLowerCase();
-  const shown = q ? projects.filter(p => p.name.toLowerCase().includes(q)) : projects;
-
-  React.useEffect(() => {
-    if (!open) setFilter('');
-  }, [open]);
 
   const pick = (id: string) => {
     onSelect(id);
@@ -510,12 +509,8 @@ function useProjectPickerState({
 
   return {
     current,
-    filter,
-    setFilter,
     createOpen,
     setCreateOpen,
-    shown,
-    q,
     pick,
     onCreate,
     selectedId,
@@ -550,7 +545,8 @@ export function ProjectPickerTrigger({
       pixelWidth={sidebarWidthPx}
       className="!border-r-0 bg-sidebar text-sidebar-foreground hover:bg-sidebar"
     >
-      <div className="flex h-10 w-full items-center gap-0.5 px-2">
+      {/* 43px + the wrapper's 1px border = the panes' h-11 second rows, so the lines meet. */}
+      <div className="flex h-[43px] w-full items-center gap-0.5 px-2">
         <button
           type="button"
           className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 text-left outline-none hover:bg-sidebar-accent/70"
@@ -566,16 +562,7 @@ export function ProjectPickerTrigger({
             <ChevronDownIcon className="size-3.5 shrink-0 opacity-50" />
           )}
         </button>
-        <button
-          type="button"
-          title="Filter projects"
-          className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground"
-          onClick={() => onOpenChange(true)}
-        >
-          <SearchIcon className="size-4" />
-          <span className="sr-only">Filter projects</span>
-        </button>
-        {current ? (
+        {current && !DEMO ? (
           <button
             type="button"
             title="Project settings"
@@ -602,6 +589,7 @@ export function ProjectListPanel({
   onOpenChange,
   onSelect,
   onCreate,
+  onNew,
   onOpenContext,
 }: ProjectPickerProps) {
   const s = useProjectPickerState({
@@ -618,78 +606,40 @@ export function ProjectListPanel({
 
   return (
     <>
-      <div className="flex min-h-0 flex-1 flex-col bg-sidebar text-sidebar-foreground">
-        <div className={paneToolbarClass}>
-          <div className="relative min-w-0 flex-1">
-            <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              className="h-9 pl-9 text-sm font-normal"
-              placeholder="Filter"
-              autoFocus
-              value={s.filter}
-              onChange={e => s.setFilter(e.target.value)}
-            />
-          </div>
-          <Button
-            size="sm"
-            className="h-9 shrink-0 gap-1.5 px-2.5 text-sm font-normal"
-            onClick={() => s.setCreateOpen(true)}
-          >
-            <CirclePlusIcon className="size-4" />
-            Add
-          </Button>
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-y-auto py-1">
-          {s.shown.length === 0 ? (
-            <PaneEmpty
-              title={s.projects.length === 0 ? 'No projects yet' : 'No matching projects'}
-              description={
-                s.projects.length === 0
-                  ? 'Create a project to start capturing prompts and running agents.'
-                  : 'Try a different name or clear the filter.'
-              }
-            />
-          ) : (
-            <>
-              <p className="px-3 py-2 text-xs font-medium text-muted-foreground sm:text-sm">
-                {s.q ? 'Matching' : 'Recent'}
-              </p>
-              {s.shown.map(p => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={
-                    'flex w-full min-w-0 items-center gap-2 py-2 pr-3 pl-3 text-left text-sm ' +
-                    (p.id === s.selectedId ? 'bg-row-selected' : 'hover:bg-muted/80')
-                  }
-                  onClick={() => s.pick(p.id)}
-                >
-                  <BookOpenIcon
-                    className={
-                      isLocked(p)
-                        ? 'size-4 shrink-0 text-destructive'
-                        : 'size-4 shrink-0 opacity-60'
-                    }
-                    aria-label={isLocked(p) ? 'Locked' : undefined}
-                  />
-                  <span className="min-w-0 flex-1 truncate font-normal leading-relaxed">
-                    {p.name}
-                  </span>
-                  {!isLocked(p) && !isActive(p) && (
-                    <span
-                      className="size-2 shrink-0 rounded-full border border-muted-foreground/50"
-                      title="Monitoring paused"
-                    />
-                  )}
-                  {p.id === s.selectedId && (
-                    <ChevronUpIcon className="size-4 shrink-0 text-muted-foreground" />
-                  )}
-                </button>
-              ))}
-            </>
-          )}
-        </div>
+      {/* Laid out like the Repos tab: one row per project, then the add row. */}
+      <div className="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto bg-sidebar px-2 pt-2 text-sidebar-foreground">
+        {s.projects.map(p => {
+          const selected = p.id === s.selectedId;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              aria-pressed={selected}
+              className={cn(
+                sidebarItemClass,
+                selected && 'bg-sidebar-accent font-medium hover:bg-sidebar-accent'
+              )}
+              onClick={() => s.pick(p.id)}
+            >
+              <BookOpenIcon className="size-4 shrink-0 opacity-70" />
+              <span className="min-w-0 flex-1 truncate">{p.name}</span>
+              {!isActive(p) && (
+                <span
+                  className="size-2 shrink-0 rounded-full border border-muted-foreground/50"
+                  title="Monitoring paused"
+                />
+              )}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          className={cn(sidebarItemClass, 'text-muted-foreground')}
+          onClick={() => (onNew ? onNew() : s.setCreateOpen(true))}
+        >
+          <PlusIcon className="size-4 shrink-0 opacity-70" />
+          <span className="min-w-0 flex-1 truncate">Create project</span>
+        </button>
       </div>
 
       <CreateProjectDialog

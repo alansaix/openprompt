@@ -7,8 +7,9 @@ import { createPortal } from 'react-dom';
 import { toast } from 'sonner';
 import type { LucideIcon } from 'lucide-react';
 import {
-  ArrowUpFromLineIcon,
-  ArrowDownToLineIcon,
+  InboxIcon,
+  RadarIcon,
+  SendIcon,
   ClipboardCopyIcon,
   CopyIcon,
   EyeOffIcon,
@@ -29,7 +30,6 @@ import {
   TagIcon,
   Trash2Icon,
   UndoIcon,
-  UploadIcon,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { editors, openPath, openUrl, revealPath, type EditorRow, type GitFile } from '@/store';
@@ -344,7 +344,7 @@ export function folderEntries(dir: string, ctx: FileMenuCtx): MenuEntry[] {
 export function projectFolderEntries(
   folder: string,
   editorRows: EditorRow[],
-  extra: { isRepo: boolean; onInitRepo: () => void; onManage: () => void }
+  extra: { isRepo: boolean; onInitRepo: () => void; more: MenuEntry[] }
 ): MenuEntry[] {
   return [
     ...openEntries(folder, true, editorRows),
@@ -359,7 +359,7 @@ export function projectFolderEntries(
             onSelect: extra.onInitRepo,
           } satisfies MenuEntry,
         ]),
-    { label: 'Manage project folders…', icon: FolderOpenIcon, onSelect: extra.onManage },
+    ...extra.more,
   ];
 }
 
@@ -437,21 +437,21 @@ export function branchEntries(name: string, ctx: BranchMenuCtx): MenuEntry[] {
     }
     entries.push(sep, {
       label: ctx.upstream ? `Push${ctx.ahead ? ` · ${ctx.ahead}` : ''}` : 'Publish branch',
-      icon: UploadIcon,
+      icon: SendIcon,
       disabled: ctx.busy,
       onSelect: ctx.onPush,
     });
     if (ctx.upstream) {
       entries.push({
         label: `Pull${ctx.behind ? ` · ${ctx.behind}` : ''}`,
-        icon: ArrowDownToLineIcon,
+        icon: InboxIcon,
         disabled: ctx.busy,
         onSelect: ctx.onPull,
       });
     }
     entries.push({
       label: 'Fetch origin',
-      icon: ArrowUpFromLineIcon,
+      icon: RadarIcon,
       disabled: ctx.busy,
       onSelect: ctx.onFetch,
     });

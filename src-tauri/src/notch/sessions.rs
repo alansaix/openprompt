@@ -15,11 +15,8 @@
 //! - Antigravity, Copilot (VS Code chat): every write means running and 45 s of
 //!   quiet means done; Copilot appends its request only once the reply is
 //!   complete, so that line is done straight away.
-//!
-//! Agent Mode runs are reported by the pipeline itself ([`pipeline`]), with
-//! the agents each run is using, so a Claude step lights Claude's ring too.
-//! Sessions OpenPrompt started through a CLI are recognised by their first
-//! ask and left to that run rather than listed twice.
+//! - Copilot's agent sessions (newer VS Code chat, the Copilot CLI) say when a
+//!   request starts, runs a tool and ends.
 //!
 //! With Claude Code hooks installed ([`super::hooks`]), a Claude session
 //! follows its hook events instead: a permission prompt or "waiting for your
@@ -70,8 +67,7 @@ const DONE_DROP_MS: u64 = 24 * 3_600_000;
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     pub id: String,
-    /// Agent id the session belongs to: claude, codex, cursor, antigravity,
-    /// copilot or openprompt.
+    /// Tool the session belongs to: claude, codex, cursor, antigravity or copilot.
     pub provider: String,
     pub title: String,
     pub state: String,
@@ -83,8 +79,6 @@ pub struct Session {
     pub prompt: String,
     /// The OpenPrompt project the session works in, when its folder is watched.
     pub project_id: Option<String>,
-    /// Agent Mode runs: the agents the run is using right now.
-    pub agents: Vec<String>,
     #[serde(skip)]
     last_event: u64,
 }
@@ -108,10 +102,6 @@ struct Track {
     step: Step,
     last_append: u64,
     interrupted: bool,
-    /// Started by OpenPrompt itself: its Agent Mode row already covers it.
-    ours: bool,
-    /// Whether the first user turn has been seen, which decides `ours`.
-    judged: bool,
     /// Claude Code hooks report this session; the transcript only adds detail.
     hooked: bool,
 }
@@ -129,28 +119,20 @@ fn new_track(provider: &str, path: &Path, folder: Option<String>, now: u64, step
             detail: String::new(),
             prompt: String::new(),
             project_id,
-            agents: vec![],
             last_event: now,
         },
         step,
         last_append: now,
         interrupted: false,
-        ours: false,
-        judged: false,
         hooked: false,
     }
 }
 
 impl Track {
-    /// Note a user turn: whose session this is, and what was asked.
+    /// Note a user turn: what was asked, or that the last one was cut short.
     fn user_turn(&mut self, text: &str) {
-        let generated = crate::capture::parse::is_openprompt_ask(text);
-        if !self.judged {
-            self.judged = true;
-            self.ours = generated;
-        }
         self.interrupted = text.starts_with("[Request interrupted");
-        if !self.interrupted && !generated {
+        if !self.interrupted {
             self.session.prompt = truncate(text, 120);
         }
     }
@@ -159,7 +141,6 @@ impl Track {
 #[derive(Default)]
 struct Engine {
     tracks: HashMap<PathBuf, Track>,
-    runs: HashMap<String, Session>,
 }
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
@@ -258,11 +239,12 @@ fn step_of(source: &str, line: &Value, user: bool) -> Option<Step> {
         }
         "codex" => codex_step(line),
         // VS Code on the Copilot agent host: an event log written as it works
-        "vscode" if line["data"].is_object() => match line["type"].as_str() {
+        // Copilot SDK sessions, from VS Code's chat or the Copilot CLI.
+        "vscode" | "copilot" if line["data"].is_object() => match line["type"].as_str() {
+            _ if crate::capture::parse::turn_ended(source, line) => Some(Step::End),
             Some("user.message") => Some(Step::User),
             Some("tool.execution_start") => Some(Step::Tool),
             Some("assistant.message") => Some(Step::Text),
-            Some("hook.start") if line["data"]["hookType"] == "agentStop" => Some(Step::End),
             _ => None,
         },
         "vscode" => match line["kind"].as_u64() {
@@ -343,7 +325,7 @@ pub fn observe(source: &str, path: &Path, line: &Value, folder: impl FnOnce() ->
             track.user_turn(text);
         }
         if track.hooked {
-            return !track.ours && track.session != before;
+            return track.session != before;
         }
         let s = &mut track.session;
         match step {
@@ -363,7 +345,7 @@ pub fn observe(source: &str, path: &Path, line: &Value, folder: impl FnOnce() ->
                 };
             }
         }
-        !track.ours && track.session != before
+        track.session != before
     });
     if changed {
         crate::notch::broadcast();
@@ -413,7 +395,7 @@ pub fn hook(ev: &super::hooks::HookEvent) -> bool {
     let now = now_ms();
     with(|e| {
         if ev.state == "session_end" {
-            return e.tracks.remove(&path).is_some_and(|t| !t.ours);
+            return e.tracks.remove(&path).is_some();
         }
         let folder = (!ev.cwd.is_empty()).then(|| ev.cwd.clone());
         let track = e
@@ -467,90 +449,8 @@ pub fn hook(ev: &super::hooks::HookEvent) -> bool {
             }
             _ => {}
         }
-        !track.ours && track.session != before
+        track.session != before
     })
-}
-
-/// An Agent Mode run changed phase - the payload the pipeline publishes.
-pub fn pipeline(task: &Value) {
-    let Some(key) = run_key(task) else {
-        return;
-    };
-    let now = now_ms();
-    let phase = task["phase"].as_str().unwrap_or("");
-    let project_id = task["projectId"].as_str().map(str::to_string);
-    let agents: Vec<String> = task["subtasks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|st| st["status"] == "running")
-        .filter_map(|st| st["agent"].as_str())
-        .map(|a| a.split(':').next().unwrap_or(a).to_string())
-        .collect();
-    let step = task["subtasks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|st| st["status"] == "running")
-        .map(|st| {
-            let who = st["agent"]
-                .as_str()
-                .map(|a| crate::notch::agent_label(a.split(':').next().unwrap_or(a)))
-                .unwrap_or("Agent");
-            format!(
-                "{who} · {}",
-                truncate(st["title"].as_str().unwrap_or("step"), 40)
-            )
-        });
-    let (state, detail) = match phase {
-        "planning" => (RUNNING, "Planning".to_string()),
-        "running" => (RUNNING, step.unwrap_or_else(|| "Working".into())),
-        "done" => (DONE, String::new()),
-        "error" => (
-            ATTENTION,
-            truncate(task["error"].as_str().unwrap_or("The run failed"), 120),
-        ),
-        _ => (IDLE, String::new()),
-    };
-    let changed = with(|e| {
-        let project_name = project_id.as_deref().and_then(|pid| {
-            crate::store::read_store()["projects"]
-                .as_array()?
-                .iter()
-                .find(|p| p["id"].as_str() == Some(pid))?["name"]
-                .as_str()
-                .map(str::to_string)
-        });
-        let title = project_name.unwrap_or_else(|| "Agent Mode".into());
-        let started = task["startedAt"].as_u64().unwrap_or(now);
-        let next = Session {
-            id: key.clone(),
-            provider: "openprompt".into(),
-            title,
-            state: state.into(),
-            started,
-            detail,
-            prompt: truncate(task["goal"].as_str().unwrap_or(""), 120),
-            project_id,
-            agents,
-            last_event: now,
-        };
-        let changed = e.runs.get(&key).map(|s| (&s.state, &s.detail, &s.agents))
-            != Some((&next.state, &next.detail, &next.agents));
-        e.runs.insert(key, next);
-        changed
-    });
-    if changed {
-        crate::notch::broadcast();
-    }
-}
-
-fn run_key(task: &Value) -> Option<String> {
-    match &task["id"] {
-        Value::Number(n) => n.as_i64().map(|id| format!("openprompt-{id}")),
-        Value::String(id) if !id.is_empty() => Some(format!("openprompt-{id}")),
-        _ => None,
-    }
 }
 
 /// The state a quiet transcript has settled into, or None to leave it.
@@ -605,7 +505,7 @@ pub fn tick() -> bool {
                     s.state = DONE.into();
                     s.detail.clear();
                     s.last_event = now;
-                    changed |= !t.ours;
+                    changed = true;
                 }
             } else if s.state == RUNNING || s.state == ATTENTION {
                 let source = crate::capture::parse::source_for(path).unwrap_or("");
@@ -614,7 +514,7 @@ pub fn tick() -> bool {
                         s.state = state.into();
                         s.detail = detail.into();
                         s.last_event = now;
-                        changed |= !t.ours;
+                        changed = true;
                     }
                 }
             }
@@ -625,17 +525,16 @@ pub fn tick() -> bool {
             {
                 s.state = IDLE.into();
                 s.detail.clear();
-                changed |= !t.ours;
+                changed = true;
             }
         }
         let keep = |s: &Session| {
             !(s.state == IDLE && now.saturating_sub(s.last_event) > IDLE_DROP_MS
                 || s.state == DONE && now.saturating_sub(s.last_event) > DONE_DROP_MS)
         };
-        let before = e.tracks.len() + e.runs.len();
+        let before = e.tracks.len();
         e.tracks.retain(|_, t| keep(&t.session));
-        e.runs.retain(|_, s| keep(s));
-        changed || before != e.tracks.len() + e.runs.len()
+        changed || before != e.tracks.len()
     })
 }
 
@@ -645,9 +544,7 @@ pub fn snapshot() -> Vec<Session> {
     let mut out: Vec<Session> = with(|e| {
         e.tracks
             .values()
-            .filter(|t| !t.ours)
             .map(|t| t.session.clone())
-            .chain(e.runs.values().cloned())
             .filter(|s| s.state != IDLE)
             .collect()
     });
@@ -679,7 +576,6 @@ fn merge_cursor(
             detail: r.detail,
             prompt: String::new(),
             project_id: None,
-            agents: vec![],
             last_event: r.started,
         }));
     }
@@ -695,12 +591,9 @@ fn rank(state: &str) -> u8 {
     }
 }
 
-/// The most urgent state among a provider's sessions, including Agent Mode
-/// runs that are using that provider right now.
+/// The most urgent state among a provider's sessions.
 pub fn state_of(provider: &str, sessions: &[Session]) -> &'static str {
-    let mine = sessions.iter().filter(|s| {
-        s.provider == provider || (s.state == RUNNING && s.agents.iter().any(|a| a == provider))
-    });
+    let mine = sessions.iter().filter(|s| s.provider == provider);
     match mine.map(|s| rank(&s.state)).min() {
         Some(0) => ATTENTION,
         Some(1) => RUNNING,
@@ -715,12 +608,7 @@ pub fn acknowledge(provider: &str) -> bool {
     let now = now_ms();
     with(|e| {
         let mut changed = false;
-        let sessions = e
-            .tracks
-            .values_mut()
-            .map(|t| &mut t.session)
-            .chain(e.runs.values_mut());
-        for s in sessions {
+        for s in e.tracks.values_mut().map(|t| &mut t.session) {
             if s.provider == provider && s.state == DONE {
                 s.state = IDLE.into();
                 s.last_event = now;
@@ -734,18 +622,13 @@ pub fn acknowledge(provider: &str) -> bool {
 /// The ✕ on a row.
 pub fn dismiss(id: &str) -> bool {
     with(|e| {
-        let before = e.tracks.len() + e.runs.len();
+        let before = e.tracks.len();
         e.tracks.retain(|_, t| t.session.id != id);
-        e.runs.remove(id);
-        before != e.tracks.len() + e.runs.len()
+        before != e.tracks.len()
     })
 }
 
 /// Forget everything - the notch was switched off, or monitoring revoked.
 pub fn clear() {
-    with(|e| {
-        e.tracks.clear();
-        e.runs.clear();
-    });
+    with(|e| e.tracks.clear());
 }
-

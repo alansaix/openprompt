@@ -2,33 +2,22 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 
-import { AgentSetup } from '@/components/agent-setup';
 import { Button } from '@/components/ui/button';
+import { CAPTURE_SOURCES, sourceMeta } from '@/components/workspace/shared';
 import { useGithubConnect } from '@/lib/use-github';
-import { AGENT_LIMITATIONS, LEGAL_UPDATED, permissionKey } from '@/lib/legal';
+import { usePithubConnect } from '@/lib/use-pithub';
+import { PithubMark } from '@/components/pithub-card';
+import { permissionKey, WEB_NAME } from '@/lib/legal';
 import {
-  onboardingSteps,
+  ONBOARDING_STEPS,
   SETUP_SECTIONS,
   stepsCompleted,
   type SetupStep,
 } from '@/lib/setup-sections';
-import {
-  anyAgentReady,
-  grantPermission,
-  legalAccepted,
-  openUrl,
-  PRIVACY_URL,
-  TERMS_URL,
-} from '@/store';
-import { type Store } from '../store';
+import { grantPermission, type Store } from '@/store';
 
-const IDES: { key: string; label: string; logo: string; invertDark?: boolean }[] = [
-  { key: 'claude', label: 'Claude', logo: '/sources/claude.svg' },
-  { key: 'cursor', label: 'Cursor', logo: '/sources/cursor.svg', invertDark: true },
-  { key: 'antigravity', label: 'Antigravity', logo: '/sources/antigravity.svg' },
-  { key: 'codex', label: 'Codex', logo: '/sources/codex.svg', invertDark: true },
-  { key: 'vscode', label: 'VS Code', logo: '/sources/vscode.svg' },
-];
+/** The tools capture can read, as the first screen offers them. */
+const TOOLS = CAPTURE_SOURCES.map(key => ({ key, ...sourceMeta(key) }));
 
 type Step = SetupStep | 'done';
 
@@ -64,81 +53,29 @@ function GithubMark({ className }: { className?: string }) {
   );
 }
 
-function AgentStep({
-  agentConnected,
-  onConnected,
-  onContinue,
-}: {
-  agentConnected: boolean;
-  onConnected: (ready: boolean) => void;
-  onContinue: () => void;
-}) {
-  return (
-    <div className="flex flex-col gap-4 sm:gap-6">
-      <div className="space-y-1.5 text-center">
-        <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
-          Connect your coding agents to OpenPrompt
-        </h1>
-        <p className="text-sm text-muted-foreground text-balance">
-          Optional. Use a coding CLI in the OpenPrompt chat - install one here if you don't have it
-          yet.
-        </p>
-      </div>
-      <div className="min-w-0 text-left">
-        {/* Same AgentSetup as Settings, so a connect here is the one used later. */}
-        <AgentSetup
-          compact
-          // Connected and signed in: a signed-out agent can't answer a prompt yet.
-          onConnected={s => onConnected(anyAgentReady(s))}
-        />
-      </div>
-      <div className="flex flex-col items-center gap-3">
-        {agentConnected ? (
-          <Button className="w-full max-w-xs sm:w-auto sm:min-w-40" onClick={onContinue}>
-            Continue
-          </Button>
-        ) : (
-          <Button
-            variant="outline"
-            className="w-full max-w-xs sm:w-auto sm:min-w-40"
-            onClick={onContinue}
-          >
-            Skip for now
-          </Button>
-        )}
-        <p className="text-center text-xs text-muted-foreground text-balance">
-          {agentConnected
-            ? 'Change this anytime in Settings → Coding agent.'
-            : 'Skip if you prefer - connect one anytime in Settings → Coding agent.'}
-        </p>
-      </div>
-    </div>
-  );
-}
-
-/** Post-signup setup: IDEs, agents, GitHub, then hand back to the app. */
+/** First-run setup: the tools to capture from, Pithub, GitHub, then hand back to the app. */
 export function Onboarding({ store, onDone }: { store: Store; onDone: (store: Store) => void }) {
   // Always the first screen: a resumed setup replays the flow, it does not
   // drop the user into whatever they skipped last time.
   const [step, setStep] = useState<Step>('ides');
-  /** Ticked on the acceptance step. Nothing completes without it. */
-  const [acceptedLegal, setAcceptedLegal] = useState(false);
-  /** Null until the check lands; the agreement is shown until proven accepted. */
-  const [legalDone, setLegalDone] = useState<boolean | null>(null);
   const gh = useGithubConnect();
+  const ph = usePithubConnect();
   const [detected, setDetected] = useState<Record<string, boolean> | null>(null);
   const [chosen, setChosen] = useState<Record<string, boolean>>({});
-  const [agentConnected, setAgentConnected] = useState(false);
   const finished = useRef(false);
   /**
    * Sources already captured from. A resumed setup starts from these and falls
-   * back to them on skip, so replaying the flow never disconnects an IDE.
+   * back to them on skip, so replaying the flow never disconnects a tool. One
+   * the app learned since the last setup has no switch stored yet, and counts
+   * as on - which is how capture itself reads a missing switch.
    */
-  const savedRef = useRef(
-    Object.fromEntries(
-      Object.entries(store.settings?.sources ?? {}).filter(([, v]) => v === true)
-    ) as Record<string, boolean>
-  );
+  const savedRef = useRef<Record<string, boolean>>(null);
+  if (savedRef.current === null) {
+    const stored = store.settings?.sources ?? {};
+    savedRef.current = Object.values(stored).some(v => v === true)
+      ? Object.fromEntries(CAPTURE_SOURCES.filter(k => stored[k] !== false).map(k => [k, true]))
+      : {};
+  }
   const saved = savedRef.current;
 
   useEffect(() => {
@@ -159,66 +96,50 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
       .catch(() => setDetected({}));
   }, [saved]);
 
-  useEffect(() => {
-    legalAccepted(LEGAL_UPDATED)
-      .then(r => setLegalDone(r.accepted))
-      .catch(() => setLegalDone(false)); // unreadable: ask again rather than assume
-  }, []);
-
-  const steps = onboardingSteps(legalDone === true);
-  const needsLegal = steps.includes('legal');
-  // Both checks gate the first Continue, so the bar never changes length mid-flow.
-  const booting = detected === null || legalDone === null;
+  const steps = ONBOARDING_STEPS;
+  // The tool check gates the first Continue.
+  const booting = detected === null;
 
   const finish = async () => {
     if (finished.current) return;
-    // The agreement is the one screen with no way past it. The backend refuses
-    // too, but stopping here keeps the user on the step instead of on an error.
-    if (needsLegal && !acceptedLegal) {
-      setStep('legal');
-      return;
-    }
     finished.current = true;
     setStep('done');
     try {
-      const sources = Object.fromEntries(IDES.map(i => [i.key, chosen[i.key] === true]));
+      const sources = Object.fromEntries(TOOLS.map(t => [t.key, chosen[t.key] === true]));
       // What the user left unset here - the home page nags about exactly these.
       const left: Record<string, boolean> = {
         ides: !Object.values(chosen).some(Boolean),
-        agent: !agentConnected,
+        pithub: !ph.connected,
         github: gh.status?.connected !== true,
       };
       const skipped = SETUP_SECTIONS.map(s => s.key).filter(k => left[k]);
-      // Backend requires a version; decline or quit leaves onboarded false.
-      const store = await invoke<Store>('complete_onboarding', {
-        sources,
-        legalVersion: LEGAL_UPDATED,
-        skipped,
-      });
+      const store = await invoke<Store>('complete_onboarding', { sources, skipped });
       setTimeout(() => onDone(store), 1600); // let the checkmark land
     } catch (e) {
       toast.error(String(e));
       finished.current = false;
-      setStep(needsLegal ? 'legal' : 'github');
+      setStep('github');
     }
   };
 
-  // Skip the GitHub step once connected; pause so the confirmation can register.
+  // Skip the Pithub and GitHub steps once connected; pause so the confirmation can register.
+  useEffect(() => {
+    if (step !== 'pithub' || !ph.connected) return;
+    const t = setTimeout(() => setStep('github'), 1200);
+    return () => clearTimeout(t);
+  }, [step, ph.connected]);
   const connected = gh.status?.connected === true;
-  const afterGithub = () => {
-    if (needsLegal) setStep('legal');
-    else void finish();
-  };
+  const afterGithub = () => void finish();
   useEffect(() => {
     if (step !== 'github' || !connected) return;
     const t = setTimeout(afterGithub, 1200);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, connected, needsLegal]);
+  }, [step, connected]);
 
   const anyInstalled = detected !== null && Object.values(detected).some(Boolean);
-  // Show installed IDEs; if none were detected, show all dimmed.
-  const shown = IDES.filter(i => !detected || !anyInstalled || detected[i.key]);
+  // Show installed tools; if none were detected, show all dimmed.
+  const shown = TOOLS.filter(t => !detected || !anyInstalled || detected[t.key]);
 
   return (
     <div className="relative h-full w-full overflow-x-hidden overflow-y-auto bg-background">
@@ -231,13 +152,7 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
         className="pointer-events-none fixed inset-0 opacity-[0.35] dark:opacity-[0.2] [background-image:linear-gradient(to_right,oklch(0.5_0_0_/_0.06)_1px,transparent_1px),linear-gradient(to_bottom,oklch(0.5_0_0_/_0.06)_1px,transparent_1px)] [background-size:48px_48px] [mask-image:radial-gradient(ellipse_at_center,black_20%,transparent_70%)]"
       />
 
-      {/* Wider on the agent step: install commands are long, and wrapping them
-          into three lines of monospace is what made this screen look broken. */}
-      <div
-        className={`relative mx-auto flex min-h-full w-full flex-col px-4 py-8 sm:px-6 sm:py-10 ${
-          step === 'agent' ? 'max-w-2xl' : 'max-w-md'
-        }`}
-      >
+      <div className="relative mx-auto flex min-h-full w-full max-w-md flex-col px-4 py-8 sm:px-6 sm:py-10">
         <OnboardingProgress steps={steps} step={step} />
         <div className="flex min-h-0 flex-1 flex-col justify-center pt-8">
           <div className="w-full animate-in fade-in-0 zoom-in-95 duration-500">
@@ -249,8 +164,8 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
                   </h1>
                   <p className="text-sm text-muted-foreground text-balance">
                     {anyInstalled
-                      ? 'We found these IDEs on your machine. Pick the ones OpenPrompt should capture from.'
-                      : 'No supported IDE detected yet - pick the ones you plan to use.'}
+                      ? 'Pick the tools to capture from.'
+                      : 'No AI tool found yet. Pick the ones you use.'}
                   </p>
                 </div>
                 <div className="grid grid-cols-2 gap-2.5 sm:flex sm:flex-wrap sm:justify-center sm:gap-3">
@@ -281,9 +196,7 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
                 </div>
                 <div className="flex flex-col items-center gap-3">
                   <p className="max-w-md text-center text-xs leading-relaxed text-muted-foreground">
-                    OpenPrompt reads the local session files these tools write, to capture your
-                    prompts. They stay on this machine. Capture is best effort - a prompt can be
-                    missed or attributed to the wrong project. You can turn it off in Settings.
+                    Prompts stay here unless you push with Pit or use Enhance.
                   </p>
                   <Button
                     className="w-full max-w-xs sm:w-auto sm:min-w-40"
@@ -293,7 +206,7 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
                       if (Object.values(chosen).some(Boolean)) {
                         void grantPermission(permissionKey('ide')).catch(() => {});
                       }
-                      setStep('agent');
+                      setStep('pithub');
                     }}
                   >
                     Continue
@@ -305,24 +218,93 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
                     onClick={() => {
                       // Skip means "leave it as it is", not "turn off what I connected".
                       setChosen(saved);
-                      setStep('agent');
+                      setStep('pithub');
                     }}
                   >
                     Skip for now
                   </Button>
                   <p className="text-center text-xs text-muted-foreground text-balance">
-                    You can change this anytime in Settings → Capture sources.
+                    You can change this anytime in Settings → Capture.
                   </p>
                 </div>
               </div>
             )}
 
-            {step === 'agent' && (
-              <AgentStep
-                agentConnected={agentConnected}
-                onConnected={setAgentConnected}
-                onContinue={() => setStep('github')}
-              />
+            {step === 'pithub' && (
+              <div className="flex flex-col items-center gap-4 text-center sm:gap-6">
+                {ph.connected ? (
+                  <>
+                    <div className="grid size-12 place-items-center rounded-full bg-green-500/10 animate-in zoom-in-50 duration-300 sm:size-14">
+                      <PithubMark className="size-7 sm:size-8" />
+                    </div>
+                    <div className="space-y-1.5">
+                      <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+                        {WEB_NAME} connected
+                      </h1>
+                      <p className="text-sm text-muted-foreground text-balance">
+                        Signed in as {ph.status?.email ?? 'your account'}.
+                      </p>
+                    </div>
+                  </>
+                ) : ph.connecting ? (
+                  <>
+                    <div className="space-y-1.5">
+                      <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+                        Sign in in your browser
+                      </h1>
+                      <p className="text-sm text-muted-foreground text-balance">
+                        Waiting for you to sign in to {WEB_NAME}.
+                      </p>
+                    </div>
+                    <Button variant="ghost" size="sm" onClick={ph.cancel}>
+                      Cancel
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <div className="grid size-12 place-items-center rounded-full bg-muted sm:size-14">
+                      <PithubMark className="size-7 sm:size-8" />
+                    </div>
+                    <div className="space-y-1.5">
+                      <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
+                        Connect {WEB_NAME}
+                      </h1>
+                      <p className="text-sm text-muted-foreground text-balance">
+                        So Pit can push and fetch your prompts, and for Enhance.
+                      </p>
+                    </div>
+                    <div className="flex w-full flex-col items-center gap-3">
+                      {ph.connecting ? (
+                        <Button
+                          variant="outline"
+                          className="w-full max-w-xs sm:w-auto sm:min-w-40"
+                          onClick={ph.cancel}
+                        >
+                          Cancel
+                        </Button>
+                      ) : (
+                        <Button
+                          className="w-full max-w-xs sm:w-auto sm:min-w-40"
+                          onClick={() => void ph.connect()}
+                        >
+                          Connect
+                        </Button>
+                      )}
+                      {ph.connecting && (
+                        <p className="text-sm text-muted-foreground">
+                          Waiting for you to sign in in the browser…
+                        </p>
+                      )}
+                      <Button variant="ghost" size="sm" onClick={() => setStep('github')}>
+                        Skip for now
+                      </Button>
+                      <p className="text-center text-xs text-muted-foreground text-balance">
+                        You can connect anytime in Settings → Connections.
+                      </p>
+                    </div>
+                  </>
+                )}
+              </div>
             )}
 
             {step === 'github' && (
@@ -384,7 +366,7 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
                         Connect GitHub
                       </h1>
                       <p className="text-sm text-muted-foreground text-balance">
-                        Connect your account so OpenPrompt can fetch and push for you.
+                        For your code. Separate from Pit.
                       </p>
                     </div>
                     <div className="flex w-full flex-col items-center gap-3">
@@ -399,93 +381,11 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
                         Skip for now
                       </Button>
                       <p className="text-center text-xs text-muted-foreground text-balance">
-                        You can connect anytime in Settings → GitHub.
+                        You can connect anytime in Settings → Connections.
                       </p>
                     </div>
                   </>
                 )}
-              </div>
-            )}
-
-            {step === 'legal' && (
-              <div className="flex flex-col gap-4 sm:gap-5">
-                <div className="space-y-1.5 text-center">
-                  <h1 className="text-lg font-semibold tracking-tight sm:text-xl">
-                    Before you start
-                  </h1>
-                  <p className="text-sm text-muted-foreground text-balance">
-                    OpenPrompt keeps your work on this machine and never sells your data. There are
-                    limits worth knowing before you rely on it.
-                  </p>
-                </div>
-
-                <ul className="max-h-56 space-y-2 overflow-y-auto rounded-xl border bg-muted/30 p-3 text-left">
-                  {AGENT_LIMITATIONS.map(item => (
-                    <li key={item} className="text-xs leading-relaxed text-muted-foreground">
-                      {item}
-                    </li>
-                  ))}
-                </ul>
-
-                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5 size-4 shrink-0"
-                    checked={acceptedLegal}
-                    onChange={e => setAcceptedLegal(e.target.checked)}
-                  />
-                  <span className="text-sm leading-relaxed">
-                    I have read and accept the{' '}
-                    <button
-                      type="button"
-                      className="underline underline-offset-4"
-                      onClick={e => {
-                        e.preventDefault();
-                        void openUrl(PRIVACY_URL).catch(() => {});
-                      }}
-                    >
-                      Privacy Policy
-                    </button>{' '}
-                    and{' '}
-                    <button
-                      type="button"
-                      className="underline underline-offset-4"
-                      onClick={e => {
-                        e.preventDefault();
-                        void openUrl(TERMS_URL).catch(() => {});
-                      }}
-                    >
-                      Terms of Service
-                    </button>
-                    .
-                  </span>
-                </label>
-
-                <div className="flex flex-col items-center gap-3">
-                  <Button
-                    className="w-full max-w-xs sm:w-auto sm:min-w-40"
-                    disabled={!acceptedLegal}
-                    onClick={() => void finish()}
-                  >
-                    Accept and continue
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      // Decline discards setup and restarts onboarding.
-                      setAcceptedLegal(false);
-                      setChosen(saved);
-                      setStep('ides');
-                      toast('OpenPrompt needs your acceptance before it can run.');
-                    }}
-                  >
-                    Decline
-                  </Button>
-                  <p className="text-center text-xs text-muted-foreground text-balance">
-                    Both documents are in Settings › Privacy &amp; Terms whenever you want them.
-                  </p>
-                </div>
               </div>
             )}
 

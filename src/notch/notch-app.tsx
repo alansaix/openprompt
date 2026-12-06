@@ -18,14 +18,13 @@ import {
   notchState,
   setNotchConfig,
   type EnhanceStatus,
+  type LimitWindow,
   type NotchCell,
   type NotchSession,
   type NotchSnapshot,
-  type NotchWindow,
   type NotchWorkState,
 } from '@/store';
 
-import { fmtTokens, hasMeasured, measuredLines, measuredSource } from '@/lib/measured-usage';
 import { QUOTA_STALE_MS, claudeQuotaCurrent } from '@/lib/notch-quota';
 import './notch.css';
 
@@ -41,7 +40,8 @@ const SESSION_ROWS = 5;
 /** The pointer has to be gone this long before the card closes. */
 const HIDE_GRACE_MS = 250;
 
-const SCALE = { small: 0.85, medium: 1, large: 1.2 } as const;
+/** Keep in step with `Config::scale` in `src-tauri/src/notch/mod.rs`. */
+const SCALE = { small: 0.7, medium: 0.78, large: 0.85 } as const;
 
 /** Brand marks, drawn white by the stylesheet. */
 const GLYPHS: Record<string, string> = {
@@ -51,7 +51,6 @@ const GLYPHS: Record<string, string> = {
   cursor: '/sources/cursor.svg',
   antigravity: '/sources/antigravity.svg',
   copilot: '/sources/copilot.svg',
-  openprompt: '/logo-mark.png',
 };
 
 const DOT: Record<NotchWorkState, string> = {
@@ -132,10 +131,7 @@ function arc(r: number, frac: number, color: string, width: number, opacity?: nu
 function Glyph({ id, small = false }: { id: string; small?: boolean }) {
   const src = GLYPHS[id];
   if (src) {
-    const cls = ['notch-mark', small && 'small', id === 'openprompt' && 'brand']
-      .filter(Boolean)
-      .join(' ');
-    return <img className={cls} src={src} alt="" />;
+    return <img className={small ? 'notch-mark small' : 'notch-mark'} src={src} alt="" />;
   }
   return small ? null : <span>{id.slice(0, 2)}</span>;
 }
@@ -145,42 +141,19 @@ function isClaude(cell: NotchCell) {
   return cell.id === 'claude' || cell.id === 'claude-desktop';
 }
 
-function windowCurrent(cell: NotchCell, w: NotchWindow | undefined, now: number) {
+function windowCurrent(cell: NotchCell, w: LimitWindow | undefined, now: number) {
   if (!w || !isClaude(cell)) return !!w;
   return claudeQuotaCurrent(cell.status, cell.fetchedAt, w.resetsAt, now);
 }
 
-function Ring({ cell, weeklyRing, now }: { cell: NotchCell; weeklyRing: string; now: number }) {
+function Ring({ cell, now }: { cell: NotchCell; now: number }) {
   const headRaw = cell.headline != null ? cell.windows[cell.headline] : undefined;
   const head = windowCurrent(cell, headRaw, now) ? headRaw : undefined;
-  const weekRaw =
-    weeklyRing !== 'off' && cell.weekly != null && cell.weekly !== cell.headline
-      ? cell.windows[cell.weekly]
-      : undefined;
-  const week = windowCurrent(cell, weekRaw, now) ? weekRaw : undefined;
-  // Inside, the week shares the gap with the work arc, so it stands down while that shows.
-  const weekShown =
-    week && !(weeklyRing === 'inside' && cell.state !== 'idle' && cell.state !== 'done');
-  const r = weeklyRing === 'inside' ? 16 : 31;
   return (
     <svg viewBox="0 0 56 56">
       <circle cx="28" cy="28" r="22" fill="#111" />
       <circle cx="28" cy="28" r="25" fill="none" stroke={TRACK} strokeWidth="5" />
       {head && arc(25, head.usedPercent / 100, tone(head.usedPercent / 100), 5)}
-      {weekShown && week && (
-        <>
-          <circle
-            cx="28"
-            cy="28"
-            r={r}
-            fill="none"
-            stroke={TRACK}
-            strokeWidth="2.4"
-            opacity={0.7}
-          />
-          {arc(r, week.usedPercent / 100, tone(week.usedPercent / 100), 2.4, 0.85)}
-        </>
-      )}
       {cell.state === 'running' && <g className="notch-arc-spin">{arc(19, 0.28, INK, 2.5)}</g>}
       {cell.state === 'attention' && (
         <g className="notch-arc-pulse">
@@ -191,7 +164,7 @@ function Ring({ cell, weeklyRing, now }: { cell: NotchCell; weeklyRing: string; 
   );
 }
 
-function WindowBlock({ w, now, current }: { w: NotchWindow; now: number; current: boolean }) {
+function WindowBlock({ w, now, current }: { w: LimitWindow; now: number; current: boolean }) {
   const f = w.usedPercent / 100;
   const reset =
     current || !w.resetsAt
@@ -244,10 +217,7 @@ function SessionRow({ s }: { s: NotchSession }) {
 }
 
 function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: number }) {
-  // Agent Mode runs show under OpenPrompt and under every agent they are using.
-  const sessions = snap.sessions.filter(
-    s => s.provider === cell.id || (s.state === 'running' && s.agents.includes(cell.id))
-  );
+  const sessions = snap.sessions.filter(s => s.provider === cell.id);
   const stale =
     cell.status === 'stale' || (cell.fetchedAt > 0 && now - cell.fetchedAt > QUOTA_STALE_MS);
   const claudeKnown =
@@ -263,16 +233,7 @@ function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: 
       {stale && cell.fetchedAt > 0 && (
         <div className="notch-sub">Updated {ago(cell.fetchedAt, now)}</div>
       )}
-      {cell.windows.length === 0 && hasMeasured(cell.measured) ? (
-        <div className="notch-win">
-          {measuredLines(cell.measured).map(line => (
-            <div key={line} className="notch-row">
-              <span className="notch-label">{line}</span>
-            </div>
-          ))}
-          <div className="notch-used">{measuredSource(cell.measured)}</div>
-        </div>
-      ) : cell.windows.length === 0 ? (
+      {cell.windows.length === 0 ? (
         <div className="notch-note">
           {cell.note || 'Waiting for the first reading…'}
           {/* Its quota is read from the running app, so the fix is one click here. */}
@@ -353,7 +314,7 @@ function EnhanceCell({ phase }: { phase: EnhancePhase }) {
       data-cell={ENHANCE_ID}
       title={
         phase === 'ready'
-          ? 'Click for Smart Enhance'
+          ? 'Click for Quick Enhance'
           : phase === 'busy'
             ? 'Click to stop'
             : undefined
@@ -375,7 +336,7 @@ function EnhanceCell({ phase }: { phase: EnhancePhase }) {
   );
 }
 
-/** The Enhance card: the draft, and Smart / Quick Enhance. */
+/** The Enhance card: the draft, Quick Enhance first, then Smart Enhance. */
 function EnhanceCard({ initial }: { initial: EnhanceStatus }) {
   const [status, setStatus] = React.useState(initial);
   // The draft changes as the user types; follow it while the card is open.
@@ -406,10 +367,7 @@ function EnhanceCard({ initial }: { initial: EnhanceStatus }) {
         ) : null}
       </div>
       {!status.available && !status.busy ? (
-        <div className="notch-note">
-          Start typing a prompt in Claude, Cursor, Codex, Antigravity or VS Code, then enhance it
-          from here.
-        </div>
+        <div className="notch-note">Type a prompt in your AI tool to enhance it.</div>
       ) : (
         <>
           <div className="notch-draft">{status.draft || '…'}</div>
@@ -432,20 +390,20 @@ function EnhanceCard({ initial }: { initial: EnhanceStatus }) {
               <button
                 type="button"
                 className="notch-btn primary"
-                title="Rewrite with project context"
-                onClick={() => run('full')}
-              >
-                <PencilIcon className="notch-btn-icon" strokeWidth={2.25} />
-                Smart Enhance
-              </button>
-              <button
-                type="button"
-                className="notch-btn"
                 title="Fix the wording of the draft alone - no project context"
                 onClick={() => run('wording')}
               >
                 <PenLineIcon className="notch-btn-icon" />
                 Quick Enhance
+              </button>
+              <button
+                type="button"
+                className="notch-btn"
+                title="Rewrite with project context"
+                onClick={() => run('full')}
+              >
+                <PencilIcon className="notch-btn-icon" strokeWidth={2.25} />
+                Smart Enhance
               </button>
             </>
           )}
@@ -476,7 +434,7 @@ export function NotchApp() {
   const snapRef = React.useRef(snap);
   hoverRef.current = hoverId;
   snapRef.current = snap;
-  const scale = SCALE[snap?.config.size ?? 'medium'] ?? 1;
+  const scale: number = SCALE[snap?.config.size ?? 'medium'] ?? 1;
   const cells = snap?.cells ?? [];
   const hovered = cells.find(c => c.id === hoverId) ?? null;
   const enhanceOpen = hoverId === ENHANCE_ID;
@@ -640,7 +598,7 @@ export function NotchApp() {
         // The cell's click is the popup's first button.
         const status = snapRef.current?.enhance;
         if (status?.busy) void enhanceCancel().catch(() => {});
-        else if (status?.available) void enhanceTrigger('full').catch(() => {});
+        else if (status?.available) void enhanceTrigger('wording').catch(() => {});
       }
       press.current = null;
     };
@@ -716,7 +674,7 @@ export function NotchApp() {
                   <div
                     className={`notch-ringwrap${stale || (isClaude(cell) && head && !live) ? ' notch-dim' : ''}`}
                   >
-                    <Ring cell={cell} weeklyRing={snap.config.weeklyRing} now={now} />
+                    <Ring cell={cell} now={now} />
                     <div
                       className={`notch-glyph${live && head && head.usedPercent >= 100 ? ' notch-dim' : ''}`}
                     >
@@ -724,11 +682,7 @@ export function NotchApp() {
                     </div>
                   </div>
                   <div className="notch-pct">
-                    {live && head
-                      ? `${pctText(head.usedPercent)}%`
-                      : cell.windows.length === 0 && hasMeasured(cell.measured)
-                        ? fmtTokens(cell.measured.tokens5h)
-                        : '—'}
+                    {live && head ? `${pctText(head.usedPercent)}%` : '—'}
                   </div>
                 </div>
               );

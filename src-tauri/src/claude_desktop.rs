@@ -277,4 +277,3 @@ fn secret_tool(args: &[&str]) -> Option<String> {
     let pw = pw.trim();
     (!pw.is_empty()).then(|| pw.to_string())
 }
-

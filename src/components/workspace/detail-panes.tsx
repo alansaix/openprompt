@@ -1,4 +1,4 @@
-// Right-hand detail: prompt diff, commit contents, or the agent pipeline.
+// Right-hand detail: a prompt's diff, or a commit's contents.
 
 import * as React from 'react';
 import { ChevronLeftIcon, CopyIcon, FolderGit2Icon, GitBranchIcon, Undo2Icon } from 'lucide-react';
@@ -12,72 +12,24 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { AgentModeView } from '@/components/agent-mode-view';
 import { FileDiff } from '@/components/diff-sheet';
 import { CapturePromptText } from '@/components/workspace/capture-prompt-text';
 import {
   folderBasename,
   groupFileChanges,
   PaneEmpty,
+  SourceLogo,
+  settingsDangerButtonClass,
   sourceMeta,
   STATUS_MARK,
 } from '@/components/workspace/shared';
+import { fmtAgo, modelLabel } from '@/lib/usage';
 import { cn } from '@/lib/utils';
 import { type FileChange, type GitCommit, type Prompt } from '@/store';
 
-/** Agent Mode fills the right pane; the left sidebar lists saved chats. */
-export function AgentModePane({
-  projectId,
-  projectName,
-  folder,
-  selectedChatId,
-  onSelectChat,
-  onContextChanged,
-  liveClearKey,
-  forgetChatId,
-  showUsage,
-  showSettings,
-  toolbarRefreshKey,
-  idePrompts,
-  captureOnly,
-  onOpenAgentSettings,
-}: {
-  projectId: string;
-  projectName?: string;
-  folder: string;
-  selectedChatId: string | null;
-  onSelectChat: (id: string | null) => void;
-  onContextChanged?: () => void;
-  liveClearKey?: number;
-  forgetChatId?: string | null;
-  showUsage?: boolean;
-  showSettings?: boolean;
-  toolbarRefreshKey?: number;
-  idePrompts?: React.ReactNode;
-  captureOnly?: boolean;
-  onOpenAgentSettings?: () => void;
-}) {
-  return (
-    <AgentModeView
-      projectId={projectId}
-      projectName={projectName}
-      folder={folder}
-      selectedChatId={selectedChatId}
-      onSelectChat={onSelectChat}
-      onContextChanged={onContextChanged}
-      liveClearKey={liveClearKey}
-      forgetChatId={forgetChatId}
-      showUsage={showUsage}
-      showSettings={showSettings}
-      toolbarRefreshKey={toolbarRefreshKey}
-      idePrompts={idePrompts}
-      captureOnly={captureOnly}
-      onOpenAgentSettings={onOpenAgentSettings}
-    />
-  );
-}
+/** A small grey tag beside a prompt's or a commit's name: its model, branch, batch, refs. */
+const metaPill = 'rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground';
 
 function lineDelta(change: FileChange) {
   const before = change.before == null ? [] : change.before.replace(/\r\n/g, '\n').split('\n');
@@ -256,7 +208,12 @@ export function PromptDiffPane({
                 className={source.invertDark ? 'size-4 shrink-0 dark:invert' : 'size-4 shrink-0'}
               />
             ) : null}
-            <span className="min-w-0 truncate text-sm">{source.label}</span>
+            <span className="min-w-0 truncate text-sm">
+              {source.label}
+              {prompt.model && (
+                <span className="text-muted-foreground"> · {modelLabel(prompt.model)}</span>
+              )}
+            </span>
           </>
         )}
       </div>
@@ -265,8 +222,7 @@ export function PromptDiffPane({
           <AlertDialogHeader>
             <AlertDialogTitle>Revert all file changes?</AlertDialogTitle>
             <AlertDialogDescription>
-              This restores {pendingCount} file{pendingCount === 1 ? '' : 's'} to how they were
-              before this prompt. Files that changed again since then are skipped.
+              Restores {pendingCount} file{pendingCount === 1 ? '' : 's'} to before this prompt.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -337,25 +293,41 @@ export function PromptDiffPane({
             className="shrink-0 overflow-y-auto bg-diff-panel px-4 py-2.5"
             style={{ height: promptHeight, maxHeight: `calc(100% - ${FILES_MIN}px)` }}
           >
-            <div className="text-sm font-normal leading-relaxed text-foreground">
-              <CapturePromptText text={prompt.text} />
-            </div>
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-              <Badge variant="outline" className="font-normal">
-                {prompt.source}
-              </Badge>
-              <span>{new Date(prompt.at).toLocaleString()}</span>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <SourceLogo source={prompt.source} />
+              <span className="text-sm font-medium text-foreground">
+                {sourceMeta(prompt.source).label}
+              </span>
+              {prompt.model && (
+                <span className={metaPill} title="The model this prompt ran on">
+                  {modelLabel(prompt.model)}
+                </span>
+              )}
+              <span title={new Date(prompt.at).toLocaleString()}>
+                {fmtAgo(prompt.at, Date.now())}
+              </span>
               {prompt.branch ? (
-                <Badge variant="outline" className="gap-1.5 font-normal">
-                  <GitBranchIcon className="size-3.5" />
+                <span className={cn(metaPill, 'flex items-center gap-1')}>
+                  <GitBranchIcon className="size-3" />
                   {prompt.branch}
                   {prompt.commit ? ` · ${prompt.commit}` : ''}
-                </Badge>
+                </span>
               ) : null}
-              <Button variant="outline" size="sm" className="ml-auto shrink-0" onClick={onCopy}>
+              {prompt.batch ? (
+                <span
+                  className={metaPill}
+                  title="The batch this prompt is in. It is listed under Batches."
+                >
+                  Batch {prompt.batch}
+                </span>
+              ) : null}
+              <Button variant="ghost" size="sm" className="ml-auto h-7 shrink-0" onClick={onCopy}>
                 <CopyIcon />
                 Copy
               </Button>
+            </div>
+            <div className="mt-2 text-sm font-normal leading-relaxed text-foreground">
+              <CapturePromptText text={prompt.text} />
             </div>
           </div>
           <div className="relative h-px shrink-0 bg-border">
@@ -380,9 +352,9 @@ export function PromptDiffPane({
               </span>
               {changes.length > 0 && (
                 <Button
-                  variant="destructive"
+                  variant="outline"
                   size="sm"
-                  className="ml-auto shrink-0"
+                  className={cn('ml-auto shrink-0', settingsDangerButtonClass)}
                   disabled={!revertable || busy}
                   onClick={() => setRevertOpen(true)}
                 >
@@ -399,10 +371,13 @@ export function PromptDiffPane({
               ) : (
                 <div className="space-y-3">
                   {groups.map(group => (
-                    <div key={group.folder ?? 'files'} className="overflow-hidden border bg-card">
+                    <div
+                      key={group.folder ?? 'files'}
+                      className="overflow-hidden rounded-xl border bg-card"
+                    >
                       {group.label ? (
                         <p
-                          className="flex min-w-0 items-center gap-1.5 border-b bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
+                          className="flex min-w-0 items-center gap-1.5 border-b bg-muted/50 px-3 py-2 text-xs text-muted-foreground"
                           title={group.folder ?? undefined}
                         >
                           <FolderGit2Icon className="size-3.5 shrink-0" aria-hidden />
@@ -493,25 +468,35 @@ export function CommitDetailPane({
     <div className="min-h-0 flex-1 overflow-y-auto p-6">
       <div className="space-y-5">
         <div className="space-y-2">
-          <h2 className="text-sm font-normal leading-relaxed break-words">{commit.subject}</h2>
+          <h2 className="text-base font-medium leading-snug break-words">{commit.subject}</h2>
           {commit.body ? (
             <p className="whitespace-pre-wrap text-sm font-normal leading-relaxed text-muted-foreground">
               {commit.body}
             </p>
           ) : null}
-          <p className="text-sm text-muted-foreground">
-            {commit.short} · {commit.author} · {new Date(commit.at).toLocaleString()}
+          <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span className="font-mono">{commit.short}</span>
+            <span>{commit.author}</span>
+            <span title={new Date(commit.at).toLocaleString()}>
+              {fmtAgo(commit.at, Date.now())}
+            </span>
+            {commit.refs
+              ? commit.refs.split(', ').map(r => (
+                  <span key={r} className={metaPill}>
+                    {r}
+                  </span>
+                ))
+              : null}
           </p>
-          {commit.refs ? <p className="text-sm text-muted-foreground">{commit.refs}</p> : null}
         </div>
         <div className="flex items-center gap-3 text-sm">
-          <Badge variant="outline" className="font-normal">
-            {commit.files} file{commit.files === 1 ? '' : 's'}
-          </Badge>
+          <span className="font-medium">
+            {commit.files} file{commit.files === 1 ? '' : 's'} changed
+          </span>
           <span className="text-diff-add-fg">+{commit.added}</span>
           <span className="text-diff-del-fg">-{commit.removed}</span>
         </div>
-        <div className="overflow-hidden border bg-card">
+        <div className="overflow-hidden rounded-xl border bg-card">
           {commit.changes.map(f => (
             <button
               key={f.path}

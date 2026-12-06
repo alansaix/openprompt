@@ -255,4 +255,3 @@ fn with_value(text: &str, value: &str) -> Result<String, String> {
         rest
     ))
 }
-

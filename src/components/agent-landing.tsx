@@ -1,81 +1,58 @@
-import { FolderIcon, FolderPlusIcon, GitBranchIcon, PlusIcon, ShuffleIcon } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import type { ReactNode } from 'react';
+import { FolderIcon, FolderPlusIcon, GitBranchIcon } from 'lucide-react';
 
 type Route = 'new' | 'existing' | 'clone';
 
-/** Agent-first landing: no project yet, so the only move is pointing at a folder. */
-export function AgentLanding({ onStart }: { onStart: (route?: Route) => void }) {
+/** Full-window start, after setup, when OpenPrompt has no repository and no project. */
+export function AgentLanding({
+  onStart,
+  actions,
+}: {
+  onStart: (route: Route) => void;
+  /** Account controls, kept off the page so the window stays reachable. */
+  actions?: ReactNode;
+}) {
   const tasks: [Route, string, string, typeof FolderIcon][] = [
-    ['existing', 'Work in a folder I already have', 'Any folder - repository or not', FolderIcon],
-    ['new', 'Start a new repository', 'git init, with a README and licence', FolderPlusIcon],
+    ['new', 'New repository', 'Create one here, with a README and licence', FolderPlusIcon],
     [
-      'clone',
-      'Clone one from GitHub',
-      'Public, or private once GitHub is connected',
-      GitBranchIcon,
+      'existing',
+      'Folder I already have',
+      'Add a repository that is already on this Mac',
+      FolderIcon,
     ],
+    ['clone', 'Clone from GitHub', 'Public, or private once GitHub is connected', GitBranchIcon],
   ];
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-2xl flex-col px-6 py-14 sm:py-20">
-        <h1 className="text-3xl font-semibold tracking-tight text-balance sm:text-4xl">
-          Let's get something shipped
-        </h1>
-        <p className="pt-3 text-sm text-muted-foreground text-balance">
-          A project is a folder OpenPrompt watches. Point it at one and your agent, your prompts,
-          and the git history all land in the same place.
-        </p>
-
-        {/* The composer shape from the first run: one card, actions along its floor. */}
-        <div className="mt-8 rounded-2xl border bg-muted/40 p-4 sm:p-5">
-          <p className="px-1 pt-1 pb-6 text-base text-muted-foreground">
-            What are you working on today?
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      {actions && (
+        <div className="absolute top-3 right-3 z-10 flex items-center gap-2">{actions}</div>
+      )}
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-6 py-16">
+        <div className="w-full max-w-md">
+          <h1 className="text-3xl font-semibold tracking-tight text-balance">Add a repository</h1>
+          <p className="pt-3 text-sm leading-relaxed text-muted-foreground text-balance">
+            Start with a repository, then add it to a project.
           </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="ghost"
-              className="h-8 gap-2 px-2 text-sm font-normal text-muted-foreground hover:text-foreground"
-              onClick={() => onStart('existing')}
-            >
-              <FolderIcon className="size-4 shrink-0" />
-              Work in a folder
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-8 text-muted-foreground hover:text-foreground"
-              aria-label="Create a project"
-              onClick={() => onStart()}
-            >
-              <PlusIcon className="size-4" />
-            </Button>
-            <Button className="ml-auto h-8 px-3.5 text-sm" onClick={() => onStart()}>
-              Let's go →
-            </Button>
+          <div className="mt-8 flex flex-col gap-2">
+            {tasks.map(([id, label, hint, Icon]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onStart(id)}
+                className="group flex items-center gap-4 rounded-xl border bg-card px-4 py-3.5 text-left transition-colors hover:bg-muted/60"
+              >
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground transition-colors group-hover:text-foreground">
+                  <Icon className="size-4" />
+                </span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="text-sm">{label}</span>
+                  <span className="truncate text-xs text-muted-foreground">{hint}</span>
+                </span>
+              </button>
+            ))}
           </div>
         </div>
-
-        <p className="flex items-center gap-2 pt-10 pb-1 text-sm text-muted-foreground">
-          <ShuffleIcon className="size-4 shrink-0" />
-          Pick a way to start
-        </p>
-        {tasks.map(([id, label, hint, Icon]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => onStart(id)}
-            className="group flex items-center gap-4 border-b py-4 text-left"
-          >
-            <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-card text-muted-foreground transition-colors group-hover:text-foreground">
-              <Icon className="size-4" />
-            </span>
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-sm">{label}</span>
-              <span className="truncate text-xs text-muted-foreground">{hint}</span>
-            </span>
-          </button>
-        ))}
       </div>
     </div>
   );

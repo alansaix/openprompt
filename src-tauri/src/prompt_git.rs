@@ -27,7 +27,7 @@ const FRESH: Duration = Duration::from_secs(2);
 const STALE_LOCK: Duration = Duration::from_secs(30);
 
 /// One mini-git operation per repo at a time. The capture watcher, the turn
-/// flush, the hook spool and Agent Mode all snapshot the same repo; two `git
+/// flush and the hook spool all snapshot the same repo; two `git
 /// add` at once is an `index.lock` failure, and that prompt silently lost its
 /// window.
 static REPO_LOCKS: Mutex<Vec<(PathBuf, Arc<Mutex<()>>)>> = Mutex::new(Vec::new());
@@ -776,4 +776,3 @@ fn cat_blobs(repo: &Path, specs: &[Option<String>]) -> Result<Vec<Option<String>
         .map(|s| s.as_deref().and_then(|s| found.get(s).cloned()))
         .collect())
 }
-

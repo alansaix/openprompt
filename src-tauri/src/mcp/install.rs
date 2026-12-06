@@ -64,37 +64,34 @@ const BLOCK_END: &str = "<!-- openprompt:end -->";
 /// Codex and Antigravity don't show a model an MCP server's instructions
 /// either, and each reads global rules from a file of its own - Codex's
 /// `~/.codex/AGENTS.md`, Antigravity's (IDE and `agy`) `~/.gemini/config/GEMINI.md`.
-/// Without this, Antigravity asked for "my name from notes" searched the whole
-/// disk for note files and read unrelated ones. These clients only read the
-/// tool descriptions once a tool is loaded, so the cross-folder rule - look in
-/// the project's other folders before inventing what is there - lives here.
+/// These clients only read the tool descriptions once a tool is loaded, so the
+/// cross-folder rule - look in the project's other folders before inventing
+/// what is there - lives here.
 const GLOBAL_RULES: &str = "## OpenPrompt
 
 In a folder that belongs to an OpenPrompt project, the `openprompt` MCP server holds the project's context, kept outside the repo. A project can span several folders - a frontend and its backend are often separate folders, and each is a workspace of its own:
 
-- `project_context`: the project's goal and instructions, every folder of it, the notes the user wrote in OpenPrompt, and where the work left off. Pass `focus` - the task in a few words - to get only the part that task is about.
-- `search_project`: a search across every folder of the project, plus past prompts, notes and agent transcripts; `detail: \"paths\"` says just where things are.
-- `read_project`: the exact lines of one file, prompt or note a search pointed at.
+- `project_context`: the project's folders, tech stack, and where the work left off. Pass `focus` - the task in a few words - to get only the part that task is about.
+- `search_project`: a search across every folder of the project, plus past prompts; `detail: \"paths\"` says just where things are.
+- `read_project`: the exact lines of one file or prompt a search pointed at.
 
 Pass your workspace's absolute path as `folder` on every call.
 
-At the start of a task, call `project_context` once: it says whether this workspace is one folder of a larger project. When the task touches code that is not in this workspace - an API or server it calls, routes, models, shared types or config - find it with `search_project` before writing anything; never invent endpoints or types you cannot see. When the user mentions their notes, saved context or earlier work, call `project_context` first. OpenPrompt notes are not files on disk: do not search the disk or read unrelated files for them. If these tools are listed as deferred, load them before use. Outside an OpenPrompt project they say so; carry on without them.";
+At the start of a task, call `project_context` once: it says whether this workspace is one folder of a larger project. When the task touches code that is not in this workspace - an API or server it calls, routes, models, shared types or config - find it with `search_project` before writing anything; never invent endpoints or types you cannot see. When the user mentions saved context or earlier work, call `project_context` first. If these tools are listed as deferred, load them before use. Outside an OpenPrompt project they say so; carry on without them.";
 
 /// VS Code hands a model an MCP server's tools by name only - they sit in a
 /// "load before use" list behind its tool search - and drops the server's own
-/// instructions, while Copilot tells the model its "notes" live in its own
-/// `/memories/`. Asked for a name kept in an OpenPrompt note, it searched
-/// there and gave up. A user-profile instructions file applying to every chat
+/// instructions. A user-profile instructions file applying to every chat
 /// (outside any repo) is how the model learns the tools exist.
 const VSCODE_INSTRUCTIONS: &str = "---
-description: 'OpenPrompt: the notes, instructions and saved context of the project, and a search across all of its folders'
+description: 'OpenPrompt: the saved context of the project, and a search across all of its folders'
 applyTo: '**'
 ---
 OpenPrompt keeps this project's context outside the repo and serves it through the `openprompt` MCP server's tools. They may be listed as deferred tools (names ending in `project_context`, `search_project` and `read_project`) - load them before use. A project can span several folders: a frontend and its backend are often separate folders, and this workspace may be only one of them.
 
-- `project_context`: the project's goal and instructions, every folder of it, the notes the user wrote in OpenPrompt, and where the work left off. Pass `focus` - the task in a few words - to get only the part that task is about. Read it when the user mentions their notes, saved context or earlier work - OpenPrompt notes are not in `/memories/` or in any file, so don't search the workspace for them.
-- `search_project`: search every folder of the project, plus past prompts, notes and agent transcripts, for code or earlier work - including folders outside this workspace. `detail: \"paths\"` says just where things are.
-- `read_project`: the exact lines of one file, prompt or note a search pointed at.
+- `project_context`: the project's folders, tech stack, and where the work left off. Pass `focus` - the task in a few words - to get only the part that task is about. Read it when the user mentions saved context or earlier work.
+- `search_project`: search every folder of the project, plus past prompts, for code or earlier work - including folders outside this workspace. `detail: \"paths\"` says just where things are.
+- `read_project`: the exact lines of one file or prompt a search pointed at.
 
 Pass the workspace's absolute path as `folder` on every call. At the start of a task, call `project_context` once to learn whether this workspace is one folder of a larger project. When the task touches code that is not in this workspace - an API or server it calls, routes, models, shared types or config - find it with `search_project` before writing anything; never invent endpoints or types you cannot see.
 
@@ -499,7 +496,7 @@ fn state(ide: &Ide) -> (bool, Option<String>) {
         },
         How::Cli {
             bin, registered, ..
-        } => (crate::acp::locate(bin).is_some(), registered()),
+        } => (crate::tools::locate(bin).is_some(), registered()),
     }
 }
 
@@ -643,7 +640,7 @@ fn apply_server(ide: &Ide, exe: Option<&str>) -> Result<(), String> {
             remove,
             registered,
         } => {
-            let cli = crate::acp::locate(bin).ok_or("not installed")?;
+            let cli = crate::tools::locate(bin).ok_or("not installed")?;
             // Neither CLI replaces an entry in place, so a move is remove + add.
             if registered().is_some() {
                 run(
@@ -662,7 +659,7 @@ fn apply_server(ide: &Ide, exe: Option<&str>) -> Result<(), String> {
 fn run(cli: &str, args: &[String]) -> Result<(), String> {
     let mut cmd = crate::proc::command(cli);
     cmd.args(args);
-    if let Some(path) = crate::acp::login_path() {
+    if let Some(path) = crate::tools::login_path() {
         cmd.env("PATH", path);
     }
     let out = cmd.output().map_err(|e| e.to_string())?;
@@ -675,7 +672,8 @@ fn run(cli: &str, args: &[String]) -> Result<(), String> {
     } else {
         err
     };
-    Err(crate::agents::truncate_chars(err.trim(), 200))
+    // an error to show in Settings, not a log to keep
+    Err(err.trim().chars().take(200).collect())
 }
 
 /// What Settings shows: the switch, and each installed IDE's registration.
@@ -727,7 +725,12 @@ pub fn set(on: bool) -> Result<Value, String> {
         store["settings"][SETTING] = json!(on);
         Ok(())
     })?;
-    let exe = refresh_server_copy()?;
+    // Only registering needs the binary; removing must not fail over a copy.
+    let exe = if on {
+        refresh_server_copy()?
+    } else {
+        String::new()
+    };
     let mut failed = vec![];
     for ide in IDES {
         let (found, cmd) = state(ide);
@@ -789,4 +792,3 @@ pub fn ensure() {
         }
     }
 }
-

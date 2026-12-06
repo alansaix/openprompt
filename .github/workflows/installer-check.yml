@@ -1,0 +1,46 @@
+# Builds only the Windows NSIS installer and attaches it to the run, so the
+# installer can be looked at before a release - release.yml publishes the
+# moment every build passes, and the updater offers it straight away.
+#
+# Runs on any branch push that touches the installer artwork or hooks, or by
+# hand from the Actions tab. Download "setup-exe" from the run's summary page.
+# Unsigned, and no updater artifacts: it needs no secrets.
+name: Installer check
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'src-tauri/installer/**'
+      - 'src-tauri/tauri.conf.json'
+      - '.github/workflows/installer-check.yml'
+  workflow_dispatch:
+
+jobs:
+  nsis:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - run: npm ci
+
+      - name: Build the NSIS installer
+        shell: bash
+        run: npm run tauri -- build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup-exe
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error

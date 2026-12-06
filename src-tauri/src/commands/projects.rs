@@ -13,7 +13,6 @@ use super::{log_line, scan::mark_dirty};
 #[tauri::command(async)]
 pub fn get_store(for_project: Option<String>) -> Value {
     let mut store = read_store();
-    let locked = crate::store::locked_project_ids(&store, crate::account::lock_limit());
     let want = for_project.filter(|id| !id.is_empty());
     for p in store["projects"].as_array_mut().into_iter().flatten() {
         if let Some(obj) = p.as_object_mut() {
@@ -32,13 +31,52 @@ pub fn get_store(for_project: Option<String>) -> Value {
             }
         }
     }
-    for p in store["projects"].as_array_mut().into_iter().flatten() {
-        let over = p["id"]
-            .as_str()
-            .is_some_and(|id| locked.iter().any(|l| l == id));
-        p["locked"] = json!(over);
-    }
+    store["repos"] = json!(crate::store::repo_list(&store));
     store
+}
+
+/// Add a repository to the list. It is a folder to work in with git; nothing
+/// in it is monitored until a project takes it.
+#[tauri::command(async)]
+pub fn add_repo(folder: String) -> Result<Value, String> {
+    let folder = clean_folders(&[folder])?.pop().ok_or("Choose a folder")?;
+    crate::store::update(|store| {
+        let mut list = crate::store::repo_list(store);
+        if !list.contains(&folder) {
+            list.push(folder);
+        }
+        store["repos"] = json!(list);
+        Ok(())
+    })?;
+    Ok(get_store(None))
+}
+
+/// Take a repository off the list. The folder on disk is not touched. One a
+/// project monitors stays until it is taken out of that project.
+#[tauri::command(async)]
+pub fn remove_repo(folder: String) -> Result<Value, String> {
+    crate::store::update(|store| {
+        let owner = store["projects"].as_array().and_then(|a| {
+            a.iter().find(|p| {
+                p["id"]
+                    .as_str()
+                    .is_some_and(|id| crate::store::project_folders(store, id).contains(&folder))
+            })
+        });
+        if let Some(p) = owner {
+            return Err(format!(
+                "\"{}\" monitors this repository. Remove it from the project first.",
+                p["name"].as_str().unwrap_or("A project")
+            ));
+        }
+        let list: Vec<String> = crate::store::repo_list(store)
+            .into_iter()
+            .filter(|f| f != &folder)
+            .collect();
+        store["repos"] = json!(list);
+        Ok(())
+    })?;
+    Ok(get_store(None))
 }
 
 /// A small stamp for the open project. The window calls `get_store` only when
@@ -56,7 +94,7 @@ pub fn store_revision(for_project: Option<String>) -> String {
         .ok()
         .and_then(|conn| crate::db::prompt_stamp(&conn, &id).ok())
         .unwrap_or_else(|| "0:0:0:0:0:0".into());
-    format!("{mtime}|{stats}|{}", crate::account::cached_at())
+    format!("{mtime}|{stats}")
 }
 
 /// Reject missing folders and strip trailing slashes for prefix matching.
@@ -108,16 +146,18 @@ const MAX_PROJECT_NAME_LEN: usize = 40;
 const MAX_PROJECT_FOLDERS: usize = 5;
 
 /// Create a project: a name plus at least one watched folder.
-///
-/// `link` is what the user chose about the same project on their other
-/// devices: the uid of one to join, `""` to keep this one separate, or
-/// nothing when there was nothing to choose - it then joins a plain match
-/// that turns up later by itself (see `identity.rs`).
 #[tauri::command(async)]
-pub fn create_project(
+pub fn create_project(name: String, folders: Vec<String>) -> Result<Value, String> {
+    create_project_as(name, folders, None)
+}
+
+/// [`create_project`], under `uid` when given: a project brought from another
+/// device (Settings → Hub connection → Bring here) keeps that device's id, so the
+/// two are one project on Pithub.
+pub fn create_project_as(
     name: String,
     folders: Vec<String>,
-    link: Option<String>,
+    uid: Option<String>,
 ) -> Result<Value, String> {
     let name = name.trim().to_string();
     if name.is_empty() {
@@ -137,35 +177,30 @@ pub fn create_project(
             "A project can have at most {MAX_PROJECT_FOLDERS} folders"
         ));
     }
-    crate::account::sync();
-    // A team that lists its repositories allows only clones of them.
-    crate::policy::check_folders(&folders)?;
     // Its account-wide identity, worked out before the store lock: it runs git.
-    let identity = crate::identity::fresh(&folders, link.is_none());
-    let join = match link.as_deref().map(str::trim) {
-        Some(uid) if !uid.is_empty() => Some(crate::identity::remote(uid)?),
-        _ => None,
-    };
+    let mut identity = crate::identity::fresh(&folders);
+    if let Some(u) = &uid {
+        identity.insert("uid".into(), json!(u.to_lowercase()));
+    }
     let id = crate::store::update(|store| {
         if let Some(clash) = folder_owner(store, &folders, "") {
             return Err(clash);
         }
         let projects = store["projects"].as_array_mut().ok_or("corrupt store")?;
-        // Enforce the plan's project cap here, not only in the UI.
-        if let Some(limit) = crate::account::project_limit() {
-            if projects.len() as u64 >= limit {
-                return Err(format!(
-                    "Your plan keeps up to {limit} projects, and you have {}. \
-                 Delete one you're finished with, or upgrade to Pro for unlimited projects.",
-                    projects.len()
-                ));
-            }
-        }
         if projects
             .iter()
             .any(|p| p["name"].as_str() == Some(name.as_str()))
         {
             return Err(format!("Project \"{name}\" already exists"));
+        }
+        // Two projects here with one uid would be one project on Pithub.
+        if let Some(u) = &uid {
+            if projects
+                .iter()
+                .any(|p| p["uid"].as_str().is_some_and(|x| x.eq_ignore_ascii_case(u)))
+            {
+                return Err("That project is already on this device.".into());
+            }
         }
         let id = now_ms().to_string();
         let mut project = json!({
@@ -179,12 +214,6 @@ pub fn create_project(
         });
         for (k, v) in &identity {
             project[k] = v.clone();
-        }
-        if let Some(m) = &join {
-            if let Some(why) = crate::identity::taken(store, &m.uid, &id) {
-                return Err(why);
-            }
-            crate::identity::join(&mut project, m);
         }
         store["projects"]
             .as_array_mut()
@@ -200,17 +229,7 @@ pub fn create_project(
     // Folder choice is the grant; record it so Settings can revoke it.
     let _ = crate::permissions::grant(&crate::permissions::project_key(&id));
     mark_dirty(&id); // index it and write its context file without being asked
-    report_project_count();
     Ok(get_store(None))
-}
-
-/// Tell the website how many projects exist.
-fn report_project_count() {
-    let n = read_store()["projects"]
-        .as_array()
-        .map(|p| p.len())
-        .unwrap_or(0);
-    std::thread::spawn(move || crate::account::report_projects(n));
 }
 
 /// Refuse a folder already watched by another project. `skip_id` is the editor.
@@ -235,15 +254,6 @@ fn folder_owner(store: &Value, folders: &[String], skip_id: &str) -> Option<Stri
 #[tauri::command(async)]
 pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, String> {
     let folders = clean_folders(&folders)?;
-    // Only folders being added answer to the team's repository list; one the
-    // project already had stays, whatever it is.
-    let had = crate::store::project_folders(&read_store(), &id);
-    let added: Vec<String> = folders
-        .iter()
-        .filter(|f| !had.contains(f))
-        .cloned()
-        .collect();
-    crate::policy::check_folders(&added)?;
     if folders.is_empty() {
         return Err("A project needs at least one folder".into());
     }
@@ -264,6 +274,7 @@ pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, St
         if let Some(clash) = folder_owner(store, &folders, &id) {
             return Err(clash);
         }
+        crate::store::keep_repos(store);
         // Remove generated files from dropped folders before forgetting them.
         for gone in crate::store::project_folders(store, &id)
             .iter()
@@ -288,7 +299,6 @@ pub fn set_project_folders(id: String, folders: Vec<String>) -> Result<Value, St
         }
     }
     mark_dirty(&id); // the folder set changed, so the index and context did too
-    crate::usage_sync::changed(); // and which repositories its branches come from
     Ok(get_store(None))
 }
 
@@ -317,7 +327,6 @@ pub fn rename_project(id: String, name: String) -> Result<Value, String> {
         proj["name"] = json!(name);
         Ok(())
     })?; // tray picks the new name up via the mtime watcher
-    crate::usage_sync::changed(); // the website shows the project by name
     Ok(get_store(None))
 }
 
@@ -339,7 +348,6 @@ pub fn set_favorite(id: String, favorite: bool) -> Result<Value, String> {
 /// Delete captured prompts by id - one IDE capture session at a time.
 #[tauri::command(async)]
 pub fn delete_prompts(ids: Vec<String>) -> Result<Value, String> {
-    crate::policy::check(crate::policy::Rule::DeletePrompts)?;
     let parsed: Vec<i64> = ids.iter().filter_map(|i| i.parse().ok()).collect();
     if parsed.is_empty() {
         return Err("No prompts to delete".into());
@@ -385,11 +393,12 @@ pub fn delete_prompts(ids: Vec<String>) -> Result<Value, String> {
 /// Delete a project and everything it owns.
 #[tauri::command(async)]
 pub fn delete_project(id: String) -> Result<Value, String> {
-    crate::policy::check(crate::policy::Rule::DeleteProjects)?;
     // Drop the project's grants so a reused id cannot inherit them.
     crate::permissions::forget_project(&id);
     let (folders, found, keep) = crate::store::update(|store| {
         let folders = crate::store::project_folders(store, &id);
+        // Its repositories stay on the list; only the monitoring ends.
+        crate::store::keep_repos(store);
         // take any file an earlier version generated back out of the user's repo
         for f in &folders {
             crate::context::remove_context_file(std::path::Path::new(f));
@@ -410,7 +419,7 @@ pub fn delete_project(id: String) -> Result<Value, String> {
     // Nothing may bring it back: no re-index queued, no open turn sealing.
     crate::commands::scan::forget(&id);
     crate::track::forget_project(&id);
-    crate::agents::drop_project(&id);
+    crate::legacy::drop_project(&id);
     if let Ok(conn) = crate::db::open() {
         let rows = crate::db::delete_project_data(&conn, &id, &folders);
         log_line(&format!(
@@ -424,82 +433,23 @@ pub fn delete_project(id: String) -> Result<Value, String> {
             }
         }
     }
-    // Mini-git repos and Agent Mode transcripts of projects that are gone,
-    // this one included - and any an earlier build left behind.
+    // Mini-git repos, and the chat transcripts earlier versions kept, of
+    // projects that are gone - this one included.
     if found {
-        let swept =
-            crate::prompt_git::drop_orphans(&keep) + crate::agents::drop_orphan_sessions(&keep);
+        let swept = crate::prompt_git::drop_orphans(&keep) + crate::legacy::drop_orphans(&keep);
         if swept > 0 {
             log_line(&format!(
                 "deleted project {id}: swept {swept} orphaned folders"
             ));
         }
     }
-    report_project_count(); // freeing a slot should show on the dashboard too
     Ok(get_store(None))
-}
-
-/// The project as the account's devices know it: its uid, its repositories'
-/// ids, the other devices holding the same project, and projects there that
-/// may be this one. `refresh` reads the other devices again rather than the
-/// last minute's copy.
-#[tauri::command(async)]
-pub fn project_identity(id: String, refresh: Option<bool>) -> Value {
-    crate::identity::ensure_all();
-    let reg = crate::identity::registry(refresh.unwrap_or(false));
-    crate::identity::view(&read_store(), &id, reg.as_ref().map_err(String::as_str))
-}
-
-/// Projects on the user's other devices that a project about to be created
-/// may be: the same name, or a repository in common. The Create dialog asks.
-#[tauri::command(async)]
-pub fn project_matches(name: String, folders: Vec<String>) -> Value {
-    // a folder that is gone now is the dialog's to report, not this
-    let folders = clean_folders(&folders).unwrap_or_default();
-    crate::identity::matches_for(name.trim(), &folders)
-}
-
-/// Make this project the one the user's other devices hold as `uid`: on the
-/// website their usage counts as one project from then on, past days too.
-#[tauri::command(async)]
-pub fn link_project(id: String, uid: String) -> Result<Value, String> {
-    crate::identity::link(&id, &uid)?;
-    Ok(get_store(None))
-}
-
-/// Give this project an id of its own again: on the website it separates from
-/// the other devices' project, past days too.
-#[tauri::command(async)]
-pub fn unlink_project(id: String) -> Result<Value, String> {
-    crate::identity::unlink(&id)?;
-    Ok(get_store(None))
-}
-
-/// What a user is told when they reach for a project their plan no longer covers.
-fn over_limit_message(store: &Value) -> String {
-    let count = store["projects"].as_array().map(Vec::len).unwrap_or(0);
-    let limit = crate::account::lock_limit().unwrap_or(0) as usize;
-    let over = count.saturating_sub(limit);
-    format!(
-        "This project is locked: your plan keeps {limit} projects and you have {count}. \
-         Nothing has been deleted - delete {over} project{} to unlock the rest, \
-         or upgrade to Pro for unlimited projects.",
-        if over == 1 { "" } else { "s" }
-    )
 }
 
 /// Pause or resume monitoring for one project.
 #[tauri::command(async)]
 pub fn set_project_active(id: String, active: bool) -> Result<Value, String> {
-    crate::account::sync();
-    if !active {
-        crate::policy::check(crate::policy::Rule::PauseProjects)?;
-    }
     crate::store::update(|store| {
-        // Refuse resuming a locked project; pausing one is still allowed.
-        if active && crate::store::is_locked(store, &id) {
-            return Err(over_limit_message(store));
-        }
         let proj = store["projects"]
             .as_array_mut()
             .ok_or("corrupt store")?
@@ -557,13 +507,12 @@ pub fn get_changes(prompt_id: String) -> Result<Vec<Value>, String> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .ok();
-    // Deleted (Captures' Delete): not "no files changed", which a chat would
-    // then state about a turn that did change files.
+    // Deleted (Captures' Delete): an error, not "no files changed".
     let Some((project_id, sealed)) = row else {
         return Err(PROMPT_GONE.into());
     };
-    // A sealed Agent Mode turn is frozen; scanning would dump later dirty
-    // files onto whichever prompt is still open.
+    // A sealed turn is frozen; scanning would dump later dirty files onto
+    // whichever prompt is still open.
     if sealed == 0 {
         let _ = crate::track::scan_project(&conn, &project_id);
     }
@@ -571,20 +520,6 @@ pub fn get_changes(prompt_id: String) -> Result<Vec<Value>, String> {
 }
 
 const PROMPT_GONE: &str = "That prompt was deleted.";
-
-/// A running Agent Mode turn's file changes so far, from its mini-git window.
-/// The chat polls this, so the list is right whenever the chat is looked at -
-/// after a tab switch too - and the Captures tab sees the same rows.
-#[tauri::command(async)]
-pub fn sync_changes(prompt_id: String) -> Result<Vec<Value>, String> {
-    let id: i64 = prompt_id.parse().map_err(|_| "Bad prompt id".to_string())?;
-    let conn = crate::db::open()?;
-    if !crate::track::prompt_exists(&conn, id) {
-        return Err(PROMPT_GONE.into());
-    }
-    crate::track::sync_open_prompt(&conn, id)?;
-    Ok(crate::track::changes_for_prompt(&conn, id))
-}
 
 /// Revert one prompt's changes. Skipped files were modified again since.
 #[tauri::command(async)]

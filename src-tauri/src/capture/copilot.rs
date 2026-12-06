@@ -1,17 +1,21 @@
-//! VS Code chat on the Copilot agent host (VS Code 1.10x+, Oct 2026): each
-//! chat is a Copilot SDK session, `~/.copilot/session-state/<id>/events.jsonl`,
-//! not a `workspaceStorage/*/chatSessions` file. Captured as source `vscode`.
+//! Copilot SDK sessions: `~/.copilot/session-state/<id>/events.jsonl`.
 //!
-//! The same directory holds Copilot CLI sessions and OpenPrompt's own Agent
-//! Mode runs; `workspace.yaml` names the client, and only VS Code's is taken.
+//! Two programs the user types into write one, in the same format, and
+//! `workspace.yaml` names which: VS Code chat on the Copilot agent host
+//! (VS Code 1.10x+, in place of a `workspaceStorage/*/chatSessions` file),
+//! captured as source `vscode`, and the Copilot CLI, captured as `copilot`.
+//! Any other client is a program asking for itself - a git client writing a
+//! commit message, OpenPrompt's own runs up to 1.0.7 - and is not captured.
 //!
 //! - `user.message` - the typed prompt (`data.content`), stamped when sent
 //! - `tool.execution_start` - tool calls; `apply_patch` / `edit` / `create` write files
-//! - `hook.start` with `hookType: agentStop` - the request is over
+//! - the request is over: VS Code's `hook.start` with `hookType: agentStop`;
+//!   the CLI, which runs no hooks, writes `session.usage_checkpoint` when idle
 //!
-//! Token counts are not in this log. VS Code keeps them per request in
+//! VS Code keeps token counts outside this log, per request, in
 //! `<Code>/agentSessionData/*/session.db` (`turn_usage`), keyed by the
-//! `user.message` event id.
+//! `user.message` event id. The CLI logs them once, for the whole run, when
+//! the session closes (`session.shutdown`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -26,23 +30,27 @@ pub fn matches(path: &str) -> bool {
     path.contains("/.copilot/session-state/") && path.ends_with("/events.jsonl")
 }
 
-/// Sessions VS Code's chat started, by transcript. A session's client never changes.
-static FROM_VSCODE: Mutex<Option<HashMap<PathBuf, bool>>> = Mutex::new(None);
+/// The capture source of each session seen, by transcript. A session's client
+/// never changes.
+static SOURCES: Mutex<Option<HashMap<PathBuf, Option<&'static str>>>> = Mutex::new(None);
 
-/// True when VS Code's chat wrote this session (not the CLI, not OpenPrompt).
-pub fn from_vscode(transcript: &Path) -> bool {
-    let mut cache = FROM_VSCODE.lock().unwrap_or_else(|e| e.into_inner());
+/// The capture source a session belongs to: `vscode` for VS Code's chat,
+/// `copilot` for the Copilot CLI, none for any other client.
+pub fn source(transcript: &Path) -> Option<&'static str> {
+    let mut cache = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
     let cache = cache.get_or_insert_with(HashMap::new);
     if let Some(&known) = cache.get(transcript) {
         return known;
     }
     // Not written yet: ask again next time.
-    let Some(client) = yaml_field(transcript, "client_name") else {
-        return false;
+    let client = yaml_field(transcript, "client_name")?;
+    let source = match client.as_str() {
+        "vscode-agent-host" => Some("vscode"),
+        "github/cli" => Some("copilot"),
+        _ => None,
     };
-    let ours = client == "vscode-agent-host";
-    cache.insert(transcript.to_path_buf(), ours);
-    ours
+    cache.insert(transcript.to_path_buf(), source);
+    source
 }
 
 /// One top-level `key: value` of the session's `workspace.yaml`.
@@ -86,6 +94,49 @@ pub fn folder(transcript: &Path) -> Option<String> {
 pub fn turn_ended(line: &Value) -> bool {
     line["type"].as_str() == Some("hook.start")
         && line["data"]["hookType"].as_str() == Some("agentStop")
+}
+
+/// The CLI is idle again: it answered, or the user stopped it.
+pub fn cli_turn_ended(line: &Value) -> bool {
+    matches!(
+        line["type"].as_str(),
+        Some("session.usage_checkpoint" | "abort")
+    )
+}
+
+/// What a CLI line says about tokens: the model a reply ran on, and - only
+/// when the session closes - what the whole run spent. `None` for every
+/// other line.
+pub enum CliUsage {
+    Model(String),
+    Run(Tokens, Option<String>),
+}
+
+pub fn cli_usage(line: &Value) -> Option<CliUsage> {
+    let d = &line["data"];
+    let name = |v: &Value| v.as_str().filter(|m| !m.is_empty()).map(str::to_string);
+    match line["type"].as_str()? {
+        "assistant.message" => name(&d["model"]).map(CliUsage::Model),
+        "session.shutdown" => {
+            let n = |k: &str| d["tokenDetails"][k]["tokenCount"].as_u64().unwrap_or(0);
+            // model calls, as Claude's and Codex's are counted
+            let calls: u64 = d["modelMetrics"]
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.values())
+                .map(|m| m["requests"]["count"].as_u64().unwrap_or(0))
+                .sum();
+            let t = Tokens {
+                input: n("input"),
+                output: n("output"),
+                cache_read: n("cache_read"),
+                cache_write: n("cache_write"),
+                requests: calls.max(1),
+            };
+            (t.total() > 0).then(|| CliUsage::Run(t, name(&d["currentModel"])))
+        }
+        _ => None,
+    }
 }
 
 /// Files a tool call is about to write.
@@ -265,7 +316,128 @@ pub fn bill_once(prompt: i64, t: &Tokens, model: Option<&str>) -> bool {
     if billed != 0 || crate::db::add_usage(&conn, prompt, t, model).is_err() {
         return false;
     }
-    crate::usage_sync::changed();
     true
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A session folder under the system temp dir, removed on drop.
+    struct Session(PathBuf);
+    impl Session {
+        fn new(name: &str, workspace: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "openprompt-test-copilot-{name}-{}-{}",
+                std::process::id(),
+                crate::store::now_ms()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            if !workspace.is_empty() {
+                std::fs::write(dir.join("workspace.yaml"), workspace).unwrap();
+            }
+            Session(dir)
+        }
+        fn transcript(&self) -> PathBuf {
+            self.0.join("events.jsonl")
+        }
+    }
+    impl Drop for Session {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Only what the user typed into is captured: VS Code's chat and the CLI.
+    /// A program using the SDK for its own asks is neither.
+    #[test]
+    fn the_client_decides_the_source() {
+        let of = |name: &str, client: &str| {
+            let s = Session::new(name, &format!("id: x\ncwd: /work/app\n{client}"));
+            (source(&s.transcript()), folder(&s.transcript()))
+        };
+        let work = Some("/work/app".to_string());
+        assert_eq!(
+            of("vscode", "client_name: vscode-agent-host\n"),
+            (Some("vscode"), work.clone())
+        );
+        assert_eq!(
+            of("cli", "client_name: github/cli\n"),
+            (Some("copilot"), work.clone())
+        );
+        assert_eq!(of("sdk", "client_name: sdk\n").0, None);
+        assert_eq!(of("own", "client_name: openprompt\n").0, None);
+        // no client named yet: unknown for now, and asked again once it is
+        let late = Session::new("late", "id: x\ncwd: /work/app\n");
+        assert_eq!(source(&late.transcript()), None);
+        std::fs::write(
+            late.0.join("workspace.yaml"),
+            "id: x\ncwd: /work/app\nclient_name: github/cli\n",
+        )
+        .unwrap();
+        assert_eq!(source(&late.transcript()), Some("copilot"));
+    }
+
+    /// The CLI's lines, as its 1.0.83 writes them.
+    #[test]
+    fn a_cli_session_is_read_like_vs_codes() {
+        let sent = json!({
+            "type": "user.message",
+            "id": "e1",
+            "timestamp": "2026-09-18T19:21:27.534Z",
+            "data": { "content": "  rename the helper  ", "turnId": "0" },
+        });
+        assert_eq!(prompt(&sent).as_deref(), Some("rename the helper"));
+        assert_eq!(sent_at(&sent), Some(1_789_759_287_534));
+
+        let edit = json!({
+            "type": "tool.execution_start",
+            "data": {
+                "toolName": "create",
+                "arguments": { "path": "/work/app/a.txt", "file_text": "hi" },
+            },
+        });
+        assert_eq!(edits(&edit).len(), 1);
+
+        let reply =
+            json!({ "type": "assistant.message", "data": { "model": "gpt-5", "content": "ok" } });
+        assert!(!cli_turn_ended(&reply));
+        assert!(matches!(cli_usage(&reply), Some(CliUsage::Model(m)) if m == "gpt-5"));
+        assert!(cli_turn_ended(
+            &json!({ "type": "session.usage_checkpoint", "data": {} })
+        ));
+        // VS Code's own end-of-request line is not the CLI's
+        assert!(!cli_turn_ended(&json!({
+            "type": "hook.start",
+            "data": { "hookType": "agentStop" },
+        })));
+
+        let closed = json!({
+            "type": "session.shutdown",
+            "data": {
+                "tokenDetails": {
+                    "input": { "tokenCount": 21 },
+                    "cache_read": { "tokenCount": 135_998 },
+                    "cache_write": { "tokenCount": 23_644 },
+                    "output": { "tokenCount": 1_476 },
+                },
+                "modelMetrics": {
+                    "gpt-5": { "requests": { "count": 6, "cost": 1 } },
+                    "gpt-5-mini": { "requests": { "count": 1, "cost": 0 } },
+                },
+                "currentModel": "gpt-5",
+            },
+        });
+        let Some(CliUsage::Run(t, model)) = cli_usage(&closed) else {
+            panic!("a closed session reports its run");
+        };
+        assert_eq!(
+            (t.input, t.output, t.cache_read, t.cache_write, t.requests),
+            (21, 1_476, 135_998, 23_644, 7)
+        );
+        assert_eq!(model.as_deref(), Some("gpt-5"));
+        // a session closed before anything ran bills nothing
+        assert!(cli_usage(&json!({ "type": "session.shutdown", "data": {} })).is_none());
+    }
+}

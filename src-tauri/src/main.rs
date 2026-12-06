@@ -13,7 +13,7 @@ fn main() {
             return;
         }
         Some(openprompt_lib::MCP_FLAG) => {
-            openprompt_lib::run_mcp_server(args);
+            openprompt_lib::run_mcp_server();
             return;
         }
         _ => {}

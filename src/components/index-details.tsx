@@ -2,7 +2,7 @@ import { type ReactNode } from 'react';
 import { AlertTriangleIcon, FolderIcon, GitBranchIcon } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Spinner } from '@/components/ui/spinner';
-import { AgentLogo, SettingsSection } from '@/components/workspace/shared';
+import { SettingsSection, SourceLogo, sourceMeta } from '@/components/workspace/shared';
 import { fmtAgo, fmtCompact, fmtInt } from '@/lib/usage';
 import { cn } from '@/lib/utils';
 import { type GitInfo, type IndexDetails, type IndexRepo } from '@/store';
@@ -11,18 +11,6 @@ import { type GitInfo, type IndexDetails, type IndexRepo } from '@/store';
 const tokens = (chars: number) => `~${fmtCompact(Math.round(chars / 4))} tokens`;
 
 const files = (n: number) => `${fmtInt(n)} file${n === 1 ? '' : 's'}`;
-
-/** Prompt sources by the logo they show under. */
-const SOURCE_LOGO: Record<string, string> = { vscode: 'copilot', agent: 'openprompt' };
-
-const SOURCE_LABEL: Record<string, string> = {
-  claude: 'Claude',
-  cursor: 'Cursor',
-  codex: 'Codex',
-  antigravity: 'Antigravity',
-  vscode: 'VS Code',
-  agent: 'Agent Mode',
-};
 
 function Warning({ children }: { children: ReactNode }) {
   return (
@@ -117,10 +105,7 @@ function RepoCard({
       </header>
 
       {r.missing ? (
-        <p className="mt-3 text-sm text-muted-foreground">
-          The folder is gone from disk (deleted, moved, or on a drive that isn&apos;t mounted). Its
-          files stay out of the index until it is back.
-        </p>
+        <p className="mt-3 text-sm text-muted-foreground">The folder is gone from disk.</p>
       ) : r.files === 0 ? (
         <p className="mt-3 text-sm text-muted-foreground">Not indexed yet. Sync builds it.</p>
       ) : null}
@@ -156,9 +141,8 @@ function RepoCard({
       {capped && s && (
         <div className="mt-2">
           <Warning>
-            The index takes at most {fmtInt(cap)} files from one folder, so about{' '}
-            {fmtInt(s.source - cap)} here can&apos;t be searched. Add the subfolders that matter
-            with Add → Folder: each gets {fmtInt(cap)} of its own.
+            About {fmtInt(s.source - cap)} files are past the {fmtInt(cap)} limit. Add subfolders
+            with Add → Folder.
           </Warning>
         </div>
       )}
@@ -192,9 +176,9 @@ function RepoCard({
                   <span
                     key={src.source}
                     className="flex items-center gap-1 whitespace-nowrap"
-                    title={SOURCE_LABEL[src.source] ?? src.source}
+                    title={sourceMeta(src.source).label}
                   >
-                    <AgentLogo id={SOURCE_LOGO[src.source] ?? src.source} className="size-3.5" />
+                    <SourceLogo source={src.source} className="size-3.5" />
                     <span className="tabular-nums text-muted-foreground">
                       {fmtInt(src.prompts)}
                     </span>
@@ -246,18 +230,13 @@ export function IndexRepos({ details: d, git }: { details: IndexDetails | null; 
     );
   }
   const now = Date.now();
-  const saved = [
-    { label: 'Prompts', size: d.saved.prompts },
-    { label: 'Notes', size: d.saved.notes },
-    { label: 'Agent Mode chats', size: d.saved.chats },
-    { label: 'Agent transcripts', size: d.saved.agentTasks },
-  ].filter(x => x.size.files > 0);
+  const saved = [{ label: 'Prompts', size: d.saved.prompts }].filter(x => x.size.files > 0);
 
   return (
     <>
       <SettingsSection
         title="By repository"
-        description={`What the index holds of each project folder, and what it leaves out. It takes up to ${fmtInt(d.cap)} text files per folder, ${d.maxFileKb} KB each.`}
+        description={`Up to ${fmtInt(d.cap)} files per folder, ${d.maxFileKb} KB each.`}
       >
         <div className="flex flex-col gap-3">
           {d.repos.map(r => (
@@ -318,15 +297,10 @@ export function IndexRepos({ details: d, git }: { details: IndexDetails | null; 
         </dl>
         {d.unplacedPrompts > 0 && (
           <p className="text-xs text-muted-foreground">
-            {fmtInt(d.unplacedPrompts)} prompt{d.unplacedPrompts === 1 ? ' was' : 's were'} typed
-            with no folder or outside the project folders, so no repository claims{' '}
-            {d.unplacedPrompts === 1 ? 'it' : 'them'}.
+            {fmtInt(d.unplacedPrompts)} prompt{d.unplacedPrompts === 1 ? '' : 's'} outside any
+            project folder.
           </p>
         )}
-        <p className="text-xs text-muted-foreground">
-          Agents never read the whole index: each question pulls the few files and lines that match
-          it. Preview shows what that is.
-        </p>
       </SettingsSection>
     </>
   );

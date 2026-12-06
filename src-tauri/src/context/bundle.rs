@@ -1,5 +1,5 @@
-//! Pieces of a project's saved context: tech stack, how the code evolved, the
-//! work log and notes.
+//! Pieces of a project's saved context: tech stack, how the code evolved, and
+//! the work log.
 
 use rusqlite::Connection;
 use serde_json::Value;
@@ -374,49 +374,6 @@ pub(super) fn work_log_entry(
         out.push_str(&format!("  - … and {extra} more files\n"));
     }
     out
-}
-
-/// A project's notes with a body, newest first: `(id, heading, text)`.
-pub(super) fn note_rows(conn: &Connection, project_id: &str) -> Vec<(i64, String, String)> {
-    conn.prepare(
-        "SELECT id, title, text FROM notes
-         WHERE project_id = ?1 ORDER BY updated_at DESC, id DESC",
-    )
-    .and_then(|mut st| {
-        let r = st.query_map([project_id], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })?;
-        r.collect::<Result<Vec<_>, _>>()
-    })
-    .unwrap_or_default()
-    .into_iter()
-    .filter(|(_, _, text)| !text.trim().is_empty())
-    .map(|(id, title, text)| {
-        let heading = if title.trim().is_empty() {
-            "Untitled".to_string()
-        } else {
-            title.trim().to_string()
-        };
-        (id, heading, text.trim().to_string())
-    })
-    .collect()
-}
-
-/// User notes as markdown. Empty bodies are omitted so they don't add noise.
-pub(super) fn render_notes(conn: &Connection, project_id: &str) -> String {
-    let body: String = note_rows(conn, project_id)
-        .into_iter()
-        .map(|(_, heading, text)| format!("\n### {heading}\n{text}\n"))
-        .collect();
-    if body.is_empty() {
-        String::new()
-    } else {
-        format!("\n## Notes{body}")
-    }
 }
 
 pub(super) fn project_name(store: &Value, project_id: &str) -> Result<String, String> {

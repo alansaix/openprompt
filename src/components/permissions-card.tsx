@@ -5,8 +5,6 @@ import { Button } from '@/components/ui/button';
 import { SettingsSection } from '@/components/workspace/shared';
 import { PermissionDialog } from '@/components/permission-dialog';
 import { PERMISSION_COPY, permissionKey, type PermissionKind } from '@/lib/legal';
-import { useAgentStatus } from '@/lib/use-agent-status';
-import { LOCKED_BY_TEAM, useTeamRules } from '@/lib/use-team-rules';
 import {
   getStore,
   permissionStatus,
@@ -18,14 +16,14 @@ import {
 type Row = {
   key: string;
   kind: PermissionKind;
-  /** Project or agent id; absent for `ide`, which is machine-wide. */
+  /** Project id; absent for `ide`, which is machine-wide. */
   id?: string;
-  /** What this permission is *about*: a project name, a CLI label. */
+  /** What this permission is *about*: a project name. */
   subject?: string;
   grantedAt?: number;
 };
 
-/** Grant / revoke list. Settings: CLI + IDE. Agent Settings: project folders. */
+/** Grant / revoke list: monitoring the AI tools, and each project's folders. */
 export function PermissionsCard({
   kinds,
   title = 'Permissions',
@@ -35,11 +33,7 @@ export function PermissionsCard({
   title?: string;
   description?: string;
 }) {
-  const captureLocked = !useTeamRules().can('changeCapture');
   const [state, setState] = React.useState<PermissionState | null>(null);
-  const roster = useAgentStatus();
-  /** Only the CLI rows need the agent roster. */
-  const agents = kinds.includes('cli') ? roster : null;
   const [projects, setProjects] = React.useState<Project[]>([]);
   /** The row being revoked, held until the confirm is answered. */
   const [confirming, setConfirming] = React.useState<string>('');
@@ -81,14 +75,6 @@ export function PermissionsCard({
           subject: p.name,
         }))
       : []),
-    ...(kinds.includes('cli')
-      ? (agents?.agents ?? []).map((a): Row => ({
-          key: permissionKey('cli', a.id),
-          kind: 'cli',
-          id: a.id,
-          subject: a.label,
-        }))
-      : []),
   ];
   const rows: Row[] = catalogue.map(row => ({ ...row, grantedAt: granted[row.key]?.grantedAt }));
 
@@ -96,9 +82,7 @@ export function PermissionsCard({
     <SettingsSection title={title} description={description}>
       {rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          {kinds.includes('project')
-            ? 'No projects yet. Add a project to grant folder access.'
-            : 'No connected CLIs yet.'}
+          No projects yet. Add a project to grant folder access.
         </p>
       ) : (
         <ul className="divide-y">
@@ -150,10 +134,6 @@ export function PermissionsCard({
                       Cancel
                     </Button>
                   </div>
-                ) : row.key === 'ide' && captureLocked ? (
-                  <span className="text-sm text-muted-foreground" title={LOCKED_BY_TEAM}>
-                    Kept on by your team
-                  </span>
                 ) : (
                   <Button
                     size="sm"

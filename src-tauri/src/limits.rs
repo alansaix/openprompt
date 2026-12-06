@@ -1,0 +1,1907 @@
+//! Limit windows of the AI tools on this machine, as each provider (or the
+//! files its own app keeps) reports them: the notch's rings. Read-only, under
+//! the sign-in the tool already has.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use serde_json::{json, Value};
+
+use crate::store::now_ms;
+
+/// A snapshot with the time it was taken, so a reader can judge staleness.
+type Cached<T> = (u64, Option<T>);
+
+/// Cached live provider snapshots ([`live_cached`]) and Codex rate limits.
+static LIVE_SNAPS: Mutex<Option<HashMap<&'static str, Cached<Value>>>> = Mutex::new(None);
+static CODEX_RL_SNAP: Mutex<Option<Cached<Value>>> = Mutex::new(None);
+
+/// Drop cached provider snapshots so the next read asks the providers again.
+///
+/// Every cache lock here is taken poisoned-or-not: one panic in a provider
+/// fetch would otherwise wedge Refresh for the rest of the process.
+pub fn invalidate_usage_cache() {
+    *LIVE_SNAPS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *CODEX_RL_SNAP.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Why Claude Code's limits cannot be read, when the reason is its sign-in.
+/// Found again on every read, so it is kept only while the app runs.
+static CLAUDE_SIGN_IN_NOTE: Mutex<Option<&'static str>> = Mutex::new(None);
+
+fn note_claude_sign_in(problem: Option<&'static str>) {
+    *CLAUDE_SIGN_IN_NOTE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = problem;
+}
+
+/// The sign-in a tool's limits are waiting on, in words for the user.
+pub fn sign_in_problem(tool: &str) -> Option<&'static str> {
+    if tool != "claude" {
+        return None;
+    }
+    *CLAUDE_SIGN_IN_NOTE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// Provider-reported limit windows for one tool (cached) - the notch's rings.
+pub fn provider_windows(tool: &str) -> Vec<Value> {
+    match tool {
+        "codex" => codex_rate_limits_cached()
+            .map(|rl| codex_windows(&rl))
+            .unwrap_or_default(),
+        "claude" => claude_cached_windows(),
+        "claude-desktop" => live_cached("claude-desktop", claude_desktop_live_fetch)
+            .map(|v| claude_windows(&v))
+            .unwrap_or_default(),
+        "cursor" => live_cached("cursor", cursor_live_fetch)
+            .map(|v| cursor_windows(&v))
+            .unwrap_or_default(),
+        "antigravity" => live_cached("antigravity", antigravity_live_fetch)
+            .map(|v| antigravity_windows(&v))
+            .unwrap_or_default(),
+        "copilot" => copilot_quota_windows(),
+        _ => vec![],
+    }
+}
+
+/// Copilot CLI's quota cache. The comment header is not JSON.
+fn strip_leading_comments(text: &str) -> &str {
+    let mut rest = text;
+    loop {
+        let trimmed = rest.trim_start();
+        if let Some(after) = trimmed.strip_prefix("//") {
+            rest = after.split_once('\n').map(|(_, tail)| tail).unwrap_or("");
+        } else {
+            return trimmed;
+        }
+    }
+}
+
+/// `~/Library/Caches/copilot` on macOS, `%LOCALAPPDATA%\copilot` on Windows,
+/// `~/.cache/copilot` elsewhere — the directory the Copilot CLI names itself.
+fn copilot_cache_file() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        crate::paths::home_dir()
+            .join("Library")
+            .join("Caches")
+            .join("copilot")
+            .join("copilot-user-cache.json")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::paths::home_dir().join("AppData").join("Local"))
+            .join("copilot")
+            .join("copilot-user-cache.json")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        crate::paths::home_dir()
+            .join(".cache")
+            .join("copilot")
+            .join("copilot-user-cache.json")
+    }
+}
+
+fn copilot_signed_in_login() -> Option<String> {
+    let path = crate::paths::home_dir()
+        .join(".copilot")
+        .join("config.json");
+    let text = std::fs::read_to_string(path).ok()?;
+    let v: Value = serde_json::from_str(strip_leading_comments(&text)).ok()?;
+    v["lastLoggedInUser"]["login"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// The user record Copilot last fetched: the signed-in login when the cache
+/// has it, otherwise the newest entry.
+fn copilot_response_from_cache(text: &str, login: Option<&str>) -> Option<Value> {
+    let v: Value = serde_json::from_str(strip_leading_comments(text)).ok()?;
+    let entries = v["copilotUserCache"].as_object()?;
+    let mut matched: Option<(&str, &Value)> = None;
+    let mut newest: Option<(&str, &Value)> = None;
+    for ent in entries.values() {
+        let resp = ent.get("response")?;
+        if !resp.is_object() {
+            continue;
+        }
+        let at = ent["retrievedAt"].as_str().unwrap_or("");
+        if login.is_some_and(|name| resp["login"].as_str() == Some(name))
+            && matched.is_none_or(|(prev, _)| at >= prev)
+        {
+            matched = Some((at, resp));
+        }
+        if newest.is_none_or(|(prev, _)| at >= prev) {
+            newest = Some((at, resp));
+        }
+    }
+    matched.or(newest).map(|(_, resp)| resp.clone())
+}
+
+fn copilot_user() -> Option<Value> {
+    let text = std::fs::read_to_string(copilot_cache_file()).ok()?;
+    copilot_response_from_cache(&text, copilot_signed_in_login().as_deref())
+}
+
+/// Gauge rows from Copilot's `quota_snapshots`. `percent_remaining` becomes
+/// used, matching the other rings. A snapshot with no allowance (entitlement
+/// 0, not unlimited) is skipped — free plans report premium that way, and
+/// treating it as 100% used would light the ring for a quota the plan does
+/// not have.
+fn copilot_windows(user: &Value) -> Vec<Value> {
+    let resets = user["quota_reset_date_utc"]
+        .as_str()
+        .and_then(iso_ms)
+        .or_else(|| user["quota_reset_date"].as_str().and_then(iso_ms));
+    let snaps = &user["quota_snapshots"];
+    let mut out = Vec::new();
+    for (id, label) in [
+        ("chat", "chat"),
+        ("completions", "completions"),
+        ("premium_interactions", "premium requests"),
+    ] {
+        let snap = &snaps[id];
+        if !snap.is_object() {
+            continue;
+        }
+        let unlimited = snap["unlimited"] == true;
+        let entitlement = snap["entitlement"].as_f64().unwrap_or(0.0);
+        if !unlimited && entitlement <= 0.0 {
+            continue;
+        }
+        let remaining = snap["percent_remaining"].as_f64().unwrap_or(100.0);
+        out.push(json!({
+            "id": id,
+            "label": label,
+            "usedPercent": (100.0 - remaining).clamp(0.0, 100.0),
+            "resetsAt": resets,
+            // An unlimited pool is not a budget the agent can run out of.
+            "soft": unlimited,
+        }));
+    }
+    out
+}
+
+fn copilot_quota_windows() -> Vec<Value> {
+    copilot_user()
+        .map(|u| copilot_windows(&u))
+        .unwrap_or_default()
+}
+
+// ---- provider files: rate-limit windows ----
+
+/// Newest Codex rollout files, most recent first.
+fn newest_rollouts(limit: usize) -> Vec<PathBuf> {
+    let root = crate::paths::home_dir().join(".codex").join("sessions");
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p
+                .file_name()
+                .and_then(|f| f.to_str())
+                .is_some_and(|f| f.starts_with("rollout-") && f.ends_with(".jsonl"))
+            {
+                if let Ok(m) = ent.metadata() {
+                    files.push((m.modified().unwrap_or(std::time::UNIX_EPOCH), p));
+                }
+            }
+        }
+    }
+    // newest first
+    files.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    files.into_iter().take(limit).map(|(_, p)| p).collect()
+}
+
+/// [`codex_rate_limits`] behind a 60s cache.
+fn codex_rate_limits_cached() -> Option<Value> {
+    let now = now_ms();
+    let mut guard = CODEX_RL_SNAP.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, rl)) = guard.as_ref() {
+        if now.saturating_sub(*at) < 60_000 {
+            return rl.clone();
+        }
+    }
+    let rl = codex_rate_limits();
+    *guard = Some((now, rl.clone()));
+    rl
+}
+
+/// Last `rate_limits` object in the newest Codex rollout.
+fn codex_rate_limits() -> Option<Value> {
+    for path in newest_rollouts(3) {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in text.lines().rev() {
+            let Ok(v) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if v["type"].as_str() != Some("event_msg")
+                || v["payload"]["type"].as_str() != Some("token_count")
+            {
+                continue;
+            }
+            let rl = &v["payload"]["rate_limits"];
+            if rl.is_object() {
+                return Some(rl.clone());
+            }
+        }
+    }
+    None
+}
+
+/// "300 minutes" → "5-hour window", "10080" → "weekly window".
+fn window_label(minutes: u64) -> String {
+    if minutes >= 10_080 {
+        "weekly".into()
+    } else if minutes >= 1_440 {
+        "daily".into()
+    } else {
+        format!("{}-hour", minutes.div_ceil(60))
+    }
+}
+
+/// Codex `rate_limits` windows as the gauge rows the UI renders.
+fn codex_windows(rl: &Value) -> Vec<Value> {
+    ["primary", "secondary"]
+        .iter()
+        .filter_map(|k| {
+            let w = &rl[*k];
+            let used = w["used_percent"].as_f64()?;
+            let minutes = w["window_minutes"].as_u64().unwrap_or(0);
+            let resets = w["resets_at"]
+                .as_u64()
+                .map(|s| s * 1000) // epoch seconds → ms
+                .or_else(|| w["resets_in_seconds"].as_u64().map(|s| now_ms() + s * 1000));
+            Some(json!({
+                "label": window_label(minutes),
+                "usedPercent": used,
+                "resetsAt": resets,
+            }))
+        })
+        .collect()
+}
+
+// ---- live provider usage (each tool's own usage source, user's own sign-in) ----
+
+/// One cache for all live snapshots. A miss is remembered too, for a minute:
+/// a signed-out CLI or a closed IDE otherwise costs a fresh timeout on every
+/// read. Refresh clears this.
+fn live_cached(key: &'static str, fetch: fn() -> Option<Value>) -> Option<Value> {
+    let now = now_ms();
+    {
+        let mut guard = LIVE_SNAPS.lock().unwrap_or_else(|e| e.into_inner());
+        let snaps = guard.get_or_insert_with(HashMap::new);
+        if let Some((at, v)) = snaps.get(key) {
+            let ttl = if v.is_some() { 300_000 } else { 60_000 };
+            if now.saturating_sub(*at) < ttl {
+                return v.clone();
+            }
+        }
+    }
+    let v = fetch();
+    let mut guard = LIVE_SNAPS.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .get_or_insert_with(HashMap::new)
+        .insert(key, (now, v.clone()));
+    v
+}
+
+/// The status is what tells a signed-out account (401) from an outage.
+fn http_get_status(url: &str, headers: &[(&str, &str)]) -> (Option<u16>, Option<Value>) {
+    let mut req = ureq::get(url)
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(6)))
+        .http_status_as_error(false)
+        .build()
+        .header("User-Agent", "OpenPrompt");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let Ok(mut resp) = req.call() else {
+        return (None, None);
+    };
+    let status = resp.status().as_u16();
+    let body = resp.body_mut().read_json::<Value>().ok();
+    (Some(status), body.filter(|_| status < 400))
+}
+
+// -- Claude: the endpoint behind the /usage screen --
+
+/// Claude Code's public OAuth client and the token endpoint it refreshes against.
+const CLAUDE_TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
+const CLAUDE_OAUTH_CLIENT: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+const CLAUDE_OAUTH_BETA: &str = "oauth-2025-04-20";
+/// Refresh this long before the access token's own expiry, so a poll never
+/// sends a token that dies mid-request.
+const CLAUDE_REFRESH_SKEW_MS: u64 = 120_000;
+/// A refresh token Anthropic has rejected stays rejected. Asking again every
+/// minute does not sign Claude Code back in.
+const CLAUDE_DEAD_GRANT_MS: u64 = 10 * 60_000;
+
+/// Until when a rejected Claude refresh token should not be tried again.
+static CLAUDE_GRANT_DEAD_UNTIL: Mutex<u64> = Mutex::new(0);
+
+/// Where the blob we just read lives, so a refresh is written back to the
+/// same place Claude Code will read on its next start.
+#[derive(Clone, Copy)]
+enum ClaudeStore {
+    /// macOS only: elsewhere Claude Code keeps the blob in a file.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Keychain,
+    File,
+}
+
+struct LoadedClaude {
+    store: ClaudeStore,
+    blob: Value,
+    /// The credentials file this blob was read from, when it lives in a file.
+    file: PathBuf,
+}
+
+enum ClaudeRefresh {
+    Ready(String),
+    /// The refresh token itself was rejected. `/login` is the only fix.
+    Dead,
+    /// Network or a transient HTTP error. Not evidence of being signed out.
+    Later,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn credentials_file() -> std::path::PathBuf {
+    crate::paths::home_dir()
+        .join(".claude")
+        .join(".credentials.json")
+}
+
+fn read_credentials_at(path: &std::path::Path) -> Result<Option<Value>, ()> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => match serde_json::from_str::<Value>(&raw) {
+            Ok(v) if v.get("claudeAiOauth").is_some() => Ok(Some(v)),
+            _ => Ok(None),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+/// `.credentials.json` is what the CLI writes. `credentials.json` is the same
+/// blob under the other name some installs use.
+fn read_credentials_dir(dir: &std::path::Path) -> Result<Option<(PathBuf, Value)>, ()> {
+    let mut failed = false;
+    for name in [".credentials.json", "credentials.json"] {
+        let path = dir.join(name);
+        match read_credentials_at(&path) {
+            Ok(Some(blob)) => return Ok(Some((path, blob))),
+            Ok(None) => {}
+            Err(()) => failed = true,
+        }
+    }
+    if failed {
+        Err(())
+    } else {
+        Ok(None)
+    }
+}
+
+/// Claude Code's OAuth blob: login keychain on macOS (item
+/// `Claude Code-credentials`), else `~/.claude/.credentials.json`.
+/// `Ok(None)` nobody is signed in. `Err` the store could not be read, which
+/// is not evidence of being signed out.
+fn load_claude_blob() -> Result<Option<LoadedClaude>, ()> {
+    #[cfg(target_os = "macos")]
+    {
+        match keychain_credentials() {
+            Ok(Some(raw)) => {
+                if let Ok(blob) = serde_json::from_str::<Value>(&raw) {
+                    if blob.get("claudeAiOauth").is_some() {
+                        return Ok(Some(LoadedClaude {
+                            store: ClaudeStore::Keychain,
+                            blob,
+                            file: credentials_file(),
+                        }));
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(()) => {
+                return match read_credentials_dir(&crate::paths::home_dir().join(".claude")) {
+                    Ok(Some((file, blob))) => Ok(Some(LoadedClaude {
+                        store: ClaudeStore::File,
+                        blob,
+                        file,
+                    })),
+                    Ok(None) => Err(()),
+                    Err(()) => Err(()),
+                };
+            }
+        }
+    }
+    match read_credentials_dir(&crate::paths::home_dir().join(".claude")) {
+        Ok(Some((file, blob))) => Ok(Some(LoadedClaude {
+            store: ClaudeStore::File,
+            blob,
+            file,
+        })),
+        Ok(None) => Ok(None),
+        Err(()) => Err(()),
+    }
+}
+
+/// An access token that is still inside its expiry, skew included.
+/// A blob with no `expiresAt` is used as-is until a usage call rejects it.
+fn json_epoch_ms(v: &Value) -> u64 {
+    v.as_u64()
+        .or_else(|| v.as_i64().filter(|n| *n > 0).map(|n| n as u64))
+        .or_else(|| v.as_f64().filter(|n| *n > 0.0).map(|n| n as u64))
+        .unwrap_or(0)
+}
+
+fn claude_access_fresh(oauth: &Value, now: u64) -> Option<String> {
+    let token = oauth["accessToken"].as_str().filter(|t| !t.is_empty())?;
+    let exp = json_epoch_ms(&oauth["expiresAt"]);
+    if exp == 0 || exp > now.saturating_add(CLAUDE_REFRESH_SKEW_MS) {
+        Some(token.to_string())
+    } else {
+        None
+    }
+}
+
+fn json_u64(v: &Value, key: &str) -> Option<u64> {
+    let n = v.get(key)?;
+    n.as_u64().or_else(|| n.as_f64().map(|f| f as u64))
+}
+
+/// Fold a token-endpoint response into Claude Code's `claudeAiOauth` object.
+fn apply_oauth_refresh(oauth: &mut Value, tokens: &Value, now: u64) -> Option<String> {
+    let access = tokens["access_token"].as_str().filter(|s| !s.is_empty())?;
+    oauth["accessToken"] = json!(access);
+    if let Some(refresh) = tokens["refresh_token"].as_str().filter(|s| !s.is_empty()) {
+        oauth["refreshToken"] = json!(refresh);
+    }
+    if let Some(secs) = json_u64(tokens, "expires_in") {
+        oauth["expiresAt"] = json!(now.saturating_add(secs.saturating_mul(1000)));
+    }
+    if let Some(secs) = json_u64(tokens, "refresh_token_expires_in") {
+        oauth["refreshTokenExpiresAt"] = json!(now.saturating_add(secs.saturating_mul(1000)));
+    }
+    Some(access.to_string())
+}
+
+fn oauth_refresh_rejected(status: u16, body: &Value) -> bool {
+    matches!(status, 400 | 401) && body["error"].as_str() == Some("invalid_grant")
+}
+
+fn http_post_json(url: &str, headers: &[(&str, &str)], body: &Value) -> (Option<u16>, Value) {
+    let payload = body.to_string();
+    let mut req = ureq::post(url)
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(8)))
+        .http_status_as_error(false)
+        .build()
+        .header("User-Agent", "OpenPrompt")
+        .header("Content-Type", "application/json");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let Ok(resp) = req.send(payload.as_bytes()) else {
+        return (None, Value::Null);
+    };
+    let status = resp.status().as_u16();
+    let raw = resp.into_body().read_to_string().unwrap_or_default();
+    let parsed = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    (Some(status), parsed)
+}
+
+/// Mint a new access token from the stored refresh token and write it back
+/// into `blob`. Does not log the tokens.
+fn refresh_claude_blob(blob: &mut Value) -> ClaudeRefresh {
+    let now = now_ms();
+    {
+        let until = CLAUDE_GRANT_DEAD_UNTIL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *until > now {
+            return ClaudeRefresh::Dead;
+        }
+    }
+    let Some(refresh) = blob["claudeAiOauth"]["refreshToken"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        return ClaudeRefresh::Dead;
+    };
+    let (status, body) = http_post_json(
+        CLAUDE_TOKEN_URL,
+        &[("anthropic-beta", CLAUDE_OAUTH_BETA)],
+        &json!({
+            "grant_type": "refresh_token",
+            "refresh_token": refresh,
+            "client_id": CLAUDE_OAUTH_CLIENT,
+        }),
+    );
+    let Some(status) = status else {
+        return ClaudeRefresh::Later;
+    };
+    if oauth_refresh_rejected(status, &body) {
+        *CLAUDE_GRANT_DEAD_UNTIL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = now.saturating_add(CLAUDE_DEAD_GRANT_MS);
+        crate::paths::log_line("claude: stored sign-in was rejected; run claude and /login");
+        return ClaudeRefresh::Dead;
+    }
+    if status >= 400 {
+        return ClaudeRefresh::Later;
+    }
+    let mut oauth = blob["claudeAiOauth"].clone();
+    let Some(access) = apply_oauth_refresh(&mut oauth, &body, now) else {
+        return ClaudeRefresh::Later;
+    };
+    blob["claudeAiOauth"] = oauth;
+    ClaudeRefresh::Ready(access)
+}
+
+fn save_claude_blob(store: ClaudeStore, file: &std::path::Path, blob: &Value) -> bool {
+    let Ok(text) = serde_json::to_string(blob) else {
+        return false;
+    };
+    let saved = match store {
+        ClaudeStore::Keychain => save_keychain(&text),
+        ClaudeStore::File => save_credentials_file(file, &text),
+    };
+    if !saved {
+        // One retry: a rotated refresh token that never lands leaves the
+        // next `claude` start with the old, now-dead grant.
+        return match store {
+            ClaudeStore::Keychain => save_keychain(&text),
+            ClaudeStore::File => save_credentials_file(file, &text),
+        };
+    }
+    true
+}
+
+fn save_credentials_file(path: &std::path::Path, text: &str) -> bool {
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, text).is_err() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &path).is_ok()
+}
+
+#[cfg(target_os = "macos")]
+fn save_keychain(text: &str) -> bool {
+    let account = keychain_account().unwrap_or_else(|| std::env::var("USER").unwrap_or_default());
+    if account.is_empty() {
+        return false;
+    }
+    std::process::Command::new("security")
+        .args([
+            "add-generic-password",
+            "-U",
+            "-s",
+            "Claude Code-credentials",
+            "-a",
+            &account,
+            "-w",
+            text,
+        ])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn save_keychain(_text: &str) -> bool {
+    false
+}
+
+/// Account name on the Claude Code keychain item (`"acct"<blob>="…"`).
+#[cfg(any(target_os = "macos", test))]
+fn keychain_account_from(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let Some(rest) = line.trim().strip_prefix("\"acct\"") else {
+            continue;
+        };
+        let Some(i) = rest.find("=\"") else {
+            continue;
+        };
+        let v = &rest[i + 2..];
+        let Some(end) = v.find('"') else {
+            continue;
+        };
+        if end > 0 {
+            return Some(v[..end].to_string());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn keychain_account() -> Option<String> {
+    let out = std::process::Command::new("security")
+        .args(["find-generic-password", "-s", "Claude Code-credentials"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    keychain_account_from(&text)
+}
+
+fn clear_dead_grant() {
+    *CLAUDE_GRANT_DEAD_UNTIL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = 0;
+}
+
+/// A bearer token Claude Code would send, refreshing first when the stored
+/// access token is expired. The new tokens are written back so the next
+/// `claude` start sees them too. An expired token is never sent: the usage
+/// endpoint answers it with 429, which reads as a rate limit rather than a
+/// sign-in that needs renewing.
+fn claude_bearer(
+    store: ClaudeStore,
+    file: &std::path::Path,
+    blob: &mut Value,
+    dir: &std::path::Path,
+) -> Result<String, ClaudeRefresh> {
+    let now = now_ms();
+    if let Some(token) = claude_access_fresh(&blob["claudeAiOauth"], now) {
+        clear_dead_grant();
+        return Ok(token);
+    }
+    match refresh_claude_blob(blob) {
+        ClaudeRefresh::Ready(token) => {
+            if !save_claude_blob(store, file, blob) {
+                crate::paths::log_line("claude: refreshed sign-in could not be saved");
+            }
+            clear_dead_grant();
+            Ok(token)
+        }
+        ClaudeRefresh::Later => {
+            if renew_claude_cli(dir) {
+                if let Ok(Some(reloaded)) = load_claude_dir(dir) {
+                    *blob = reloaded.blob;
+                    if let Some(token) = claude_access_fresh(&blob["claudeAiOauth"], now_ms()) {
+                        clear_dead_grant();
+                        return Ok(token);
+                    }
+                }
+            }
+            Err(ClaudeRefresh::Later)
+        }
+        other => Err(other),
+    }
+}
+
+/// Claude Code's login-keychain item. `Ok(None)` only when the item is absent;
+/// a denied or failed `security` call is `Err`.
+#[cfg(target_os = "macos")]
+fn keychain_credentials() -> Result<Option<String>, ()> {
+    let out = std::process::Command::new("security")
+        .args([
+            "find-generic-password",
+            "-s",
+            "Claude Code-credentials",
+            "-w",
+        ])
+        .output()
+        .map_err(|_| ())?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return if err.contains("could not be found") {
+            Ok(None)
+        } else {
+            Err(())
+        };
+    }
+    let s = String::from_utf8(out.stdout).map_err(|_| ())?;
+    let s = s.trim();
+    Ok((!s.is_empty()).then(|| s.to_string()))
+}
+
+/// What to tell the user when Claude Code has no usable sign-in. Claude Code
+/// itself says "OAuth session expired and could not be refreshed" at run time;
+/// this is found *before* the run, from the same token the usage screen uses.
+const CLAUDE_SIGN_IN: &str =
+    "Claude Code's sign-in has expired. Run `claude` in a terminal and `/login`, then Refresh.";
+
+const CLAUDE_SIGNED_OUT: &str =
+    "Claude Code isn't signed in. Run `claude` in a terminal and `/login`, then Refresh.";
+
+fn claude_usage(token: &str) -> (Option<u16>, Option<Value>) {
+    http_get_status(
+        "https://api.anthropic.com/api/oauth/usage",
+        &[
+            ("Authorization", &format!("Bearer {token}")),
+            ("anthropic-beta", CLAUDE_OAUTH_BETA),
+        ],
+    )
+}
+
+fn note_claude_usage(status: Option<u16>, body: Option<Value>) -> Option<Value> {
+    match status {
+        // 403 is access denied, not proof the sign-in is gone.
+        Some(401) => {
+            note_claude_sign_in(Some(CLAUDE_SIGN_IN));
+        }
+        Some(s) if s < 400 => {
+            note_claude_sign_in(None);
+        }
+        _ => {}
+    }
+    body
+}
+
+/// Endpoint behind Claude Code's `/usage` screen. An expired access token is
+/// refreshed with the stored refresh token and written back to the same
+/// keychain item or credentials file Claude Code reads, so the CLI is not
+/// left holding a dead grant. A rejected refresh token is the same "run
+/// `/login`" state the CLI shows. A good answer clears that note.
+///
+/// Claude Code's sign-in only. The Claude app's is its own reading
+/// ([`claude_desktop_live_fetch`]): preferring it here swapped one account's
+/// numbers for the other's whenever the app's token came and went.
+fn claude_live_fetch() -> Option<Value> {
+    let dirs = claude_profile_dirs();
+    if dirs.len() <= 1 {
+        let dir = dirs
+            .first()
+            .cloned()
+            .unwrap_or_else(|| crate::paths::home_dir().join(".claude"));
+        return fetch_claude_or_cli(&dir);
+    }
+    let mut windows = Vec::new();
+    for dir in &dirs {
+        let Some(body) = fetch_claude_or_cli(dir) else {
+            continue;
+        };
+        let mut part = claude_windows(&body);
+        if let Some(slug) = claude_profile_slug(dir) {
+            for w in &mut part {
+                if let Some(id) = w["id"].as_str().map(str::to_string) {
+                    w["id"] = json!(format!("{id}@{slug}"));
+                }
+                if let Some(label) = w["label"].as_str() {
+                    w["label"] = json!(format!("{slug} · {label}"));
+                }
+            }
+        }
+        windows.extend(part);
+    }
+    (!windows.is_empty()).then(|| json!({ "openpromptProfiles": true, "windows": windows }))
+}
+
+/// The Claude app's Settings → Usage, from its own sign-in. It can be a
+/// different account from Claude Code's. Its token is never refreshed here:
+/// an expired one reads nothing and the notch keeps the last reading.
+fn claude_desktop_live_fetch() -> Option<Value> {
+    let token = crate::claude_desktop::access_token()?;
+    claude_usage(&token)
+        .1
+        .filter(|body| !claude_windows(body).is_empty())
+}
+
+fn fetch_claude_or_cli(dir: &std::path::Path) -> Option<Value> {
+    let body = fetch_claude_dir(dir);
+    if body.as_ref().is_some_and(|v| !claude_windows(v).is_empty()) {
+        return body;
+    }
+    // A known signed-out account, or a secondary profile, does not get a
+    // `claude /usage` process. That command is the fallback when the endpoint
+    // for the default account answered nothing.
+    if claude_profile_slug(dir).is_some() || sign_in_problem("claude").is_some() {
+        return body;
+    }
+    claude_cli_body(dir).or(body)
+}
+
+fn fetch_claude_dir(dir: &std::path::Path) -> Option<Value> {
+    let LoadedClaude {
+        store,
+        file,
+        mut blob,
+    } = match load_claude_dir(dir) {
+        Ok(Some(loaded)) => loaded,
+        Ok(None) => {
+            if claude_profile_slug(dir).is_none() {
+                note_claude_sign_in(Some(CLAUDE_SIGNED_OUT));
+            }
+            return None;
+        }
+        // unreadable is unknown, not signed out: say nothing
+        Err(()) => return None,
+    };
+    let token = match claude_bearer(store, &file, &mut blob, dir) {
+        Ok(token) => token,
+        Err(ClaudeRefresh::Dead) => {
+            if claude_profile_slug(dir).is_none() {
+                note_claude_sign_in(Some(CLAUDE_SIGN_IN));
+            }
+            return None;
+        }
+        Err(_) => return None,
+    };
+    let (mut status, mut body) = claude_usage(&token);
+    // A token that still looked fresh was refused. One refresh, then stop.
+    // 403 is not a dead sign-in, so it is not refreshed away.
+    if matches!(status, Some(401)) {
+        match refresh_claude_blob(&mut blob) {
+            ClaudeRefresh::Ready(next) => {
+                if !save_claude_blob(store, &file, &blob) {
+                    crate::paths::log_line("claude: refreshed sign-in could not be saved");
+                }
+                let again = claude_usage(&next);
+                status = again.0;
+                body = again.1;
+            }
+            ClaudeRefresh::Dead => {
+                if claude_profile_slug(dir).is_none() {
+                    note_claude_sign_in(Some(CLAUDE_SIGN_IN));
+                }
+                return None;
+            }
+            ClaudeRefresh::Later => return None,
+        }
+    }
+    note_claude_usage(status, body)
+}
+
+/// Last time a `claude -p` renewal was started, so a token that will not
+/// renew is not launched on every poll.
+static CLAUDE_RENEW_AT: Mutex<u64> = Mutex::new(0);
+
+fn claude_cli_names() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["claude.exe", "claude.cmd"]
+    } else {
+        &["claude"]
+    }
+}
+
+fn claude_desktop_owned(path: &std::path::Path) -> bool {
+    let s = path
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('/', "\\");
+    s.contains("\\anthropicclaude\\")
+        || s.contains("\\windowsapps\\")
+        || s.contains("\\claude\\claude-code\\")
+}
+
+fn claude_in_dir(dir: &std::path::Path) -> Option<PathBuf> {
+    for name in claude_cli_names() {
+        let path = dir.join(name);
+        if path.is_file() && !claude_desktop_owned(&path) {
+            return Some(path);
+        }
+    }
+    let nested = dir
+        .join("node_modules")
+        .join("@anthropic-ai")
+        .join("claude-code")
+        .join("bin")
+        .join(if cfg!(windows) {
+            "claude.exe"
+        } else {
+            "claude"
+        });
+    (nested.is_file() && !claude_desktop_owned(&nested)).then_some(nested)
+}
+
+/// The standalone Claude Code binary. The desktop app's copy keeps its token
+/// somewhere else, so renewing with it would not update `~/.claude`.
+fn claude_cli() -> Option<PathBuf> {
+    let home = crate::paths::home_dir();
+    let mut dirs = vec![
+        home.join(".local").join("bin"),
+        home.join(".claude").join("local"),
+        home.join(".bun").join("bin"),
+        home.join(".volta").join("bin"),
+        home.join(".npm-global").join("bin"),
+    ];
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            dirs.push(PathBuf::from(appdata).join("npm"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(local).join("pnpm"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/bin"));
+    }
+    let nvm = home.join(".nvm").join("versions").join("node");
+    if let Ok(rd) = std::fs::read_dir(&nvm) {
+        let mut versions: Vec<_> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        versions.sort();
+        for version in versions.into_iter().rev().take(8) {
+            dirs.push(version.join("bin"));
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    dirs.into_iter().find_map(|dir| claude_in_dir(&dir))
+}
+
+fn scrub_claude_env(cmd: &mut std::process::Command) {
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        if name == "CLAUDECODE" || name.starts_with("CLAUDE_CODE_") {
+            cmd.env_remove(key);
+        }
+    }
+}
+
+fn usage_scratch() -> PathBuf {
+    let path = crate::paths::app_data_dir().join("usage-scratch");
+    let _ = std::fs::create_dir_all(&path);
+    path
+}
+
+fn wait_child(child: &mut std::process::Child, timeout: std::time::Duration) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if start.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(_) => return false,
+        }
+    }
+}
+
+/// `claude -p` starts up, which is where an aged token is renewed, then exits
+/// for want of a prompt. Only near expiry, and at most once every ten minutes.
+fn renew_claude_cli(dir: &std::path::Path) -> bool {
+    let now = now_ms();
+    {
+        let mut at = CLAUDE_RENEW_AT.lock().unwrap_or_else(|e| e.into_inner());
+        if now.saturating_sub(*at) < 10 * 60_000 {
+            return false;
+        }
+        *at = now;
+    }
+    let Some(cli) = claude_cli() else {
+        return false;
+    };
+    let before = read_credentials_dir(dir)
+        .ok()
+        .flatten()
+        .and_then(|(_, blob)| {
+            let exp = json_epoch_ms(&blob["claudeAiOauth"]["expiresAt"]);
+            (exp > 0).then_some(exp)
+        });
+    let mut cmd = crate::proc::command(&cli);
+    cmd.arg("-p");
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::null());
+    cmd.stderr(std::process::Stdio::null());
+    cmd.current_dir(usage_scratch());
+    scrub_claude_env(&mut cmd);
+    if claude_profile_slug(dir).is_some() {
+        cmd.env("CLAUDE_CONFIG_DIR", dir);
+    }
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
+    let _ = wait_child(&mut child, std::time::Duration::from_secs(30));
+    let after = read_credentials_dir(dir)
+        .ok()
+        .flatten()
+        .and_then(|(_, blob)| {
+            let exp = json_epoch_ms(&blob["claudeAiOauth"]["expiresAt"]);
+            (exp > 0).then_some(exp)
+        });
+    matches!((after, before), (Some(a), Some(b)) if a > b)
+}
+
+fn claude_cli_body(dir: &std::path::Path) -> Option<Value> {
+    let cli = claude_cli()?;
+    let mut cmd = crate::proc::command(&cli);
+    cmd.args([
+        "--print",
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        "/usage",
+    ]);
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::null());
+    cmd.current_dir(usage_scratch());
+    scrub_claude_env(&mut cmd);
+    if claude_profile_slug(dir).is_some() {
+        cmd.env("CLAUDE_CONFIG_DIR", dir);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let _ = wait_child(&mut child, std::time::Duration::from_secs(20));
+    let mut text = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        use std::io::Read;
+        let _ = stdout.read_to_string(&mut text);
+    }
+    let body = claude_usage_text_as_api(&text);
+    (!claude_windows(&body).is_empty()).then_some(body)
+}
+
+/// `claude /usage` text, in the same shape as the OAuth usage response.
+fn claude_usage_text_as_api(text: &str) -> Value {
+    let mut limits = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("Current ") else {
+            continue;
+        };
+        let (kind, after) = if let Some(after) = rest.strip_prefix("session:") {
+            ("session".to_string(), after.trim())
+        } else if let Some(after) = rest.strip_prefix("week (") {
+            let Some((name, after)) = after.split_once("):") else {
+                continue;
+            };
+            (claude_week_kind(name.trim()), after.trim())
+        } else {
+            continue;
+        };
+        let Some(percent) = leading_percent(after) else {
+            continue;
+        };
+        limits.push(json!({ "kind": kind, "percent": percent }));
+    }
+    json!({ "limits": limits })
+}
+
+fn claude_week_kind(name: &str) -> String {
+    let name = name.to_ascii_lowercase();
+    if name == "all models" {
+        return "weekly_all".into();
+    }
+    let slug: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    format!("weekly_{slug}")
+}
+
+fn leading_percent(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let end = text.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+    if end == 0 || !text[end..].starts_with('%') {
+        return None;
+    }
+    text[..end].parse().ok()
+}
+
+/// `~/.claude` plus every `~/.claude-<slug>` that already holds a sign-in.
+fn claude_profile_dirs() -> Vec<PathBuf> {
+    let home = crate::paths::home_dir();
+    let mut extra = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&home) {
+        for ent in rd.flatten() {
+            let path = ent.path();
+            if claude_profile_slug(&path).is_none() || !path.is_dir() {
+                continue;
+            }
+            if read_credentials_dir(&path).ok().flatten().is_none() {
+                continue;
+            }
+            extra.push(path);
+        }
+    }
+    extra.sort();
+    let mut out = vec![home.join(".claude")];
+    out.extend(extra);
+    out
+}
+
+fn claude_profile_slug(dir: &std::path::Path) -> Option<String> {
+    let name = dir.file_name()?.to_str()?;
+    let slug = name.strip_prefix(".claude-")?;
+    (!slug.is_empty()).then(|| slug.to_string())
+}
+
+fn load_claude_dir(dir: &std::path::Path) -> Result<Option<LoadedClaude>, ()> {
+    if claude_profile_slug(dir).is_none() {
+        return load_claude_blob();
+    }
+    match read_credentials_dir(dir) {
+        Ok(Some((file, blob))) => Ok(Some(LoadedClaude {
+            store: ClaudeStore::File,
+            blob,
+            file,
+        })),
+        Ok(None) => Ok(None),
+        Err(()) => Err(()),
+    }
+}
+
+fn claude_cached_windows() -> Vec<Value> {
+    live_cached("claude", claude_live_fetch)
+        .map(|v| {
+            if v.get("openpromptProfiles").and_then(|b| b.as_bool()) == Some(true) {
+                v["windows"].as_array().cloned().unwrap_or_default()
+            } else {
+                claude_windows(&v)
+            }
+        })
+        .unwrap_or_default()
+}
+
+fn claude_reset(v: &Value) -> Option<u64> {
+    let r = v.get("resets_at")?;
+    if let Some(s) = r.as_str() {
+        return iso_ms(s);
+    }
+    let n = json_epoch_ms(r);
+    if n == 0 {
+        return None;
+    }
+    // Seconds and milliseconds both show up. A 2026 timestamp in seconds is
+    // ~1.7e9; in milliseconds it is ~1.7e12.
+    Some(if n > 10_000_000_000 {
+        n
+    } else {
+        n.saturating_mul(1000)
+    })
+}
+
+fn claude_limit_label(kind: &str, lim: &Value) -> String {
+    if let Some(name) = lim["scope"]["model"]["displayName"].as_str() {
+        let name = name.trim();
+        if !name.is_empty() {
+            return if kind == "session" {
+                "current session".into()
+            } else if kind.starts_with("weekly") {
+                format!("weekly · {name}")
+            } else {
+                name.into()
+            };
+        }
+    }
+    match kind {
+        "session" => "current session".into(),
+        "weekly_all" => "weekly · all models".into(),
+        "weekly_opus" => "weekly · Opus".into(),
+        "weekly_sonnet" => "weekly · Sonnet".into(),
+        "weekly_scoped" | "scoped" => "weekly · scoped".into(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn claude_soft(kind: &str) -> bool {
+    matches!(
+        kind,
+        "weekly_opus" | "weekly_sonnet" | "weekly_scoped" | "scoped"
+    )
+}
+
+/// The gauge rows out of a Claude usage response.
+///
+/// `limits` is the shape Claude Code's `/usage` screen uses. Named
+/// `five_hour` / `seven_day` windows fill a gap when a kind is missing —
+/// a window that just reset drops out of `limits` while `five_hour` still
+/// carries it. The array is preferred when both are present, so a 42%
+/// session is not replaced by a 9% named window.
+fn claude_windows(v: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let push = |out: &mut Vec<Value>,
+                seen: &mut Vec<String>,
+                id: &str,
+                label: &str,
+                used: f64,
+                resets: Option<u64>,
+                soft: bool| {
+        if seen.iter().any(|s| s == id) {
+            return;
+        }
+        seen.push(id.into());
+        out.push(json!({
+            "id": id,
+            "label": label,
+            "usedPercent": used,
+            "resetsAt": resets,
+            "soft": soft,
+        }));
+    };
+
+    if let Some(limits) = v["limits"].as_array() {
+        for lim in limits {
+            let Some(kind) = lim["kind"].as_str().filter(|k| !k.is_empty()) else {
+                continue;
+            };
+            let Some(percent) = lim["percent"].as_f64() else {
+                continue;
+            };
+            let label = claude_limit_label(kind, lim);
+            push(
+                &mut out,
+                &mut seen,
+                kind,
+                &label,
+                percent,
+                claude_reset(lim),
+                claude_soft(kind),
+            );
+        }
+    }
+
+    // Named windows fill a kind `limits` dropped. Deduping by id alone showed
+    // "weekly · all models" twice: `limits` says `weekly_all` and `seven_day`
+    // is the same window under another name.
+    let named: [(&str, &str, &str, bool, &[&str]); 4] = [
+        (
+            "five_hour",
+            "session",
+            "current session",
+            false,
+            &["session", "five_hour"],
+        ),
+        (
+            "seven_day",
+            "weekly_all",
+            "weekly · all models",
+            false,
+            &["seven_day", "weekly_all", "weekly"],
+        ),
+        (
+            "seven_day_opus",
+            "weekly_opus",
+            "weekly · Opus",
+            true,
+            &["seven_day_opus", "weekly_opus"],
+        ),
+        (
+            "seven_day_sonnet",
+            "weekly_sonnet",
+            "weekly · Sonnet",
+            true,
+            &["seven_day_sonnet", "weekly_sonnet"],
+        ),
+    ];
+    for (key, id, label, soft, alias) in named {
+        let w = &v[key];
+        if !w.is_object() {
+            continue;
+        }
+        let Some(used) = w.get("utilization").and_then(Value::as_f64) else {
+            continue;
+        };
+        let resets = claude_reset(w);
+        let dup = out.iter().any(|existing| {
+            alias.contains(&existing["id"].as_str().unwrap_or(""))
+                || existing["label"].as_str() == Some(label)
+                || (resets.is_some()
+                    && existing["resetsAt"].as_u64().map(|r| r / 1000) == resets.map(|r| r / 1000)
+                    && (existing["usedPercent"].as_f64().unwrap_or(-1.0) - used).abs() < 0.5)
+        });
+        if dup {
+            continue;
+        }
+        push(&mut out, &mut seen, id, label, used, resets, soft);
+    }
+    if let Some(spend) = claude_spend_window(v) {
+        push(
+            &mut out,
+            &mut seen,
+            "spend",
+            spend["label"].as_str().unwrap_or("spend limit"),
+            spend["usedPercent"].as_f64().unwrap_or(0.0),
+            spend["resetsAt"].as_u64(),
+            false,
+        );
+    }
+    out.sort_by_key(|w| match w["id"].as_str() {
+        Some("session") => 0,
+        Some(id) if id.starts_with("session@") => 0,
+        Some("spend") => 2,
+        Some(id) if id.starts_with("spend@") => 2,
+        _ => 1,
+    });
+    out
+}
+
+/// A credit seat reports no session window. Its usage is `spend`: used and
+/// limit in minor units. `spend.percent` is rounded to a whole percent, so
+/// $2.97 of $200 would read as 1% instead of 1.485%.
+fn claude_spend_window(v: &Value) -> Option<Value> {
+    let spend = v.get("spend")?;
+    if spend.get("enabled").and_then(Value::as_bool) == Some(false) {
+        return None;
+    }
+    let minor = |key: &str| {
+        spend
+            .get(key)
+            .and_then(|m| m.get("amount_minor"))
+            .and_then(Value::as_f64)
+    };
+    let used = minor("used")?;
+    let limit = minor("limit")?;
+    if !(limit > 0.0) {
+        return None;
+    }
+    let money = |key: &str, amount: f64| {
+        let block = spend.get(key);
+        let exp = block
+            .and_then(|m| m.get("exponent"))
+            .and_then(Value::as_i64)
+            .unwrap_or(2)
+            .clamp(0, 6);
+        let currency = block
+            .and_then(|m| m.get("currency"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        format!(
+            "{:.*} {currency}",
+            exp as usize,
+            amount / 10f64.powi(exp as i32)
+        )
+        .trim_end()
+        .to_string()
+    };
+    let resets = if v["extra_usage"]["monthly_limit"].as_f64().is_some() {
+        Some(utc_month_end_ms(now_ms()))
+    } else {
+        None
+    };
+    Some(json!({
+        "label": format!("spend limit ({} / {})", money("used", used), money("limit", limit)),
+        "usedPercent": (used / limit * 100.0).clamp(0.0, 100.0),
+        "resetsAt": resets,
+    }))
+}
+
+fn utc_month_end_ms(now: u64) -> u64 {
+    let secs = (now / 1000) as i64;
+    let days = secs.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+    let start = days_from_civil(ny, nm, 1);
+    (start as u64).saturating_mul(86_400_000)
+}
+
+/// Days since Unix epoch for a UTC civil date. Howard Hinnant's algorithm.
+fn days_from_civil(y: i64, m: u64, d: u64) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+// -- Cursor: the dashboard's usage-summary endpoint --
+
+fn cursor_state_db() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    return crate::paths::home_dir()
+        .join("Library/Application Support/Cursor/User/globalStorage/state.vscdb");
+    #[cfg(target_os = "windows")]
+    return PathBuf::from(std::env::var("APPDATA").unwrap_or_default())
+        .join("Cursor/User/globalStorage/state.vscdb");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return crate::paths::home_dir().join(".config/Cursor/User/globalStorage/state.vscdb");
+}
+
+/// Cursor dashboard cookie: `WorkosCursorSessionToken={accountID}::{accessToken}`.
+///
+/// The pair is required — a token-only cookie is 401. `accountID` is the
+/// WorkOS / Auth0 subject (`auth0|user_123`), kept whole. `::` is literal;
+/// encoding it as `%3A%3A` is not the cookie Cursor's dashboard sends.
+fn cursor_cookie(account_id: &str, token: &str) -> String {
+    format!("WorkosCursorSessionToken={account_id}::{token}")
+}
+
+/// JWT `sub` claim, which is the same WorkOS id the editor caches as
+/// `cursorAuth/stripeMembershipAuthId`. Recent Cursor builds omit that row;
+/// the subject is the fallback rather than truncating at `|`.
+fn cursor_account_from_token(token: &str) -> Option<String> {
+    let token = token.trim().trim_matches('"');
+    let payload = token.split('.').nth(1)?;
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    let claims: Value = serde_json::from_slice(&bytes).ok()?;
+    claims["sub"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn cursor_unquote(s: &str) -> String {
+    s.trim().trim_matches('"').to_string()
+}
+
+fn cursor_item(conn: &rusqlite::Connection, key: &str) -> Option<String> {
+    conn.query_row("SELECT value FROM ItemTable WHERE key = ?1", [key], |r| {
+        r.get::<_, String>(0)
+    })
+    .ok()
+    .map(|s| cursor_unquote(&s))
+    .filter(|s| !s.is_empty())
+}
+
+/// Cursor's usage summary, read the way [`claude_live_fetch`] reads Claude's:
+/// with cursor-agent's own sign-in, the one onboarding's Sign in makes, so
+/// usage shows without the editor. The editor's is the fallback. Neither
+/// decides whether the agent is signed in - `--list-models` does (at Connect
+/// and in `refresh_probes`).
+fn cursor_live_fetch() -> Option<Value> {
+    let (account, token) = cursor_cli_session().or_else(cursor_editor_session)?;
+    let cookie = cursor_cookie(&account, &token);
+    http_get_status(
+        "https://cursor.com/api/usage-summary",
+        &[("Cookie", &cookie)],
+    )
+    .1
+}
+
+/// `(account, token)` from what `cursor-agent login` saved: a login-keychain
+/// item that lists `security` as allowed, so reading it asks nothing.
+#[cfg(target_os = "macos")]
+fn cursor_cli_session() -> Option<(String, String)> {
+    let out = std::process::Command::new("security")
+        .args(["find-generic-password", "-s", "cursor-access-token", "-w"])
+        .output()
+        .ok()?;
+    let token = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    let account = cursor_account_from_token(&token)?;
+    Some((account, token))
+}
+
+// ponytail: cursor-agent's store on Linux / Windows is unread; the editor's
+// session covers those, as before. Read it here once its location is known.
+#[cfg(not(target_os = "macos"))]
+fn cursor_cli_session() -> Option<(String, String)> {
+    None
+}
+
+/// `(account, token)` from the Cursor editor's state db. Cursor 3 encrypts
+/// these (`cursor-safe-storage:…`) with a key in Cursor's own keychain item,
+/// which is not ours to ask for: sent as-is it is only a 401.
+fn cursor_editor_session() -> Option<(String, String)> {
+    let conn = rusqlite::Connection::open_with_flags(
+        cursor_state_db(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    let token =
+        cursor_item(&conn, "cursorAuth/accessToken").filter(|t| !t.starts_with("cursor-safe-"))?;
+    // Editor's cached WorkOS id first; JWT `sub` when that row is missing.
+    let account = cursor_item(&conn, "cursorAuth/stripeMembershipAuthId")
+        .or_else(|| cursor_account_from_token(&token))?;
+    Some((account, token))
+}
+
+/// A dollar-denominated Cursor bucket (on-demand, enterprise overall).
+fn cursor_spend_window(
+    bucket: &Value,
+    id: &str,
+    label: &str,
+    resets: Option<u64>,
+    soft: bool,
+) -> Option<Value> {
+    if bucket["enabled"].as_bool() != Some(true) {
+        return None;
+    }
+    let limit = bucket["limit"].as_f64().filter(|n| *n > 0.0)?;
+    let used = bucket["used"].as_f64()?;
+    Some(json!({
+        "id": id,
+        "label": label,
+        "usedPercent": (used / limit * 100.0).clamp(0.0, 100.0),
+        "resetsAt": resets,
+        "soft": soft,
+        "used": used as u64,
+        "limit": limit as u64,
+    }))
+}
+
+/// Cursor meters Auto (Cursor Models) and API separately. The ring follows
+/// Auto — `totalPercentUsed` is a blend of the two and is not a dashboard row.
+fn cursor_windows(v: &Value) -> Vec<Value> {
+    let resets = v["billingCycleEnd"].as_str().and_then(iso_ms);
+    let usage = &v["individualUsage"];
+    let plan = &usage["plan"];
+    let mut out = Vec::new();
+    if let Some(pct) = plan["autoPercentUsed"].as_f64() {
+        out.push(json!({
+            "id": "auto",
+            "label": "monthly · auto",
+            "usedPercent": pct,
+            "resetsAt": resets,
+            "soft": false,
+        }));
+    }
+    if let Some(pct) = plan["apiPercentUsed"].as_f64() {
+        if pct > 0.0 {
+            out.push(json!({
+                "id": "api",
+                "label": "monthly · named models",
+                "usedPercent": pct,
+                "resetsAt": resets,
+                "soft": true,
+            }));
+        }
+    }
+    if let Some(w) = cursor_spend_window(
+        &usage["onDemand"],
+        "on_demand",
+        "monthly · on demand",
+        resets,
+        false,
+    ) {
+        out.push(w);
+    }
+    // Enterprise / team: no Auto percentages, a hard `overall` ceiling.
+    if out.is_empty() {
+        if let Some(w) = cursor_spend_window(
+            &usage["overall"],
+            "included",
+            "monthly · included usage",
+            resets,
+            false,
+        ) {
+            out.push(w);
+        }
+    }
+    if let Some(w) = cursor_spend_window(
+        &v["teamUsage"]["onDemand"],
+        "team_on_demand",
+        "monthly · team on demand",
+        resets,
+        true,
+    ) {
+        if w["usedPercent"].as_f64().unwrap_or(0.0) > 0.0 {
+            out.push(w);
+        }
+    }
+    out
+}
+
+// -- Antigravity: the IDE's own language server, on loopback --
+
+/// Antigravity language server process, for the loopback quota API.
+#[cfg(unix)]
+fn antigravity_server() -> Option<(String, Vec<u16>)> {
+    let out = std::process::Command::new("ps")
+        .args(["-axww", "-o", "pid=,command="])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if !(line.contains("language_server")
+            && line.contains("antigravity")
+            && line.contains("--csrf_token"))
+        {
+            continue;
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let Some(pid) = words.first().and_then(|w| w.parse::<u32>().ok()) else {
+            continue;
+        };
+        let mut csrf = None;
+        for (i, w) in words.iter().enumerate() {
+            if let Some(v) = w.strip_prefix("--csrf_token=") {
+                csrf = Some(v.to_string());
+            } else if *w == "--csrf_token" {
+                csrf = words.get(i + 1).map(|s| s.to_string());
+            }
+        }
+        let (Some(csrf), ports) = (csrf, listening_ports(pid)) else {
+            continue;
+        };
+        if !ports.is_empty() {
+            return Some((csrf, ports));
+        }
+    }
+    None
+}
+
+#[cfg(not(unix))]
+fn antigravity_server() -> Option<(String, Vec<u16>)> {
+    None
+}
+
+/// Loopback ports `pid` listens on (lsof, else `ss`).
+#[cfg(unix)]
+fn listening_ports(pid: u32) -> Vec<u16> {
+    let parse = |text: &str, needle: &str| -> Vec<u16> {
+        let mut ports = Vec::new();
+        for line in text.lines() {
+            if !needle.is_empty() && !line.contains(needle) {
+                continue;
+            }
+            if let Some(idx) = line.find("127.0.0.1:") {
+                let digits: String = line[idx + 10..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                if let Ok(p) = digits.parse::<u16>() {
+                    if !ports.contains(&p) {
+                        ports.push(p);
+                    }
+                }
+            }
+        }
+        ports
+    };
+    let lsof = std::process::Command::new("lsof")
+        .args(["-aPn", "-iTCP", "-sTCP:LISTEN", "-p", &pid.to_string()])
+        .output();
+    if let Ok(out) = lsof {
+        let ports = parse(&String::from_utf8_lossy(&out.stdout), "");
+        if !ports.is_empty() {
+            return ports;
+        }
+    }
+    let ss = std::process::Command::new("ss").args(["-lptn"]).output();
+    match ss {
+        Ok(out) => parse(&String::from_utf8_lossy(&out.stdout), &format!("pid={pid}")),
+        Err(_) => vec![],
+    }
+}
+
+/// POST to the language server.
+fn antigravity_call(port: u16, csrf: &str, method: &str) -> Option<Value> {
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(5)))
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .disable_verification(true)
+                .build(),
+        )
+        .build()
+        .new_agent();
+    agent
+        .post(&format!(
+            "https://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/{method}"
+        ))
+        .header("Content-Type", "application/json")
+        .header("X-Codeium-Csrf-Token", csrf)
+        .send("{}")
+        .ok()?
+        .body_mut()
+        .read_json::<Value>()
+        .ok()
+}
+
+/// Antigravity quota summary from the running IDE.
+fn antigravity_live_fetch() -> Option<Value> {
+    let (csrf, ports) = antigravity_server()?;
+    for port in ports {
+        let Some(q) = antigravity_call(port, &csrf, "RetrieveUserQuotaSummary") else {
+            continue;
+        };
+        let groups = if q["response"]["groups"].is_array() {
+            q["response"]["groups"].clone()
+        } else {
+            q["groups"].clone()
+        };
+        if !groups.is_array() {
+            continue;
+        }
+        return Some(json!({ "groups": groups }));
+    }
+    None
+}
+
+/// "Gemini Models" / "Claude and GPT models" → "Gemini" / "Claude/GPT".
+fn antigravity_group(name: &str) -> String {
+    let base = name
+        .trim_end_matches(" Models")
+        .trim_end_matches(" models")
+        .replace(" and ", "/");
+    if base.is_empty() {
+        "models".into()
+    } else {
+        base
+    }
+}
+
+/// Antigravity reports what remains. The language server uses a top-level
+/// `remainingFraction`; protobuf-json wraps it as
+/// `{remaining:{case:"remainingFraction",value}}` or
+/// `{remaining:{remainingFraction}}`. A missing field is not 100% remaining.
+fn remaining_fraction(b: &Value) -> Option<f64> {
+    b["remainingFraction"]
+        .as_f64()
+        .or_else(|| b["remaining"]["remainingFraction"].as_f64())
+        .or_else(|| match b["remaining"]["case"].as_str() {
+            Some("remainingFraction") => b["remaining"]["value"].as_f64(),
+            _ => None,
+        })
+        .filter(|f| (0.0..=1.0).contains(f))
+}
+
+/// Gauge rows from the quota summary (5-hour and weekly).
+fn antigravity_windows(v: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (gi, g) in v["groups"].as_array().into_iter().flatten().enumerate() {
+        let group = antigravity_group(g["displayName"].as_str().unwrap_or(""));
+        let mut buckets: Vec<&Value> = g["buckets"].as_array().into_iter().flatten().collect();
+        // Weekly first from the provider; show the short window on top.
+        buckets.sort_by_key(|b| b["window"].as_str() == Some("weekly"));
+        for b in buckets {
+            let Some(remaining) = remaining_fraction(b) else {
+                continue;
+            };
+            let window = match b["window"].as_str() {
+                Some("5h") | Some("session") | Some("hourly") => "5-hour".to_string(),
+                Some(w) if !w.is_empty() => w.to_string(),
+                _ => {
+                    let blob = format!(
+                        "{} {}",
+                        b["bucketId"].as_str().unwrap_or(""),
+                        b["displayName"].as_str().unwrap_or("")
+                    )
+                    .to_lowercase();
+                    if blob.contains("weekly") {
+                        "weekly".into()
+                    } else if blob.contains("5h")
+                        || blob.contains("5-hour")
+                        || blob.contains("session")
+                        || blob.contains("hourly")
+                    {
+                        "5-hour".into()
+                    } else {
+                        continue;
+                    }
+                }
+            };
+            out.push(json!({
+                "label": format!("{group} · {window}"),
+                "usedPercent": (1.0 - remaining) * 100.0,
+                "resetsAt": b["resetTime"].as_str().and_then(iso_ms),
+                "soft": gi > 0,
+            }));
+        }
+    }
+    out
+}
+
+/// Epoch ms from an ISO-8601 timestamp, honoring a numeric zone offset.
+fn iso_ms(ts: &str) -> Option<u64> {
+    if ts.len() < 19 {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| ts.get(r)?.parse::<u64>().ok();
+    let (y, mo, d) = (num(0..4)? as i64, num(5..7)?, num(8..10)?);
+    let (h, mi, s) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
+        return None;
+    }
+    let offset = iso_offset_ms(ts);
+    let y = y - i64::from(mo <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    let utc = u64::try_from(days)
+        .ok()?
+        .checked_mul(86_400_000)?
+        .checked_add(h * 3_600_000 + mi * 60_000 + s * 1000)?;
+    // The clock digits are in the offset's zone. `+05:30` means UTC is earlier.
+    if offset >= 0 {
+        utc.checked_sub(offset as u64)
+    } else {
+        utc.checked_add((-offset) as u64)
+    }
+}
+
+fn iso_offset_ms(ts: &str) -> i64 {
+    let bytes = ts.as_bytes();
+    let mut i = 19.min(bytes.len());
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    if i >= bytes.len() || bytes[i] == b'Z' || bytes[i] == b'z' {
+        return 0;
+    }
+    let sign = match bytes[i] {
+        b'+' => 1i64,
+        b'-' => -1,
+        _ => return 0,
+    };
+    let rest = &ts[i + 1..];
+    let (hour, minute) = if let Some((hour, minute)) = rest.split_once(':') {
+        (hour, minute)
+    } else if rest.len() >= 4 {
+        (&rest[..2], &rest[2..4])
+    } else {
+        return 0;
+    };
+    let Ok(hour) = hour.parse::<i64>() else {
+        return 0;
+    };
+    let Ok(minute) = minute.parse::<i64>() else {
+        return 0;
+    };
+    sign * (hour * 3_600_000 + minute * 60_000)
+}
+
+/// What makes a tool's limits appear, for a tool that reports none yet.
+pub fn empty_note(tool: &str) -> &'static str {
+    match tool {
+        "copilot" => "Run Copilot once to see usage.",
+        "claude" => "Sign in to Claude Code to see usage.",
+        "claude-desktop" => "Open the Claude app to see its usage.",
+        "codex" => "Run Codex once to see usage.",
+        "cursor" => "Sign in to Cursor to see usage.",
+        "antigravity" => "Usage shows while the Antigravity app is open.",
+        _ => "Waiting for the first reading…",
+    }
+}

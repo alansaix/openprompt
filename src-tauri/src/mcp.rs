@@ -2,7 +2,11 @@
 //!
 //! Three tools, cheapest first: `project_context` (the saved context, trimmed
 //! to a `focus`), `search_project` (where something is, and the lines around
-//! it) and `read_project` (exact lines of one indexed file or prompt).
+//! it) and `read_project` (exact lines of one indexed file or prompt). A
+//! fourth, `project_skill`, hands over one of the project's skills - the
+//! instructions the user wrote for how work is done in it (see `skills.rs`).
+//! Those also open `project_context` and the instructions, and each is an MCP
+//! prompt, so one definition reaches every agent tool.
 //!
 //! `<exe> --openprompt-mcp` speaks the Model Context Protocol over stdio. The
 //! IDEs get it from their own MCP config (see [`install`]), so an agent in
@@ -62,7 +66,9 @@ const INSTRUCTIONS: &str = "OpenPrompt indexes the project this workspace belong
      task is about - not everything saved. To find code or earlier work anywhere in the \
      project, including folders outside this workspace, call `search_project` \
      (`detail: \"paths\"` for just where things are), then `read_project` for the exact lines \
-     you need.";
+     you need. `project_context` opens with the project's skills - instructions the user wrote \
+     in OpenPrompt for how work is done in it, the same in every agent tool: follow them, and \
+     before a task a skill covers, read it with `project_skill`.";
 
 /// How often the server checks whether its tools should say something new.
 const SCOPE_POLL: Duration = Duration::from_secs(4);
@@ -144,15 +150,19 @@ fn resolve(candidates: &[String]) -> Option<(String, String)> {
         .find_map(|f| crate::context::shared_project(&f).ok().map(|p| (p, f)))
 }
 
-/// What the tool descriptions depend on: the workspace's project and its
-/// folders - or, workspace unknown, every multi-folder project's. Read from
-/// the store only, so polling it costs a file read.
+/// What the tool descriptions and prompts depend on: the workspace's project,
+/// its folders and its skills - or, workspace unknown, every multi-folder
+/// project's folders. Read from the store only, so polling it costs a file read.
 fn scope_key(candidates: &[String]) -> String {
     let store = crate::store::read_store();
     match resolve(candidates) {
         Some((project, here)) => {
             let folders = crate::store::project_folders(&store, &project);
-            format!("{project}\u{0}{here}\u{0}{}", folders.join("\u{0}"))
+            format!(
+                "{project}\u{0}{here}\u{0}{}\u{3}{}",
+                folders.join("\u{0}"),
+                crate::skills::signature(&store, &project)
+            )
         }
         None => crate::context::multi_folder_projects(&store)
             .into_iter()
@@ -169,6 +179,15 @@ fn scope_text(candidates: &[String]) -> String {
         Some((project, here)) => crate::context::workspace_scope(&project, &here),
         None => crate::context::projects_scope(),
     }
+}
+
+/// The skills the `project_skill` description lists: the workspace's
+/// project's, or none while the workspace is unknown - the agent then lists
+/// them itself by calling the tool with its `folder`.
+fn skills_text(candidates: &[String]) -> String {
+    resolve(candidates)
+        .map(|(project, _)| crate::skills::catalog(&crate::store::read_store(), &project))
+        .unwrap_or_default()
 }
 
 /// One file per client: who connected, and its last tool call.
@@ -255,8 +274,8 @@ pub fn run() {
         writeln!(out, "{msg}").and_then(|_| out.flush()).is_ok()
     };
     {
-        // A project created, or a folder added, after the client started us:
-        // tell it to read the tool descriptions again.
+        // A project created, a folder added or a skill edited after the client
+        // started us: tell it to read the tool descriptions and prompts again.
         let (out, watch) = (Arc::clone(&out), Arc::clone(&server.watch));
         std::thread::spawn(move || loop {
             std::thread::sleep(SCOPE_POLL);
@@ -270,9 +289,13 @@ pub fn run() {
                 continue;
             }
             watch.lock().unwrap_or_else(|e| e.into_inner()).listed = Some(now);
-            let changed = json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" });
-            if !send(&out, &changed) {
-                return;
+            for method in [
+                "notifications/tools/list_changed",
+                "notifications/prompts/list_changed",
+            ] {
+                if !send(&out, &json!({ "jsonrpc": "2.0", "method": method })) {
+                    return;
+                }
             }
         });
     }
@@ -333,6 +356,13 @@ impl Server {
                 let info = &msg["params"]["clientInfo"];
                 let name = info["name"].as_str().unwrap_or("").to_string();
                 let workspace = resolve(&self.candidates());
+                // The project's skills, for the clients that show a model these
+                // instructions; the rest find them in `project_context` and the
+                // `project_skill` description.
+                let skills = workspace
+                    .as_ref()
+                    .map(|(p, _)| crate::skills::brief(&crate::store::read_store(), p))
+                    .unwrap_or_default();
                 self.seen = Some((
                     client_id(&name),
                     json!({
@@ -353,16 +383,20 @@ impl Server {
                 // Fixed for the session once sent; the tool descriptions follow
                 // later changes.
                 let scope = scope_text(&self.candidates());
-                let instructions = if scope.is_empty() {
-                    INSTRUCTIONS.to_string()
-                } else {
-                    format!("{INSTRUCTIONS}\n\n{scope}")
-                };
+                let instructions = [INSTRUCTIONS, scope.trim_end(), skills.trim_end()]
+                    .iter()
+                    .filter(|part| !part.is_empty())
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
                 vec![result(
                     &id,
                     json!({
                         "protocolVersion": protocol,
-                        "capabilities": { "tools": { "listChanged": true } },
+                        "capabilities": {
+                            "tools": { "listChanged": true },
+                            "prompts": { "listChanged": true },
+                        },
                         "serverInfo": {
                             "name": NAME,
                             "title": "OpenPrompt project index",
@@ -385,7 +419,32 @@ impl Server {
                 let candidates = self.candidates();
                 let scope = scope_text(&candidates);
                 self.watch_lock().listed = Some(scope_key(&candidates));
-                vec![result(&id, json!({ "tools": tools(&scope) }))]
+                let skills = skills_text(&candidates);
+                vec![result(&id, json!({ "tools": tools(&scope, &skills) }))]
+            }
+            // The workspace's project's skills, which Claude Code and VS Code
+            // offer as slash commands. A prompt takes no `folder`, so a client
+            // that never says where it works (Cursor's one server) gets none.
+            "prompts/list" => {
+                let prompts = resolve(&self.candidates())
+                    .map(|(p, _)| crate::skills::prompts(&crate::store::read_store(), &p))
+                    .unwrap_or_default();
+                vec![result(&id, json!({ "prompts": prompts }))]
+            }
+            "prompts/get" => {
+                let name = msg["params"]["name"].as_str().unwrap_or("");
+                let task = msg["params"]["arguments"]["task"].as_str().unwrap_or("");
+                let found = resolve(&self.candidates()).and_then(|(p, _)| {
+                    crate::skills::prompt(&crate::store::read_store(), &p, name, task)
+                });
+                match found {
+                    Some(prompt) => vec![result(&id, prompt)],
+                    None => vec![error(
+                        &id,
+                        -32602,
+                        &format!("This project has no skill named \"{name}\""),
+                    )],
+                }
             }
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap_or("");
@@ -436,6 +495,16 @@ impl Server {
         let text = |key: &str| args[key].as_str().map(str::trim).unwrap_or("");
         let line = |key: &str| args[key].as_u64().map(|n| n as usize);
         Some(match name {
+            "project_skill" => {
+                match crate::skills::tool_answer(
+                    &crate::store::read_store(),
+                    &project,
+                    text("name"),
+                ) {
+                    Ok(skill) => (skill, false),
+                    Err(why) => (why, true),
+                }
+            }
             "project_context" => {
                 let full = args["full"].as_bool().unwrap_or(false);
                 let brief =
@@ -550,11 +619,17 @@ const NEED_FOLDER: &str = "Pass the absolute path of the workspace you are worki
      one is asking.";
 
 /// Every tool this server has, in the order `tools/list` gives them.
-const TOOLS: [&str; 3] = ["project_context", "search_project", "read_project"];
+const TOOLS: [&str; 4] = [
+    "project_context",
+    "search_project",
+    "read_project",
+    "project_skill",
+];
 
 /// The tools, their descriptions led by `scope` - where this workspace stands
-/// in its project - when there is one.
-fn tools(scope: &str) -> Value {
+/// in its project - when there is one. `skills` lists the project's skills in
+/// `project_skill`'s.
+fn tools(scope: &str, skills: &str) -> Value {
     let folder = json!({
         "type": "string",
         "description": "Absolute path of the workspace folder you are working in (your \
@@ -572,9 +647,10 @@ fn tools(scope: &str) -> Value {
             "name": "project_context",
             "title": "OpenPrompt project context",
             "description": lead("The saved context of the OpenPrompt project this workspace \
-                belongs to: every folder of it, its tech stack, and where the work left off. \
-                Pass `focus` - the task in a few words - to get only the earlier work that \
-                task is about; without it you get an overview. Read it at the start of a task."),
+                belongs to: the skills to follow in it, every folder of it, its tech stack, and \
+                where the work left off. Pass `focus` - the task in a few words - to get only \
+                the earlier work that task is about; without it you get an overview. Read it at \
+                the start of a task."),
             "inputSchema": {
                 "type": "object",
                 "required": ["folder"],
@@ -657,7 +733,39 @@ fn tools(scope: &str) -> Value {
             },
             "annotations": { "readOnlyHint": true, "openWorldHint": false },
         },
+        {
+            "name": "project_skill",
+            "title": "OpenPrompt project skill",
+            "description": skill_description(skills),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "The skill's name, as the list gives it. Leave it out \
+                            to list the project's skills.",
+                    },
+                    "folder": folder,
+                },
+                "required": ["folder"],
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false },
+        },
     ])
+}
+
+/// `project_skill`'s description, with the project's skills when the
+/// workspace is known and has any.
+fn skill_description(skills: &str) -> String {
+    let base = "Skills are instructions the user wrote in OpenPrompt for how work is done in \
+        this project - the same ones in every agent tool. Call this with a skill's `name` to \
+        get its instructions before a task it covers, and follow them; leave `name` out to \
+        list the project's skills.";
+    if skills.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}\n\n{}", skills.trim_end())
+    }
 }
 
 #[cfg(test)]

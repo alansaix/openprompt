@@ -10,6 +10,8 @@ use super::{log_line, scan::mark_dirty};
 ///
 /// Prompt text is attached only for `for_project`. The window polls this, and
 /// shipping every project's prompts on each poll is what kept the webview large.
+/// Skills stay out for the same reason: the Skills page reads them itself
+/// (`get_skills`).
 #[tauri::command(async)]
 pub fn get_store(for_project: Option<String>) -> Value {
     let mut store = read_store();
@@ -17,6 +19,7 @@ pub fn get_store(for_project: Option<String>) -> Value {
     for p in store["projects"].as_array_mut().into_iter().flatten() {
         if let Some(obj) = p.as_object_mut() {
             obj.remove("prompts");
+            obj.remove("skills");
         }
     }
     if let Some(id) = want.as_deref() {

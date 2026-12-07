@@ -5,6 +5,7 @@ import {
   ArrowDownIcon,
   ArrowDownUpIcon,
   ArrowUpIcon,
+  BookMarkedIcon,
   BookOpenIcon,
   BugIcon,
   ChartColumnIcon,
@@ -98,6 +99,8 @@ import {
 import { MonitoringList, MonitoringMenu, useMonitoring } from '@/components/workspace/monitoring';
 import { BatchesPane } from '@/components/workspace/batches-pane';
 import { UsagePane } from '@/components/workspace/usage-pane';
+import { ProjectSkills } from '@/components/project-skills';
+import { IdeIndexNotice } from '@/components/ide-index-card';
 import { useGithubConnect } from '@/lib/use-github';
 import { DEMO } from '@/lib/demo';
 import {
@@ -109,6 +112,7 @@ import {
 import {
   PaneEmpty,
   SourceLogo,
+  settingsPageClass,
   sidebarItemClass,
   sourceMeta,
   type DateSort,
@@ -116,6 +120,7 @@ import {
 } from '@/components/workspace/shared';
 import {
   getChanges,
+  getSkills,
   gitAction,
   gitBranches,
   gitCompare,
@@ -382,13 +387,29 @@ export function ProjectWorkspace({
   }, [project.id, folder]);
 
   /** Which pane fills the main column. The sidebar buttons switch between them. */
-  const [pane, setPane] = React.useState<'captures' | 'usage' | 'batches' | 'prompt'>('captures');
+  const [pane, setPane] = React.useState<'captures' | 'usage' | 'batches' | 'skills' | 'prompt'>(
+    'captures'
+  );
   // The Repos side is Git. The Projects side is what the open project monitors.
   const gitOpen = reposSide;
   const capturesOpen = !reposSide && pane === 'captures';
   const usageOpen = !reposSide && pane === 'usage';
   const batchesOpen = !reposSide && pane === 'batches';
+  const skillsOpen = !reposSide && pane === 'skills';
   const promptOpen = !reposSide && pane === 'prompt';
+  /** Skills switched on, for the Skills tab's count; the pane reports each change. */
+  const [skillsOn, setSkillsOn] = React.useState(0);
+  React.useEffect(() => {
+    // The site's demo answers commands from a fixed file that has no skills.
+    if (DEMO || !hasProject) return;
+    let live = true;
+    getSkills(project.id)
+      .then(s => live && setSkillsOn(s.filter(x => x.enabled).length))
+      .catch(() => live && setSkillsOn(0));
+    return () => {
+      live = false;
+    };
+  }, [project.id, hasProject]);
   /** Where the prompt pane's Back goes: Captures, or the Usage tab it was opened from. */
   const [promptFrom, setPromptFrom] = React.useState<'captures' | 'usage' | 'batches'>('captures');
   // Switching project or folder drops the open prompt; go back rather than show nothing.
@@ -1560,6 +1581,29 @@ export function ProjectWorkspace({
                       {/* Like a repo's changes: prompts not pushed to the web yet. */}
                       <ChangeBadge count={pit?.waiting ?? 0} />
                     </button>
+                    {!DEMO && (
+                      <button
+                        type="button"
+                        aria-pressed={skillsOpen}
+                        className={cn(
+                          sidebarItemClass,
+                          skillsOpen && 'bg-sidebar-accent font-medium hover:bg-sidebar-accent'
+                        )}
+                        title="Skills: instructions every agent tool follows in this project"
+                        onClick={() => setPane('skills')}
+                      >
+                        <BookMarkedIcon className="size-4 shrink-0 opacity-70" />
+                        <span className="min-w-0 flex-1 truncate">Skills</span>
+                        {skillsOn > 0 ? (
+                          <span
+                            className="shrink-0 text-xs text-muted-foreground tabular-nums"
+                            title={`${skillsOn} switched on`}
+                          >
+                            {skillsOn}
+                          </span>
+                        ) : null}
+                      </button>
+                    )}
                     <button
                       type="button"
                       aria-pressed={usageOpen || (promptOpen && promptFrom === 'usage')}
@@ -1850,6 +1894,23 @@ export function ProjectWorkspace({
                       checkedOut={captureBatch}
                       toolbar={usageBar}
                     />
+                  </div>
+                )}
+                {skillsOpen && (
+                  <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none">
+                    <div className={settingsPageClass}>
+                      <header className="px-1">
+                        <h1 className="text-xl font-semibold tracking-tight">Skills</h1>
+                        <p className="mt-1 text-sm text-muted-foreground">
+                          Instructions every agent tool follows in {project.name}.
+                        </p>
+                      </header>
+                      <IdeIndexNotice key={project.id} />
+                      <ProjectSkills
+                        project={project}
+                        onChange={s => setSkillsOn(s.filter(x => x.enabled).length)}
+                      />
+                    </div>
                   </div>
                 )}
                 {/* Kept mounted behind a prompt opened from it, so Back finds its place. */}

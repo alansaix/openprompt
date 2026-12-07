@@ -25,6 +25,12 @@ Settings → Team only shows them.
 4. **Settings** (⋯ → Settings) for indexing and Enhance. The
    agents in your IDEs read the project's context through OpenPrompt's MCP
    server - nothing is written into your repos.
+5. **Skills** (the Skills tab, beside Captures and Batches): reusable instructions - a release
+   process, API conventions, a review checklist - written once per project.
+   Every agent tool connected to OpenPrompt gets the same ones through the MCP
+   server and follows them in the project's folders: _every task_ skills in
+   full at the start of a task, the rest by name until a task calls for one
+   (`project_skill`).
 
 A prompt from a folder no project owns — or from a paused project — is not
 saved. File changes follow the same rule.
@@ -35,6 +41,7 @@ saved. File changes follow the same rule.
 | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Captures | Prompts captured from your IDEs and CLI tools, each with the file changes it made. Only the checked-out pit batch's; View filters by search, source, and sort. |
 | Git      | Prompt-based diffs, repo Changes / History, Enhance. See [Git Mode](docs/2-git-mode.md).                                                                       |
+| Skills   | The project's skills: add, edit, switch off. Every agent tool connected to OpenPrompt follows them (see step 5 above).                                         |
 | Usage    | AI tool usage across the project: tokens, code and pit commits per tool, model and batch. See [Git Mode](docs/2-git-mode.md#7-usage).                          |
 
 Capture sources: Cursor (now Grok Build), Claude Code, Codex, Antigravity, VS
@@ -60,6 +67,7 @@ component calls `invoke` directly.
 | `git.rs` / `github.rs`           | Repository state/ops, GitHub device-flow, and a team's repo collaborators                                   |
 | `uninstall.rs`                   | Settings → App → Uninstall: local data, MCP entries, hooks, login item, the app                             |
 | `mcp.rs` / `mcp/install.rs`      | The MCP server IDE agents read the project index through, and registering it in each IDE                    |
+| `skills.rs`                      | A project's skills: stored on the project, checked, and written out for agents (MCP tool, prompts)          |
 | `limits.rs` / `tools.rs`         | Each tool's plan and limits as its provider reports them; which tools are on this machine                   |
 | `enhance.rs` / `hosted.rs`       | Enhance and commit messages, written by the model on Pithub (`enhanceWithContext`, `generateCommitMessage`) |
 | `usage.rs` / `capture/tokens.rs` | The Usage tab: tokens read from each tool's transcript, joined with changes and pit batches                 |

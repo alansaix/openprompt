@@ -927,6 +927,50 @@ export const removeContextFiles = (projectId: string, paths: string[], clear = f
 export const syncContext = (projectId: string) =>
   invoke<{ started: boolean }>('sync_context', { projectId });
 
+// ---- Project skills: instructions every agent tool follows in a project (see src-tauri/src/skills.rs) ----
+
+/** One project skill, as the Skills page shows it. Not part of `getStore`. */
+export type Skill = {
+  id: string;
+  /** What agents call it: lower case, words joined by hyphens (`skillSlug`). */
+  name: string;
+  /** The tasks it is for. Agents decide when to apply it from this. */
+  description: string;
+  instructions: string;
+  /** Off: no agent gets it, and it stays on the page. */
+  enabled: boolean;
+  /** Applied to every task, not only to tasks matching the description. */
+  always: boolean;
+  createdAt: number;
+  updatedAt: number;
+};
+/** A skill to save: without `id`, a new one. */
+export type SkillDraft = Pick<Skill, 'name' | 'description' | 'instructions'> & {
+  id?: string;
+  enabled?: boolean;
+  always?: boolean;
+};
+
+/** Keep in sync with the limits in src-tauri/src/skills.rs. */
+export const MAX_SKILLS = 30;
+export const MAX_SKILL_NAME = 64;
+export const MAX_SKILL_DESCRIPTION = 300;
+export const MAX_SKILL_INSTRUCTIONS = 20_000;
+
+/** The name agents will call a skill by: the same rule as `skills::slug`. */
+export const skillSlug = (name: string) =>
+  name
+    .replace(/[^A-Za-z0-9]+/g, '-')
+    .toLowerCase()
+    .replace(/^-+|-+$/g, '');
+
+export const getSkills = (projectId: string) => invoke<Skill[]>('get_skills', { projectId });
+/** Add or change a skill; every skill of the project after. */
+export const saveSkill = (projectId: string, skill: SkillDraft) =>
+  invoke<Skill[]>('save_skill', { projectId, skill });
+export const deleteSkill = (projectId: string, skillId: string) =>
+  invoke<Skill[]>('delete_skill', { projectId, skillId });
+
 // ---- Usage notch: the pill pinned to the screen edge (see src-tauri/src/notch) ----
 
 export type NotchSize = 'small' | 'medium' | 'large';

@@ -27,7 +27,8 @@ as `openprompt --openprompt-mcp` offers three read-only tools, cheapest first:
 `project_context` (folders + saved context, trimmed to a `focus`),
 `search_project` (where something is in the index - files of every folder,
 prompts, notes - and the lines around it) and `read_project` (exact lines of
-one indexed file, prompt or note).
+one indexed file, prompt or note). A fourth, `project_skill`, hands over the
+project's skills (below).
 
 **Paying for the part a task needs (`context/focus.rs`).** The whole saved
 context is a few thousand tokens, and handing it to every task meant paying
@@ -166,6 +167,37 @@ It is the same on macOS and Linux, where the IDEs run the app's own binary
 (nothing locks a running one there). An AppImage registers `$APPIMAGE` - the
 file itself - not `current_exe`, which is the image's temporary mount
 (`paths::stable_exe`; the Claude Code hooks use it too).
+
+## Project skills (`skills.rs`)
+
+A skill is instructions the user writes once per project on the workspace's
+Skills tab (beside Captures and Batches): a `name` agents call it by (lower case, hyphens: `Release Process` is
+saved as `release-process`), a `description` of the tasks it is for, the
+`instructions` (Markdown, ≤ 20 000 chars), whether it applies to **every task**
+or only **when the task matches**, and an on/off switch. At most 30 per
+project. They live on the project in `store.json` (`skills`) - `get_store`
+leaves them out, the page reads them with `get_skills` - and never in the repo
+or on Pithub.
+
+They reach agents through the same server, so every tool gets one definition:
+
+| Where                                  | What the agent gets                                                                                                                                                             |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `project_context` (any `focus`)        | Opens with `## Project skills`: every-task skills whole (≤ 8 000 chars of them; longer ones are named, to read with `project_skill`), then the others as `- name: description`. |
+| Server `instructions`                  | The same block, after the scope - for Claude Code and Cursor, which show instructions.                                                                                          |
+| `project_skill` description            | One line per skill (`- code-style (always): …`), refreshed through `tools/list_changed`.                                                                                        |
+| `project_skill { name }`               | One skill whole; any spelling `slug` makes the same (`Release` finds `release`). No `name` lists them; an unknown name is an error that lists the real ones.                    |
+| `prompts/list`, `prompts/get { name }` | Each skill as an MCP prompt with an optional `task` argument - a slash command in Claude Code (`/mcp__openprompt__<name>`). Only where the workspace is known.                  |
+
+A switched-off skill appears in none of these. The Codex, Antigravity, VS Code
+and Copilot CLI rules files (above) carry the rule for the clients that never
+show instructions: `project_context` opens with the project's skills; follow
+the every-task ones, and read another with `project_skill` before a task it
+covers. The 4 s poll includes each skill's id and `updatedAt` in its key, so a
+skill added, edited, switched or deleted sends `notifications/tools/list_changed`
+and `notifications/prompts/list_changed` (the server advertises both) and the
+next call returns the new text without a restart. Skills follow the project's
+gate: a paused project or one with context off gives agents no skills either.
 
 ## Plans and limits (`limits.rs`)
 

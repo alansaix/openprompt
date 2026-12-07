@@ -260,18 +260,27 @@ fn folders_block(store: &Value, project_id: &str, here: Option<&str>, min: usize
     out
 }
 
-/// The `project_context` tool: the saved context, then every folder. `focus`
-/// (the task, in a few words) trims it to what that task needs; without one
-/// it is the overview; `full` is everything saved.
+/// The `project_context` tool: the project's skills, the saved context, then
+/// every folder. `focus` (the task, in a few words) trims the context to what
+/// that task needs; without one it is the overview; `full` is everything
+/// saved. The skills come first and whole whatever the focus: they say how
+/// to do the task, not what was done before it.
 pub fn project_brief(project_id: &str, here: Option<&str>, focus: &str, full: bool) -> String {
     let store = read_store();
-    let mut out = if full {
+    let digest = if full {
         trim_digest(&ide_digest(project_id).unwrap_or_default(), BRIEF_BUDGET)
     } else {
         focused_digest(project_id, focus, FOCUS_BUDGET, true).unwrap_or_default()
-    }
-    .trim_end()
-    .to_string();
+    };
+    let mut out = [
+        crate::skills::brief(&store, project_id).trim_end(),
+        digest.trim_end(),
+    ]
+    .iter()
+    .filter(|part| !part.is_empty())
+    .copied()
+    .collect::<Vec<_>>()
+    .join("\n\n");
     let folders = folders_block(&store, project_id, here, 1);
     if !folders.is_empty() {
         out.push_str("\n\n");

@@ -26,6 +26,7 @@ mod platform;
 mod proc;
 mod prompt_git;
 mod secrets;
+mod skills;
 mod store;
 mod tools;
 mod track;
@@ -146,6 +147,9 @@ pub fn run() {
             commands::ide_index_set,
             commands::suggest_commit,
             commands::set_project_context,
+            commands::get_skills,
+            commands::save_skill,
+            commands::delete_skill,
             commands::get_context,
             commands::index_details,
             commands::add_context_files,

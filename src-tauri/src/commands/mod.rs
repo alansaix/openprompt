@@ -7,6 +7,7 @@ pub(crate) mod projects;
 pub(crate) mod repo;
 pub(crate) mod scan;
 pub(crate) mod settings;
+pub(crate) mod skills;
 pub(crate) mod system;
 pub(crate) mod usage;
 
@@ -17,6 +18,7 @@ pub use projects::*;
 pub use repo::*;
 pub use scan::*;
 pub use settings::*;
+pub use skills::*;
 pub use system::*;
 pub use usage::*;
 

@@ -100,26 +100,28 @@ In a folder that belongs to an OpenPrompt project, the `openprompt` MCP server h
 - `project_context`: the project's folders, tech stack, and where the work left off. Pass `focus` - the task in a few words - to get only the part that task is about.
 - `search_project`: a search across every folder of the project, plus past prompts; `detail: \"paths\"` says just where things are.
 - `read_project`: the exact lines of one file or prompt a search pointed at.
+- `project_skill`: one of the project's skills - instructions the user wrote in OpenPrompt for how work is done in the project, shared by every agent tool. Leave `name` out to list them.
 
 Pass your workspace's absolute path as `folder` on every call.
 
-At the start of a task, call `project_context` once: it says whether this workspace is one folder of a larger project. When the task touches code that is not in this workspace - an API or server it calls, routes, models, shared types or config - find it with `search_project` before writing anything; never invent endpoints or types you cannot see. When the user mentions saved context or earlier work, call `project_context` first. If these tools are listed as deferred, load them before use. Outside an OpenPrompt project they say so; carry on without them.";
+At the start of a task, call `project_context` once: it says whether this workspace is one folder of a larger project, and opens with the project's skills. Follow them: the ones marked always on every task, and before a task another skill covers, read it with `project_skill` and do what it says. When the task touches code that is not in this workspace - an API or server it calls, routes, models, shared types or config - find it with `search_project` before writing anything; never invent endpoints or types you cannot see. When the user mentions saved context or earlier work, call `project_context` first. If these tools are listed as deferred, load them before use. Outside an OpenPrompt project they say so; carry on without them.";
 
 /// VS Code hands a model an MCP server's tools by name only - they sit in a
 /// "load before use" list behind its tool search - and drops the server's own
 /// instructions. A user-profile instructions file applying to every chat
 /// (outside any repo) is how the model learns the tools exist.
 const VSCODE_INSTRUCTIONS: &str = "---
-description: 'OpenPrompt: the saved context of the project, and a search across all of its folders'
+description: 'OpenPrompt: the saved context and skills of the project, and a search across all of its folders'
 applyTo: '**'
 ---
-OpenPrompt keeps this project's context outside the repo and serves it through the `openprompt` MCP server's tools. They may be listed as deferred tools (names ending in `project_context`, `search_project` and `read_project`) - load them before use. A project can span several folders: a frontend and its backend are often separate folders, and this workspace may be only one of them.
+OpenPrompt keeps this project's context outside the repo and serves it through the `openprompt` MCP server's tools. They may be listed as deferred tools (names ending in `project_context`, `search_project`, `read_project` and `project_skill`) - load them before use. A project can span several folders: a frontend and its backend are often separate folders, and this workspace may be only one of them.
 
 - `project_context`: the project's folders, tech stack, and where the work left off. Pass `focus` - the task in a few words - to get only the part that task is about. Read it when the user mentions saved context or earlier work.
 - `search_project`: search every folder of the project, plus past prompts, for code or earlier work - including folders outside this workspace. `detail: \"paths\"` says just where things are.
 - `read_project`: the exact lines of one file or prompt a search pointed at.
+- `project_skill`: one of the project's skills - instructions the user wrote in OpenPrompt for how work is done in the project, shared by every agent tool. Leave `name` out to list them.
 
-Pass the workspace's absolute path as `folder` on every call. At the start of a task, call `project_context` once to learn whether this workspace is one folder of a larger project. When the task touches code that is not in this workspace - an API or server it calls, routes, models, shared types or config - find it with `search_project` before writing anything; never invent endpoints or types you cannot see.
+Pass the workspace's absolute path as `folder` on every call. At the start of a task, call `project_context` once to learn whether this workspace is one folder of a larger project; it opens with the project's skills. Follow them: the ones marked always on every task, and before a task another skill covers, read it with `project_skill` and do what it says. When the task touches code that is not in this workspace - an API or server it calls, routes, models, shared types or config - find it with `search_project` before writing anything; never invent endpoints or types you cannot see.
 
 Outside a project OpenPrompt monitors, the tools say so; carry on without them.
 ";

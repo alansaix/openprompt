@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/alansaix/openprompt/security/advisories/new
+    about: Privately. Please do not open a public issue for a vulnerability.
+  - name: Your account, teams, billing, the website
+    url: https://openprompt.tech
+    about: The hosted service is separate from this repository. Write to support@openprompt.tech.

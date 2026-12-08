@@ -1,0 +1,42 @@
+name: Feature request
+description: Something OpenPrompt should do, or do differently
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Say what you are trying to get done before how the app should do it: there may be a simpler way.
+        Requests about teams, billing or the website are about the hosted service, not this repository: write to support@openprompt.tech.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The task, and where OpenPrompt gets in the way or falls short today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: Your idea, if you have one. A sketch or a screenshot is welcome.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Capture (a new tool, or an existing one)
+        - MCP server and project index
+        - Skills
+        - Batches and commits
+        - Usage
+        - Git
+        - Enhance
+        - Notch
+        - Settings, install, updates
+        - Something else
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you build it?
+      options:
+        - label: I would like to open a pull request for this

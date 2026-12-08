@@ -226,6 +226,9 @@ pub(crate) fn post_form(domain: &str, path: &str, form: &[(&str, &str)]) -> Resu
     let url = format!("https://{domain}{path}");
     let resp = ureq::post(&url)
         .config()
+        // a refresh runs under the session lock: a stalled connection would
+        // hold every push, Enhance and sign-out behind it
+        .timeout_global(Some(Duration::from_secs(20)))
         .http_status_as_error(false)
         .build()
         .header("Content-Type", "application/x-www-form-urlencoded")
@@ -237,7 +240,13 @@ pub(crate) fn post_form(domain: &str, path: &str, form: &[(&str, &str)]) -> Resu
         .read_to_string()
         .map_err(|e| format!("Bad reply from the sign-in service (HTTP {status}): {e}"))?;
     if raw.is_empty() {
-        return Ok(json!({}));
+        // revoking a token answers 200 with nothing; a refusal with nothing
+        // is still a refusal
+        return if status >= 400 {
+            Err(format!("HTTP {status} from the sign-in service."))
+        } else {
+            Ok(json!({}))
+        };
     }
     let v: Value = serde_json::from_str(&raw)
         .map_err(|_| format!("HTTP {status} from the sign-in service."))?;

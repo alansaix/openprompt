@@ -114,6 +114,7 @@ pub fn run() {
             commands::pit_create_batch,
             commands::pit_checkout,
             commands::pit_commit,
+            commands::pit_suggest_commit,
             commands::pit_undo_commit,
             commands::pit_move_to_batch,
             commands::pit_delete_batch,

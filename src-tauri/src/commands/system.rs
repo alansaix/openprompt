@@ -78,10 +78,11 @@ fn windows_open(url: &str) -> Result<(), String> {
 
 // -- files and folders: reveal / open, GitHub Desktop style --
 
-/// A path the UI may hand to the OS: inside a folder some project watches.
+/// A path the UI may hand to the OS: inside a folder some project watches, or
+/// a repository on the app's list.
 ///
-/// The frontend only ever sends paths it got from `git status` under a project
-/// folder, but the command is callable by any script in the webview, so the
+/// The frontend only ever sends paths it got from `git status` under one of
+/// those, but the command is callable by any script in the webview, so the
 /// check is here. A deleted file is fine - its parent is what gets revealed.
 fn project_path(path: &str) -> Result<std::path::PathBuf, String> {
     let raw = std::path::Path::new(path);
@@ -96,25 +97,17 @@ fn project_path(path: &str) -> Result<std::path::PathBuf, String> {
             .canonicalize()
             .map_err(|_| "That file and its folder are gone".to_string())?
     };
+    // Every project folder, and the repositories added on their own: the Git
+    // tab lists changed files of those too, and offers to reveal and open them.
     let store = crate::store::read_store();
-    let ids: Vec<String> = store["projects"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|p| p["id"].as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let allowed = ids.iter().any(|id| {
-        crate::store::project_folders(&store, id).iter().any(|f| {
-            std::path::Path::new(f)
-                .canonicalize()
-                .map(|root| target.starts_with(&root))
-                .unwrap_or(false)
-        })
+    let allowed = crate::store::repo_list(&store).iter().any(|f| {
+        std::path::Path::new(f)
+            .canonicalize()
+            .map(|root| target.starts_with(&root))
+            .unwrap_or(false)
     });
     if !allowed {
-        return Err("That path is not inside a project folder".into());
+        return Err("That path is not inside a project folder or a repository".into());
     }
     Ok(target)
 }

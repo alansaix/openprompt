@@ -16,7 +16,6 @@ export const GITHUB_CLIENT_ID = env('VITE_GITHUB_CLIENT_ID') ?? DEFAULT_GITHUB_C
  * Where a bug report goes as a mail, when the site can't take it
  * (components/bug-report-dialog.tsx): `.env`'s `VITE_BUG_REPORT_EMAIL`, or the
  * release workflow's repository variable of that name. Sent normally, the site
- * picks the address (`BUG_REPORT_EMAIL` in the pit repo). Unset, the dialog
- * offers no mail.
+ * picks the address. Unset, the dialog offers no mail.
  */
 export const BUG_REPORT_EMAIL = env('VITE_BUG_REPORT_EMAIL');

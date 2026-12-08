@@ -611,7 +611,7 @@ fn save_credentials_file(path: &std::path::Path, text: &str) -> bool {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
-    std::fs::rename(&tmp, &path).is_ok()
+    std::fs::rename(&tmp, path).is_ok()
 }
 
 #[cfg(target_os = "macos")]
@@ -1400,7 +1400,8 @@ fn claude_spend_window(v: &Value) -> Option<Value> {
     };
     let used = minor("used")?;
     let limit = minor("limit")?;
-    if !(limit > 0.0) {
+    // not a number counts as no limit too
+    if limit.is_nan() || limit <= 0.0 {
         return None;
     }
     let money = |key: &str, amount: f64| {

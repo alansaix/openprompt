@@ -257,9 +257,11 @@ export type FileMenuCtx = {
 /** Actions for a changed file, then for the folder it sits in. */
 export function fileEntries(f: GitFile, ctx: FileMenuCtx): MenuEntry[] {
   const abs = joinPath(ctx.root, f.path);
-  const ext = f.path.includes('.') ? f.path.slice(f.path.lastIndexOf('.')) : '';
   const dir = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '';
   const name = f.path.slice(f.path.lastIndexOf('/') + 1);
+  // From the name alone: a dot in a folder's name is no extension, nor is a dotfile's own.
+  const dot = name.lastIndexOf('.');
+  const ext = dot > 0 && dot < name.length - 1 ? name.slice(dot) : '';
   const gone = f.status === 'deleted';
   const entries: MenuEntry[] = [
     { label: 'View changes', icon: FileDiffIcon, onSelect: () => ctx.onOpenDiff(f.path) },
@@ -290,7 +292,7 @@ export function fileEntries(f: GitFile, ctx: FileMenuCtx): MenuEntry[] {
       disabled: ctx.busy,
       onSelect: () => ctx.onIgnore([f.path], name),
     },
-    ...(ext && ext !== f.path
+    ...(ext
       ? [
           {
             label: `Ignore all ${ext} files`,

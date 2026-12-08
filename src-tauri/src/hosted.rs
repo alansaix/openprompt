@@ -1,7 +1,8 @@
 //! Enhance and commit messages, written by the model on Pithub: two queries on
-//! its data API (`enhanceWithContext`, `generateCommitMessage`, in the `pit`
-//! repo's `amplify/`), asked with the Pithub session Push uses. No quota and
-//! nothing counted: Pithub is one person's.
+//! its data API (`enhanceWithContext`, `generateCommitMessage`; see
+//! `docs/api-contract.md`), asked with the Pithub session Push uses. Pithub limits
+//! how many each account may ask for; over the limit it answers an error that
+//! says when to try again, returned here like any other.
 
 use serde_json::{json, Value};
 
@@ -22,7 +23,12 @@ fn clip(text: &str, max: usize) -> &str {
 
 /// Ask one of Pithub's model queries; its answer is `{ text, … }` as JSON.
 fn ask(query: &str, field: &str, variables: Value) -> Result<String, String> {
-    let s = crate::pithub::session().map_err(|_| SIGN_IN_REQUIRED.to_string())?;
+    // Only "not connected" asks for a sign-in. Offline, or the token service
+    // down, says so: connecting again would not help.
+    let s = crate::pithub::session().map_err(|e| match e.as_str() {
+        crate::pithub::NOT_CONNECTED => SIGN_IN_REQUIRED.to_string(),
+        _ => e,
+    })?;
     let v = crate::pithub_sync::graphql(&s, query, variables)?;
     if let Some(e) = v["errors"][0]["message"].as_str() {
         return Err(format!("OpenPrompt: {e}"));
@@ -30,8 +36,8 @@ fn ask(query: &str, field: &str, variables: Value) -> Result<String, String> {
     let raw = v["data"][field]
         .as_str()
         .ok_or("OpenPrompt returned nothing. Is its backend deployed with Enhance?")?;
-    let reply: Value =
-        serde_json::from_str(raw).map_err(|_| "OpenPrompt's model answer was not JSON.".to_string())?;
+    let reply: Value = serde_json::from_str(raw)
+        .map_err(|_| "OpenPrompt's model answer was not JSON.".to_string())?;
     let text = reply["text"].as_str().unwrap_or("").trim().to_string();
     if text.is_empty() {
         return Err("The model returned an empty result.".into());
@@ -74,6 +80,37 @@ pub fn commit_message(diff: &str) -> Result<(String, String), String> {
         return Err("The model returned an empty result.".into());
     }
     Ok((summary, description))
+}
+
+/// Write a `pit commit` message, one line, from the prompts it takes (oldest
+/// first) and the diff of what they changed. The prompts lead, so a long diff
+/// is what gets cut.
+pub fn pit_commit_message(prompts: &[String], diff: &str) -> Result<String, String> {
+    const PER_PROMPT: usize = 2_000;
+    const ALL_PROMPTS: usize = 20_000;
+    let mut text = String::from(
+        "These are the prompts a developer gave an AI coding agent, oldest first. \
+         Write one commit message for all of them together: what they did, judged by \
+         the diff of the files they changed, below them.\n",
+    );
+    for (i, prompt) in prompts.iter().enumerate() {
+        if text.len() > ALL_PROMPTS {
+            text.push_str(&format!("\n({} more prompts)\n", prompts.len() - i));
+            break;
+        }
+        text.push_str(&format!(
+            "\nPrompt {}:\n{}\n",
+            i + 1,
+            clip(prompt.trim(), PER_PROMPT)
+        ));
+    }
+    if diff.trim().is_empty() {
+        text.push_str("\nNo file changes were recorded for them.\n");
+    } else {
+        text.push_str("\nDiff:\n");
+        text.push_str(diff);
+    }
+    commit_message(&text).map(|(summary, _)| summary)
 }
 
 /// The model's reply as the commit form's two fields. A lead-in line ("Here is

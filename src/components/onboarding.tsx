@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
@@ -14,7 +13,7 @@ import {
   stepsCompleted,
   type SetupStep,
 } from '@/lib/setup-sections';
-import { grantPermission, type Store } from '@/store';
+import { completeOnboarding, detectIdes, grantPermission, type Store } from '@/store';
 
 /** The tools capture can read, as the first screen offers them, by their installed names. */
 const tools = () => CAPTURE_SOURCES.map(key => ({ key, ...sourceMeta(key) }));
@@ -79,7 +78,7 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
   const saved = savedRef.current;
 
   useEffect(() => {
-    invoke<Record<string, boolean>>('detect_ides')
+    detectIdes()
       .then(d => {
         setDetected(d);
         // everything installed starts selected - one click through is the norm
@@ -113,7 +112,7 @@ export function Onboarding({ store, onDone }: { store: Store; onDone: (store: St
         github: gh.status?.connected !== true,
       };
       const skipped = SETUP_SECTIONS.map(s => s.key).filter(k => left[k]);
-      const store = await invoke<Store>('complete_onboarding', { sources, skipped });
+      const store = await completeOnboarding(sources, skipped);
       setTimeout(() => onDone(store), 1600); // let the checkmark land
     } catch (e) {
       toast.error(String(e));

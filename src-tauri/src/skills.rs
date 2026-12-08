@@ -181,8 +181,19 @@ fn edit(
             .find(|p| p["id"].as_str() == Some(project_id))
             .ok_or("Project not found")?;
         let mut list = parse(&proj["skills"]);
+        // An entry this build cannot read (written by a newer one, or edited
+        // by hand) is not shown, and is not thrown away by the next save.
+        let unread: Vec<Value> = proj["skills"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|v| serde_json::from_value::<Skill>((*v).clone()).is_err())
+            .cloned()
+            .collect();
         f(&mut list)?;
-        proj["skills"] = json!(list);
+        let mut kept: Vec<Value> = list.iter().map(|s| json!(s)).collect();
+        kept.extend(unread);
+        proj["skills"] = Value::Array(kept);
         Ok(list)
     })
 }

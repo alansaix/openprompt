@@ -17,8 +17,8 @@
 //! prompts, copied into this device's history.
 //!
 //! Pithub keeps the snapshot in parts, one row each in its Amplify data API
-//! (`SyncPart`: account, key, hash, body). The shapes are Pithub's
-//! `lib/sync-parts.ts`; keep the two in step. Each part is hashed and only the
+//! (`SyncPart`: account, key, hash, body). The shapes are written down in
+//! `docs/api-contract.md`; keep the two in step. Each part is hashed and only the
 //! changed ones are written, so a push after a few prompts is a few requests.
 //! A part of the pushed project gone from here - a deleted prompt - is deleted
 //! there. A project deleted here stays on Pithub, as a deleted clone leaves
@@ -57,6 +57,9 @@ const TEXT_CHARS: usize = 20_000;
 const FILES_PER_CHANGE: usize = 200;
 /// A part is one DynamoDB item, and an item holds 400 KB.
 const DETAIL_BYTES: usize = 300_000;
+/// What one file of a detail costs beside its id, path and lines: its keys
+/// and punctuation.
+const ENTRY_BYTES: usize = 40;
 /// Unchanged lines shown around a change.
 const CONTEXT: usize = 3;
 /// Lines × lines the diff matches in the changed middle of a file (4 MB of table).
@@ -642,29 +645,37 @@ fn detail(conn: &Connection, p: &PromptRow) -> String {
     // what the row holds is the JSON, escapes included
     let cost = |s: &str| serde_json::to_string(s).map_or(usize::MAX, |j| j.len());
     let mut left = DETAIL_BYTES.saturating_sub(cost(text));
-    let files: Vec<Value> = p
-        .files
-        .iter()
-        .map(|f| {
-            let mut lines = match texts.get(&f.id) {
-                Some((before, after)) => patch(before.as_deref(), after.as_deref()),
-                None => String::new(),
-            };
-            // a file whose lines do not fit is listed without them
-            match left.checked_sub(cost(&lines)) {
-                Some(rest) => left = rest,
-                None => lines.clear(),
-            }
-            json!({ "repoId": f.repo_id, "path": f.path, "patch": lines })
-        })
-        .collect();
+    let mut files: Vec<Value> = vec![];
+    for f in &p.files {
+        // The entry itself counts too: a prompt that changed hundreds of
+        // files went over what Pithub takes in a part on these alone, and a
+        // part it refuses stops every push after it. The rest are in the
+        // prompt's own part, with their counts.
+        let entry = cost(&f.repo_id) + cost(&f.path) + ENTRY_BYTES;
+        let Some(rest) = left.checked_sub(entry) else {
+            break;
+        };
+        left = rest;
+        let mut lines = match texts.get(&f.id) {
+            // never the lines of a file that may hold a credential
+            Some(_) if crate::context::is_secret_path(&f.path) => String::new(),
+            Some((before, after)) => patch(before.as_deref(), after.as_deref()),
+            None => String::new(),
+        };
+        // a file whose lines do not fit is listed without them
+        match left.checked_sub(cost(&lines)) {
+            Some(rest) => left = rest,
+            None => lines.clear(),
+        }
+        files.push(json!({ "repoId": f.repo_id, "path": f.path, "patch": lines }));
+    }
     json!({ "text": text, "files": files }).to_string()
 }
 
 /// The lines that changed between two versions of a file (`None` = absent),
 /// as Pithub reads them: hunks headed `@@ -<old line> +<new line> @@`, each
 /// line led by `+`, `-` or a space, with [`CONTEXT`] unchanged lines around.
-fn patch(before: Option<&str>, after: Option<&str>) -> String {
+pub(crate) fn patch(before: Option<&str>, after: Option<&str>) -> String {
     let a: Vec<&str> = before.map(|s| s.lines().collect()).unwrap_or_default();
     let b: Vec<&str> = after.map(|s| s.lines().collect()).unwrap_or_default();
     let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
@@ -776,8 +787,8 @@ fn delete_part(s: &Session, key: &str) -> Result<(), String> {
 const PARTS_PER_PUSH: usize = 25;
 const BYTES_PER_PUSH: usize = 700_000;
 
-/// Write parts of project `uid` through `pushParts` (Pithub's
-/// `amplify/functions/pushParts`): the only way a part is written. Pithub
+/// Write parts of project `uid` through `pushParts` (`docs/api-contract.md`):
+/// the only way a part is written. Pithub
 /// refuses a project that is not the account's own or its team's, with a
 /// reason to show. Returns the team the parts now carry, as Pithub decided.
 fn push_parts(s: &Session, uid: &str, parts: &[Value]) -> Result<Option<String>, String> {
@@ -1379,6 +1390,10 @@ fn copy(
 ) -> Result<usize, String> {
     let mine = format!("{}-", start(device, 8));
     let sql = |e: rusqlite::Error| format!("Could not save a prompt: {e}");
+    // All of them or none: a prompt saved without its files is taken for
+    // copied by the next pull, and its files never follow.
+    let tx = conn.unchecked_transaction().map_err(sql)?;
+    let conn = &tx;
     let mut copied = 0;
     for part in parts {
         let b = &part.body;
@@ -1444,6 +1459,7 @@ fn copy(
         }
         copied += 1;
     }
+    tx.commit().map_err(sql)?;
     Ok(copied)
 }
 
@@ -1608,6 +1624,43 @@ mod tests {
         assert_eq!(patch(None, Some("x\ny\n")), "@@ -0 +1 @@\n+x\n+y");
         assert_eq!(patch(Some("x\n"), None), "@@ -1 +0 @@\n-x");
         assert_eq!(patch(Some(before), Some(before)), "");
+    }
+
+    /// A copy that fails part of the way leaves no prompt behind, so the next
+    /// pull copies it whole rather than taking it for done.
+    #[test]
+    fn a_copy_that_fails_leaves_no_prompt_without_its_files() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let parts = [Held {
+            key: "prompt:u:1700000000000:aaaaaaaa-7".into(),
+            body: json!({
+                "id": "aaaaaaaa-7", "projectId": "u", "source": "claude", "text": "Add a greeting",
+                "at": 1700000000000i64,
+                "usage": [{ "model": "claude-opus", "input": 10, "output": 20, "cached": 0, "requests": 1 }],
+                "changes": [{ "repoId": "g1", "files": [
+                    { "path": "src/hi.ts", "status": "added", "additions": 3, "deletions": 0 },
+                ] }],
+            }),
+            at: String::new(),
+        }];
+        let folder = HashMap::from([("g1", "/code/web")]);
+        let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+
+        // the usage cannot be written: the prompt and its file go with it
+        conn.execute_batch("ALTER TABLE prompt_usage RENAME TO elsewhere")
+            .unwrap();
+        assert!(copy(&conn, &parts, "local", &folder, "bbbbbbbbbbbbbbbb").is_err());
+        assert_eq!(count("SELECT COUNT(*) FROM prompts"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM changes"), 0);
+
+        conn.execute_batch("ALTER TABLE elsewhere RENAME TO prompt_usage")
+            .unwrap();
+        assert_eq!(
+            copy(&conn, &parts, "local", &folder, "bbbbbbbbbbbbbbbb").unwrap(),
+            1
+        );
+        assert_eq!(count("SELECT COUNT(*) FROM changes"), 1);
     }
 
     /// A prompt another device sent is copied once, with its files and
@@ -1846,7 +1899,7 @@ mod tests {
     }
 
     /// A project with one prompt that changed two files and one made batch,
-    /// built into the parts Pithub reads (`lib/sync-parts.ts` there). Nothing
+    /// built into the parts Pithub reads (`docs/api-contract.md`). Nothing
     /// of git's is in them.
 
     #[test]

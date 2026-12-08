@@ -896,6 +896,11 @@ pub fn record_edit(
     let Some(rel) = crate::paths::relative_to(folder, &edit.path) else {
         return Ok(()); // agent touched a file outside the workspace
     };
+    // `.env`, a key, an ignored file: the tree walk never keeps one, and an
+    // edit to one is not kept either.
+    if !prompt_git::keeps(Path::new(folder), &rel) {
+        return Ok(());
+    }
     // Read the baseline before applying this edit.
     let base: Option<String> = conn
         .query_row(

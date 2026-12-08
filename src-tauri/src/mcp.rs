@@ -525,7 +525,7 @@ impl Server {
                     Err(why) => (why, true),
                 }
             }
-            _ => {
+            "search_project" => {
                 let query = text("query");
                 if query.is_empty() {
                     return Some(("Say what to search for in `query`.".into(), true));
@@ -537,6 +537,8 @@ impl Server {
                     false,
                 )
             }
+            // a name added to `TOOLS` with no arm here: unknown, not a search
+            _ => return None,
         })
     }
 
@@ -548,6 +550,9 @@ impl Server {
         // leads nowhere, the workspace the client itself reports still counts.
         // A home or drive folder from the agent is its mistake to hear about,
         // not a reason to report on our own start directory instead.
+        if let Some(off) = sharing_off(&crate::store::read_store()) {
+            return Err(off.into());
+        }
         let broad = arg_folder
             .filter(|f| too_broad(f))
             .map(|f| format!("{f} is a home or drive folder, not a workspace. {NEED_FOLDER}"));
@@ -611,6 +616,16 @@ fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// What a call is told when the switch in Settings is off. Turning it off
+/// takes this server out of each tool's config, but one a tool already
+/// started runs until that tool restarts it: it answers nothing meanwhile.
+fn sharing_off(store: &Value) -> Option<&'static str> {
+    (!install::enabled_in(store)).then_some(
+        "Sharing with agents is turned off in OpenPrompt. Turn on \"Share context with every \
+         agent\" in its Settings to use this tool.",
+    )
 }
 
 /// What a call that could not be placed is told.
@@ -770,7 +785,17 @@ fn skill_description(skills: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::client_id;
+    use super::{client_id, sharing_off};
+    use serde_json::json;
+
+    /// The switch in Settings stops a server that is already running, not
+    /// only the ones started after it.
+    #[test]
+    fn a_running_server_answers_nothing_once_sharing_is_off() {
+        assert!(sharing_off(&json!({})).is_none(), "missing means on");
+        assert!(sharing_off(&json!({ "settings": { "ideIndex": true } })).is_none());
+        assert!(sharing_off(&json!({ "settings": { "ideIndex": false } })).is_some());
+    }
 
     #[test]
     fn each_client_counts_for_its_own_tool() {

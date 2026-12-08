@@ -77,11 +77,11 @@ matching `tauri.conf.json`, upload every artifact plus the merged
 
 ## Releases live in a separate public repo
 
-`alansaix/openprompt` is private, and the updater downloads release assets
-**anonymously** - GitHub answers 404 for a private repo's assets, which the app
-reports as _"Could not fetch a valid release JSON from the remote"_. So
-artifacts go to the public `alansaix/openprompt-releases` instead; the source
-stays closed.
+Binaries are not published to the source repo, `alansaix/openprompt`. They go
+to the public `alansaix/openprompt-releases`, which has to stay public: the
+updater downloads release assets **anonymously**, and GitHub answers 404 for a
+private repo's assets, which the app reports as _"Could not fetch a valid
+release JSON from the remote"_.
 
 That repo needs nothing in it but releases. The name is in two places and they
 have to agree: `plugins.updater.endpoints` in `tauri.conf.json`, and `REPO` in
@@ -94,8 +94,8 @@ Found`:
 curl -sL https://github.com/alansaix/openprompt-releases/releases/latest/download/latest.json
 ```
 
-Bump `version` in both `tauri.conf.json` and `package.json` first; the updater
-compares against the former.
+Bump `version` in `tauri.conf.json`, `package.json` and `src-tauri/Cargo.toml`
+first; the updater compares against the first.
 
 `npm run tauri build` on its own now fails with "private key not set" -
 `createUpdaterArtifacts` needs the key. Use the script, or export
@@ -252,7 +252,8 @@ no error, and the update simply never appears. v0.1.5 shipped exactly that.
 
 **Bump the version in `tauri.conf.json`.** That is what the updater compares
 against, not `package.json`. `npm version` only touches the latter, so they
-drift unless you change both.
+drift unless you change all three: `tauri.conf.json`, `package.json` and
+`src-tauri/Cargo.toml`.
 
 ## Order to do this in
 

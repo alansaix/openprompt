@@ -2,8 +2,12 @@
 name = "openprompt"
 version = "3.0.6"
 description = "Capture prompts from your AI IDEs into local projects"
-authors = ["you"]
+authors = ["OpenPrompt contributors"]
 edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/alansaix/openprompt"
+# The app, not a library: it is released as installers, never to crates.io.
+publish = false
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -29,8 +33,6 @@ ureq = { version = "3.3.0", features = ["json"] }
 # tree through rustls, so this is a direct dependency on nothing new.
 ring = "0.17"
 rusqlite = { version = "0.32", features = ["bundled"] }
-arboard = "3.6.1"
-enigo = "0.6.1"
 tauri-plugin-dialog = "2.8"
 base64 = "0.22"
 # PKCE for the Cognito sign-in in `auth.rs`: a SHA-256 challenge and
@@ -46,6 +48,12 @@ chrono = "0.4"
 # present). Mac and Linux still use the older CBC form.
 aes = "0.8"
 cbc = "0.1"
+
+# Enhance's write-back off the Mac (`platform/paste.rs`): the clipboard, and
+# Ctrl+A / Ctrl+V. The Mac build posts CGEvents and shells out to pbcopy.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+arboard = "3.6.1"
+enigo = "0.6.1"
 
 [target.'cfg(unix)'.dependencies]
 # `setsid` / `kill` for the shell that is asked for the user's PATH: it must

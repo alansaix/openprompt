@@ -35,27 +35,6 @@ function store(storageKey: string, value: string) {
   }
 }
 
-/**
- * Drop every draft of a deleted project. Keys are `<kind>:<projectId>` or
- * `<kind>:<projectId>:<folder>`.
- */
-export function forgetDrafts(projectId: string) {
-  try {
-    const prefix = 'openprompt:draft:';
-    const gone: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (!key?.startsWith(prefix)) continue;
-      // the folder may hold a `:` of its own (`C:\...`); the id never does
-      const id = key.slice(prefix.length).split(':')[1];
-      if (id === projectId) gone.push(key);
-    }
-    for (const key of gone) localStorage.removeItem(key);
-  } catch {
-    // Storage can be off; then there were no drafts to keep either.
-  }
-}
-
 function read(storageKey: string) {
   try {
     return localStorage.getItem(storageKey) ?? '';

@@ -22,7 +22,7 @@ import {
   type PithubAccount,
 } from '@/store';
 
-/** The Pithub mark: the panda the Pithub site uses (`pit` repo, `public/logo.png`). */
+/** The Pithub mark: the panda the Pithub site uses. */
 export function PithubMark({ className }: { className?: string }) {
   return <img src="/pithub.png" alt="" aria-hidden className={className ?? 'size-4 shrink-0'} />;
 }

@@ -6,8 +6,8 @@
   users (no), what data do you collect (an account, and usage counts tied to
   it), and which required-reason APIs do you call and why.
 
-  This must agree with the privacy policy - src/lib/legal.ts, and lib/legal.ts
-  in openprompt-web. If one changes, change all three.
+  This must agree with the privacy policy - src/lib/legal.ts here, and the one
+  published on the website. If one changes, change all three.
 -->
 <plist version="1.0">
 <dict>

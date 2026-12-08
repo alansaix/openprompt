@@ -182,20 +182,28 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
     setModel(m);
   };
 
+  // The project shown now. A slower answer for the one before it is kept for
+  // that project, and not shown under this one.
+  const shownFor = React.useRef(projectId);
+  shownFor.current = projectId;
+
   const load = React.useCallback(() => {
     const quiet = usageCache.has(projectId);
     if (!quiet) setLoading(true);
+    const current = () => shownFor.current === projectId;
     return getUsage(projectId)
       .then(r => {
         usageCache.set(projectId, r);
+        if (!current()) return;
         setReport(r);
         setError('');
       })
-      .catch(e => setError(String(e)))
-      .finally(() => setLoading(false));
+      .catch(e => current() && setError(String(e)))
+      .finally(() => current() && setLoading(false));
   }, [projectId]);
 
   React.useEffect(() => {
+    let live = true;
     const cached = usageCache.get(projectId) ?? null;
     setReport(cached);
     setLoading(!cached);
@@ -205,11 +213,14 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
     const t = setInterval(
       () =>
         void windowOnScreen().then(on => {
-          if (on) void load();
+          if (on && live) void load();
         }),
       REFRESH_MS
     );
-    return () => clearInterval(t);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
   }, [load]);
 
   const now = report?.generatedAt ?? Date.now();
@@ -272,7 +283,7 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
                 title={`Updated ${fmtAgo(report.generatedAt, Date.now())}`}
                 onClick={() => void load()}
               >
-                <ToolbarSegment compact label="Refresh" className="pointer-events-none">
+                <ToolbarSegment label="Refresh" className="pointer-events-none">
                   <RefreshCwIcon
                     className={cn('size-4 shrink-0 opacity-70', loading && 'animate-spin')}
                   />
@@ -345,8 +356,10 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
                 size="sm"
                 onClick={() => {
                   setRange('all');
+                  remember(RANGE_KEY, 'all');
                   setTool('all');
                   setScope('all');
+                  remember(SCOPE_KEY, 'all');
                 }}
               >
                 Show everything
@@ -540,17 +553,15 @@ function Section({
   title,
   description,
   action,
-  className,
   children,
 }: {
   title: string;
   description?: string;
   action?: React.ReactNode;
-  className?: string;
   children: React.ReactNode;
 }) {
   return (
-    <section className={cn('flex min-w-0 flex-col rounded-xl border bg-card', className)}>
+    <section className="flex min-w-0 flex-col rounded-xl border bg-card">
       <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 px-4 pt-3.5 pb-2">
         <div className="min-w-0">
           <h3 className="text-sm font-medium">{title}</h3>

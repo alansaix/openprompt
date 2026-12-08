@@ -2,6 +2,12 @@
   "name": "openprompt",
   "private": true,
   "version": "3.0.6",
+  "description": "Capture prompts from your AI coding tools into local projects",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/alansaix/openprompt.git"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,7 +16,11 @@
     "tauri": "tauri",
     "format": "prettier --write .",
     "icons:win": "powershell -NoProfile -ExecutionPolicy Bypass -File src-tauri/installer/make-artwork.ps1",
-    "demo": "cp ../pit/public/desktop-demo/data.json node_modules/.demo-data.json && vite build --config vite.demo.config.ts --outDir ../pit/public/desktop-demo --emptyOutDir && cp node_modules/.demo-data.json ../pit/public/desktop-demo/data.json"
+    "demo": "vite build --config vite.demo.config.ts",
+    "demo:dev": "vite --config vite.demo.config.ts --open /desktop-demo/demo.html",
+    "check": "tsc --noEmit && cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml",
+    "licenses": "node scripts/third-party-notices.mjs",
+    "licenses:check": "node scripts/third-party-notices.mjs --check"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",

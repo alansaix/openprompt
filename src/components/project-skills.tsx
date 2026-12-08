@@ -47,7 +47,7 @@ const EMPTY_DRAFT: SkillDraft = { name: '', description: '', instructions: '', a
 const logoFor = (ide: string) => (ide === 'antigravity-cli' ? 'antigravity' : ide);
 
 /**
- * Project settings → Skills: instructions written once for the project and
+ * The project's Skills tab: instructions written once for the project and
  * followed by every agent tool connected to OpenPrompt (see skills.rs). They
  * reach agents through the MCP server, never as files in the repo.
  */
@@ -381,12 +381,8 @@ export function ProjectSkills({
         title="How agents use them"
         description={
           <>
-            At the start of a task an agent gets this project’s <em>every task</em> skills in full
-            and the others by name and description, and reads one of those with the{' '}
-            <code className="font-mono">project_skill</code> tool when its task matches. Claude Code
-            also offers each skill as a slash command,{' '}
-            <code className="font-mono">/mcp__openprompt__&lt;name&gt;</code>. Edits reach open
-            chats without a restart.
+            Agents get <em>every task</em> skills in full and the rest by name, reading one when a
+            task needs it. Edits apply without a restart.
           </>
         }
       >

@@ -30,9 +30,9 @@ async function mailto(to: string, summary: string, details: string) {
 
 /**
  * The sidebar's bug report. It goes to the team through the site
- * (`report_bug` → `app/api/bug-report` in the pit repo), with the app's
- * version and platform. When the site can't take it, it can go as a mail to
- * `BUG_REPORT_EMAIL` (app-config.ts) instead, if one is set.
+ * (`report_bug`, a POST to the site's `/api/bug-report`: docs/api-contract.md),
+ * with the app's version and platform. When the site can't take it, it can go
+ * as a mail to `BUG_REPORT_EMAIL` (app-config.ts) instead, if one is set.
  */
 export function BugReportDialog({
   open,

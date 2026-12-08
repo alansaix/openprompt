@@ -1,0 +1,3173 @@
+{
+  "viewer": "Shan",
+  "store": {
+    "projects": [
+      {
+        "id": "pithub",
+        "name": "OpenPrompt",
+        "createdAt": 1793784300000,
+        "prompts": [
+          {
+            "id": "206",
+            "text": "Sort batches newest first, with main always at the top.",
+            "source": "cursor",
+            "model": null,
+            "at": 1794504000000,
+            "changes": 1,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/web",
+            "branch": "main",
+            "batch": "Batches on the project page"
+          },
+          {
+            "id": "205",
+            "text": "Make the batch status badge readable in dark mode.",
+            "source": "claude",
+            "model": "claude-sonnet-5.5",
+            "at": 1794490200000,
+            "changes": 1,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/web",
+            "branch": "main",
+            "batch": "Batches on the project page"
+          },
+          {
+            "id": "204",
+            "text": "Document the batch status values in the API guide.",
+            "source": "codex",
+            "model": "gpt-5.6",
+            "at": 1794485700000,
+            "changes": 1,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/docs",
+            "branch": "main",
+            "batch": "Batches on the project page"
+          },
+          {
+            "id": "110",
+            "text": "Add a Batches tab to the project page, and return each batch's status from the API: open, committed, or pushed.",
+            "source": "cursor",
+            "model": null,
+            "at": 1794482400000,
+            "changes": 3,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/web",
+            "branch": "main",
+            "batch": "Batches on the project page"
+          },
+          {
+            "id": "203",
+            "text": "Add a test that a pushed batch keeps its commits in order.",
+            "source": "copilot",
+            "model": "gpt-5.6",
+            "at": 1794480000000,
+            "changes": 1,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/api",
+            "branch": "main",
+            "batch": "Batches on the project page"
+          },
+          {
+            "id": "109",
+            "text": "Add batches to the API. A batch belongs to one project and lists its prompts and the commits it made.",
+            "source": "claude",
+            "model": "gpt-5.6",
+            "at": 1794477720000,
+            "changes": 1,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/api",
+            "branch": "main",
+            "batch": "Batches on the project page"
+          },
+          {
+            "id": "202",
+            "text": "Return 404 for a batch id that is not in the project, instead of an empty batch.",
+            "source": "vscode",
+            "model": "gpt-5.6",
+            "at": 1794475500000,
+            "changes": 1,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/api",
+            "branch": "main",
+            "batch": "Batches on the project page"
+          },
+          {
+            "id": "108",
+            "text": "Add a usage page that splits tokens by model instead of one total. Each model should show its provider, and a prompt that used two models should show two rows.",
+            "source": "cursor",
+            "model": null,
+            "at": 1794474840000,
+            "changes": 3,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/web",
+            "branch": "main",
+            "batch": "Split usage by model"
+          },
+          {
+            "id": "201",
+            "text": "Show a skeleton row while a batch's prompts load, so the list does not jump.",
+            "source": "antigravity",
+            "model": null,
+            "at": 1794471000000,
+            "changes": 1,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/web",
+            "branch": "main",
+            "batch": "Batches on the project page"
+          },
+          {
+            "id": "107",
+            "text": "Protect the account page. A signed-out visit to /protected should go to /login, and the check should run before the page renders.",
+            "source": "claude",
+            "model": "gpt-5.6",
+            "at": 1794411600000,
+            "changes": 2,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/web",
+            "branch": "main",
+            "batch": "Protect the account page"
+          },
+          {
+            "id": "105",
+            "text": "Record which lines a prompt changed, not just which files. Store the line ranges with the prompt so the diff can be opened later.",
+            "source": "claude",
+            "model": "claude-opus-4.8",
+            "at": 1794213000000,
+            "changes": 3,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/api",
+            "branch": "main",
+            "batch": "Changed lines per prompt"
+          },
+          {
+            "id": "102",
+            "text": "Add pit push so prompts travel with their commits. A push should send the prompt text, the changed lines, and token usage per model.",
+            "source": "claude",
+            "model": "claude-opus-4.8",
+            "at": 1793897280000,
+            "changes": 3,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/api",
+            "branch": "pit-push",
+            "batch": "pit push with prompt records"
+          },
+          {
+            "id": "101",
+            "text": "Why does sign-in loop on Safari after the email code? Explain before changing anything.",
+            "source": "cursor",
+            "model": null,
+            "at": 1793784300000,
+            "changes": 0,
+            "revertedChanges": 0,
+            "sealed": true,
+            "batch": "pit push with prompt records"
+          }
+        ],
+        "folders": ["/Users/you/code/web", "/Users/you/code/api", "/Users/you/code/docs"],
+        "active": true,
+        "uid": "uid-pithub",
+        "repos": {
+          "/Users/you/code/web": "web",
+          "/Users/you/code/api": "api",
+          "/Users/you/code/docs": "docs"
+        }
+      },
+      {
+        "id": "marketing",
+        "name": "Marketing",
+        "createdAt": 1794057600000,
+        "prompts": [
+          {
+            "id": "211",
+            "text": "Shorten the plan names so each fits on one line in the pricing table.",
+            "source": "claude",
+            "model": "claude-opus-4.8",
+            "at": 1794506700000,
+            "changes": 1,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/web",
+            "branch": "main",
+            "batch": "Plan name on the project page"
+          },
+          {
+            "id": "210",
+            "text": "Write the changelog entry for batches.",
+            "source": "codex",
+            "model": "gpt-5.6",
+            "at": 1794498300000,
+            "changes": 1,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/docs",
+            "branch": "main",
+            "batch": "Plan name on the project page"
+          },
+          {
+            "id": "209",
+            "text": "Export the logo as a 32px favicon.",
+            "source": "copilot",
+            "model": "claude-sonnet-5.5",
+            "at": 1794492000000,
+            "changes": 1,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/design",
+            "branch": "main",
+            "batch": "Plan name on the project page"
+          },
+          {
+            "id": "111",
+            "text": "Show the plan name beside the project title, so the app matches the pricing page.",
+            "source": "claude",
+            "model": "claude-sonnet-5.5",
+            "at": 1794483900000,
+            "changes": 2,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/web",
+            "branch": "main",
+            "batch": "Plan name on the project page"
+          },
+          {
+            "id": "208",
+            "text": "Add alt text to the screenshots on the pricing page.",
+            "source": "vscode",
+            "model": "gpt-5.6",
+            "at": 1794481800000,
+            "changes": 1,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/web",
+            "branch": "main",
+            "batch": "Plan name on the project page"
+          },
+          {
+            "id": "207",
+            "text": "Keep the hero headline on two lines on phones.",
+            "source": "antigravity",
+            "model": null,
+            "at": 1794474000000,
+            "changes": 1,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/web",
+            "branch": "main",
+            "batch": "Plan name on the project page"
+          },
+          {
+            "id": "106",
+            "text": "Rewrite the landing hero so it says what OpenPrompt keeps: prompts, the lines they changed, and tokens per model. Keep it to one heading and one sentence.",
+            "source": "cursor",
+            "model": null,
+            "at": 1794308700000,
+            "changes": 2,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/web",
+            "branch": "landing-copy",
+            "batch": "Landing hero copy"
+          },
+          {
+            "id": "104",
+            "text": "Add the pricing table colors and spacing to the design notes so the site and the app use the same values.",
+            "source": "cursor",
+            "model": null,
+            "at": 1794057600000,
+            "changes": 2,
+            "revertedChanges": 0,
+            "sealed": true,
+            "folder": "/Users/you/code/design",
+            "branch": "main",
+            "batch": "Pricing table tokens"
+          }
+        ],
+        "folders": ["/Users/you/code/web", "/Users/you/code/docs", "/Users/you/code/design"],
+        "active": true,
+        "uid": "uid-marketing",
+        "repos": {
+          "/Users/you/code/web": "web",
+          "/Users/you/code/docs": "docs",
+          "/Users/you/code/design": "design"
+        }
+      }
+    ],
+    "repos": [
+      "/Users/you/code/web",
+      "/Users/you/code/api",
+      "/Users/you/code/docs",
+      "/Users/you/code/design",
+      "/Users/you/code/scripts"
+    ],
+    "settings": { "autostart": true, "background": true },
+    "onboarded": true,
+    "onboardingSkipped": []
+  },
+  "changes": {
+    "101": [],
+    "102": [
+      {
+        "id": "102-0",
+        "path": "src/pit/push.rs",
+        "before": null,
+        "after": "use crate::changes::FileChange;\nuse crate::usage::ModelUsage;\n\npub struct PromptRecord {\n    pub prompt: String,\n    pub files: Vec<FileChange>,\n    pub usage: Vec<ModelUsage>,\n}\n\npub async fn push(remote: &Remote, commits: &[Commit]) -> Result<PushSummary> {\n    let records = commits.iter().map(PromptRecord::for_commit).collect::<Vec<_>>();\n    remote.send(commits, &records).await\n}\n",
+        "reverted": false,
+        "folder": "/Users/you/code/api"
+      },
+      {
+        "id": "102-1",
+        "path": "src/pit/mod.rs",
+        "before": "pub mod fetch;\npub mod pull;\n",
+        "after": "pub mod fetch;\npub mod pull;\npub mod push;\n",
+        "reverted": false,
+        "folder": "/Users/you/code/api"
+      },
+      {
+        "id": "102-2",
+        "path": "pit.md",
+        "before": "- pit fetch downloads new commits and their prompt records.\n- pit pull fetches, then updates the working branch.\n",
+        "after": "- pit fetch downloads new commits and their prompt records.\n- pit pull fetches, then updates the working branch.\n- pit push uploads commits with their prompts, changed lines, and token usage.\n",
+        "reverted": false,
+        "folder": "/Users/you/code/docs"
+      }
+    ],
+    "104": [
+      {
+        "id": "104-0",
+        "path": "tokens.md",
+        "before": "| border | oklch(1 0 0 / 10%) |\n",
+        "after": "| border | oklch(1 0 0 / 10%) |\n| pricing-highlight | oklch(0.922 0 0) |\n| pricing-muted | oklch(0.269 0 0) |\n",
+        "reverted": false,
+        "folder": "/Users/you/code/design"
+      },
+      {
+        "id": "104-1",
+        "path": "spacing.md",
+        "before": null,
+        "after": "# Spacing\n\nPricing columns use a 24px gap and 16px inner padding.\n",
+        "reverted": false,
+        "folder": "/Users/you/code/design"
+      }
+    ],
+    "105": [
+      {
+        "id": "105-0",
+        "path": "src/changes.rs",
+        "before": null,
+        "after": "use serde::Serialize;\n\n#[derive(Serialize)]\npub struct LineRange {\n    pub start: u32,\n    pub end: u32,\n}\n\n#[derive(Serialize)]\npub struct FileChange {\n    pub path: String,\n    pub added: Vec<LineRange>,\n    pub removed: Vec<LineRange>,\n}\n",
+        "reverted": false,
+        "folder": "/Users/you/code/api"
+      },
+      {
+        "id": "105-1",
+        "path": "src/db.rs",
+        "before": "        \"CREATE TABLE IF NOT EXISTS prompt_files (\n            prompt_id TEXT NOT NULL,\n            path TEXT NOT NULL\n        )\",\n",
+        "after": "        \"CREATE TABLE IF NOT EXISTS prompt_files (\n            prompt_id TEXT NOT NULL,\n            path TEXT NOT NULL,\n            added TEXT NOT NULL DEFAULT '[]',\n            removed TEXT NOT NULL DEFAULT '[]'\n        )\",\n",
+        "reverted": false,
+        "folder": "/Users/you/code/api"
+      },
+      {
+        "id": "105-2",
+        "path": "changes.md",
+        "before": null,
+        "after": "# Changes\n\nFor each prompt, the app records the change that followed it.\n\n- Which files changed\n- Which lines changed in those files\n",
+        "reverted": false,
+        "folder": "/Users/you/code/docs"
+      }
+    ],
+    "106": [
+      {
+        "id": "106-0",
+        "path": "app/page.tsx",
+        "before": "            <CardTitle className=\"text-3xl tracking-tight sm:text-4xl\">\n              Build and keep your work on OpenPrompt\n            </CardTitle>\n            <CardDescription className=\"text-base\">\n              Sign in with your email, open your account, and come back to the\n              same place next time.\n            </CardDescription>\n",
+        "after": "            <CardTitle className=\"text-3xl tracking-tight sm:text-4xl\">\n              Keep every prompt with the lines it changed\n            </CardTitle>\n            <CardDescription className=\"text-base\">\n              OpenPrompt records what each prompt changed and how many tokens each\n              model used.\n            </CardDescription>\n",
+        "reverted": false,
+        "folder": "/Users/you/code/web"
+      },
+      {
+        "id": "106-1",
+        "path": "overview.md",
+        "before": "# OpenPrompt overview\n\nOpenPrompt keeps prompts and projects.\n",
+        "after": "# OpenPrompt overview\n\nOpenPrompt is a desktop app. It keeps the prompts a person writes, the projects\nthey create, and the repos they add.\n",
+        "reverted": false,
+        "folder": "/Users/you/code/docs"
+      }
+    ],
+    "107": [
+      {
+        "id": "107-0",
+        "path": "proxy.ts",
+        "before": null,
+        "after": "import { NextResponse, type NextRequest } from \"next/server\"\n\nexport function proxy(request: NextRequest) {\n  const signedIn = request.cookies\n    .getAll()\n    .some((cookie) => cookie.name.includes(\"LastAuthUser\"))\n\n  if (signedIn) {\n    return NextResponse.next()\n  }\n\n  return NextResponse.redirect(new URL(\"/login\", request.url))\n}\n",
+        "reverted": false,
+        "folder": "/Users/you/code/web"
+      },
+      {
+        "id": "107-1",
+        "path": "app/protected/layout.tsx",
+        "before": "  const jar = await cookies()\n  const signedIn = jar.has(\"session\")\n\n  if (!signedIn) {\n    return null\n  }\n",
+        "after": "  const jar = await cookies()\n  const signedIn = jar.getAll().some((cookie) => cookie.name.includes(\"LastAuthUser\"))\n\n  if (!signedIn) {\n    redirect(\"/login\")\n  }\n",
+        "reverted": false,
+        "folder": "/Users/you/code/web"
+      }
+    ],
+    "108": [
+      {
+        "id": "108-0",
+        "path": "app/usage/page.tsx",
+        "before": "  const usage = await getUsage()\n  const total = usage.reduce((sum, row) => sum + row.tokens, 0)\n\n  return (\n    <section>\n      <Stat label=\"Tokens\" value={total} />\n    </section>\n",
+        "after": "  const usage = await getUsage()\n  const byModel = groupByModel(usage)\n\n  return (\n    <section>\n      {byModel.map((row) => (\n        <UsageRow key={row.model} row={row} />\n      ))}\n    </section>\n",
+        "reverted": false,
+        "folder": "/Users/you/code/web"
+      },
+      {
+        "id": "108-1",
+        "path": "lib/usage.ts",
+        "before": "export type UsageRow = {\n  model: string\n  tokens: number\n}\n  return rows.reduce((sum, row) => sum + row.tokens, 0)\n}\n",
+        "after": "export type UsageRow = {\n  provider: string\n  model: string\n  tokens: number\n}\n  return rows.reduce((sum, row) => sum + row.tokens, 0)\n}\n\nexport function groupByModel(rows: UsageRow[]) {\n  const byModel = new Map<string, UsageRow>()\n  for (const row of rows) {\n    const seen = byModel.get(row.model)\n    byModel.set(row.model, { ...row, tokens: (seen?.tokens ?? 0) + row.tokens })\n  }\n  return [...byModel.values()]\n}\n",
+        "reverted": false,
+        "folder": "/Users/you/code/web"
+      },
+      {
+        "id": "108-2",
+        "path": "src/usage.rs",
+        "before": "    let rows = store.usage_for(prompt_id).await?;\n    let total: i64 = rows.iter().map(|r| r.tokens).sum();\n    Ok(Json(json!({ \"tokens\": total })))\n}\n",
+        "after": "    let rows = store.usage_for(prompt_id).await?;\n    let models: Vec<ModelUsage> = rows\n        .into_iter()\n        .map(|r| ModelUsage { provider: r.provider, model: r.model, tokens: r.tokens })\n        .collect();\n    Ok(Json(json!({ \"models\": models })))\n}\n",
+        "reverted": false,
+        "folder": "/Users/you/code/api"
+      }
+    ],
+    "109": [
+      {
+        "id": "109-0",
+        "path": "src/batches.rs",
+        "before": null,
+        "after": "pub struct Batch {\n    pub id: String,\n    pub project_id: String,\n    pub prompt_ids: Vec<String>,\n    pub commits: Vec<Commit>,\n}\n\npub fn list(project_id: &str) -> Vec<Batch> {\n    store::batches(project_id)\n}\n",
+        "reverted": false,
+        "folder": "/Users/you/code/api"
+      }
+    ],
+    "110": [
+      {
+        "id": "110-0",
+        "path": "app/projects/[project]/batches.tsx",
+        "before": null,
+        "after": "import { getBatches } from \"@/lib/batches\"\n\nexport async function Batches({ project }: { project: string }) {\n  const batches = await getBatches(project)\n\n  return (\n    <ul>\n      {batches.map((batch) => (\n        <BatchRow key={batch.id} batch={batch} />\n      ))}\n    </ul>\n  )\n}\n",
+        "reverted": false,
+        "folder": "/Users/you/code/web"
+      },
+      {
+        "id": "110-1",
+        "path": "app/projects/[project]/page.tsx",
+        "before": "      <Tabs defaultValue=\"prompts\">\n        <TabsTrigger value=\"changes\">Changes</TabsTrigger>\n        <TabsTrigger value=\"usage\">Usage</TabsTrigger>\n",
+        "after": "      <Tabs defaultValue=\"prompts\">\n        <TabsTrigger value=\"batches\">Batches</TabsTrigger>\n        <TabsTrigger value=\"usage\">Usage</TabsTrigger>\n",
+        "reverted": false,
+        "folder": "/Users/you/code/web"
+      },
+      {
+        "id": "110-2",
+        "path": "src/batches.rs",
+        "before": "    store::batches(project_id)\n}\n",
+        "after": "    store::batches(project_id)\n}\n\npub fn status(batch: &Batch) -> Status {\n    if batch.commits.is_empty() {\n        return Status::Open;\n    }\n    if batch.commits.iter().all(|commit| commit.pushed) {\n        return Status::Pushed;\n    }\n    Status::Committed\n}\n",
+        "reverted": false,
+        "folder": "/Users/you/code/api"
+      }
+    ],
+    "111": [
+      {
+        "id": "111-0",
+        "path": "components/plan-badge.tsx",
+        "before": null,
+        "after": "export function PlanBadge({ plan }: { plan: string }) {\n  return <span className=\"rounded-full border px-2 text-xs\">{plan}</span>\n}\n",
+        "reverted": false,
+        "folder": "/Users/you/code/web"
+      },
+      {
+        "id": "111-1",
+        "path": "app/projects/[project]/page.tsx",
+        "before": "      <h1>{project.name}</h1>\n",
+        "after": "      <h1>{project.name}</h1>\n      <PlanBadge plan={project.plan} />\n",
+        "reverted": false,
+        "folder": "/Users/you/code/web"
+      }
+    ],
+    "201": [
+      {
+        "id": "201-0",
+        "path": "components/batch-list.tsx",
+        "before": "  if (!batches) {\n    return null;\n  }\n",
+        "after": "  if (!batches) {\n    return <BatchListSkeleton rows={3} />;\n  }\n",
+        "reverted": false,
+        "folder": "/Users/you/code/web"
+      }
+    ],
+    "202": [
+      {
+        "id": "202-0",
+        "path": "src/routes/batch.rs",
+        "before": "    let batch = store.batch(&project, &id).await?;\n    Ok(Json(batch.unwrap_or_default()))\n",
+        "after": "    let batch = store.batch(&project, &id).await?;\n    let batch = batch.ok_or(ApiError::NotFound(\"batch\"))?;\n    Ok(Json(batch))\n",
+        "reverted": false,
+        "folder": "/Users/you/code/api"
+      }
+    ],
+    "203": [
+      {
+        "id": "203-0",
+        "path": "tests/batch_order.rs",
+        "before": null,
+        "after": "#[tokio::test]\nasync fn pushed_batch_keeps_commit_order() {\n    let app = TestApp::new().await;\n    let batch = app.push_batch(&[\"first\", \"second\"]).await;\n    assert_eq!(batch.commit_messages(), [\"first\", \"second\"]);\n}\n",
+        "reverted": false,
+        "folder": "/Users/you/code/api"
+      }
+    ],
+    "204": [
+      {
+        "id": "204-0",
+        "path": "api/batches.md",
+        "before": "A batch belongs to one project.\n",
+        "after": "A batch belongs to one project.\n\n`status` is `open`, `committed` or `pushed`. A batch is open until its first commit.\n",
+        "reverted": false,
+        "folder": "/Users/you/code/docs"
+      }
+    ],
+    "205": [
+      {
+        "id": "205-0",
+        "path": "components/batch-status.tsx",
+        "before": "  open: 'bg-green-100 text-green-800',\n  pushed: 'bg-blue-100 text-blue-800',\n};\n",
+        "after": "  open: 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300',\n  pushed: 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300',\n};\n",
+        "reverted": false,
+        "folder": "/Users/you/code/web"
+      }
+    ],
+    "206": [
+      {
+        "id": "206-0",
+        "path": "lib/batches.ts",
+        "before": "  return rows;\n}\n",
+        "after": "  return rows.sort((a, b) => Number(b.main) - Number(a.main) || b.openedAt.localeCompare(a.openedAt));\n}\n",
+        "reverted": false,
+        "folder": "/Users/you/code/web"
+      }
+    ],
+    "207": [
+      {
+        "id": "207-0",
+        "path": "app/page.tsx",
+        "before": "        <h1 className=\"text-5xl\">Every prompt, kept with the code it changed</h1>\n",
+        "after": "        <h1 className=\"text-4xl sm:text-5xl\">Every prompt, kept with the code it changed</h1>\n",
+        "reverted": false,
+        "folder": "/Users/you/code/web"
+      }
+    ],
+    "208": [
+      {
+        "id": "208-0",
+        "path": "app/pricing/page.tsx",
+        "before": "      <Image src=\"/shots/usage.png\" alt=\"\" width={960} height={600} />\n",
+        "after": "      <Image src=\"/shots/usage.png\" alt=\"Usage by model for one project\" width={960} height={600} />\n",
+        "reverted": false,
+        "folder": "/Users/you/code/web"
+      }
+    ],
+    "209": [
+      {
+        "id": "209-0",
+        "path": "exports/favicon-32.svg",
+        "before": null,
+        "after": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\" viewBox=\"0 0 32 32\">\n  <circle cx=\"16\" cy=\"16\" r=\"15\" fill=\"#1f2328\" />\n</svg>\n",
+        "reverted": false,
+        "folder": "/Users/you/code/design"
+      }
+    ],
+    "210": [
+      {
+        "id": "210-0",
+        "path": "changelog.md",
+        "before": "# Changelog\n",
+        "after": "# Changelog\n\n## November 2026\n\n- Batches: group a piece of work like a branch, and commit it as you go.\n",
+        "reverted": false,
+        "folder": "/Users/you/code/docs"
+      }
+    ],
+    "211": [
+      {
+        "id": "211-0",
+        "path": "components/pricing-table.tsx",
+        "before": "  { name: 'Individual developer', seats: 1 },\n  { name: 'Small team, up to five seats', seats: 5 },\n];\n",
+        "after": "  { name: 'Solo', seats: 1 },\n  { name: 'Team', seats: 5 },\n];\n",
+        "reverted": false,
+        "folder": "/Users/you/code/web"
+      }
+    ]
+  },
+  "usage": {
+    "pithub": {
+      "generatedAt": 1795181509937,
+      "countedFrom": null,
+      "folders": ["/Users/you/code/web", "/Users/you/code/api", "/Users/you/code/docs"],
+      "paths": [
+        "lib/batches.ts",
+        "components/batch-status.tsx",
+        "api/batches.md",
+        "app/projects/[project]/batches.tsx",
+        "app/projects/[project]/page.tsx",
+        "src/batches.rs",
+        "tests/batch_order.rs",
+        "src/routes/batch.rs",
+        "app/usage/page.tsx",
+        "lib/usage.ts",
+        "src/usage.rs",
+        "components/batch-list.tsx",
+        "proxy.ts",
+        "app/protected/layout.tsx",
+        "src/changes.rs",
+        "src/db.rs",
+        "changes.md",
+        "src/pit/push.rs",
+        "src/pit/mod.rs",
+        "pit.md"
+      ],
+      "prompts": [
+        {
+          "id": "206",
+          "source": "cursor",
+          "at": 1794504000000,
+          "text": "Sort batches newest first, with main always at the top.",
+          "folder": 0,
+          "model": null,
+          "input": 21600,
+          "output": 2900,
+          "cacheRead": 74000,
+          "cacheWrite": 0,
+          "requests": 2,
+          "tallied": true,
+          "batch": "Batches on the project page",
+          "files": [[0, 0, 1, 1, 0]],
+          "commit": null
+        },
+        {
+          "id": "205",
+          "source": "claude",
+          "at": 1794490200000,
+          "text": "Make the batch status badge readable in dark mode.",
+          "folder": 0,
+          "model": "claude-sonnet-5.5",
+          "input": 18400,
+          "output": 2300,
+          "cacheRead": 61000,
+          "cacheWrite": 0,
+          "requests": 2,
+          "tallied": true,
+          "batch": "Batches on the project page",
+          "files": [[1, 0, 2, 2, 0]],
+          "commit": null
+        },
+        {
+          "id": "204",
+          "source": "codex",
+          "at": 1794485700000,
+          "text": "Document the batch status values in the API guide.",
+          "folder": 2,
+          "model": "gpt-5.6",
+          "input": 11300,
+          "output": 1600,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "requests": 2,
+          "tallied": true,
+          "batch": "Batches on the project page",
+          "files": [[2, 2, 2, 0, 0]],
+          "commit": null
+        },
+        {
+          "id": "110",
+          "source": "cursor",
+          "at": 1794482400000,
+          "text": "Add a Batches tab to the project page, and return each batch's status from the API: open, committed, or pushed.",
+          "folder": 0,
+          "model": null,
+          "input": 45520,
+          "output": 6420,
+          "cacheRead": 98200,
+          "cacheWrite": 0,
+          "requests": 14,
+          "tallied": true,
+          "batch": "Batches on the project page",
+          "files": [
+            [3, 0, 13, 0, 0],
+            [4, 0, 1, 1, 0],
+            [5, 1, 10, 0, 0]
+          ],
+          "commit": null
+        },
+        {
+          "id": "203",
+          "source": "copilot",
+          "at": 1794480000000,
+          "text": "Add a test that a pushed batch keeps its commits in order.",
+          "folder": 1,
+          "model": "gpt-5.6",
+          "input": 7600,
+          "output": 1800,
+          "cacheRead": 12400,
+          "cacheWrite": 0,
+          "requests": 2,
+          "tallied": true,
+          "batch": "Batches on the project page",
+          "files": [[6, 1, 6, 0, 0]],
+          "commit": null
+        },
+        {
+          "id": "109",
+          "source": "claude",
+          "at": 1794477720000,
+          "text": "Add batches to the API. A batch belongs to one project and lists its prompts and the commits it made.",
+          "folder": 1,
+          "model": "gpt-5.6",
+          "input": 18240,
+          "output": 2890,
+          "cacheRead": 30100,
+          "cacheWrite": 0,
+          "requests": 6,
+          "tallied": true,
+          "batch": "Batches on the project page",
+          "files": [[5, 1, 10, 0, 0]],
+          "commit": null
+        },
+        {
+          "id": "202",
+          "source": "vscode",
+          "at": 1794475500000,
+          "text": "Return 404 for a batch id that is not in the project, instead of an empty batch.",
+          "folder": 1,
+          "model": "gpt-5.6",
+          "input": 14100,
+          "output": 2100,
+          "cacheRead": 30500,
+          "cacheWrite": 0,
+          "requests": 2,
+          "tallied": true,
+          "batch": "Batches on the project page",
+          "files": [[7, 1, 2, 1, 0]],
+          "commit": null
+        },
+        {
+          "id": "108",
+          "source": "cursor",
+          "at": 1794474840000,
+          "text": "Add a usage page that splits tokens by model instead of one total. Each model should show its provider, and a prompt that used two models should show two rows.",
+          "folder": 0,
+          "model": null,
+          "input": 61110,
+          "output": 8600,
+          "cacheRead": 151750,
+          "cacheWrite": 0,
+          "requests": 19,
+          "tallied": true,
+          "batch": "Split usage by model",
+          "files": [
+            [8, 0, 4, 2, 0],
+            [9, 0, 10, 0, 0],
+            [10, 1, 5, 2, 0]
+          ],
+          "commit": null
+        },
+        {
+          "id": "201",
+          "source": "antigravity",
+          "at": 1794471000000,
+          "text": "Show a skeleton row while a batch's prompts load, so the list does not jump.",
+          "folder": 0,
+          "model": null,
+          "input": 9200,
+          "output": 1400,
+          "cacheRead": 22000,
+          "cacheWrite": 0,
+          "requests": 2,
+          "tallied": true,
+          "batch": "Batches on the project page",
+          "files": [[11, 0, 1, 1, 0]],
+          "commit": null
+        },
+        {
+          "id": "107",
+          "source": "claude",
+          "at": 1794411600000,
+          "text": "Protect the account page. A signed-out visit to /protected should go to /login, and the check should run before the page renders.",
+          "folder": 0,
+          "model": "gpt-5.6",
+          "input": 22480,
+          "output": 3050,
+          "cacheRead": 41200,
+          "cacheWrite": 0,
+          "requests": 9,
+          "tallied": true,
+          "batch": "Protect the account page",
+          "files": [
+            [12, 0, 13, 0, 0],
+            [13, 0, 2, 2, 0]
+          ],
+          "commit": null
+        },
+        {
+          "id": "105",
+          "source": "claude",
+          "at": 1794213000000,
+          "text": "Record which lines a prompt changed, not just which files. Store the line ranges with the prompt so the diff can be opened later.",
+          "folder": 1,
+          "model": "claude-opus-4.8",
+          "input": 61900,
+          "output": 8740,
+          "cacheRead": 158200,
+          "cacheWrite": 0,
+          "requests": 18,
+          "tallied": true,
+          "batch": "Changed lines per prompt",
+          "files": [
+            [14, 1, 14, 0, 0],
+            [15, 1, 3, 1, 0],
+            [16, 2, 6, 0, 0]
+          ],
+          "commit": null
+        },
+        {
+          "id": "102",
+          "source": "claude",
+          "at": 1793897280000,
+          "text": "Add pit push so prompts travel with their commits. A push should send the prompt text, the changed lines, and token usage per model.",
+          "folder": 1,
+          "model": "claude-opus-4.8",
+          "input": 50950,
+          "output": 7200,
+          "cacheRead": 110700,
+          "cacheWrite": 0,
+          "requests": 15,
+          "tallied": true,
+          "batch": "pit push with prompt records",
+          "files": [
+            [17, 1, 13, 0, 0],
+            [18, 1, 1, 0, 0],
+            [19, 2, 1, 0, 0]
+          ],
+          "commit": null
+        },
+        {
+          "id": "101",
+          "source": "cursor",
+          "at": 1793784300000,
+          "text": "Why does sign-in loop on Safari after the email code? Explain before changing anything.",
+          "folder": null,
+          "model": null,
+          "input": 14300,
+          "output": 2640,
+          "cacheRead": 22900,
+          "cacheWrite": 0,
+          "requests": 4,
+          "tallied": true,
+          "batch": "pit push with prompt records",
+          "files": [],
+          "commit": null
+        }
+      ]
+    },
+    "marketing": {
+      "generatedAt": 1795181509937,
+      "countedFrom": null,
+      "folders": ["/Users/you/code/web", "/Users/you/code/docs", "/Users/you/code/design"],
+      "paths": [
+        "components/pricing-table.tsx",
+        "changelog.md",
+        "exports/favicon-32.svg",
+        "components/plan-badge.tsx",
+        "app/projects/[project]/page.tsx",
+        "app/pricing/page.tsx",
+        "app/page.tsx",
+        "overview.md",
+        "tokens.md",
+        "spacing.md"
+      ],
+      "prompts": [
+        {
+          "id": "211",
+          "source": "claude",
+          "at": 1794506700000,
+          "text": "Shorten the plan names so each fits on one line in the pricing table.",
+          "folder": 0,
+          "model": "claude-opus-4.8",
+          "input": 16200,
+          "output": 2000,
+          "cacheRead": 48000,
+          "cacheWrite": 0,
+          "requests": 2,
+          "tallied": true,
+          "batch": "Plan name on the project page",
+          "files": [[0, 0, 2, 2, 0]],
+          "commit": null
+        },
+        {
+          "id": "210",
+          "source": "codex",
+          "at": 1794498300000,
+          "text": "Write the changelog entry for batches.",
+          "folder": 1,
+          "model": "gpt-5.6",
+          "input": 8900,
+          "output": 1200,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "requests": 2,
+          "tallied": true,
+          "batch": "Plan name on the project page",
+          "files": [[1, 1, 4, 0, 0]],
+          "commit": null
+        },
+        {
+          "id": "209",
+          "source": "copilot",
+          "at": 1794492000000,
+          "text": "Export the logo as a 32px favicon.",
+          "folder": 2,
+          "model": "claude-sonnet-5.5",
+          "input": 4300,
+          "output": 600,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "requests": 2,
+          "tallied": true,
+          "batch": "Plan name on the project page",
+          "files": [[2, 2, 3, 0, 0]],
+          "commit": null
+        },
+        {
+          "id": "111",
+          "source": "claude",
+          "at": 1794483900000,
+          "text": "Show the plan name beside the project title, so the app matches the pricing page.",
+          "folder": 0,
+          "model": "claude-sonnet-5.5",
+          "input": 9800,
+          "output": 1420,
+          "cacheRead": 15200,
+          "cacheWrite": 0,
+          "requests": 4,
+          "tallied": true,
+          "batch": "Plan name on the project page",
+          "files": [
+            [3, 0, 3, 0, 0],
+            [4, 0, 1, 0, 0]
+          ],
+          "commit": null
+        },
+        {
+          "id": "208",
+          "source": "vscode",
+          "at": 1794481800000,
+          "text": "Add alt text to the screenshots on the pricing page.",
+          "folder": 0,
+          "model": "gpt-5.6",
+          "input": 5400,
+          "output": 700,
+          "cacheRead": 9800,
+          "cacheWrite": 0,
+          "requests": 2,
+          "tallied": true,
+          "batch": "Plan name on the project page",
+          "files": [[5, 0, 1, 1, 0]],
+          "commit": null
+        },
+        {
+          "id": "207",
+          "source": "antigravity",
+          "at": 1794474000000,
+          "text": "Keep the hero headline on two lines on phones.",
+          "folder": 0,
+          "model": null,
+          "input": 6800,
+          "output": 900,
+          "cacheRead": 15000,
+          "cacheWrite": 0,
+          "requests": 2,
+          "tallied": true,
+          "batch": "Plan name on the project page",
+          "files": [[6, 0, 1, 1, 0]],
+          "commit": null
+        },
+        {
+          "id": "106",
+          "source": "cursor",
+          "at": 1794308700000,
+          "text": "Rewrite the landing hero so it says what OpenPrompt keeps: prompts, the lines they changed, and tokens per model. Keep it to one heading and one sentence.",
+          "folder": 0,
+          "model": null,
+          "input": 24760,
+          "output": 3750,
+          "cacheRead": 36800,
+          "cacheWrite": 0,
+          "requests": 9,
+          "tallied": true,
+          "batch": "Landing hero copy",
+          "files": [
+            [6, 0, 3, 3, 0],
+            [7, 1, 2, 1, 0]
+          ],
+          "commit": null
+        },
+        {
+          "id": "104",
+          "source": "cursor",
+          "at": 1794057600000,
+          "text": "Add the pricing table colors and spacing to the design notes so the site and the app use the same values.",
+          "folder": 2,
+          "model": null,
+          "input": 9400,
+          "output": 1260,
+          "cacheRead": 12100,
+          "cacheWrite": 0,
+          "requests": 3,
+          "tallied": true,
+          "batch": "Pricing table tokens",
+          "files": [
+            [8, 2, 2, 0, 0],
+            [9, 2, 3, 0, 0]
+          ],
+          "commit": null
+        }
+      ]
+    }
+  },
+  "pit": {
+    "pithub": {
+      "project": "OpenPrompt",
+      "pithub": true,
+      "main": {
+        "prompts": 0,
+        "files": 0,
+        "added": 0,
+        "removed": 0,
+        "tokens": 0,
+        "usage": [],
+        "id": null,
+        "title": "main",
+        "current": false,
+        "createdAt": 0,
+        "pushedAt": null,
+        "commits": 0,
+        "uncommitted": 0
+      },
+      "batches": [
+        {
+          "prompts": 1,
+          "files": 3,
+          "added": 19,
+          "removed": 4,
+          "tokens": 221460,
+          "usage": [
+            {
+              "model": "claude-opus-4.8",
+              "input": 48210,
+              "output": 6420,
+              "cached": 121300,
+              "requests": 14,
+              "prompts": 1
+            },
+            {
+              "model": "claude-sonnet-5.5",
+              "input": 12900,
+              "output": 2180,
+              "cached": 30450,
+              "requests": 5,
+              "prompts": 1
+            }
+          ],
+          "id": "b-7",
+          "title": "Split usage by model",
+          "current": false,
+          "createdAt": 1794474840000,
+          "pushedAt": null,
+          "commits": 0,
+          "uncommitted": 1
+        },
+        {
+          "prompts": 8,
+          "files": 9,
+          "added": 48,
+          "removed": 6,
+          "tokens": 495570,
+          "usage": [
+            {
+              "model": "claude-opus-4.8",
+              "input": 60720,
+              "output": 8110,
+              "cached": 162400,
+              "requests": 13,
+              "prompts": 2
+            },
+            {
+              "model": "gpt-5.6",
+              "input": 51240,
+              "output": 8390,
+              "cached": 73000,
+              "requests": 12,
+              "prompts": 4
+            },
+            {
+              "model": "claude-sonnet-5.5",
+              "input": 24800,
+              "output": 3510,
+              "cached": 70800,
+              "requests": 5,
+              "prompts": 2
+            },
+            {
+              "model": "gemini-4",
+              "input": 9200,
+              "output": 1400,
+              "cached": 22000,
+              "requests": 2,
+              "prompts": 1
+            }
+          ],
+          "id": "b-8",
+          "title": "Batches on the project page",
+          "current": true,
+          "createdAt": 1794471000000,
+          "pushedAt": null,
+          "commits": 0,
+          "uncommitted": 8
+        },
+        {
+          "prompts": 1,
+          "files": 2,
+          "added": 15,
+          "removed": 2,
+          "tokens": 66730,
+          "usage": [
+            {
+              "model": "gpt-5.6",
+              "input": 22480,
+              "output": 3050,
+              "cached": 41200,
+              "requests": 9,
+              "prompts": 1
+            }
+          ],
+          "id": "b-6",
+          "title": "Protect the account page",
+          "current": false,
+          "createdAt": 1794411600000,
+          "pushedAt": null,
+          "commits": 0,
+          "uncommitted": 1
+        },
+        {
+          "prompts": 1,
+          "files": 3,
+          "added": 23,
+          "removed": 1,
+          "tokens": 228840,
+          "usage": [
+            {
+              "model": "claude-opus-4.8",
+              "input": 61900,
+              "output": 8740,
+              "cached": 158200,
+              "requests": 18,
+              "prompts": 1
+            }
+          ],
+          "id": "b-4",
+          "title": "Changed lines per prompt",
+          "current": false,
+          "createdAt": 1794213000000,
+          "pushedAt": null,
+          "commits": 0,
+          "uncommitted": 1
+        },
+        {
+          "prompts": 2,
+          "files": 3,
+          "added": 15,
+          "removed": 0,
+          "tokens": 208690,
+          "usage": [
+            {
+              "model": "claude-opus-4.8",
+              "input": 39700,
+              "output": 5310,
+              "cached": 96400,
+              "requests": 11,
+              "prompts": 1
+            },
+            {
+              "model": "claude-sonnet-5.5",
+              "input": 14300,
+              "output": 2640,
+              "cached": 22900,
+              "requests": 4,
+              "prompts": 1
+            },
+            {
+              "model": "gpt-5.6",
+              "input": 11250,
+              "output": 1890,
+              "cached": 14300,
+              "requests": 4,
+              "prompts": 1
+            }
+          ],
+          "id": "b-1",
+          "title": "pit push with prompt records",
+          "current": false,
+          "createdAt": 1793784300000,
+          "pushedAt": null,
+          "commits": 0,
+          "uncommitted": 2
+        }
+      ],
+      "pushedAt": null,
+      "waiting": 0
+    },
+    "marketing": {
+      "project": "Marketing",
+      "pithub": true,
+      "main": {
+        "prompts": 0,
+        "files": 0,
+        "added": 0,
+        "removed": 0,
+        "tokens": 0,
+        "usage": [],
+        "id": null,
+        "title": "main",
+        "current": false,
+        "createdAt": 0,
+        "pushedAt": null,
+        "commits": 0,
+        "uncommitted": 0
+      },
+      "batches": [
+        {
+          "prompts": 6,
+          "files": 7,
+          "added": 15,
+          "removed": 4,
+          "tokens": 146220,
+          "usage": [
+            {
+              "model": "claude-opus-4.8",
+              "input": 16200,
+              "output": 2000,
+              "cached": 48000,
+              "requests": 2,
+              "prompts": 1
+            },
+            {
+              "model": "claude-sonnet-5.5",
+              "input": 14100,
+              "output": 2020,
+              "cached": 15200,
+              "requests": 6,
+              "prompts": 2
+            },
+            {
+              "model": "gpt-5.6",
+              "input": 14300,
+              "output": 1900,
+              "cached": 9800,
+              "requests": 4,
+              "prompts": 2
+            },
+            {
+              "model": "gemini-4",
+              "input": 6800,
+              "output": 900,
+              "cached": 15000,
+              "requests": 2,
+              "prompts": 1
+            }
+          ],
+          "id": "b-9",
+          "title": "Plan name on the project page",
+          "current": true,
+          "createdAt": 1794474000000,
+          "pushedAt": null,
+          "commits": 0,
+          "uncommitted": 6
+        },
+        {
+          "prompts": 1,
+          "files": 2,
+          "added": 5,
+          "removed": 4,
+          "tokens": 65310,
+          "usage": [
+            {
+              "model": "claude-sonnet-5.5",
+              "input": 18640,
+              "output": 2910,
+              "cached": 36800,
+              "requests": 7,
+              "prompts": 1
+            },
+            {
+              "model": "gemini-4",
+              "input": 6120,
+              "output": 840,
+              "cached": 0,
+              "requests": 2,
+              "prompts": 1
+            }
+          ],
+          "id": "b-5",
+          "title": "Landing hero copy",
+          "current": false,
+          "createdAt": 1794308700000,
+          "pushedAt": null,
+          "commits": 0,
+          "uncommitted": 1
+        },
+        {
+          "prompts": 1,
+          "files": 2,
+          "added": 5,
+          "removed": 0,
+          "tokens": 22760,
+          "usage": [
+            {
+              "model": "gemini-4",
+              "input": 9400,
+              "output": 1260,
+              "cached": 12100,
+              "requests": 3,
+              "prompts": 1
+            }
+          ],
+          "id": "b-3",
+          "title": "Pricing table tokens",
+          "current": false,
+          "createdAt": 1794057600000,
+          "pushedAt": null,
+          "commits": 0,
+          "uncommitted": 1
+        }
+      ],
+      "pushedAt": null,
+      "waiting": 0
+    }
+  },
+  "pitShow": {
+    "pithub:b-8": {
+      "prompts": 8,
+      "files": 9,
+      "added": 48,
+      "removed": 6,
+      "tokens": 495570,
+      "usage": [
+        {
+          "model": "claude-opus-4.8",
+          "input": 60720,
+          "output": 8110,
+          "cached": 162400,
+          "requests": 13,
+          "prompts": 2
+        },
+        {
+          "model": "gpt-5.6",
+          "input": 51240,
+          "output": 8390,
+          "cached": 73000,
+          "requests": 12,
+          "prompts": 4
+        },
+        {
+          "model": "claude-sonnet-5.5",
+          "input": 24800,
+          "output": 3510,
+          "cached": 70800,
+          "requests": 5,
+          "prompts": 2
+        },
+        {
+          "model": "gemini-4",
+          "input": 9200,
+          "output": 1400,
+          "cached": 22000,
+          "requests": 2,
+          "prompts": 1
+        }
+      ],
+      "id": "b-8",
+      "title": "Batches on the project page",
+      "current": true,
+      "createdAt": 1794471000000,
+      "pushedAt": null,
+      "commits": 0,
+      "uncommitted": 8,
+      "commitList": [],
+      "promptList": [
+        {
+          "id": "206",
+          "text": "Sort batches newest first, with main always at the top.",
+          "source": "cursor",
+          "at": 1794504000000,
+          "model": null,
+          "tokens": 98500,
+          "files": 1,
+          "own": true,
+          "commit": null
+        },
+        {
+          "id": "205",
+          "text": "Make the batch status badge readable in dark mode.",
+          "source": "claude",
+          "at": 1794490200000,
+          "model": "claude-sonnet-5.5",
+          "tokens": 81700,
+          "files": 1,
+          "own": true,
+          "commit": null
+        },
+        {
+          "id": "204",
+          "text": "Document the batch status values in the API guide.",
+          "source": "codex",
+          "at": 1794485700000,
+          "model": "gpt-5.6",
+          "tokens": 12900,
+          "files": 1,
+          "own": true,
+          "commit": null
+        },
+        {
+          "id": "110",
+          "text": "Add a Batches tab to the project page, and return each batch's status from the API: open, committed, or pushed.",
+          "source": "cursor",
+          "at": 1794482400000,
+          "model": null,
+          "tokens": 150140,
+          "files": 3,
+          "own": true,
+          "commit": null
+        },
+        {
+          "id": "203",
+          "text": "Add a test that a pushed batch keeps its commits in order.",
+          "source": "copilot",
+          "at": 1794480000000,
+          "model": "gpt-5.6",
+          "tokens": 21800,
+          "files": 1,
+          "own": true,
+          "commit": null
+        },
+        {
+          "id": "109",
+          "text": "Add batches to the API. A batch belongs to one project and lists its prompts and the commits it made.",
+          "source": "claude",
+          "at": 1794477720000,
+          "model": "gpt-5.6",
+          "tokens": 51230,
+          "files": 1,
+          "own": true,
+          "commit": null
+        },
+        {
+          "id": "202",
+          "text": "Return 404 for a batch id that is not in the project, instead of an empty batch.",
+          "source": "vscode",
+          "at": 1794475500000,
+          "model": "gpt-5.6",
+          "tokens": 46700,
+          "files": 1,
+          "own": true,
+          "commit": null
+        },
+        {
+          "id": "201",
+          "text": "Show a skeleton row while a batch's prompts load, so the list does not jump.",
+          "source": "antigravity",
+          "at": 1794471000000,
+          "model": null,
+          "tokens": 32600,
+          "files": 1,
+          "own": true,
+          "commit": null
+        }
+      ],
+      "fileList": [
+        {
+          "repo": "web",
+          "path": "app/projects/[project]/batches.tsx",
+          "added": 13,
+          "removed": 0,
+          "prompts": 1
+        },
+        {
+          "repo": "web",
+          "path": "app/projects/[project]/page.tsx",
+          "added": 1,
+          "removed": 1,
+          "prompts": 1
+        },
+        { "repo": "api", "path": "src/batches.rs", "added": 20, "removed": 0, "prompts": 2 },
+        {
+          "repo": "web",
+          "path": "components/batch-list.tsx",
+          "added": 1,
+          "removed": 1,
+          "prompts": 1
+        },
+        { "repo": "api", "path": "src/routes/batch.rs", "added": 2, "removed": 1, "prompts": 1 },
+        { "repo": "api", "path": "tests/batch_order.rs", "added": 6, "removed": 0, "prompts": 1 },
+        { "repo": "docs", "path": "api/batches.md", "added": 2, "removed": 0, "prompts": 1 },
+        {
+          "repo": "web",
+          "path": "components/batch-status.tsx",
+          "added": 2,
+          "removed": 2,
+          "prompts": 1
+        },
+        { "repo": "web", "path": "lib/batches.ts", "added": 1, "removed": 1, "prompts": 1 }
+      ]
+    },
+    "pithub:b-7": {
+      "prompts": 1,
+      "files": 3,
+      "added": 19,
+      "removed": 4,
+      "tokens": 221460,
+      "usage": [
+        {
+          "model": "claude-opus-4.8",
+          "input": 48210,
+          "output": 6420,
+          "cached": 121300,
+          "requests": 14,
+          "prompts": 1
+        },
+        {
+          "model": "claude-sonnet-5.5",
+          "input": 12900,
+          "output": 2180,
+          "cached": 30450,
+          "requests": 5,
+          "prompts": 1
+        }
+      ],
+      "id": "b-7",
+      "title": "Split usage by model",
+      "current": false,
+      "createdAt": 1794474840000,
+      "pushedAt": null,
+      "commits": 0,
+      "uncommitted": 1,
+      "commitList": [],
+      "promptList": [
+        {
+          "id": "108",
+          "text": "Add a usage page that splits tokens by model instead of one total. Each model should show its provider, and a prompt that used two models should show two rows.",
+          "source": "cursor",
+          "at": 1794474840000,
+          "model": null,
+          "tokens": 221460,
+          "files": 3,
+          "own": true,
+          "commit": null
+        }
+      ],
+      "fileList": [
+        { "repo": "web", "path": "app/usage/page.tsx", "added": 4, "removed": 2, "prompts": 1 },
+        { "repo": "web", "path": "lib/usage.ts", "added": 10, "removed": 0, "prompts": 1 },
+        { "repo": "api", "path": "src/usage.rs", "added": 5, "removed": 2, "prompts": 1 }
+      ]
+    },
+    "pithub:b-6": {
+      "prompts": 1,
+      "files": 2,
+      "added": 15,
+      "removed": 2,
+      "tokens": 66730,
+      "usage": [
+        {
+          "model": "gpt-5.6",
+          "input": 22480,
+          "output": 3050,
+          "cached": 41200,
+          "requests": 9,
+          "prompts": 1
+        }
+      ],
+      "id": "b-6",
+      "title": "Protect the account page",
+      "current": false,
+      "createdAt": 1794411600000,
+      "pushedAt": null,
+      "commits": 0,
+      "uncommitted": 1,
+      "commitList": [],
+      "promptList": [
+        {
+          "id": "107",
+          "text": "Protect the account page. A signed-out visit to /protected should go to /login, and the check should run before the page renders.",
+          "source": "claude",
+          "at": 1794411600000,
+          "model": "gpt-5.6",
+          "tokens": 66730,
+          "files": 2,
+          "own": true,
+          "commit": null
+        }
+      ],
+      "fileList": [
+        { "repo": "web", "path": "proxy.ts", "added": 13, "removed": 0, "prompts": 1 },
+        {
+          "repo": "web",
+          "path": "app/protected/layout.tsx",
+          "added": 2,
+          "removed": 2,
+          "prompts": 1
+        }
+      ]
+    },
+    "pithub:b-4": {
+      "prompts": 1,
+      "files": 3,
+      "added": 23,
+      "removed": 1,
+      "tokens": 228840,
+      "usage": [
+        {
+          "model": "claude-opus-4.8",
+          "input": 61900,
+          "output": 8740,
+          "cached": 158200,
+          "requests": 18,
+          "prompts": 1
+        }
+      ],
+      "id": "b-4",
+      "title": "Changed lines per prompt",
+      "current": false,
+      "createdAt": 1794213000000,
+      "pushedAt": null,
+      "commits": 0,
+      "uncommitted": 1,
+      "commitList": [],
+      "promptList": [
+        {
+          "id": "105",
+          "text": "Record which lines a prompt changed, not just which files. Store the line ranges with the prompt so the diff can be opened later.",
+          "source": "claude",
+          "at": 1794213000000,
+          "model": "claude-opus-4.8",
+          "tokens": 228840,
+          "files": 3,
+          "own": false,
+          "commit": null
+        }
+      ],
+      "fileList": [
+        { "repo": "api", "path": "src/changes.rs", "added": 14, "removed": 0, "prompts": 1 },
+        { "repo": "api", "path": "src/db.rs", "added": 3, "removed": 1, "prompts": 1 },
+        { "repo": "docs", "path": "changes.md", "added": 6, "removed": 0, "prompts": 1 }
+      ]
+    },
+    "pithub:b-1": {
+      "prompts": 2,
+      "files": 3,
+      "added": 15,
+      "removed": 0,
+      "tokens": 208690,
+      "usage": [
+        {
+          "model": "claude-opus-4.8",
+          "input": 39700,
+          "output": 5310,
+          "cached": 96400,
+          "requests": 11,
+          "prompts": 1
+        },
+        {
+          "model": "claude-sonnet-5.5",
+          "input": 14300,
+          "output": 2640,
+          "cached": 22900,
+          "requests": 4,
+          "prompts": 1
+        },
+        {
+          "model": "gpt-5.6",
+          "input": 11250,
+          "output": 1890,
+          "cached": 14300,
+          "requests": 4,
+          "prompts": 1
+        }
+      ],
+      "id": "b-1",
+      "title": "pit push with prompt records",
+      "current": false,
+      "createdAt": 1793784300000,
+      "pushedAt": null,
+      "commits": 0,
+      "uncommitted": 2,
+      "commitList": [],
+      "promptList": [
+        {
+          "id": "102",
+          "text": "Add pit push so prompts travel with their commits. A push should send the prompt text, the changed lines, and token usage per model.",
+          "source": "claude",
+          "at": 1793897280000,
+          "model": "claude-opus-4.8",
+          "tokens": 168850,
+          "files": 3,
+          "own": true,
+          "commit": null
+        },
+        {
+          "id": "101",
+          "text": "Why does sign-in loop on Safari after the email code? Explain before changing anything.",
+          "source": "cursor",
+          "at": 1793784300000,
+          "model": null,
+          "tokens": 39840,
+          "files": 0,
+          "own": true,
+          "commit": null
+        }
+      ],
+      "fileList": [
+        { "repo": "api", "path": "src/pit/push.rs", "added": 13, "removed": 0, "prompts": 1 },
+        { "repo": "api", "path": "src/pit/mod.rs", "added": 1, "removed": 0, "prompts": 1 },
+        { "repo": "docs", "path": "pit.md", "added": 1, "removed": 0, "prompts": 1 }
+      ]
+    },
+    "pithub:main": {
+      "prompts": 0,
+      "files": 0,
+      "added": 0,
+      "removed": 0,
+      "tokens": 0,
+      "usage": [],
+      "id": null,
+      "title": "main",
+      "current": false,
+      "createdAt": 0,
+      "pushedAt": null,
+      "commits": 0,
+      "uncommitted": 0,
+      "commitList": [],
+      "promptList": [],
+      "fileList": []
+    },
+    "marketing:b-9": {
+      "prompts": 6,
+      "files": 7,
+      "added": 15,
+      "removed": 4,
+      "tokens": 146220,
+      "usage": [
+        {
+          "model": "claude-opus-4.8",
+          "input": 16200,
+          "output": 2000,
+          "cached": 48000,
+          "requests": 2,
+          "prompts": 1
+        },
+        {
+          "model": "claude-sonnet-5.5",
+          "input": 14100,
+          "output": 2020,
+          "cached": 15200,
+          "requests": 6,
+          "prompts": 2
+        },
+        {
+          "model": "gpt-5.6",
+          "input": 14300,
+          "output": 1900,
+          "cached": 9800,
+          "requests": 4,
+          "prompts": 2
+        },
+        {
+          "model": "gemini-4",
+          "input": 6800,
+          "output": 900,
+          "cached": 15000,
+          "requests": 2,
+          "prompts": 1
+        }
+      ],
+      "id": "b-9",
+      "title": "Plan name on the project page",
+      "current": true,
+      "createdAt": 1794474000000,
+      "pushedAt": null,
+      "commits": 0,
+      "uncommitted": 6,
+      "commitList": [],
+      "promptList": [
+        {
+          "id": "211",
+          "text": "Shorten the plan names so each fits on one line in the pricing table.",
+          "source": "claude",
+          "at": 1794506700000,
+          "model": "claude-opus-4.8",
+          "tokens": 66200,
+          "files": 1,
+          "own": true,
+          "commit": null
+        },
+        {
+          "id": "210",
+          "text": "Write the changelog entry for batches.",
+          "source": "codex",
+          "at": 1794498300000,
+          "model": "gpt-5.6",
+          "tokens": 10100,
+          "files": 1,
+          "own": true,
+          "commit": null
+        },
+        {
+          "id": "209",
+          "text": "Export the logo as a 32px favicon.",
+          "source": "copilot",
+          "at": 1794492000000,
+          "model": "claude-sonnet-5.5",
+          "tokens": 4900,
+          "files": 1,
+          "own": true,
+          "commit": null
+        },
+        {
+          "id": "111",
+          "text": "Show the plan name beside the project title, so the app matches the pricing page.",
+          "source": "claude",
+          "at": 1794483900000,
+          "model": "claude-sonnet-5.5",
+          "tokens": 26420,
+          "files": 2,
+          "own": true,
+          "commit": null
+        },
+        {
+          "id": "208",
+          "text": "Add alt text to the screenshots on the pricing page.",
+          "source": "vscode",
+          "at": 1794481800000,
+          "model": "gpt-5.6",
+          "tokens": 15900,
+          "files": 1,
+          "own": true,
+          "commit": null
+        },
+        {
+          "id": "207",
+          "text": "Keep the hero headline on two lines on phones.",
+          "source": "antigravity",
+          "at": 1794474000000,
+          "model": null,
+          "tokens": 22700,
+          "files": 1,
+          "own": true,
+          "commit": null
+        }
+      ],
+      "fileList": [
+        {
+          "repo": "web",
+          "path": "components/plan-badge.tsx",
+          "added": 3,
+          "removed": 0,
+          "prompts": 1
+        },
+        {
+          "repo": "web",
+          "path": "app/projects/[project]/page.tsx",
+          "added": 1,
+          "removed": 0,
+          "prompts": 1
+        },
+        { "repo": "web", "path": "app/page.tsx", "added": 1, "removed": 1, "prompts": 1 },
+        { "repo": "web", "path": "app/pricing/page.tsx", "added": 1, "removed": 1, "prompts": 1 },
+        {
+          "repo": "design",
+          "path": "exports/favicon-32.svg",
+          "added": 3,
+          "removed": 0,
+          "prompts": 1
+        },
+        { "repo": "docs", "path": "changelog.md", "added": 4, "removed": 0, "prompts": 1 },
+        {
+          "repo": "web",
+          "path": "components/pricing-table.tsx",
+          "added": 2,
+          "removed": 2,
+          "prompts": 1
+        }
+      ]
+    },
+    "marketing:b-5": {
+      "prompts": 1,
+      "files": 2,
+      "added": 5,
+      "removed": 4,
+      "tokens": 65310,
+      "usage": [
+        {
+          "model": "claude-sonnet-5.5",
+          "input": 18640,
+          "output": 2910,
+          "cached": 36800,
+          "requests": 7,
+          "prompts": 1
+        },
+        {
+          "model": "gemini-4",
+          "input": 6120,
+          "output": 840,
+          "cached": 0,
+          "requests": 2,
+          "prompts": 1
+        }
+      ],
+      "id": "b-5",
+      "title": "Landing hero copy",
+      "current": false,
+      "createdAt": 1794308700000,
+      "pushedAt": null,
+      "commits": 0,
+      "uncommitted": 1,
+      "commitList": [],
+      "promptList": [
+        {
+          "id": "106",
+          "text": "Rewrite the landing hero so it says what OpenPrompt keeps: prompts, the lines they changed, and tokens per model. Keep it to one heading and one sentence.",
+          "source": "cursor",
+          "at": 1794308700000,
+          "model": null,
+          "tokens": 65310,
+          "files": 2,
+          "own": false,
+          "commit": null
+        }
+      ],
+      "fileList": [
+        { "repo": "web", "path": "app/page.tsx", "added": 3, "removed": 3, "prompts": 1 },
+        { "repo": "docs", "path": "overview.md", "added": 2, "removed": 1, "prompts": 1 }
+      ]
+    },
+    "marketing:b-3": {
+      "prompts": 1,
+      "files": 2,
+      "added": 5,
+      "removed": 0,
+      "tokens": 22760,
+      "usage": [
+        {
+          "model": "gemini-4",
+          "input": 9400,
+          "output": 1260,
+          "cached": 12100,
+          "requests": 3,
+          "prompts": 1
+        }
+      ],
+      "id": "b-3",
+      "title": "Pricing table tokens",
+      "current": false,
+      "createdAt": 1794057600000,
+      "pushedAt": null,
+      "commits": 0,
+      "uncommitted": 1,
+      "commitList": [],
+      "promptList": [
+        {
+          "id": "104",
+          "text": "Add the pricing table colors and spacing to the design notes so the site and the app use the same values.",
+          "source": "cursor",
+          "at": 1794057600000,
+          "model": null,
+          "tokens": 22760,
+          "files": 2,
+          "own": true,
+          "commit": null
+        }
+      ],
+      "fileList": [
+        { "repo": "design", "path": "tokens.md", "added": 2, "removed": 0, "prompts": 1 },
+        { "repo": "design", "path": "spacing.md", "added": 3, "removed": 0, "prompts": 1 }
+      ]
+    },
+    "marketing:main": {
+      "prompts": 0,
+      "files": 0,
+      "added": 0,
+      "removed": 0,
+      "tokens": 0,
+      "usage": [],
+      "id": null,
+      "title": "main",
+      "current": false,
+      "createdAt": 0,
+      "pushedAt": null,
+      "commits": 0,
+      "uncommitted": 0,
+      "commitList": [],
+      "promptList": [],
+      "fileList": []
+    }
+  },
+  "git": {
+    "/Users/you/code/web": {
+      "info": {
+        "folder": "/Users/you/code/web",
+        "isRepo": true,
+        "root": "/Users/you/code/web",
+        "prefix": "",
+        "branch": "main",
+        "upstream": "origin/main",
+        "remote": "https://github.com/shan/web",
+        "ahead": 1,
+        "behind": 0,
+        "changed": 9,
+        "staged": 0,
+        "untracked": 2,
+        "conflicted": 0,
+        "files": [
+          {
+            "path": "app/projects/[project]/batches.tsx",
+            "x": "?",
+            "y": "?",
+            "status": "added",
+            "staged": false,
+            "untracked": true,
+            "conflicted": false
+          },
+          {
+            "path": "app/projects/[project]/page.tsx",
+            "x": " ",
+            "y": "M",
+            "status": "modified",
+            "staged": false,
+            "untracked": false,
+            "conflicted": false
+          },
+          {
+            "path": "components/batch-list.tsx",
+            "x": " ",
+            "y": "M",
+            "status": "modified",
+            "staged": false,
+            "untracked": false,
+            "conflicted": false
+          },
+          {
+            "path": "components/batch-status.tsx",
+            "x": " ",
+            "y": "M",
+            "status": "modified",
+            "staged": false,
+            "untracked": false,
+            "conflicted": false
+          },
+          {
+            "path": "lib/batches.ts",
+            "x": " ",
+            "y": "M",
+            "status": "modified",
+            "staged": false,
+            "untracked": false,
+            "conflicted": false
+          },
+          {
+            "path": "components/plan-badge.tsx",
+            "x": "?",
+            "y": "?",
+            "status": "added",
+            "staged": false,
+            "untracked": true,
+            "conflicted": false
+          },
+          {
+            "path": "app/page.tsx",
+            "x": " ",
+            "y": "M",
+            "status": "modified",
+            "staged": false,
+            "untracked": false,
+            "conflicted": false
+          },
+          {
+            "path": "app/pricing/page.tsx",
+            "x": " ",
+            "y": "M",
+            "status": "modified",
+            "staged": false,
+            "untracked": false,
+            "conflicted": false
+          },
+          {
+            "path": "components/pricing-table.tsx",
+            "x": " ",
+            "y": "M",
+            "status": "modified",
+            "staged": false,
+            "untracked": false,
+            "conflicted": false
+          }
+        ],
+        "stashes": 0
+      },
+      "log": [
+        {
+          "hash": "a41c9e2000000000000000000000000000000000",
+          "short": "a41c9e2",
+          "author": "Shan",
+          "email": "shan@example.com",
+          "at": 1794475860000,
+          "refs": "HEAD -> main, origin/main",
+          "parents": ["f3b7c05000000000000000000000000000000000"],
+          "subject": "Split usage by model on the usage page",
+          "files": 1,
+          "added": 4,
+          "removed": 2,
+          "changes": [{ "path": "app/usage/page.tsx", "added": 4, "removed": 2 }]
+        },
+        {
+          "hash": "f3b7c05000000000000000000000000000000000",
+          "short": "f3b7c05",
+          "author": "Shan",
+          "email": "shan@example.com",
+          "at": 1794475320000,
+          "refs": "",
+          "parents": ["c9d3f10000000000000000000000000000000000"],
+          "subject": "Group usage rows by model",
+          "files": 1,
+          "added": 10,
+          "removed": 0,
+          "changes": [{ "path": "lib/usage.ts", "added": 10, "removed": 0 }]
+        },
+        {
+          "hash": "c9d3f10000000000000000000000000000000000",
+          "short": "c9d3f10",
+          "author": "Shan",
+          "email": "shan@example.com",
+          "at": 1794412200000,
+          "refs": "",
+          "parents": ["e5a7b63000000000000000000000000000000000"],
+          "subject": "Send signed-out visits to login",
+          "files": 2,
+          "added": 15,
+          "removed": 2,
+          "changes": [
+            { "path": "proxy.ts", "added": 13, "removed": 0 },
+            { "path": "app/protected/layout.tsx", "added": 2, "removed": 2 }
+          ]
+        },
+        {
+          "hash": "e5a7b63000000000000000000000000000000000",
+          "short": "e5a7b63",
+          "author": "Asha",
+          "email": "asha@example.com",
+          "at": 1794309480000,
+          "refs": "",
+          "parents": ["0e4d7a1000000000000000000000000000000000"],
+          "subject": "Say what OpenPrompt keeps in the hero",
+          "files": 1,
+          "added": 3,
+          "removed": 3,
+          "changes": [{ "path": "app/page.tsx", "added": 3, "removed": 3 }]
+        },
+        {
+          "hash": "0e4d7a1000000000000000000000000000000000",
+          "short": "0e4d7a1",
+          "author": "Shan",
+          "email": "shan@example.com",
+          "at": 1794129000000,
+          "refs": "",
+          "parents": [],
+          "subject": "Update dependencies",
+          "files": 2,
+          "added": 14,
+          "removed": 14,
+          "changes": []
+        }
+      ],
+      "branches": {
+        "current": "main",
+        "default": "main",
+        "local": [
+          {
+            "name": "main",
+            "upstream": "origin/main",
+            "at": "8 days ago",
+            "subject": "Split usage by model on the usage page"
+          },
+          {
+            "name": "landing-copy",
+            "upstream": "origin/landing-copy",
+            "at": "10 days ago",
+            "subject": "Say what OpenPrompt keeps in the hero"
+          }
+        ],
+        "remote": [
+          {
+            "name": "origin/landing-copy",
+            "at": "10 days ago",
+            "subject": "Say what OpenPrompt keeps in the hero"
+          }
+        ]
+      },
+      "diffs": {
+        "app/projects/[project]/batches.tsx": {
+          "path": "app/projects/[project]/batches.tsx",
+          "before": null,
+          "after": "import { getBatches } from \"@/lib/batches\"\n\nexport async function Batches({ project }: { project: string }) {\n  const batches = await getBatches(project)\n\n  return (\n    <ul>\n      {batches.map((batch) => (\n        <BatchRow key={batch.id} batch={batch} />\n      ))}\n    </ul>\n  )\n}\n"
+        },
+        "app/projects/[project]/page.tsx": {
+          "path": "app/projects/[project]/page.tsx",
+          "before": "      <h1>{project.name}</h1>\n",
+          "after": "      <h1>{project.name}</h1>\n      <PlanBadge plan={project.plan} />\n"
+        },
+        "components/batch-list.tsx": {
+          "path": "components/batch-list.tsx",
+          "before": "  if (!batches) {\n    return null;\n  }\n",
+          "after": "  if (!batches) {\n    return <BatchListSkeleton rows={3} />;\n  }\n"
+        },
+        "components/batch-status.tsx": {
+          "path": "components/batch-status.tsx",
+          "before": "  open: 'bg-green-100 text-green-800',\n  pushed: 'bg-blue-100 text-blue-800',\n};\n",
+          "after": "  open: 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300',\n  pushed: 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300',\n};\n"
+        },
+        "lib/batches.ts": {
+          "path": "lib/batches.ts",
+          "before": "  return rows;\n}\n",
+          "after": "  return rows.sort((a, b) => Number(b.main) - Number(a.main) || b.openedAt.localeCompare(a.openedAt));\n}\n"
+        },
+        "components/plan-badge.tsx": {
+          "path": "components/plan-badge.tsx",
+          "before": null,
+          "after": "export function PlanBadge({ plan }: { plan: string }) {\n  return <span className=\"rounded-full border px-2 text-xs\">{plan}</span>\n}\n"
+        },
+        "app/page.tsx": {
+          "path": "app/page.tsx",
+          "before": "        <h1 className=\"text-5xl\">Every prompt, kept with the code it changed</h1>\n",
+          "after": "        <h1 className=\"text-4xl sm:text-5xl\">Every prompt, kept with the code it changed</h1>\n"
+        },
+        "app/pricing/page.tsx": {
+          "path": "app/pricing/page.tsx",
+          "before": "      <Image src=\"/shots/usage.png\" alt=\"\" width={960} height={600} />\n",
+          "after": "      <Image src=\"/shots/usage.png\" alt=\"Usage by model for one project\" width={960} height={600} />\n"
+        },
+        "components/pricing-table.tsx": {
+          "path": "components/pricing-table.tsx",
+          "before": "  { name: 'Individual developer', seats: 1 },\n  { name: 'Small team, up to five seats', seats: 5 },\n];\n",
+          "after": "  { name: 'Solo', seats: 1 },\n  { name: 'Team', seats: 5 },\n];\n"
+        }
+      },
+      "commitDiffs": {
+        "a41c9e2000000000000000000000000000000000:app/usage/page.tsx": {
+          "path": "app/usage/page.tsx",
+          "before": "  const usage = await getUsage()\n  const total = usage.reduce((sum, row) => sum + row.tokens, 0)\n\n  return (\n    <section>\n      <Stat label=\"Tokens\" value={total} />\n    </section>\n",
+          "after": "  const usage = await getUsage()\n  const byModel = groupByModel(usage)\n\n  return (\n    <section>\n      {byModel.map((row) => (\n        <UsageRow key={row.model} row={row} />\n      ))}\n    </section>\n"
+        },
+        "f3b7c05000000000000000000000000000000000:lib/usage.ts": {
+          "path": "lib/usage.ts",
+          "before": "export type UsageRow = {\n  model: string\n  tokens: number\n}\n  return rows.reduce((sum, row) => sum + row.tokens, 0)\n}\n",
+          "after": "export type UsageRow = {\n  provider: string\n  model: string\n  tokens: number\n}\n  return rows.reduce((sum, row) => sum + row.tokens, 0)\n}\n\nexport function groupByModel(rows: UsageRow[]) {\n  const byModel = new Map<string, UsageRow>()\n  for (const row of rows) {\n    const seen = byModel.get(row.model)\n    byModel.set(row.model, { ...row, tokens: (seen?.tokens ?? 0) + row.tokens })\n  }\n  return [...byModel.values()]\n}\n"
+        },
+        "c9d3f10000000000000000000000000000000000:proxy.ts": {
+          "path": "proxy.ts",
+          "before": null,
+          "after": "import { NextResponse, type NextRequest } from \"next/server\"\n\nexport function proxy(request: NextRequest) {\n  const signedIn = request.cookies\n    .getAll()\n    .some((cookie) => cookie.name.includes(\"LastAuthUser\"))\n\n  if (signedIn) {\n    return NextResponse.next()\n  }\n\n  return NextResponse.redirect(new URL(\"/login\", request.url))\n}\n"
+        },
+        "c9d3f10000000000000000000000000000000000:app/protected/layout.tsx": {
+          "path": "app/protected/layout.tsx",
+          "before": "  const jar = await cookies()\n  const signedIn = jar.has(\"session\")\n\n  if (!signedIn) {\n    return null\n  }\n",
+          "after": "  const jar = await cookies()\n  const signedIn = jar.getAll().some((cookie) => cookie.name.includes(\"LastAuthUser\"))\n\n  if (!signedIn) {\n    redirect(\"/login\")\n  }\n"
+        },
+        "e5a7b63000000000000000000000000000000000:app/page.tsx": {
+          "path": "app/page.tsx",
+          "before": "            <CardTitle className=\"text-3xl tracking-tight sm:text-4xl\">\n              Build and keep your work on OpenPrompt\n            </CardTitle>\n            <CardDescription className=\"text-base\">\n              Sign in with your email, open your account, and come back to the\n              same place next time.\n            </CardDescription>\n",
+          "after": "            <CardTitle className=\"text-3xl tracking-tight sm:text-4xl\">\n              Keep every prompt with the lines it changed\n            </CardTitle>\n            <CardDescription className=\"text-base\">\n              OpenPrompt records what each prompt changed and how many tokens each\n              model used.\n            </CardDescription>\n"
+        }
+      }
+    },
+    "/Users/you/code/api": {
+      "info": {
+        "folder": "/Users/you/code/api",
+        "isRepo": true,
+        "root": "/Users/you/code/api",
+        "prefix": "",
+        "branch": "main",
+        "upstream": "origin/main",
+        "remote": "https://github.com/shan/api",
+        "ahead": 1,
+        "behind": 0,
+        "changed": 3,
+        "staged": 0,
+        "untracked": 2,
+        "conflicted": 0,
+        "files": [
+          {
+            "path": "src/batches.rs",
+            "x": "?",
+            "y": "?",
+            "status": "added",
+            "staged": false,
+            "untracked": true,
+            "conflicted": false
+          },
+          {
+            "path": "src/routes/batch.rs",
+            "x": " ",
+            "y": "M",
+            "status": "modified",
+            "staged": false,
+            "untracked": false,
+            "conflicted": false
+          },
+          {
+            "path": "tests/batch_order.rs",
+            "x": "?",
+            "y": "?",
+            "status": "added",
+            "staged": false,
+            "untracked": true,
+            "conflicted": false
+          }
+        ],
+        "stashes": 0
+      },
+      "log": [
+        {
+          "hash": "7be02d4000000000000000000000000000000000",
+          "short": "7be02d4",
+          "author": "Shan",
+          "email": "shan@example.com",
+          "at": 1794475860000,
+          "refs": "HEAD -> main, origin/main",
+          "parents": ["1d6e8fa000000000000000000000000000000000"],
+          "subject": "Return usage rows per model",
+          "files": 1,
+          "added": 5,
+          "removed": 2,
+          "changes": [{ "path": "src/usage.rs", "added": 5, "removed": 2 }]
+        },
+        {
+          "hash": "1d6e8fa000000000000000000000000000000000",
+          "short": "1d6e8fa",
+          "author": "Ravi",
+          "email": "ravi@example.com",
+          "at": 1794213720000,
+          "refs": "",
+          "parents": ["52f7a08000000000000000000000000000000000"],
+          "subject": "Store changed line ranges per prompt",
+          "files": 2,
+          "added": 17,
+          "removed": 1,
+          "changes": [
+            { "path": "src/changes.rs", "added": 14, "removed": 0 },
+            { "path": "src/db.rs", "added": 3, "removed": 1 }
+          ]
+        },
+        {
+          "hash": "52f7a08000000000000000000000000000000000",
+          "short": "52f7a08",
+          "author": "Shan",
+          "email": "shan@example.com",
+          "at": 1793898000000,
+          "refs": "",
+          "parents": [],
+          "subject": "Send prompt records with pit push",
+          "files": 2,
+          "added": 14,
+          "removed": 0,
+          "changes": [
+            { "path": "src/pit/push.rs", "added": 13, "removed": 0 },
+            { "path": "src/pit/mod.rs", "added": 1, "removed": 0 }
+          ]
+        }
+      ],
+      "branches": {
+        "current": "main",
+        "default": "main",
+        "local": [
+          {
+            "name": "main",
+            "upstream": "origin/main",
+            "at": "8 days ago",
+            "subject": "Return usage rows per model"
+          },
+          {
+            "name": "pit-push",
+            "upstream": "origin/pit-push",
+            "at": "15 days ago",
+            "subject": "Send prompt records with pit push"
+          }
+        ],
+        "remote": [
+          {
+            "name": "origin/pit-push",
+            "at": "15 days ago",
+            "subject": "Send prompt records with pit push"
+          }
+        ]
+      },
+      "diffs": {
+        "src/batches.rs": {
+          "path": "src/batches.rs",
+          "before": null,
+          "after": "pub struct Batch {\n    pub id: String,\n    pub project_id: String,\n    pub prompt_ids: Vec<String>,\n    pub commits: Vec<Commit>,\n}\n\npub fn list(project_id: &str) -> Vec<Batch> {\n    store::batches(project_id)\n}\n"
+        },
+        "src/routes/batch.rs": {
+          "path": "src/routes/batch.rs",
+          "before": "    let batch = store.batch(&project, &id).await?;\n    Ok(Json(batch.unwrap_or_default()))\n",
+          "after": "    let batch = store.batch(&project, &id).await?;\n    let batch = batch.ok_or(ApiError::NotFound(\"batch\"))?;\n    Ok(Json(batch))\n"
+        },
+        "tests/batch_order.rs": {
+          "path": "tests/batch_order.rs",
+          "before": null,
+          "after": "#[tokio::test]\nasync fn pushed_batch_keeps_commit_order() {\n    let app = TestApp::new().await;\n    let batch = app.push_batch(&[\"first\", \"second\"]).await;\n    assert_eq!(batch.commit_messages(), [\"first\", \"second\"]);\n}\n"
+        }
+      },
+      "commitDiffs": {
+        "7be02d4000000000000000000000000000000000:src/usage.rs": {
+          "path": "src/usage.rs",
+          "before": "    let rows = store.usage_for(prompt_id).await?;\n    let total: i64 = rows.iter().map(|r| r.tokens).sum();\n    Ok(Json(json!({ \"tokens\": total })))\n}\n",
+          "after": "    let rows = store.usage_for(prompt_id).await?;\n    let models: Vec<ModelUsage> = rows\n        .into_iter()\n        .map(|r| ModelUsage { provider: r.provider, model: r.model, tokens: r.tokens })\n        .collect();\n    Ok(Json(json!({ \"models\": models })))\n}\n"
+        },
+        "1d6e8fa000000000000000000000000000000000:src/changes.rs": {
+          "path": "src/changes.rs",
+          "before": null,
+          "after": "use serde::Serialize;\n\n#[derive(Serialize)]\npub struct LineRange {\n    pub start: u32,\n    pub end: u32,\n}\n\n#[derive(Serialize)]\npub struct FileChange {\n    pub path: String,\n    pub added: Vec<LineRange>,\n    pub removed: Vec<LineRange>,\n}\n"
+        },
+        "1d6e8fa000000000000000000000000000000000:src/db.rs": {
+          "path": "src/db.rs",
+          "before": "        \"CREATE TABLE IF NOT EXISTS prompt_files (\n            prompt_id TEXT NOT NULL,\n            path TEXT NOT NULL\n        )\",\n",
+          "after": "        \"CREATE TABLE IF NOT EXISTS prompt_files (\n            prompt_id TEXT NOT NULL,\n            path TEXT NOT NULL,\n            added TEXT NOT NULL DEFAULT '[]',\n            removed TEXT NOT NULL DEFAULT '[]'\n        )\",\n"
+        },
+        "52f7a08000000000000000000000000000000000:src/pit/push.rs": {
+          "path": "src/pit/push.rs",
+          "before": null,
+          "after": "use crate::changes::FileChange;\nuse crate::usage::ModelUsage;\n\npub struct PromptRecord {\n    pub prompt: String,\n    pub files: Vec<FileChange>,\n    pub usage: Vec<ModelUsage>,\n}\n\npub async fn push(remote: &Remote, commits: &[Commit]) -> Result<PushSummary> {\n    let records = commits.iter().map(PromptRecord::for_commit).collect::<Vec<_>>();\n    remote.send(commits, &records).await\n}\n"
+        },
+        "52f7a08000000000000000000000000000000000:src/pit/mod.rs": {
+          "path": "src/pit/mod.rs",
+          "before": "pub mod fetch;\npub mod pull;\n",
+          "after": "pub mod fetch;\npub mod pull;\npub mod push;\n"
+        }
+      }
+    },
+    "/Users/you/code/docs": {
+      "info": {
+        "folder": "/Users/you/code/docs",
+        "isRepo": true,
+        "root": "/Users/you/code/docs",
+        "prefix": "",
+        "branch": "main",
+        "upstream": "origin/main",
+        "remote": "https://github.com/shan/docs",
+        "ahead": 0,
+        "behind": 0,
+        "changed": 2,
+        "staged": 0,
+        "untracked": 0,
+        "conflicted": 0,
+        "files": [
+          {
+            "path": "api/batches.md",
+            "x": " ",
+            "y": "M",
+            "status": "modified",
+            "staged": false,
+            "untracked": false,
+            "conflicted": false
+          },
+          {
+            "path": "changelog.md",
+            "x": " ",
+            "y": "M",
+            "status": "modified",
+            "staged": false,
+            "untracked": false,
+            "conflicted": false
+          }
+        ],
+        "stashes": 0
+      },
+      "log": [
+        {
+          "hash": "3f8a1c7000000000000000000000000000000000",
+          "short": "3f8a1c7",
+          "author": "Asha",
+          "email": "asha@example.com",
+          "at": 1794309480000,
+          "refs": "HEAD -> main, origin/main",
+          "parents": ["b27c4d9000000000000000000000000000000000"],
+          "subject": "Match the overview to the landing copy",
+          "files": 1,
+          "added": 2,
+          "removed": 1,
+          "changes": [{ "path": "overview.md", "added": 2, "removed": 1 }]
+        },
+        {
+          "hash": "b27c4d9000000000000000000000000000000000",
+          "short": "b27c4d9",
+          "author": "Ravi",
+          "email": "ravi@example.com",
+          "at": 1794213720000,
+          "refs": "",
+          "parents": ["d90f2b6000000000000000000000000000000000"],
+          "subject": "Describe the file and line record",
+          "files": 1,
+          "added": 6,
+          "removed": 0,
+          "changes": [{ "path": "changes.md", "added": 6, "removed": 0 }]
+        },
+        {
+          "hash": "d90f2b6000000000000000000000000000000000",
+          "short": "d90f2b6",
+          "author": "Unknown",
+          "email": "someone@example.com",
+          "at": 1793959920000,
+          "refs": "",
+          "parents": ["6c1b9e4000000000000000000000000000000000"],
+          "subject": "Explain stats for shared repos",
+          "files": 1,
+          "added": 6,
+          "removed": 0,
+          "changes": []
+        },
+        {
+          "hash": "6c1b9e4000000000000000000000000000000000",
+          "short": "6c1b9e4",
+          "author": "Shan",
+          "email": "shan@example.com",
+          "at": 1793898000000,
+          "refs": "",
+          "parents": [],
+          "subject": "Document pit push",
+          "files": 1,
+          "added": 1,
+          "removed": 0,
+          "changes": [{ "path": "pit.md", "added": 1, "removed": 0 }]
+        }
+      ],
+      "branches": {
+        "current": "main",
+        "default": "main",
+        "local": [
+          {
+            "name": "main",
+            "upstream": "origin/main",
+            "at": "10 days ago",
+            "subject": "Match the overview to the landing copy"
+          }
+        ],
+        "remote": [
+          {
+            "name": "origin/main",
+            "at": "10 days ago",
+            "subject": "Match the overview to the landing copy"
+          }
+        ]
+      },
+      "diffs": {
+        "api/batches.md": {
+          "path": "api/batches.md",
+          "before": "A batch belongs to one project.\n",
+          "after": "A batch belongs to one project.\n\n`status` is `open`, `committed` or `pushed`. A batch is open until its first commit.\n"
+        },
+        "changelog.md": {
+          "path": "changelog.md",
+          "before": "# Changelog\n",
+          "after": "# Changelog\n\n## November 2026\n\n- Batches: group a piece of work like a branch, and commit it as you go.\n"
+        }
+      },
+      "commitDiffs": {
+        "3f8a1c7000000000000000000000000000000000:overview.md": {
+          "path": "overview.md",
+          "before": "# OpenPrompt overview\n\nOpenPrompt keeps prompts and projects.\n",
+          "after": "# OpenPrompt overview\n\nOpenPrompt is a desktop app. It keeps the prompts a person writes, the projects\nthey create, and the repos they add.\n"
+        },
+        "b27c4d9000000000000000000000000000000000:changes.md": {
+          "path": "changes.md",
+          "before": null,
+          "after": "# Changes\n\nFor each prompt, the app records the change that followed it.\n\n- Which files changed\n- Which lines changed in those files\n"
+        },
+        "6c1b9e4000000000000000000000000000000000:pit.md": {
+          "path": "pit.md",
+          "before": "- pit fetch downloads new commits and their prompt records.\n- pit pull fetches, then updates the working branch.\n",
+          "after": "- pit fetch downloads new commits and their prompt records.\n- pit pull fetches, then updates the working branch.\n- pit push uploads commits with their prompts, changed lines, and token usage.\n"
+        }
+      }
+    },
+    "/Users/you/code/design": {
+      "info": {
+        "folder": "/Users/you/code/design",
+        "isRepo": true,
+        "root": "/Users/you/code/design",
+        "prefix": "",
+        "branch": "main",
+        "upstream": "origin/main",
+        "remote": "https://github.com/shan/design",
+        "ahead": 0,
+        "behind": 0,
+        "changed": 1,
+        "staged": 0,
+        "untracked": 1,
+        "conflicted": 0,
+        "files": [
+          {
+            "path": "exports/favicon-32.svg",
+            "x": "?",
+            "y": "?",
+            "status": "added",
+            "staged": false,
+            "untracked": true,
+            "conflicted": false
+          }
+        ],
+        "stashes": 0
+      },
+      "log": [
+        {
+          "hash": "8ac5e31000000000000000000000000000000000",
+          "short": "8ac5e31",
+          "author": "Shan",
+          "email": "shan@example.com",
+          "at": 1794058200000,
+          "refs": "HEAD -> main, origin/main",
+          "parents": [],
+          "subject": "Add pricing table tokens",
+          "files": 2,
+          "added": 5,
+          "removed": 0,
+          "changes": [
+            { "path": "tokens.md", "added": 2, "removed": 0 },
+            { "path": "spacing.md", "added": 3, "removed": 0 }
+          ]
+        }
+      ],
+      "branches": {
+        "current": "main",
+        "default": "main",
+        "local": [
+          {
+            "name": "main",
+            "upstream": "origin/main",
+            "at": "13 days ago",
+            "subject": "Add pricing table tokens"
+          }
+        ],
+        "remote": [
+          { "name": "origin/main", "at": "13 days ago", "subject": "Add pricing table tokens" }
+        ]
+      },
+      "diffs": {
+        "exports/favicon-32.svg": {
+          "path": "exports/favicon-32.svg",
+          "before": null,
+          "after": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\" viewBox=\"0 0 32 32\">\n  <circle cx=\"16\" cy=\"16\" r=\"15\" fill=\"#1f2328\" />\n</svg>\n"
+        }
+      },
+      "commitDiffs": {
+        "8ac5e31000000000000000000000000000000000:tokens.md": {
+          "path": "tokens.md",
+          "before": "| border | oklch(1 0 0 / 10%) |\n",
+          "after": "| border | oklch(1 0 0 / 10%) |\n| pricing-highlight | oklch(0.922 0 0) |\n| pricing-muted | oklch(0.269 0 0) |\n"
+        },
+        "8ac5e31000000000000000000000000000000000:spacing.md": {
+          "path": "spacing.md",
+          "before": null,
+          "after": "# Spacing\n\nPricing columns use a 24px gap and 16px inner padding.\n"
+        }
+      }
+    },
+    "/Users/you/code/scripts": {
+      "info": {
+        "folder": "/Users/you/code/scripts",
+        "isRepo": true,
+        "root": "/Users/you/code/scripts",
+        "prefix": "",
+        "branch": "main",
+        "upstream": "origin/main",
+        "remote": "https://github.com/shan/scripts",
+        "ahead": 1,
+        "behind": 0,
+        "changed": 0,
+        "staged": 0,
+        "untracked": 0,
+        "conflicted": 0,
+        "files": [],
+        "stashes": 0
+      },
+      "log": [
+        {
+          "hash": "d2f47a8000000000000000000000000000000000",
+          "short": "d2f47a8",
+          "author": "Shan",
+          "email": "shan@example.com",
+          "at": 1794557700000,
+          "refs": "HEAD -> main, origin/main",
+          "parents": ["5b1c9e4000000000000000000000000000000000"],
+          "subject": "Rotate logs weekly",
+          "files": 1,
+          "added": 9,
+          "removed": 2,
+          "changes": []
+        },
+        {
+          "hash": "5b1c9e4000000000000000000000000000000000",
+          "short": "5b1c9e4",
+          "author": "Shan",
+          "email": "shan@example.com",
+          "at": 1793983200000,
+          "refs": "",
+          "parents": [],
+          "subject": "Add backup script",
+          "files": 2,
+          "added": 41,
+          "removed": 0,
+          "changes": []
+        }
+      ],
+      "branches": {
+        "current": "main",
+        "default": "main",
+        "local": [
+          {
+            "name": "main",
+            "upstream": "origin/main",
+            "at": "7 days ago",
+            "subject": "Rotate logs weekly"
+          }
+        ],
+        "remote": []
+      },
+      "diffs": {},
+      "commitDiffs": {}
+    }
+  },
+  "gitProject": {
+    "pithub": {
+      "repos": [
+        {
+          "folder": "/Users/you/code/web",
+          "isRepo": true,
+          "root": "/Users/you/code/web",
+          "prefix": "",
+          "branch": "main",
+          "upstream": "origin/main",
+          "remote": "https://github.com/shan/web",
+          "ahead": 1,
+          "behind": 0,
+          "changed": 9,
+          "staged": 0,
+          "untracked": 2,
+          "conflicted": 0,
+          "files": [
+            {
+              "path": "app/projects/[project]/batches.tsx",
+              "x": "?",
+              "y": "?",
+              "status": "added",
+              "staged": false,
+              "untracked": true,
+              "conflicted": false
+            },
+            {
+              "path": "app/projects/[project]/page.tsx",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            },
+            {
+              "path": "components/batch-list.tsx",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            },
+            {
+              "path": "components/batch-status.tsx",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            },
+            {
+              "path": "lib/batches.ts",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            },
+            {
+              "path": "components/plan-badge.tsx",
+              "x": "?",
+              "y": "?",
+              "status": "added",
+              "staged": false,
+              "untracked": true,
+              "conflicted": false
+            },
+            {
+              "path": "app/page.tsx",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            },
+            {
+              "path": "app/pricing/page.tsx",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            },
+            {
+              "path": "components/pricing-table.tsx",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            }
+          ],
+          "stashes": 0
+        },
+        {
+          "folder": "/Users/you/code/api",
+          "isRepo": true,
+          "root": "/Users/you/code/api",
+          "prefix": "",
+          "branch": "main",
+          "upstream": "origin/main",
+          "remote": "https://github.com/shan/api",
+          "ahead": 1,
+          "behind": 0,
+          "changed": 3,
+          "staged": 0,
+          "untracked": 2,
+          "conflicted": 0,
+          "files": [
+            {
+              "path": "src/batches.rs",
+              "x": "?",
+              "y": "?",
+              "status": "added",
+              "staged": false,
+              "untracked": true,
+              "conflicted": false
+            },
+            {
+              "path": "src/routes/batch.rs",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            },
+            {
+              "path": "tests/batch_order.rs",
+              "x": "?",
+              "y": "?",
+              "status": "added",
+              "staged": false,
+              "untracked": true,
+              "conflicted": false
+            }
+          ],
+          "stashes": 0
+        },
+        {
+          "folder": "/Users/you/code/docs",
+          "isRepo": true,
+          "root": "/Users/you/code/docs",
+          "prefix": "",
+          "branch": "main",
+          "upstream": "origin/main",
+          "remote": "https://github.com/shan/docs",
+          "ahead": 0,
+          "behind": 0,
+          "changed": 2,
+          "staged": 0,
+          "untracked": 0,
+          "conflicted": 0,
+          "files": [
+            {
+              "path": "api/batches.md",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            },
+            {
+              "path": "changelog.md",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            }
+          ],
+          "stashes": 0
+        }
+      ],
+      "repoCount": 3,
+      "changed": 14,
+      "staged": 0,
+      "untracked": 4,
+      "ahead": 2,
+      "behind": 0
+    },
+    "marketing": {
+      "repos": [
+        {
+          "folder": "/Users/you/code/web",
+          "isRepo": true,
+          "root": "/Users/you/code/web",
+          "prefix": "",
+          "branch": "main",
+          "upstream": "origin/main",
+          "remote": "https://github.com/shan/web",
+          "ahead": 1,
+          "behind": 0,
+          "changed": 9,
+          "staged": 0,
+          "untracked": 2,
+          "conflicted": 0,
+          "files": [
+            {
+              "path": "app/projects/[project]/batches.tsx",
+              "x": "?",
+              "y": "?",
+              "status": "added",
+              "staged": false,
+              "untracked": true,
+              "conflicted": false
+            },
+            {
+              "path": "app/projects/[project]/page.tsx",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            },
+            {
+              "path": "components/batch-list.tsx",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            },
+            {
+              "path": "components/batch-status.tsx",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            },
+            {
+              "path": "lib/batches.ts",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            },
+            {
+              "path": "components/plan-badge.tsx",
+              "x": "?",
+              "y": "?",
+              "status": "added",
+              "staged": false,
+              "untracked": true,
+              "conflicted": false
+            },
+            {
+              "path": "app/page.tsx",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            },
+            {
+              "path": "app/pricing/page.tsx",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            },
+            {
+              "path": "components/pricing-table.tsx",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            }
+          ],
+          "stashes": 0
+        },
+        {
+          "folder": "/Users/you/code/docs",
+          "isRepo": true,
+          "root": "/Users/you/code/docs",
+          "prefix": "",
+          "branch": "main",
+          "upstream": "origin/main",
+          "remote": "https://github.com/shan/docs",
+          "ahead": 0,
+          "behind": 0,
+          "changed": 2,
+          "staged": 0,
+          "untracked": 0,
+          "conflicted": 0,
+          "files": [
+            {
+              "path": "api/batches.md",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            },
+            {
+              "path": "changelog.md",
+              "x": " ",
+              "y": "M",
+              "status": "modified",
+              "staged": false,
+              "untracked": false,
+              "conflicted": false
+            }
+          ],
+          "stashes": 0
+        },
+        {
+          "folder": "/Users/you/code/design",
+          "isRepo": true,
+          "root": "/Users/you/code/design",
+          "prefix": "",
+          "branch": "main",
+          "upstream": "origin/main",
+          "remote": "https://github.com/shan/design",
+          "ahead": 0,
+          "behind": 0,
+          "changed": 1,
+          "staged": 0,
+          "untracked": 1,
+          "conflicted": 0,
+          "files": [
+            {
+              "path": "exports/favicon-32.svg",
+              "x": "?",
+              "y": "?",
+              "status": "added",
+              "staged": false,
+              "untracked": true,
+              "conflicted": false
+            }
+          ],
+          "stashes": 0
+        }
+      ],
+      "repoCount": 3,
+      "changed": 12,
+      "staged": 0,
+      "untracked": 3,
+      "ahead": 1,
+      "behind": 0
+    }
+  },
+  "monitoring": {
+    "": {
+      "granted": true,
+      "engine": true,
+      "tools": [
+        { "id": "claude", "found": true, "on": true, "prompts": 7, "lastAt": 1794506700000 },
+        { "id": "cursor", "found": true, "on": true, "prompts": 6, "lastAt": 1794504000000 },
+        { "id": "codex", "found": true, "on": true, "prompts": 2, "lastAt": 1794498300000 },
+        { "id": "antigravity", "found": true, "on": true, "prompts": 2, "lastAt": 1794474000000 },
+        { "id": "vscode", "found": true, "on": true, "prompts": 2, "lastAt": 1794481800000 },
+        { "id": "copilot", "found": true, "on": true, "prompts": 2, "lastAt": 1794492000000 }
+      ]
+    },
+    "pithub": {
+      "granted": true,
+      "engine": true,
+      "tools": [
+        { "id": "claude", "found": true, "on": true, "prompts": 5, "lastAt": 1794490200000 },
+        { "id": "cursor", "found": true, "on": true, "prompts": 4, "lastAt": 1794504000000 },
+        { "id": "codex", "found": true, "on": true, "prompts": 1, "lastAt": 1794485700000 },
+        { "id": "antigravity", "found": true, "on": true, "prompts": 1, "lastAt": 1794471000000 },
+        { "id": "vscode", "found": true, "on": true, "prompts": 1, "lastAt": 1794475500000 },
+        { "id": "copilot", "found": true, "on": true, "prompts": 1, "lastAt": 1794480000000 }
+      ]
+    },
+    "marketing": {
+      "granted": true,
+      "engine": true,
+      "tools": [
+        { "id": "claude", "found": true, "on": true, "prompts": 2, "lastAt": 1794506700000 },
+        { "id": "cursor", "found": true, "on": true, "prompts": 2, "lastAt": 1794308700000 },
+        { "id": "codex", "found": true, "on": true, "prompts": 1, "lastAt": 1794498300000 },
+        { "id": "antigravity", "found": true, "on": true, "prompts": 1, "lastAt": 1794474000000 },
+        { "id": "vscode", "found": true, "on": true, "prompts": 1, "lastAt": 1794481800000 },
+        { "id": "copilot", "found": true, "on": true, "prompts": 1, "lastAt": 1794492000000 }
+      ]
+    }
+  }
+}

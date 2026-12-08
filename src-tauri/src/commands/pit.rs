@@ -1,7 +1,7 @@
 //! A project's Batches pane: the pit commands, one project at a time (`pit.rs`).
 //! None of them reads or runs git.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 
 /// Heard by every window when a batch was made, switched or deleted, so an
@@ -66,6 +66,34 @@ pub fn pit_commit(
     message: String,
 ) -> Result<Value, String> {
     crate::pit::commit(&project_id, batch_id.as_deref(), &message)
+}
+
+/// A message for `pit commit`: written by the model on Pithub from the
+/// batch's prompts in no commit yet and the lines they changed, or the first
+/// of those prompts when Pithub does not answer. No `batch_id` is main.
+#[tauri::command(async)]
+pub fn pit_suggest_commit(project_id: String, batch_id: Option<String>) -> Result<Value, String> {
+    let (prompts, diff) = crate::pit::commit_brief(&project_id, batch_id.as_deref())?;
+    if prompts.is_empty() {
+        return Err("Nothing to commit: every prompt of this batch is in a commit.".into());
+    }
+    let reply = |message: String, source: &str, why: &str| json!({ "message": message, "prompts": prompts.len(), "source": source, "error": why });
+    match crate::hosted::pit_commit_message(&prompts, &diff) {
+        Ok(message) => Ok(reply(message, "api", "")),
+        Err(why) => {
+            super::log_line(&format!("pit commit: {why}, using the prompts"));
+            // The first that has a first line: a prompt copied from another
+            // device can come without its text, and an empty message is none.
+            match prompts
+                .iter()
+                .map(|p| super::repo::subject(p))
+                .find(|s| !s.is_empty())
+            {
+                Some(message) => Ok(reply(message, "prompts", &why)),
+                None => Err(why),
+            }
+        }
+    }
 }
 
 /// Undo a commit. Its prompts are in no commit again.

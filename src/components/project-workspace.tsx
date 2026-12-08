@@ -192,10 +192,9 @@ type Props = {
   /** Opens Settings on the section where capture is switched. */
   onOpenCaptureSettings: () => void;
   onSelectProject: (id: string) => void;
-  onCreateProject: (name: string, folders: string[]) => void;
   onOpenContext: (id: string) => void;
   prompts: (Prompt & { project: string })[];
-  /** Unfiltered - the thread's count and its delete cover every capture, whatever the filter. */
+  /** Unfiltered - the thread's count and its delete go by these, whatever the View filter hides. */
   allPrompts: (Prompt & { project: string })[];
   tab: WorkspaceTab;
   onTab: (t: WorkspaceTab) => void;
@@ -234,7 +233,6 @@ export function ProjectWorkspace({
   onView,
   onOpenCaptureSettings,
   onSelectProject,
-  onCreateProject,
   onOpenContext,
   prompts,
   allPrompts,
@@ -264,6 +262,9 @@ export function ProjectWorkspace({
   const reposSide = side === 'repos';
   const hasProject = project.id !== '';
   const [folder, setFolder] = React.useState(folders[0] ?? '');
+  /** The repository open now, for a git answer that arrives after another was picked. */
+  const folderRef = React.useRef(folder);
+  folderRef.current = folder;
   const [info, setInfo] = React.useState<GitInfo | null>(null);
   const [repoStatuses, setRepoStatuses] = React.useState<RepoMenuStatus[]>([]);
   const repoStatusGen = React.useRef(0);
@@ -368,7 +369,6 @@ export function ProjectWorkspace({
     open: projectPickerOpen,
     onOpenChange: setProjectPickerOpen,
     onSelect: onSelectProject,
-    onCreate: onCreateProject,
     onNew: () => onNewProject(),
     onOpenContext,
     sidebarWidthPx: sidebarWidth,
@@ -501,6 +501,10 @@ export function ProjectWorkspace({
   }, [folderKey]);
 
   const refresh = React.useCallback(() => {
+    // A push or fetch can end after another repository was picked: its state
+    // must not be shown as that one's.
+    const current = () => folderRef.current === folder;
+    if (!current()) return;
     if (!folder) {
       setInfo(null);
       setBranches(null);
@@ -508,14 +512,14 @@ export function ProjectWorkspace({
       return;
     }
     gitInfo(folder)
-      .then(setInfo)
-      .catch(() => setInfo(null));
+      .then(i => current() && setInfo(i))
+      .catch(() => current() && setInfo(null));
     gitBranches(folder)
-      .then(setBranches)
-      .catch(() => setBranches(null));
+      .then(b => current() && setBranches(b))
+      .catch(() => current() && setBranches(null));
     gitLog(folder, 50)
-      .then(setCommits)
-      .catch(() => setCommits([]));
+      .then(c => current() && setCommits(c))
+      .catch(() => current() && setCommits([]));
   }, [folder]);
 
   React.useEffect(() => {
@@ -648,7 +652,7 @@ export function ProjectWorkspace({
   // Captures show the batch checked out in the Batches pane, and only it: another batch is
   // seen by checking it out there. Until pit answers, no batch is filtered out.
   const [pit, setPit] = React.useState<PitStatus | null>(null);
-  /** Bumped after a checkout from the toolbar, so the status is read again. */
+  /** Bumped after a checkout from the toolbar or a change in the Batches pane, so the status is read again. */
   const [pitRev, setPitRev] = React.useState(0);
   React.useEffect(() => setPit(null), [project.id]);
   React.useEffect(() => {
@@ -681,15 +685,42 @@ export function ProjectWorkspace({
     };
   })();
 
-  /** The session's captures, narrowed by the filter and batch - the session list stays whole. */
-  const shownIds = React.useMemo(() => new Set(prompts.map(p => p.id)), [prompts]);
-  const ideTurnOrder = React.useMemo(
+  /** The captures of the batch the pane shows, whatever the View filter hides: what Delete removes. */
+  const batchCaptures = React.useMemo(
     () =>
       (activeSession?.items ?? []).filter(
-        p => shownIds.has(p.id) && (captureBatch === null || (p.batch ?? '') === captureBatch)
+        p => captureBatch === null || (p.batch ?? '') === captureBatch
       ),
-    [activeSession, shownIds, captureBatch]
+    [activeSession, captureBatch]
   );
+  /** …narrowed by the filter - the session list stays whole. */
+  const shownIds = React.useMemo(() => new Set(prompts.map(p => p.id)), [prompts]);
+  const ideTurnOrder = React.useMemo(
+    () => batchCaptures.filter(p => shownIds.has(p.id)),
+    [batchCaptures, shownIds]
+  );
+  /** The delete dialog's words, counted from the list its button deletes. */
+  const captureDelete = (() => {
+    const n = batchCaptures.length;
+    const count = `${n} prompt${n === 1 ? '' : 's'}`;
+    const hidden = n - ideTurnOrder.length;
+    const name = captureBatch || 'main';
+    return {
+      title: captureBatch === null ? 'Delete all captures' : `Delete the captures in ${name}`,
+      description: [
+        captureBatch === null
+          ? `Removes ${count}.`
+          : `Removes ${count} in ${name}, the checked-out batch. Other batches keep theirs.`,
+        hidden > 0
+          ? `${hidden} of them ${hidden === 1 ? 'is' : 'are'} hidden by the View filter.`
+          : '',
+        hasOlder ? 'Earlier prompts not loaded here yet stay.' : '',
+        'Your files stay as they are.',
+      ]
+        .filter(Boolean)
+        .join(' '),
+    };
+  })();
 
   const files = info?.files ?? [];
   const staged = files.filter(f => f.staged && !f.untracked);
@@ -911,10 +942,11 @@ export function ProjectWorkspace({
     onCompare: (name: string) => {
       if (!branch) return;
       setCompare('loading');
+      // Closed while it was counting, the dialog stays closed.
       gitCompare(folder, branch, name)
-        .then(setCompare)
+        .then(c => setCompare(now => (now === 'loading' ? c : now)))
         .catch(e => {
-          setCompare(null);
+          setCompare(now => (now === 'loading' ? null : now));
           toast.error(String(e));
         });
     },
@@ -976,7 +1008,7 @@ export function ProjectWorkspace({
           variant="ghost"
           size="sm"
           className="h-7 gap-1.5 rounded-sm px-2 text-sm font-normal text-muted-foreground hover:text-destructive"
-          title="Delete all captures"
+          title={captureDelete.title}
           onClick={() => setConfirmCaptureDelete(activeSession.id)}
         >
           <Trash2Icon className="size-3.5" />
@@ -1121,7 +1153,6 @@ export function ProjectWorkspace({
                         }
                       >
                         <ToolbarSegment
-                          compact
                           label="Current branch"
                           className="pointer-events-none w-full"
                         >
@@ -1251,11 +1282,7 @@ export function ProjectWorkspace({
                       title="git fetch --all --prune"
                       onClick={() => run('fetch', () => gitAction(folder, 'fetch'), 'Fetched')}
                     >
-                      <ToolbarSegment
-                        compact
-                        label="Fetch origin"
-                        className="pointer-events-none w-full"
-                      >
+                      <ToolbarSegment label="Fetch origin" className="pointer-events-none w-full">
                         <RadarIcon className="size-4 shrink-0 opacity-70" />
                         <span className="min-w-0 flex-1 truncate max-sm:hidden">
                           {busy === 'fetch' ? 'Fetching…' : 'Fetch origin'}
@@ -1281,11 +1308,7 @@ export function ProjectWorkspace({
                         title={`Pull ${info.behind ?? 0} commit(s) from origin`}
                         onClick={() => run('pull', () => gitAction(folder, 'pull'), 'Pulled')}
                       >
-                        <ToolbarSegment
-                          compact
-                          label="Pull origin"
-                          className="pointer-events-none w-full"
-                        >
+                        <ToolbarSegment label="Pull origin" className="pointer-events-none w-full">
                           <InboxIcon className="size-4 shrink-0 opacity-70" />
                           <span className="truncate">
                             {busy === 'pull'
@@ -1330,11 +1353,7 @@ export function ProjectWorkspace({
                           );
                         }}
                       >
-                        <ToolbarSegment
-                          compact
-                          label="Push origin"
-                          className="pointer-events-none w-full"
-                        >
+                        <ToolbarSegment label="Push origin" className="pointer-events-none w-full">
                           <SendIcon className="size-4 shrink-0 opacity-70" />
                           <span className="truncate">
                             {busy === 'push'
@@ -1364,7 +1383,6 @@ export function ProjectWorkspace({
                         onClick={createPullRequest}
                       >
                         <ToolbarSegment
-                          compact
                           label="Pull request"
                           className="pointer-events-none w-full min-w-0"
                         >
@@ -1380,7 +1398,7 @@ export function ProjectWorkspace({
                 </>
               ) : folders.length > 0 && info && !isRepo ? (
                 <ToolbarSegmentCell width="segment" className="text-muted-foreground">
-                  <ToolbarSegment compact label="Repository" className="pointer-events-none w-full">
+                  <ToolbarSegment label="Repository" className="pointer-events-none w-full">
                     {/* A missing folder also reports "not a repository" —
                         saying so would send the user looking for the wrong thing. */}
                     <span
@@ -1441,7 +1459,7 @@ export function ProjectWorkspace({
                     title="Read your tools' sessions again and add any prompts, file changes or usage that were missed"
                     onClick={onRescan}
                   >
-                    <ToolbarSegment compact label="Rescan" className="pointer-events-none">
+                    <ToolbarSegment label="Rescan" className="pointer-events-none">
                       <RefreshCwIcon
                         className={cn('size-4 shrink-0 opacity-70', scanning && 'animate-spin')}
                       />
@@ -1875,10 +1893,15 @@ export function ProjectWorkspace({
                     )}
                   >
                     <BatchesPane
+                      key={project.id}
                       projectId={project.id}
                       others={projects.filter(p => p.id !== project.id)}
                       onOpenPrompt={openPromptFromBatch}
-                      onChanged={refresh}
+                      onChanged={() => {
+                        // Captures and the sidebar's counts: a prompt changed batch or project.
+                        onPromptReverted();
+                        setPitRev(n => n + 1);
+                      }}
                       toolbar={batchesBar}
                     />
                   </div>
@@ -1889,6 +1912,7 @@ export function ProjectWorkspace({
                     className={cn('min-h-0 min-w-0 flex-1 flex-col', usageOpen ? 'flex' : 'hidden')}
                   >
                     <UsagePane
+                      key={project.id}
                       projectId={project.id}
                       onOpenPrompt={openPromptFromUsage}
                       checkedOut={captureBatch}
@@ -1958,10 +1982,8 @@ export function ProjectWorkspace({
         >
           <AlertDialogContent className="data-[size=default]:sm:max-w-md">
             <AlertDialogHeader>
-              <AlertDialogTitle>Delete all captures?</AlertDialogTitle>
-              <AlertDialogDescription>
-                Removes every prompt here. Your files stay as they are.
-              </AlertDialogDescription>
+              <AlertDialogTitle>{captureDelete.title}?</AlertDialogTitle>
+              <AlertDialogDescription>{captureDelete.description}</AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
@@ -1971,8 +1993,9 @@ export function ProjectWorkspace({
                   e.preventDefault();
                   const target = captureSessions.find(x => x.id === confirmCaptureDelete);
                   setConfirmCaptureDelete(null);
-                  if (!target) return;
-                  deletePrompts(target.items.map(x => x.id))
+                  // Only the batch the pane shows: the others' prompts are not in sight here.
+                  if (!target || batchCaptures.length === 0) return;
+                  deletePrompts(batchCaptures.map(x => x.id))
                     .then(() => {
                       setSelectedPrompt(null);
                       onPromptReverted();
@@ -2546,7 +2569,7 @@ function BatchMenu({
           />
         }
       >
-        <ToolbarSegment compact label="Current batch" className="pointer-events-none w-full">
+        <ToolbarSegment label="Current batch" className="pointer-events-none w-full">
           <LayersIcon className="size-4 shrink-0 opacity-70" />
           <span className="min-w-0 flex-1 truncate">{current.title}</span>
           <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
@@ -2616,7 +2639,7 @@ function CaptureViewMenu({
           />
         }
       >
-        <ToolbarSegment compact label="View" active={narrowed} className="pointer-events-none">
+        <ToolbarSegment label="View" active={narrowed} className="pointer-events-none">
           <FilterIcon className="size-4 shrink-0 opacity-70" />
           <span className="min-w-0 truncate">View</span>
           <ChevronDownIcon className="size-4 shrink-0 opacity-50" />

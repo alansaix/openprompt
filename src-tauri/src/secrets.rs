@@ -1,9 +1,9 @@
-//! Sealed credential files. `auth.json` (Cognito tokens) and `github.json`
-//! (GitHub token) are encrypted at rest with ChaCha20-Poly1305 under a random
-//! per-install key that never sits next to them: it lives in the OS credential
-//! store - the macOS Keychain, a Windows DPAPI blob bound to the signed-in
-//! user, or libsecret on Linux (`secret-tool`), falling back to an owner-only
-//! key file where no secret service runs.
+//! Sealed credential files. `pithub.json` (the OpenPrompt web session) and
+//! `github.json` (GitHub token) are encrypted at rest with ChaCha20-Poly1305
+//! under a random per-install key that never sits next to them: it lives in
+//! the OS credential store - the macOS Keychain, a Windows DPAPI blob bound to
+//! the signed-in user, or libsecret on Linux (`secret-tool`), falling back to
+//! an owner-only key file where no secret service runs.
 //!
 //! A file written by an older build is plain JSON; it is read once and sealed
 //! on the spot, so the plaintext copy is gone after the first launch.
@@ -180,7 +180,9 @@ fn hex(k: &[u8]) -> String {
 
 fn decode_key(raw: &[u8]) -> Option<[u8; KEY_LEN]> {
     let s = std::str::from_utf8(raw).ok()?.trim();
-    if s.len() != KEY_LEN * 2 {
+    // hex only: the slices below are by byte, and a stored value that is not
+    // this app's (or is damaged) may hold any text of the same length
+    if s.len() != KEY_LEN * 2 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let mut out = [0u8; KEY_LEN];

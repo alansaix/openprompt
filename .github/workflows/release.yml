@@ -25,9 +25,14 @@ on:
         description: 'Tag to build, e.g. v0.1.5'
         required: true
 
+# The token GitHub hands a run can only read this repository. Releases are
+# written to the other one, with RELEASES_TOKEN.
+permissions:
+  contents: read
+
 env:
-  # Artifacts go to a public repo: this one is private and the updater fetches
-  # release assets anonymously, which 404s on a private repo. Must match
+  # Artifacts go to a repo of their own, which holds only releases: the
+  # updater fetches release assets anonymously from it. Must match
   # plugins.updater.endpoints in tauri.conf.json and REPO in scripts/release.sh.
   RELEASES_OWNER: alansaix
   RELEASES_REPO: openprompt-releases
@@ -39,6 +44,10 @@ jobs:
   # half-finished release must not be visible while the matrix is still running.
   create-release:
     runs-on: ubuntu-22.04
+    # The gate. Give the `release` environment required reviewers (Settings →
+    # Environments) and every release waits here for a maintainer's approval:
+    # no later job starts without this one. See MAINTAINERS.md.
+    environment: release
     outputs:
       release_id: ${{ steps.create.outputs.release_id }}
       version: ${{ steps.version.outputs.version }}
@@ -136,8 +145,8 @@ jobs:
           - platform: windows-latest
             target: aarch64-pc-windows-msvc
             rust_targets: aarch64-pc-windows-msvc
-          # Linux on ARM needs `ubuntu-22.04-arm`, which is free only on public
-          # repos - this one is private, so it is a paid larger runner. Add:
+          # Linux on ARM needs `ubuntu-22.04-arm`. On a public repo that runner
+          # is free; it is a paid larger runner while the repo is private. Add:
           # - platform: ubuntu-22.04-arm
           #   target: aarch64-unknown-linux-gnu
           #   rust_targets: aarch64-unknown-linux-gnu

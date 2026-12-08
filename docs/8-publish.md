@@ -68,8 +68,8 @@ After those three are in the folder:
 ./scripts/sync-ci-secrets.sh --apply    # writes the secrets to alansaix/openprompt
 ```
 
-Then bump `version` in `src-tauri/tauri.conf.json` and `package.json` to the
-same number, and push a matching tag:
+Then bump `version` in `src-tauri/tauri.conf.json`, `package.json` and
+`src-tauri/Cargo.toml` to the same number, and push a matching tag:
 
 ```bash
 git tag v0.1.5 && git push origin v0.1.5
@@ -84,7 +84,7 @@ succeeds:
 - Windows x64
 - Windows ARM
 
-Linux ARM stays off. That runner is paid on a private repo.
+Linux ARM stays off: its matrix entry is commented out in the workflow.
 
 Replace `v0.1.5` with the version you just set. The tag has to be `v` plus the
 `version` in `tauri.conf.json`, or the first job fails before it builds.

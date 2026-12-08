@@ -101,6 +101,34 @@ impl Ignore {
     }
 }
 
+/// Whether a change to `rel` (inside `root`, with `/`) is one to keep. The
+/// tree walk never reaches a file that may hold a credential, git's own
+/// folder, a dependency or output dir, or what the root `.gitignore` leaves
+/// out. An edit a transcript names arrives with any path, and its text would
+/// be stored, indexed for agents and pushed.
+pub(crate) fn keeps(root: &Path, rel: &str) -> bool {
+    let mut dirs: Vec<&str> = rel.split('/').collect();
+    let Some(name) = dirs.pop() else {
+        return false;
+    };
+    if crate::context::is_secret(name) || dirs.iter().any(|d| *d == ".git" || SKIP_DIRS.contains(d))
+    {
+        return false;
+    }
+    let ignore = Ignore::load(root);
+    let mut at = String::new();
+    for dir in dirs {
+        if !at.is_empty() {
+            at.push('/');
+        }
+        at.push_str(dir);
+        if ignore.skips(&at, dir, true) {
+            return false;
+        }
+    }
+    !ignore.skips(rel, name, false)
+}
+
 fn rel_of(root: &Path, p: &Path) -> String {
     p.strip_prefix(root)
         .unwrap_or(p)
@@ -128,6 +156,12 @@ fn walk_files(
             }
             let p = crate::paths::logical_path(&e.path());
             let Ok(ft) = e.file_type() else { continue };
+            // A link is the link to git, not what it points at. Followed, its
+            // target is read whole whatever its size: the cap below sees the
+            // link's own length.
+            if ft.is_symlink() {
+                continue;
+            }
             let rel = rel_of(root, &p);
             if ft.is_dir() {
                 if !SKIP_DIRS.contains(&name.as_str()) && !ignore.skips(&rel, &name, true) {
@@ -775,4 +809,38 @@ fn cat_blobs(repo: &Path, specs: &[Option<String>]) -> Result<Vec<Option<String>
         .iter()
         .map(|s| s.as_deref().and_then(|s| found.get(s).cloned()))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edit_is_kept_unless_the_walk_would_never_have_met_it() {
+        let root = std::env::temp_dir().join(format!("op-keeps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(".gitignore"), "build/\n*.log\n/local.json\n").unwrap();
+
+        for kept in ["src/main.rs", ".github/workflows/ci.yml", "docs/build.md"] {
+            assert!(keeps(&root, kept), "{kept}");
+        }
+        for left in [
+            ".env",
+            ".env.local",
+            "config/prod.env",
+            "deploy/server.pem",
+            "home/.npmrc",
+            ".git/config",
+            "node_modules/x/index.js",
+            "web/build/app.js",
+            "run.log",
+            "local.json",
+        ] {
+            assert!(!keeps(&root, left), "{left}");
+        }
+        // `/local.json` names the one at the root only
+        assert!(keeps(&root, "pkg/local.json"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

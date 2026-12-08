@@ -107,6 +107,17 @@ export function retainPrompts(prev: Store, next: Store, projectId: string): Stor
 export const storeRevision = (projectId: string) =>
   invoke<string>('store_revision', { forProject: projectId });
 
+// -- the app itself (commands/system.rs) --
+
+/** `macos`, `windows` or `linux`: macOS-only UI is hidden elsewhere. */
+export const getPlatform = () => invoke<string>('platform');
+/** Whether the app has the macOS Accessibility permission Enhance needs. */
+export const axTrusted = () => invoke<boolean>('ax_trusted');
+/** Opens Privacy & Security → Accessibility on macOS; does nothing elsewhere. */
+export const openAccessibilitySettings = () => invoke<void>('open_accessibility_settings');
+/** For when granting that permission did not restart the app by itself. */
+export const restartApp = () => invoke<void>('restart_app');
+
 // -- permissions: what the user has agreed to (see permissions.rs) --
 
 /** Grants, keyed as `project:<projectId>` / `ide`. */
@@ -205,6 +216,9 @@ export const toolLabels = () => invoke<Record<string, string>>('tool_labels');
 /** Patch app settings. Only the keys passed here change; the backend keeps the rest. */
 export const saveSettings = (patch: Partial<Settings>) =>
   invoke<Store>('set_settings', patch).then(captureChanged);
+/** Onboarding's choices: which tools capture, and the setup steps left for later. */
+export const completeOnboarding = (sources: Record<string, boolean>, skipped: string[]) =>
+  invoke<Store>('complete_onboarding', { sources, skipped });
 
 /** Folders a project owns, tolerating the pre-multi-folder `path` field. */
 export const projectFolders = (p: Project): string[] =>
@@ -260,8 +274,14 @@ export const projectOfRepo = (projects: Project[], folder: string) =>
 export const isActive = (p: Project) => p.active !== false;
 export const setProjectActive = (id: string, active: boolean) =>
   invoke<Store>('set_project_active', { id, active });
+export const renameProject = (id: string, name: string) =>
+  invoke<Store>('rename_project', { id, name });
+/** Delete a project and everything it owns. Its repositories stay on the list. */
+export const deleteProject = (id: string) => invoke<Store>('delete_project', { id });
 
 // "Load older": prompts older than the cursor, newest first, 200 per page.
+/** The size of that page, and of the one `get_store` opens a project with (commands/projects.rs). */
+export const PROMPT_PAGE = 200;
 export type PagedPrompt = Prompt & { projectId: string };
 export const getPrompts = (projectId: string | null, beforeAt: number, beforeId: number) =>
   invoke<PagedPrompt[]>('get_prompts', { projectId, beforeAt, beforeId });
@@ -284,6 +304,8 @@ export const rescanCaptures = (id: string) =>
   invoke<{ prompts: number; changes: number; usage: number }>('rescan_captures', { id });
 /** Delete captured prompts and the file changes they recorded. */
 export const deletePrompts = (ids: string[]) => invoke<Store>('delete_prompts', { ids });
+export const setFavorite = (id: string, favorite: boolean) =>
+  invoke<Store>('set_favorite', { id, favorite });
 export const getChanges = (promptId: string) => invoke<FileChange[]>('get_changes', { promptId });
 export const revertPrompt = (id: string) =>
   invoke<{ reverted: string[]; skipped: string[] }>('revert_prompt', { id });
@@ -383,7 +405,7 @@ export type PithubAccount = { projects: AccountProject[]; github: boolean };
 export const pithubAccount = () => invoke<PithubAccount>('pithub_account');
 /** Clone what is missing into `destDir`, make the project here, copy its earlier prompts. */
 /**
- * Teams on the hub (pithub.rs `team`; `amplify/functions/teams` in the pit repo).
+ * Teams on the hub, as pithub.rs `teams` reads them (docs/api-contract.md).
  * Using OpenPrompt alone is free; every member of a team is a seat.
  */
 /** `github`: the login they linked; the owner's app adds it to the project's GitHub repositories. */
@@ -394,7 +416,7 @@ export type TeamMember = {
   owner: boolean;
   github?: string;
 };
-/** A team plan's terms (`amplify/constants.ts` in the pit repo); a team keeps the ones it was made with. */
+/** A team plan's terms, as the hub sends them; a team keeps the ones it was made with. */
 export type TeamPlan = {
   price: number;
   members: number;
@@ -421,14 +443,14 @@ export type Team = {
   monthly: number;
   /** US dollars a year, paid yearly. */
   yearly: number;
-  /** False where Stripe is not set up: teams are then free. */
+  /** False where billing is not enabled: teams are then free. */
   billingOn: boolean;
   /** The plan is paid, so the team can invite and be joined. */
   paid: boolean;
-  /** Its Stripe subscription: status, and when it renews (unix seconds). */
+  /** Its subscription: status, and when it renews (unix seconds). */
   billing: TeamBilling | null;
 };
-/** A team's Stripe subscription: the owner's one plan, shared by their paid teams. */
+/** A team's subscription, as the hub reports it. */
 export type TeamBilling = {
   status: string;
   renews: number;
@@ -566,6 +588,15 @@ export const pitShow = (projectId: string, batchId: string | null) =>
 /** `pit commit`: the batch's prompts in no commit yet, under one message. Null is main. */
 export const pitCommit = (projectId: string, batchId: string | null, message: string) =>
   invoke<{ commit: string; prompts: number }>('pit_commit', { projectId, batchId, message });
+/**
+ * A `pit commit` message from the batch's prompts in no commit yet and what they
+ * changed: by the model on Pithub, or the first of those prompts. Null is main.
+ */
+export const pitSuggestCommit = (projectId: string, batchId: string | null) =>
+  invoke<{ message: string; prompts: number; source: 'api' | 'prompts'; error?: string }>(
+    'pit_suggest_commit',
+    { projectId, batchId }
+  );
 /** Undo a commit. Returns how many prompts are in no commit again. */
 export const pitUndoCommit = (commitId: string) => invoke<number>('pit_undo_commit', { commitId });
 export const pitMovePrompts = (ids: string[], projectId: string) =>
@@ -686,6 +717,8 @@ export const openPath = (path: string, editor?: string) =>
   invoke('open_path', { path, editor: editor ?? null });
 export type EditorRow = { id: string; label: string };
 export const editors = () => invoke<EditorRow[]>('editors');
+/** Start an installed editor (`editors()` ids) with nothing open. */
+export const openEditor = (editor: string) => invoke<void>('open_editor', { editor });
 
 /**
  * True while this window is up - not hidden to the tray, not minimized. A timer
@@ -1058,3 +1091,19 @@ export const notchBatches = (projectId: string) =>
 export const setNotchConfig = (config: NotchConfig) =>
   invoke<NotchConfig>('notch_set_config', { config });
 export const refreshNotch = () => invoke<void>('notch_refresh');
+/** Show the main window, on this project when one is given (`NOTCH_OPEN_EVENT`). */
+export const notchOpen = (projectId: string | null) => invoke<void>('notch_open', { projectId });
+/** Take a session off the notch's list. */
+export const notchDismiss = (id: string) => invoke<void>('notch_dismiss', { id });
+/**
+ * Where the notch takes the pointer: `[x, y, width, height]` in physical pixels
+ * for the pill and, with a card open, its tail and card. `provider` is the cell
+ * the card is for.
+ */
+export const notchSetHot = (rects: number[][], expanded: boolean, provider: string | null) =>
+  invoke<void>('notch_set_hot', { rects, expanded, provider });
+/** The pill is being dragged along its edge; Rust follows the pointer until release. */
+export const notchDragBegin = () => invoke<void>('notch_drag_begin');
+export const notchDragEnd = () => invoke<void>('notch_drag_end');
+/** The notch's right-click menu. */
+export const notchMenu = () => invoke<void>('notch_menu');

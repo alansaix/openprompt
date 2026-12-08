@@ -531,10 +531,30 @@ fn backup_and_write(path: &Path, root: &Value) -> Result<(), String> {
     tmp.push(".openprompt.tmp");
     let tmp = PathBuf::from(tmp);
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    keep_mode(path, &tmp);
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e.to_string()
     })
+}
+
+/// Give the file about to replace `path` the permissions `path` has. These
+/// configs hold the tool's own sign-in (`~/.claude.json` is owner-only): a
+/// fresh file would be written as readable by every account on the machine.
+/// One the tool has not made yet is made owner-only, as the tool would.
+fn keep_mode(path: &Path, tmp: &Path) {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            let _ = std::fs::set_permissions(tmp, meta.permissions());
+        }
+        Err(_) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
 }
 
 /// `root` with our server set to `exe`, or removed with `None`.
@@ -642,12 +662,14 @@ fn write_block(path: &Path, text: Option<&str>) -> Result<(), String> {
 }
 
 /// Where our block sits in `text`: its start and just past its end marker.
+/// With the end marker gone (the file was edited by hand) the block is its
+/// start marker alone: what follows may be the user's, and is left.
 fn block_span(text: &str) -> Option<(usize, usize)> {
     let start = text.find(BLOCK_START)?;
     let end = text[start..]
         .find(BLOCK_END)
         .map(|e| start + e + BLOCK_END.len())
-        .unwrap_or(text.len());
+        .unwrap_or(start + BLOCK_START.len());
     Some((start, end))
 }
 
@@ -940,5 +962,43 @@ mod tests {
             .collect();
         assert!(left.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rewritten_config_keeps_who_may_read_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("op-mcp-mode-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+        // the tool's own file, owner-only, stays owner-only
+        let path = dir.join(".claude.json");
+        std::fs::write(&path, r#"{"mcpServers":{}}"#).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        apply_json(&path, "mcpServers", claude_entry, Some("/bin/op")).unwrap();
+        assert_eq!(mode(&path), 0o600);
+
+        // one shared on purpose stays shared
+        let shared = dir.join("mcp.json");
+        std::fs::write(&shared, "{}").unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o644)).unwrap();
+        apply_json(&shared, "mcpServers", claude_entry, Some("/bin/op")).unwrap();
+        assert_eq!(mode(&shared), 0o644);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_block_without_its_end_marker_takes_nothing_after_it() {
+        let whole = format!("mine\n\n{BLOCK_START}\nold\n{BLOCK_END}\n\nalso mine\n");
+        let next = block_in(&whole, "new");
+        assert!(next.contains("new") && !next.contains("old"));
+        assert!(next.starts_with("mine") && next.ends_with("also mine\n"));
+        assert_eq!(block_out(&whole), "mine\n\nalso mine\n");
+
+        // the end marker deleted by hand: what follows may be the user's
+        let cut = format!("mine\n\n{BLOCK_START}\nold\n\nalso mine\n");
+        assert!(block_in(&cut, "new").ends_with("also mine\n"));
+        assert!(block_out(&cut).ends_with("also mine\n"));
     }
 }

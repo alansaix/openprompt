@@ -13,7 +13,6 @@ import {
   type LucideIcon,
   UsersIcon,
 } from 'lucide-react';
-import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 
 import { check } from '@tauri-apps/plugin-updater';
@@ -51,10 +50,12 @@ import {
   settingsPageClass,
   sourceMeta,
 } from '@/components/workspace/shared';
+import type { PermissionKind } from '@/lib/legal';
 import { setToolLabels } from '@/lib/tool-labels';
 import { cn } from '@/lib/utils';
 import {
   detectIdes,
+  getPlatform,
   getStore,
   rescanIdes,
   saveSettings,
@@ -102,6 +103,9 @@ const SETTINGS_NAV: { id: SettingsNavId; label: string; about: string; icon: Luc
   },
 ];
 
+/** One array for every render: the card reads the store again when its `kinds` change. */
+const ACCESS_KINDS: PermissionKind[] = ['ide', 'project'];
+
 /** The Settings page: capture, the notch, appearance, app behaviour, Pithub and GitHub, permissions. */
 export function SettingsView({
   settings,
@@ -138,7 +142,7 @@ export function SettingsView({
   const [scanning, setScanning] = useState(false);
   useEffect(() => {
     setMounted(true);
-    invoke<string>('platform')
+    getPlatform()
       .then(setPlatform)
       .catch(() => {});
     // Again on focus: a tool installed while Settings was open shows up on return.
@@ -300,9 +304,7 @@ export function SettingsView({
 
           {section === 'team' && <TeamCard />}
 
-          {section === 'permissions' && (
-            <PermissionsCard kinds={['ide', 'project']} title="Access" />
-          )}
+          {section === 'permissions' && <PermissionsCard kinds={ACCESS_KINDS} title="Access" />}
 
           {section === 'capture' && (
             <>

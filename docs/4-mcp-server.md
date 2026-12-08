@@ -1,7 +1,7 @@
 # The MCP server and plan limits - how the code works
 
-Two things OpenPrompt does for the AI tools you already use, without running
-any of them:
+Two things OpenPrompt does for the AI tools you already use, without starting
+a chat in any of them:
 
 - **The project index, for every agent** - an MCP server the IDEs and CLIs
   start themselves, so an agent working in one folder can see the whole
@@ -12,8 +12,8 @@ any of them:
 OpenPrompt sends no prompt through any of these tools: there is no chat, no
 task and no terminal for them in the app. It reads what they write (see
 [Git Mode](2-git-mode.md#1-scanning-the-ides-agent-windows-and-clis-capture))
-and answers when one of them asks its MCP server. The one program it still
-starts is `claude`, for two housekeeping jobs: `claude mcp add-json` /
+and answers when one of them asks its MCP server. It does run the `claude`
+command, for two housekeeping jobs: `claude mcp add-json` /
 `claude mcp remove` to register the MCP server with Claude Code, and, when
 Claude's usage endpoint cannot be read with the stored sign-in,
 `claude --print /usage` (and `claude -p` near expiry, to renew the token) for
@@ -217,7 +217,7 @@ numbers, so the notch and its settings show one Claude ring
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Codex          | The provider's own `rate_limits` snapshot in `~/.codex/sessions/**` — 5-hour and weekly windows (cached 60 s).                                                                                                                                                      |
 | Claude         | Anthropic's usage endpoint (the one behind Claude Code's `/usage` screen), authenticated with the OAuth token from `~/.claude/.credentials.json` or the macOS keychain: current session (5-hour) and weekly, plus per-model weekly buckets on plans that have them. |
-| Cursor         | The dashboard's `usage-summary` endpoint, authenticated with the session token the IDE keeps in its local `state.vscdb`: monthly included-usage %, the named-model sub-pool %, billing-cycle reset.                                                                 |
+| Cursor         | The dashboard's `usage-summary` endpoint, authenticated with `cursor-agent`'s sign-in (macOS login keychain), else the session token the editor keeps in its local `state.vscdb`: monthly included-usage %, the named-model sub-pool %, billing-cycle reset.        |
 | Antigravity    | The Antigravity language server's quota summary on 127.0.0.1 (port and CSRF token from its process args): 5-hour and weekly buckets per model pool (Gemini, Claude/GPT). Requires the IDE to be running.                                                            |
 | GitHub Copilot | The Copilot CLI's cached user record (`copilot-user-cache.json`) `quota_snapshots`: chat, completions and premium requests, with the monthly reset date. A pool the plan does not have is left out.                                                                 |
 

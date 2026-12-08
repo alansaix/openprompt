@@ -3,6 +3,15 @@
 use std::path::{Path, PathBuf};
 
 /// Load KEY=VALUE pairs from a project `.env`. Existing process env always wins.
+///
+/// Development builds only. A released app is started from anywhere - a
+/// terminal inside a cloned repository, `$HOME` - and a `.env` found there
+/// must not be able to point it at another backend (`PIT_URL`) or put
+/// variables into the `git` it runs.
+#[cfg(not(debug_assertions))]
+pub fn load_dotenv() {}
+
+#[cfg(debug_assertions)]
 pub fn load_dotenv() {
     let mut candidates = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
@@ -23,6 +32,7 @@ pub fn load_dotenv() {
     }
 }
 
+#[cfg(debug_assertions)]
 fn apply_dotenv(path: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(path) else {
         return false;
@@ -75,7 +85,7 @@ pub fn stable_exe() -> std::io::Result<PathBuf> {
 pub fn home_dir() -> PathBuf {
     ["HOME", "USERPROFILE"]
         .iter()
-        .filter_map(|var| std::env::var_os(var))
+        .filter_map(std::env::var_os)
         .map(PathBuf::from)
         .find(|p| p.is_absolute())
         .or_else(account_home)

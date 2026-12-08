@@ -8,8 +8,8 @@ import { myTeams, openUrl, pithubStatus, type PithubStatus, type Team, type Team
 
 /**
  * Settings → Team: the signed-in user's teams and what they can do on each,
- * read only. Teams, plans and billing are made and managed on OpenPrompt web
- * (`/protected/team`, `/protected/billing`); the button opens it in the browser.
+ * read only. Teams are made and managed on OpenPrompt web: the button opens
+ * its `/protected/team` page in the browser.
  */
 export function TeamCard() {
   const [status, setStatus] = useState<PithubStatus | null>(null);

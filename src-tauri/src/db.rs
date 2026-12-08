@@ -354,6 +354,10 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
     );
     let _ = conn.execute("ALTER TABLE prompts ADD COLUMN folder TEXT", []);
     let _ = conn.execute("ALTER TABLE changes ADD COLUMN folder TEXT", []);
+    // Line counts came after `changes` did. Without them on an older table the
+    // `changes_counts_stale` trigger fails every update of a change's text.
+    let _ = conn.execute("ALTER TABLE changes ADD COLUMN added INTEGER", []);
+    let _ = conn.execute("ALTER TABLE changes ADD COLUMN removed INTEGER", []);
     // Branch/SHA the prompt was typed on; NULL for older rows and non-repos.
     let _ = conn.execute("ALTER TABLE prompts ADD COLUMN branch TEXT", []);
     let _ = conn.execute("ALTER TABLE prompts ADD COLUMN commit_sha TEXT", []);

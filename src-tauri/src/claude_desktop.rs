@@ -164,7 +164,7 @@ fn open_gcm(key: &[u8], nonce: &[u8], cipher_and_tag: &[u8]) -> Option<Vec<u8>> 
 
 fn open_cbc(key: &[u8], cipher: &[u8]) -> Option<Vec<u8>> {
     use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
-    if key.len() < 16 || cipher.len() < 16 || cipher.len() % 16 != 0 {
+    if key.len() < 16 || cipher.len() < 16 || !cipher.len().is_multiple_of(16) {
         return None;
     }
     let iv = [b' '; 16];

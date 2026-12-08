@@ -18,6 +18,7 @@ import {
   PlusIcon,
   RefreshCwIcon,
   SendIcon,
+  SparklesIcon,
   Trash2Icon,
 } from 'lucide-react';
 
@@ -53,6 +54,7 @@ import {
   pitPush,
   pitShow,
   pitStatus,
+  pitSuggestCommit,
   pitUndoCommit,
   type PitBatch,
   type PitCommit,
@@ -91,26 +93,37 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
   /** Bumped by every command, so an opened batch reads its prompts again. */
   const [stamp, setStamp] = React.useState(0);
   const [confirmDialog, confirm] = useConfirm();
+  // The project shown now. A slower answer for the one before it is dropped:
+  // its batches must not be listed, or deleted, under this project.
+  const shownFor = React.useRef(projectId);
+  shownFor.current = projectId;
 
   const load = React.useCallback(
     () =>
       pitStatus(projectId)
         .then(s => {
+          if (shownFor.current !== projectId) return;
           setStatus(s);
           setError('');
         })
-        .catch(e => setError(String(e))),
+        .catch(e => {
+          if (shownFor.current === projectId) setError(String(e));
+        }),
     [projectId]
   );
   // Connected here, Push and Pull light up at once.
   const pithub = usePithubConnect(() => void load());
 
   React.useEffect(() => {
+    let live = true;
     setStatus(null);
     setOpened('');
     setName('');
     setBusy('load');
-    void load().finally(() => setBusy(''));
+    void load().finally(() => live && setBusy(''));
+    return () => {
+      live = false;
+    };
   }, [load]);
 
   // A batch switched or made elsewhere - the notch can switch one: read again.
@@ -208,13 +221,18 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
     });
   };
 
-  const commit = (batch: PitBatch, message: string) =>
-    run('load', async () => {
+  /** Answers whether the commit was made, so the row keeps a message that was not used. */
+  const commit = async (batch: PitBatch, message: string) => {
+    let done = false;
+    await run('load', async () => {
       const made = await pitCommit(projectId, batch.id, message);
+      done = true;
       toast(`Committed ${plural(made.prompts, 'prompt')} in ${batch.title}`, {
         description: 'A pit commit. Nothing was committed in git.',
       });
     });
+    return done;
+  };
 
   /** Asked first: the commit and its message are gone once undone. */
   const undoCommit = (undone: PitCommit) =>
@@ -277,7 +295,7 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
                 title={`pit pull: the prompts, batches and commits your other devices pushed to ${WEB_NAME}`}
                 onClick={pull}
               >
-                <ToolbarSegment compact label="Pull" className="pointer-events-none">
+                <ToolbarSegment label="Pull" className="pointer-events-none">
                   <InboxIcon className="size-4 shrink-0 opacity-70" />
                   <span className="min-w-0 truncate">{job === 'pull' ? 'Pulling…' : 'Pull'}</span>
                 </ToolbarSegment>
@@ -301,7 +319,7 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
                 }${status.waiting ? ` · ${plural(status.waiting, 'new prompt')} waiting` : ''}`}
                 onClick={push}
               >
-                <ToolbarSegment compact label="Push" className="pointer-events-none">
+                <ToolbarSegment label="Push" className="pointer-events-none">
                   <SendIcon className="size-4 shrink-0 opacity-70" />
                   <span className="min-w-0 truncate">
                     {job === 'push'
@@ -322,7 +340,7 @@ export function BatchesPane({ projectId, others, onOpenPrompt, onChanged, toolba
                 title="pit status: read the project again"
                 onClick={() => run('load', async () => {})}
               >
-                <ToolbarSegment compact label="Refresh" className="pointer-events-none">
+                <ToolbarSegment label="Refresh" className="pointer-events-none">
                   <RefreshCwIcon
                     className={cn('size-4 shrink-0 opacity-70', busy === 'load' && 'animate-spin')}
                   />
@@ -477,7 +495,8 @@ function BatchRow({
   onToggle: () => void;
   onCheckout: () => void;
   onDelete: () => void;
-  onCommit: (message: string) => void;
+  /** Resolves true once the commit is made, false when it failed. */
+  onCommit: (message: string) => Promise<boolean>;
   onUndoCommit: (commit: PitCommit) => void;
   onOpenPrompt: (prompt: PitPrompt) => void;
   onMoveToBatch: (prompt: PitPrompt, to: PitBatch) => void;
@@ -488,21 +507,48 @@ function BatchRow({
     prompts: PitPrompt[];
     files: PitFile[];
   } | null>(null);
+  /** The last `pit show` failed: said where the list goes when no earlier one left a list to show. */
+  const [unread, setUnread] = React.useState(false);
   const [message, setMessage] = React.useState('');
   React.useEffect(() => {
     if (!open) return;
     let live = true;
+    setUnread(false);
     pitShow(projectId, batch.id)
       .then(
         b => live && setShown({ commits: b.commitList, prompts: b.promptList, files: b.fileList })
       )
-      .catch(e => toast.error(String(e)));
+      .catch(e => {
+        if (!live) return;
+        setUnread(true);
+        toast.error(String(e));
+      });
     return () => {
       live = false;
     };
   }, [open, projectId, batch.id, stamp]);
-  // a commit was made: its message is used
-  React.useEffect(() => setMessage(''), [batch.commits]);
+  /** The message is used once its commit is made. One typed since then stays. */
+  const commit = () =>
+    void onCommit(message).then(made => made && setMessage(m => (m === message ? '' : m)));
+  const [generating, setGenerating] = React.useState(false);
+  /** The message from the prompts waiting here and what they changed, as Repos does from a diff. */
+  const generate = () => {
+    setGenerating(true);
+    pitSuggestCommit(projectId, batch.id)
+      .then(s => {
+        setMessage(s.message);
+        // Show the backend reason: "not connected" or a real failure.
+        if (s.source === 'prompts')
+          toast.message(
+            s.prompts === 1
+              ? 'Wrote the message from the prompt'
+              : 'Wrote the message from the first prompt',
+            { description: s.error }
+          );
+      })
+      .catch(e => toast.error(String(e)))
+      .finally(() => setGenerating(false));
+  };
 
   const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
   const elsewhere = batches.filter(b => b.id !== batch.id);
@@ -636,7 +682,11 @@ function BatchRow({
                 </table>
               )
             ) : shown === null ? (
-              <p className="px-3 py-2.5 text-xs text-muted-foreground">Reading its prompts…</p>
+              <p className="px-3 py-2.5 text-xs text-muted-foreground">
+                {unread
+                  ? 'Its prompts could not be read. Refresh to try again.'
+                  : 'Reading its prompts…'}
+              </p>
             ) : shown.prompts.length === 0 ? (
               <p className="px-3 py-2.5 text-xs text-muted-foreground">
                 No prompts here yet.{' '}
@@ -659,21 +709,35 @@ function BatchRow({
                           className="flex gap-2 border-b px-3 py-2"
                           onSubmit={e => {
                             e.preventDefault();
-                            if (!busy && message.trim()) onCommit(message);
+                            if (!busy && !generating && message.trim()) commit();
                           }}
                         >
-                          <Input
-                            value={message}
-                            className="h-8"
-                            placeholder="Commit message: what these prompts did"
-                            aria-label={`Commit message for ${batch.title}`}
-                            onChange={e => setMessage(e.target.value)}
-                          />
+                          <div className="relative min-w-0 flex-1">
+                            <Input
+                              value={message}
+                              className="h-8 pr-9"
+                              placeholder="Commit message: what these prompts did"
+                              aria-label={`Commit message for ${batch.title}`}
+                              onChange={e => setMessage(e.target.value)}
+                            />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="absolute top-0.5 right-0.5 size-7 text-muted-foreground hover:text-foreground"
+                              disabled={busy || generating}
+                              title="Generate commit message with AI, from these prompts and the files they changed"
+                              aria-label="Generate commit message with AI"
+                              onClick={generate}
+                            >
+                              <SparklesIcon className={generating ? 'animate-pulse' : undefined} />
+                            </Button>
+                          </div>
                           <Button
                             type="submit"
                             size="sm"
                             className="h-8 shrink-0"
-                            disabled={busy || !message.trim()}
+                            disabled={busy || generating || !message.trim()}
                             title="pit commit: keep these prompts together under this message. Nothing is committed in git."
                           >
                             <GitCommitHorizontalIcon className="size-3.5" />

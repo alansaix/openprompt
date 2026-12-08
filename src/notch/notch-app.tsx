@@ -6,7 +6,6 @@
 // (src-tauri/src/notch), so this file only draws it and reports geometry.
 
 import * as React from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
   ArrowUpRightIcon,
@@ -27,8 +26,15 @@ import {
   enhanceCancel,
   enhanceTrigger,
   notchBatches,
+  notchDismiss,
+  notchDragBegin,
+  notchDragEnd,
+  notchMenu,
+  notchOpen,
   notchReady,
+  notchSetHot,
   notchState,
+  openEditor,
   pitCheckout,
   setNotchConfig,
   type EnhanceStatus,
@@ -206,9 +212,7 @@ function WindowBlock({ w, now, current }: { w: LimitWindow; now: number; current
 }
 
 function SessionRow({ s }: { s: NotchSession }) {
-  const open = s.projectId
-    ? () => void invoke('notch_open', { projectId: s.projectId }).catch(() => {})
-    : undefined;
+  const open = s.projectId ? () => void notchOpen(s.projectId).catch(() => {}) : undefined;
   return (
     <div className={`notch-srow${open ? ' link' : ''}`} title={s.prompt || s.title} onClick={open}>
       <span className="notch-dot" style={{ background: DOT[s.state] }} />
@@ -222,7 +226,7 @@ function SessionRow({ s }: { s: NotchSession }) {
         aria-label="Dismiss"
         onClick={e => {
           e.stopPropagation();
-          void invoke('notch_dismiss', { id: s.id }).catch(() => {});
+          void notchDismiss(s.id).catch(() => {});
         }}
       >
         ✕
@@ -256,7 +260,7 @@ function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: 
             <button
               type="button"
               className="notch-link"
-              onClick={() => void invoke('open_editor', { editor: 'antigravity' }).catch(() => {})}
+              onClick={() => void openEditor('antigravity').catch(() => {})}
             >
               Open Antigravity
             </button>
@@ -516,7 +520,7 @@ function BatchCard({ batch }: { batch: NotchBatch }) {
       setSwitching(null);
     }
   };
-  const open = () => void invoke('notch_open', { projectId: viewId }).catch(() => {});
+  const open = () => void notchOpen(viewId).catch(() => {});
 
   // What is checked stays in sight when the list is longer than the card.
   React.useLayoutEffect(() => {
@@ -715,9 +719,7 @@ export function NotchApp() {
         return [r.left * k, r.top * k, r.width * k, r.height * k];
       };
       const rects = [pill, ...(hoverId && card && tail ? [tail, card] : [])].map(rect);
-      void invoke('notch_set_hot', { rects, expanded: !!hoverId, provider: hoverId }).catch(
-        () => {}
-      );
+      void notchSetHot(rects, !!hoverId, hoverId).catch(() => {});
     };
     place();
     // The Enhance card refills its own draft and grows with no new snapshot.
@@ -780,7 +782,7 @@ export function NotchApp() {
           dragging.current = true;
           window.clearTimeout(hideTimer.current);
           setHoverId(null);
-          void invoke('notch_drag_begin').catch(() => {
+          void notchDragBegin().catch(() => {
             dragging.current = false;
           });
         }
@@ -796,7 +798,7 @@ export function NotchApp() {
     const onUp = (e: MouseEvent) => {
       if (e.button !== 0) return;
       if (dragging.current) {
-        void invoke('notch_drag_end').catch(() => {});
+        void notchDragEnd().catch(() => {});
       } else if (snapRef.current?.config.minimized && press.current) {
         void setNotchConfig({ ...snapRef.current.config, minimized: false }).catch(() => {});
       } else if (press.current?.id === ENHANCE_ID) {
@@ -862,7 +864,7 @@ export function NotchApp() {
         onContextMenu={e => {
           e.preventDefault();
           setHoverId(null);
-          void invoke('notch_menu').catch(() => {});
+          void notchMenu().catch(() => {});
         }}
       >
         {minimized ? (

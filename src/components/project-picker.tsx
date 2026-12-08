@@ -2,7 +2,6 @@
 // column; opening it replaces the prompts/changes panel with the project list.
 
 import * as React from 'react';
-import { CreateProjectDialog } from '@/components/create-project-dialog';
 import {
   BookOpenIcon,
   ChevronDownIcon,
@@ -141,9 +140,7 @@ export const TOOLBAR_ACTION_SEGMENT_MIN = 160;
 export const TOOLBAR_ACTION_SEGMENT_DEFAULT = 240;
 export const TOOLBAR_ACTION_SEGMENT_MAX = 360;
 
-const TOOLBAR_BRANCH_KEY = 'openprompt.toolbarBranchWidth';
 const TOOLBAR_FETCH_KEY = 'openprompt.toolbarFetchWidth';
-const TOOLBAR_FOLDER_KEY = 'openprompt.toolbarFolderWidth';
 const TOOLBAR_ACTION_KEY = 'openprompt.toolbarActionWidth';
 
 function readStoredSegment(key: string, min: number, defaultPx: number, max: number): number {
@@ -188,25 +185,9 @@ function makeSegmentResizeHandler(
 }
 
 export function useToolbarGitSegmentWidths() {
-  const [branchWidth, setBranchWidth] = React.useState(() =>
-    readStoredSegment(
-      TOOLBAR_BRANCH_KEY,
-      TOOLBAR_GIT_SEGMENT_MIN,
-      TOOLBAR_GIT_SEGMENT_DEFAULT,
-      TOOLBAR_GIT_SEGMENT_MAX
-    )
-  );
   const [fetchWidth, setFetchWidth] = React.useState(() =>
     readStoredSegment(
       TOOLBAR_FETCH_KEY,
-      TOOLBAR_GIT_SEGMENT_MIN,
-      TOOLBAR_GIT_SEGMENT_DEFAULT,
-      TOOLBAR_GIT_SEGMENT_MAX
-    )
-  );
-  const [folderWidth, setFolderWidth] = React.useState(() =>
-    readStoredSegment(
-      TOOLBAR_FOLDER_KEY,
       TOOLBAR_GIT_SEGMENT_MIN,
       TOOLBAR_GIT_SEGMENT_DEFAULT,
       TOOLBAR_GIT_SEGMENT_MAX
@@ -223,27 +204,11 @@ export function useToolbarGitSegmentWidths() {
 
   React.useEffect(() => {
     try {
-      localStorage.setItem(TOOLBAR_BRANCH_KEY, String(branchWidth));
-    } catch {
-      /* ignore */
-    }
-  }, [branchWidth]);
-
-  React.useEffect(() => {
-    try {
       localStorage.setItem(TOOLBAR_FETCH_KEY, String(fetchWidth));
     } catch {
       /* ignore */
     }
   }, [fetchWidth]);
-
-  React.useEffect(() => {
-    try {
-      localStorage.setItem(TOOLBAR_FOLDER_KEY, String(folderWidth));
-    } catch {
-      /* ignore */
-    }
-  }, [folderWidth]);
 
   React.useEffect(() => {
     try {
@@ -254,25 +219,11 @@ export function useToolbarGitSegmentWidths() {
   }, [actionWidth]);
 
   return {
-    branchWidth,
     fetchWidth,
-    folderWidth,
     actionWidth,
-    onBranchResize: makeSegmentResizeHandler(
-      () => branchWidth,
-      setBranchWidth,
-      TOOLBAR_GIT_SEGMENT_MIN,
-      TOOLBAR_GIT_SEGMENT_MAX
-    ),
     onFetchResize: makeSegmentResizeHandler(
       () => fetchWidth,
       setFetchWidth,
-      TOOLBAR_GIT_SEGMENT_MIN,
-      TOOLBAR_GIT_SEGMENT_MAX
-    ),
-    onFolderResize: makeSegmentResizeHandler(
-      () => folderWidth,
-      setFolderWidth,
       TOOLBAR_GIT_SEGMENT_MIN,
       TOOLBAR_GIT_SEGMENT_MAX
     ),
@@ -356,10 +307,6 @@ export function ResizableCell({
   );
 }
 
-/** @deprecated use pixel width for project toolbar cell on sm+ */
-export const WORKSPACE_SIDEBAR_TOOLBAR =
-  'w-[9.5rem] min-w-[9.5rem] shrink-0 sm:w-[15rem] md:w-[16rem] lg:w-[17.5rem]';
-
 /** Narrower header cells (branch, fetch, push/PR). */
 export const TOOLBAR_SEGMENT = 'w-[7.5rem] min-w-[7.5rem] shrink-0 sm:w-[8.5rem] md:w-[9.5rem]';
 
@@ -380,26 +327,33 @@ export function ToolbarSegmentCell({
   onClick?: () => void;
   disabled?: boolean;
   title?: string;
-  /** sidebar = project column; segment = branch/fetch/push */
-  width?: 'sidebar' | 'segment';
-  /** When set, overrides Tailwind width for the project column (sm+). */
-  pixelWidth?: number;
-  /** When set with width=segment, uses pixel width instead of TOOLBAR_SEGMENT. */
-  segmentPixelWidth?: number;
-}) {
-  const w = width === 'segment' ? TOOLBAR_SEGMENT : WORKSPACE_SIDEBAR_TOOLBAR;
+} & (
+  | {
+      /** The project column, as wide as the sidebar under it (sm+). */
+      width?: 'sidebar';
+      pixelWidth: number;
+      segmentPixelWidth?: undefined;
+    }
+  | {
+      /** A branch / fetch / push cell. */
+      width: 'segment';
+      pixelWidth?: undefined;
+      /** When set, the cell fills a resizable wrapper instead of TOOLBAR_SEGMENT. */
+      segmentPixelWidth?: number;
+    }
+)) {
   const style =
-    pixelWidth != null && width === 'sidebar'
+    width === 'sidebar'
       ? ({ '--project-cell-width': `${pixelWidth}px` } as React.CSSProperties)
-      : segmentPixelWidth != null && width === 'segment'
+      : segmentPixelWidth != null
         ? ({ width: '100%', minWidth: 0 } as React.CSSProperties)
         : undefined;
   const sidebarCls =
-    pixelWidth != null && width === 'sidebar'
+    width === 'sidebar'
       ? 'h-full w-full min-w-0 shrink-0 border-r text-left outline-none transition-colors sm:w-[var(--project-cell-width)] sm:min-w-[var(--project-cell-width)] '
-      : segmentPixelWidth != null && width === 'segment'
+      : segmentPixelWidth != null
         ? 'h-full w-full min-w-0 overflow-hidden border-r-0 text-left outline-none transition-colors '
-        : `${w} border-r text-left outline-none transition-colors `;
+        : `${TOOLBAR_SEGMENT} border-r text-left outline-none transition-colors `;
   const cls =
     sidebarCls +
     (active ? 'bg-row-selected ' : onClick ? 'hover:bg-muted/80 ' : '') +
@@ -431,47 +385,30 @@ export function ToolbarSegmentCell({
 export const topBarCellClass =
   'h-full shrink-0 border-r bg-card text-left outline-none transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-50';
 
+/** One line of a shared bar. `label` is its caption, for screen readers only. */
 export function ToolbarSegment({
   label,
   children,
   className = '',
   active = false,
-  compact = false,
 }: {
   label: string;
   children: React.ReactNode;
   className?: string;
   active?: boolean;
-  /** One line, caption for screen readers only - for segments sharing a bar. */
-  compact?: boolean;
 }) {
   return (
     <div
       className={
-        'flex min-w-0 overflow-hidden px-2 text-left transition-colors sm:px-3 ' +
-        (compact ? 'min-h-10 ' : 'min-h-11 sm:min-h-12 ') +
-        (compact ? 'items-center ' : 'flex-col justify-center gap-0.5 py-2 sm:py-2.5 ') +
+        'flex min-h-10 min-w-0 items-center overflow-hidden px-2 text-left transition-colors sm:px-3 ' +
         (active ? 'bg-row-selected' : 'hover:bg-muted/80') +
         ' ' +
         className
       }
     >
-      <span
-        className={
-          compact
-            ? 'sr-only'
-            : 'truncate whitespace-nowrap text-[11px] leading-tight text-muted-foreground sm:text-xs'
-        }
-      >
-        {label}
-      </span>
-      <span
-        className={
-          'flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium sm:gap-2 sm:text-sm' +
-          // one row, so the content has to fill it or trailing actions bunch up left
-          (compact ? ' flex-1' : '')
-        }
-      >
+      <span className="sr-only">{label}</span>
+      {/* one row, so the content has to fill it or trailing actions bunch up left */}
+      <span className="flex min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap text-xs font-medium sm:gap-2 sm:text-sm">
         {children}
       </span>
     </div>
@@ -484,11 +421,10 @@ type ProjectPickerProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: (id: string) => void;
-  onCreate: (name: string, folders: string[]) => void;
   /** Opens the app's own dialog, which offers the repositories on the list. */
-  onNew?: () => void;
+  onNew: () => void;
   onOpenContext: (id: string) => void;
-  sidebarWidthPx?: number;
+  sidebarWidthPx: number;
 };
 
 function useProjectPickerState({
@@ -496,10 +432,7 @@ function useProjectPickerState({
   selectedId,
   onOpenChange,
   onSelect,
-  onCreate,
-}: ProjectPickerProps) {
-  const [createOpen, setCreateOpen] = React.useState(false);
-
+}: Pick<ProjectPickerProps, 'projects' | 'selectedId' | 'onOpenChange' | 'onSelect'>) {
   const current = projects.find(p => p.id === selectedId);
 
   const pick = (id: string) => {
@@ -509,10 +442,7 @@ function useProjectPickerState({
 
   return {
     current,
-    createOpen,
-    setCreateOpen,
     pick,
-    onCreate,
     selectedId,
     projects,
   };
@@ -525,18 +455,14 @@ export function ProjectPickerTrigger({
   open,
   onOpenChange,
   onSelect,
-  onCreate,
   onOpenContext,
   sidebarWidthPx,
 }: ProjectPickerProps) {
   const { current } = useProjectPickerState({
     projects,
     selectedId,
-    open,
     onOpenChange,
     onSelect,
-    onCreate,
-    onOpenContext,
   });
 
   return (
@@ -588,18 +514,13 @@ export function ProjectListPanel({
   open,
   onOpenChange,
   onSelect,
-  onCreate,
   onNew,
-  onOpenContext,
 }: ProjectPickerProps) {
   const s = useProjectPickerState({
     projects,
     selectedId,
-    open,
     onOpenChange,
     onSelect,
-    onCreate,
-    onOpenContext,
   });
 
   if (!open) return null;
@@ -635,18 +556,12 @@ export function ProjectListPanel({
         <button
           type="button"
           className={cn(sidebarItemClass, 'text-muted-foreground')}
-          onClick={() => (onNew ? onNew() : s.setCreateOpen(true))}
+          onClick={onNew}
         >
           <PlusIcon className="size-4 shrink-0 opacity-70" />
           <span className="min-w-0 flex-1 truncate">Create project</span>
         </button>
       </div>
-
-      <CreateProjectDialog
-        open={s.createOpen}
-        onOpenChange={s.setCreateOpen}
-        onCreate={s.onCreate}
-      />
     </>
   );
 }

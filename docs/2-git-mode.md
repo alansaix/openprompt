@@ -153,7 +153,7 @@ polls `ax_trusted` and shows the red banner until granted.
 - **`~/.openprompt/store.json`** - projects (`id`, `name`, `folders`,
   `active`, `instructions`, `contextOn`, `indexOn`, `indexPaths`), `repos` (the
   repository list, by folder) and settings.
-- **`~/.openprompt/auth.json`, `github.json`** - credentials, sealed at rest
+- **`~/.openprompt/pithub.json`, `github.json`** - credentials, sealed at rest
   (`secrets.rs`: ChaCha20-Poly1305 under a per-install key kept in the macOS
   Keychain, a Windows DPAPI blob or libsecret on Linux; owner-only key file
   where no secret service runs). Plaintext files from older builds are sealed
@@ -183,8 +183,7 @@ project - Agent Mode chats, team agents and their transcript files under
 is dropped, not run against the dead id. Deleting the **last** project empties
 every table and FTS index (unassigned prompts and rows earlier builds orphaned
 included), then `VACUUM`s the file and truncates the WAL. Credentials, the
-device id, transcript offsets and `usage-sync.json` stay: they are not project
-data, and the last is how the website learns the project's days are gone.
+device id and transcript offsets stay: they are not project data.
 
 ## 3. The project index
 
@@ -220,11 +219,6 @@ top folders by file count, the prompts captured there by tool, and the files
 prompts changed most. Below that: the added paths, changed files outside every
 folder, and the saved prompts and notes, each with its size.
 
-**Preview** (`index_preview`) asks the index the way an agent would: type a
-task and see the `project_context` answer word for word, the words the task was
-matched as (`delet*`), and the files and lines `search_project` would return,
-grouped by repository, with what each answer costs in tokens.
-
 IDE agents reach the index through OpenPrompt's MCP server (see
 [The MCP server](4-mcp-server.md#the-project-index-for-every-agent-mcprs-contextsharers)),
 which reads it live - nothing is written into the repo. Earlier versions wrote
@@ -243,9 +237,11 @@ End to end (`enhance.rs`):
    **Full** (with context) or **Wording** (grammar only).
 3. `enhance_trigger` → `enhance::run` → the model on Pithub (`hosted.rs` → the
    `enhanceWithContext` query on Pithub's data API, asked with the Pithub
-   sign-in; context cut at 40 000 characters). Claude on Bedrock writes it, in
-   the `pit` repo's `amplify/functions`. It is the only route: no local model,
-   and no prompt sent through a CLI. There is no quota.
+   sign-in; context cut at 40 000 characters). A model on the hosted service
+   writes it. It is the only route: no local model,
+   and no prompt sent through a CLI. The service may refuse with a message
+   saying when to try again; the notch then shows Enhance as failed, and the
+   log has the service's reason.
 4. Full mode attaches `enhance_context`: the part of the project's saved
    context the draft is about, built live (≤ 6 000 chars; no file in the folder
    needed), plus the matching lines of up to 4 ranked files when `indexOn`
@@ -291,12 +287,12 @@ whole prompt. Reverted changes are flagged, and prompt rows show
 | Surface                                     | Role                                                                                                                                                                                                                                        |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/App.tsx`                               | Polls `get_store` every 2 s (the live-update path - no frontend file watcher); merges "Load older" pages (200/page) from `get_prompts`; search/filter/sort in `useMemo`.                                                                    |
-| `src/components/workspace/prompts-pane.tsx` | The Prompts tab: list, source filter, favorites, change counts, manual rescan.                                                                                                                                                              |
+| `src/components/workspace/prompts-pane.tsx` | Labels and order of the prompt list's source and date filters (`SOURCE_OPTIONS`, `SORT_OPTIONS`).                                                                                                                                           |
 | `src/components/workspace/monitoring.tsx`   | Which AI tools are monitored for the open project: the sidebar's Monitoring list and the Captures bar's Monitoring menu, both from `monitored_tools`.                                                                                       |
 | `src/components/workspace/detail-panes.tsx` | `PromptDiffPane` - the selected prompt's text, source/branch badges, per-file diffs, Copy and Revert.                                                                                                                                       |
 | `src/components/diff-sheet.tsx`             | `FileDiff` - unified GitHub-style diff (LCS line matching, collapsible context, side-by-side image diffs).                                                                                                                                  |
 | `src/components/context-view.tsx`           | Per-project settings: instructions, context/index toggles, index paths (native file dialog), progress via `listen('context-index')`.                                                                                                        |
-| `src/components/index-details.tsx`          | The Index page's per-repository breakdown and the Preview of what an agent gets for a task.                                                                                                                                                 |
+| `src/components/index-details.tsx`          | The Index page's per-repository breakdown.                                                                                                                                                                                                  |
 | `src/components/workspace/usage-pane.tsx`   | The Usage tab (see [section 7](#7-usage)).                                                                                                                                                                                                  |
 | `src/components/project-workspace.tsx`      | The sidebar's **Repos** and **Projects** tabs. Repos is the repository list (`RepoList`) and the Git pane; Projects is the project picker, Captures, Usage and Monitoring. `side` lives in `App.tsx` and is remembered (`openprompt.side`). |
 | `src/store.ts`                              | All types (`Prompt`, `Project`, `FileChange`, `ProjectContext`, `IndexProgress`…) and `invoke` wrappers.                                                                                                                                    |
@@ -343,19 +339,21 @@ a prompt opens its file changes in the prompt pane.
 
 **On the account.** Nothing goes to the user's Pithub account on its own. A project goes
 when it is pushed: _Push_ in its Batches pane (`pit.rs::push` → `pithub_sync.rs::sync`),
-while the app is connected. Settings → _Connections_ takes the site's address and signs in
-to it in the browser, by email or Google (`pithub.rs`: Cognito hosted UI + PKCE on
-`localhost:17891`, the session sealed in `~/.openprompt/pithub.json`). It is the app's
+while the app is connected. Settings → _Connections_ signs in to the site in the browser,
+by email or Google (`pithub.rs`: authorization code + PKCE on
+`localhost:17891`, the session sealed in `~/.openprompt/pithub.json`); the site's address
+is fixed in the app, so there is nothing to type. It is the app's
 only OpenPrompt sign-in, and Enhance, commit messages and teams run on Pithub with it. The site says which sign-in page and data API it
-uses (`GET <site>/api/desktop/auth-config`), so none of that is built in. Connecting
+uses (`GET <site>/api/desktop/auth-config`, see [`api-contract.md`](./api-contract.md)),
+so none of that is built in. Connecting
 sends nothing, and neither does a timer or a captured prompt. Disconnect leaves what was
 pushed on Pithub. The GitHub
 sign-in is per device and is never sent. A random per-install id
 (`~/.openprompt/device-id`) keeps two machines on one account apart.
 
 A push carries pit's data only. No code, no git commit and no branch goes: code is pushed
-with git, in Repos. What goes, as parts of one table in Pithub's Amplify data API
-(`SyncPart`: account, key, hash, body - the shapes are `lib/sync-parts.ts` in the `pit` repo):
+with git, in Repos. What goes, as parts of one table in Pithub's data API
+(account, key, hash, body - the shapes are in [`api-contract.md`](./api-contract.md)):
 
 | Part                         | Holds                                                                                                         |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -369,11 +367,9 @@ with git, in Repos. What goes, as parts of one table in Pithub's Amplify data AP
 
 File paths are inside their repository, never a path of this machine. Each part is hashed
 and only changed ones are written (`~/.openprompt/pithub-sync.json`), through Pithub's
-`pushParts` mutation only (`push_parts`), up to 25 parts or 700 KB per request. Pithub, not
-the app, checks the account may write the project (its owner, or a current member of the
-owner's team for it; anyone else is refused with the owner's email) and decides which team
-the parts carry (`amplify/functions/pushParts` in the `pit` repo). A part of the pushed
-project gone from here is deleted there. A detail is built only when it is sent, because
+`pushParts` mutation only (`push_parts`), up to 25 parts or 700 KB per request. The service
+decides whether the account may write the project, and the app shows its refusal. A part of
+the pushed project gone from here is deleted there. A detail is built only when it is sent, because
 that reads every file the prompt changed. A project deleted on the website stays on the
 device: the next push sees that Pithub no longer holds it, forgets what it counted as sent
 (`forget`), and sends the project whole.
@@ -382,7 +378,7 @@ device: the next push sees that Pithub no longer holds it, forgets what it count
 here (`pithub_account`): one this device does not have, or one with a repository missing.
 _Bring here_ (`pithub_restore`) asks for a folder when something has to be cloned, clones
 each missing repository from GitHub into it with this device's GitHub sign-in
-(`git::clone_github`, under the team's clone rule), then makes the project with the same
+(`git::clone_github`), then makes the project with the same
 `uid` - or adds the folders to the one already here - and copies its earlier prompts from
 the other devices into the local history, in the batches and commits they were pushed in
 (`pit::adopt`). _Pull_ in the Batches pane does that copy again later. A repository with no
@@ -393,25 +389,22 @@ never reverted onto this device's files.
 From there the project is indexed like any other, and an agent reads it through the MCP
 server.
 
-**Teams** (`pithub.rs::team`, `pithub_sync.rs`). A team is made for one project, picked when
+**Teams** (`pithub.rs::teams`, `pithub_sync.rs`). A team is made for one project, picked when
 it is made, and shares only that one; another project is another team. Teams are made and
-run on OpenPrompt web (`/protected/team`, `/protected/billing`): create, invite by email,
-accept or decline, remove, leave, delete, and pay through Stripe (the `pit` repo's
-`amplify/functions/teams` and `docs/5-stripe.md`). A team is a group of its user pool.
+run on OpenPrompt web (the app opens `/protected/team`): create, invite by email,
+accept or decline, remove, leave and delete.
 Settings → Team in the app is read only (`team-card.tsx`, `my_teams`): each team, your role,
 its members with their GitHub logins, empty seats, invitations and whether its plan is
 paid, with **Manage on the web**; it reads again when the window gets focus. Each read links
 each project here to the team made for it, and unlinks one whose team is gone
 (`reconcile_teams`, `project.team`). A push then writes the project's parts with that team on
 them, so every member may read them; each member writes only their own. Pull and Bring here
-read every member's parts of a team project (`list_in` with the team). Alone the app is free;
-a team is $4.90/month or $49/year with 3 members, extra members an add-on on the same bill
-(`amplify/constants.ts` in the `pit` repo). The app shows what the hub answers, so it holds no
-prices of its own.
+read every member's parts of a team project (`list_in` with the team). The app shows what
+the service reports about a team, and holds no plan terms of its own.
 
 **A team's GitHub repositories** (`github.rs`, `pithub_sync::share_repos`). Members clone a
 team project's private repositories with their own GitHub. The app links each member's
-connected GitHub login to their account (`custom:github`). The owner's app, when it reads
+connected GitHub login to their account. The owner's app, when it reads
 teams and after it pushes a team project, adds each linked member as a collaborator with
 push access on the project's GitHub repositories, and takes off one who left. It only removes
 collaborators it added (the list stays on the owner's device), and needs admin rights on
@@ -434,8 +427,7 @@ project (epoch ms, `usage::counted_from`; an older reset of the whole device in
 `settings.usageResetAt` still counts). `usage::report` counts only prompts captured from
 then, so the Usage tab starts over; the prompts and batches stay (Captures, diffs, revert).
 Settings → App → Usage (`ResetUsageCard`) lists every project with a Reset button;
-`usage_reset` sets it for that project, under the team rule that guards turning capture off
-(`changeCapture`). The Usage pane itself has no reset. It does not change what is on Pithub.
+`usage_reset` sets it for that project. The Usage pane itself has no reset. It does not change what is on Pithub.
 
 **Pit: batches and commits** (`pit.rs`). Git works on one repository and its code; pit
 works on one project and what was asked in it. The two are kept apart: no pit command reads
@@ -474,5 +466,4 @@ A prompt's page names its batch, and the Usage pane lists usage by batch. Captur
 the checked-out batch's prompts and no others, as `git log` shows the branch that is checked
 out; another batch is seen by checking it out, from the Captures toolbar's **Current batch**
 menu or the Batches pane (where batches are also made, committed and deleted). The
-sidebar's Captures item counts the checked-out batch's prompts. The
-model is `docs/git-and-pit.md` in the `pit` repo.
+sidebar's Captures item counts the checked-out batch's prompts.

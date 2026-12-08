@@ -261,7 +261,7 @@ fn is_path_like(text: &str) -> bool {
     }
     // Breadcrumb: `src / components / agent-setup.tsx`, `src › components › file.tsx`.
     let parts: Vec<&str> = t
-        .split(|c| matches!(c, '/' | '\\' | '›' | '»' | '>' | '|'))
+        .split(['/', '\\', '›', '»', '>', '|'])
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .collect();

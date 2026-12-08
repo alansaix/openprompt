@@ -227,7 +227,7 @@ pieces) the GitHub runners. Back it up as a whole; copy it as a whole.
 | `openprompt-updater.key.pub` | Its public half — the same string as `plugins.updater.pubkey`            | nothing; kept next to its pair                            |
 | `AuthKey_<KEYID>.p8`         | App Store Connect API key, step 2.3 Option A. **Keep Apple's name**      | Tauri finds it here by name; base64 is the CI secret      |
 | `apple-developer-id.p12`     | Developer ID certificate export, step 2.4                                | nothing locally (keychain signs); base64 is the CI secret |
-| `windows-codesign.pfx`       | Authenticode certificate, **once you have one** — Part 8                 | `release.sh` imports it; base64 is the CI secret          |
+| `windows-codesign.pfx`       | Only an old (pre-June 2023) exportable Authenticode certificate — Part 8 | `release.sh` imports it; base64 is the CI secret          |
 
 The two `openprompt-*` files are specific to this app (the updater key pair is
 baked into OpenPrompt's builds); the rest are your developer-account
@@ -632,25 +632,31 @@ still installs; it just looks alarming.
 Full step-by-step, with links:
 **[docs/9 — Windows distribution](docs/9-windows-distribution.md)**.
 
-Two routes, and the cheap one has a hard eligibility gate:
+Two routes, and which one depends on where the business is registered:
 
-| Route                                            | Cost           | Catch                                                                                                                            |
-| ------------------------------------------------ | -------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| **Azure Artifact Signing** (was Trusted Signing) | ~$10/month     | Organizations need a **3+ year tax history** and a listed country; individual sign-up is US/Canada only and currently **paused** |
-| **OV certificate**                               | ~$200–400/year | Still warns for weeks while reputation builds                                                                                    |
-| **EV certificate**                               | ~$400–700/year | Ships on a hardware token, which a GitHub-hosted runner cannot use                                                               |
+| Route                                            | Cost           | Catch                                                                                                                                                       |
+| ------------------------------------------------ | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Azure Artifact Signing** (was Trusted Signing) | ~$10/month     | Only for organizations in Microsoft's listed countries, and new companies may be refused. Individuals: US/Canada only                                       |
+| **OV certificate** from a CA                     | ~$130–300/year | Open to registered businesses worldwide. The key lives on a USB token or the CA's cloud HSM (no `.pfx` since June 2023). Choose cloud signing to sign in CI |
+
+**EV is not worth buying.** Since 2024 it earns SmartScreen reputation exactly
+like OV does. With any of them, a brand-new signing identity can still see the
+warning for its first weeks while reputation builds. The publisher line shows
+your business name from the first signed build.
 
 **Check the eligibility gate before anything else** — Step 0 in docs/9. If your
-country is not on Microsoft's list, or your company is younger than three years,
-Azure Artifact Signing is closed to you and no amount of setup changes that.
+country is not on Microsoft's list, Azure Artifact Signing is closed to you and
+no amount of setup changes that. Go straight to Route 2.
 
-Whichever route you end up on, the credentials go in the same `~/private_keys`
-folder as everything else, and `release.sh` picks them up on its own:
+Whichever route you end up on, `tauri.conf.json` names it and `release.sh` checks
+the machine can do it before building:
 
-| Route                  | In `~/private_keys`                                                                     | CI secrets                                                   |
-| ---------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| Azure Artifact Signing | `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` in `openprompt-signing.env` | the same three                                               |
-| Own OV/EV certificate  | the export as `windows-codesign.pfx`, its password as `WINDOWS_CERTIFICATE_PASSWORD`    | `WINDOWS_CERTIFICATE_BASE64`, `WINDOWS_CERTIFICATE_PASSWORD` |
+| Route                               | In `tauri.conf.json` / `~/private_keys`                                                                     | CI                                                               |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Azure Artifact Signing              | `signCommand`; `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` in `openprompt-signing.env`      | the same three secrets, and uncomment the Route 1 step           |
+| OV, USB token                       | `certificateThumbprint`; plug the token in                                                                  | not possible on GitHub runners. Release Windows from your own PC |
+| OV, cloud signing                   | `certificateThumbprint` (CA's adapter) or `signCommand` (CA's tool)                                         | add your CA's GitHub Actions step at the Route 2 comment         |
+| OV bought before June 2023 (`.pfx`) | `certificateThumbprint`; the file as `windows-codesign.pfx`, its password as `WINDOWS_CERTIFICATE_PASSWORD` | `WINDOWS_CERTIFICATE_BASE64`, `WINDOWS_CERTIFICATE_PASSWORD`     |
 
-The workflow already has both routes written and commented out, so once the
-paperwork is done it is a few secrets and uncommenting one block.
+Once `tauri.conf.json` asks for signing, an unsigned installer fails both
+`release.sh` and the workflow instead of passing with a warning.

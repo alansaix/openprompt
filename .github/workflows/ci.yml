@@ -1,0 +1,151 @@
+# What every pull request has to pass before a maintainer looks at it, and what
+# main is held to after a merge. MAINTAINERS.md says how it fits the review.
+#
+# It runs code a stranger wrote, so it is given nothing: the `pull_request`
+# trigger (never `pull_request_target`), a read-only token, and no secret. It
+# cannot sign, publish or push. Releases are release.yml, which a pull request
+# cannot start.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # The interface, and the rules that are about the repository rather than a
+  # platform.
+  web:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # the sign-off check reads every commit of the pull request
+          fetch-depth: 0
+
+      - name: Every commit is signed off (CONTRIBUTING.md)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          missing=0
+          for commit in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            if ! git log -1 --format=%B "$commit" | grep -qi '^Signed-off-by: .\+ <.\+@.\+>'; then
+              echo "::error::$(git log -1 --format='%h %s' "$commit") has no Signed-off-by line"
+              missing=1
+            fi
+          done
+          if [ "$missing" = 1 ]; then
+            echo "::error::Sign off each commit with 'git commit -s'. To fix a branch: git rebase --signoff $BASE"
+            exit 1
+          fi
+
+      # The hosted service is a separate, closed codebase. The app talks to it
+      # through docs/api-contract.md and nothing else: no billing code, and no
+      # path into a repository a contributor cannot open.
+      - name: Nothing of the hosted service's code
+        run: |
+          found=0
+          check() {
+            if git grep -n -I -i -E "$1" -- . \
+                ':!THIRD-PARTY-NOTICES.md' ':!package-lock.json' ':!src-tauri/Cargo.lock' \
+                ':!src-tauri/licenses' ':!src-tauri/gitignore' ':!.github/workflows/ci.yml'; then
+              echo "::error::$2"
+              found=1
+            fi
+          }
+          check 'sk_live_|sk_test_|rk_live_|whsec_|stripe\.com/v1|STRIPE_(SECRET|WEBHOOK)' \
+            'Billing belongs to the hosted service, not to the app.'
+          check '`pit` repo|\.\./pit/|amplify/(functions|auth|data)/|openprompt-web' \
+            'A path into the hosted service. Describe the contract in docs/api-contract.md instead.'
+          exit "$found"
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Formatting (npm run format)
+        run: npx prettier --check .
+
+      - name: Types
+        run: npx tsc --noEmit
+
+      - name: The interface builds, as the app and as the browser demo
+        run: |
+          npx vite build
+          npm run demo
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Dependency licences (npm run licenses)
+        run: npm run licenses:check
+
+  # ---------------------------------------------------------------------------
+  # The Rust side, on each system the app ships for. macOS is the strict one:
+  # formatting, lints as errors, and the tests. Linux and Windows are compiled
+  # with their tests, so a change that breaks either is seen before a release
+  # is built from it.
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos-latest, ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # the same list release.yml installs
+      - name: Install Linux dependencies
+        if: startsWith(matrix.platform, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          # a pull request reads the cache main wrote, and writes none of its own
+          save-if: ${{ github.event_name == 'push' }}
+
+      # Tauri embeds the built interface: the Rust side does not compile without it.
+      - run: npm ci
+      - run: npx vite build
+
+      - name: Formatting
+        if: startsWith(matrix.platform, 'macos')
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+
+      - name: Lints, as errors
+        if: startsWith(matrix.platform, 'macos')
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Tests
+        if: startsWith(matrix.platform, 'macos')
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Compiles, with its tests
+        if: ${{ !startsWith(matrix.platform, 'macos') }}
+        run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets

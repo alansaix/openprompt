@@ -1,16 +1,18 @@
 # 11. Test cases (end to end)
 
-The checks a release has to pass, across the desktop app (this repo), OpenPrompt
-web (the `pit` repo) and the AI tools the app watches. They are written so a
-person can run them by hand and an automation agent can run them later: each
-case says what to do and what to look at to decide pass or fail.
+The checks a release of the desktop app has to pass, across the app and the AI
+tools it watches. They are written so a person can run them by hand and an
+automation agent can run them later: each case says what to do and what to look
+at to decide pass or fail.
+
+The hosted site, teams and billing have their own suite, maintained with the
+service.
 
 What "right" means comes from the other docs: capture and pit in
 [2. Git Mode](./2-git-mode.md), git in [3. Git operations](./3-git-operations.md),
-agents, limits and the notch in [4. MCP server](./4-mcp-server.md), and in the
-`pit` repo `docs/3-git-and-pit.md` (push, pull, teams, who may push) and
-`docs/5-stripe.md` (every billing case). When a case and a doc disagree, one of
-them is a bug: fix whichever is wrong in the same change.
+and agents, limits and the notch in [4. MCP server](./4-mcp-server.md). When a
+case and a doc disagree, one of them is a bug: fix whichever is wrong in the
+same change.
 
 **P0** cases are the release smoke run. The rest run before a minor release, or
 when the area changed.
@@ -19,35 +21,20 @@ when the area changed.
 
 ### Machines and accounts
 
-| Name      | What                                                                                                         |
-| --------- | ------------------------------------------------------------------------------------------------------------ |
-| Device A  | The owner's machine, macOS. Every AI tool below installed and signed in.                                     |
-| Device B  | A member's machine: a second macOS user or VM. Windows and Linux VMs for the `PLAT` cases.                   |
-| OWNER     | OpenPrompt web test account. Its own GitHub account, admin of the test repos.                                |
-| MEMBER1-3 | Test accounts, each with its own GitHub account. MEMBER3 is the 4th person, past the plan's 3 seats.         |
-| OUTSIDER  | A test account on no team.                                                                                   |
-| `e2e-web` | Private GitHub repo owned by OWNER: a small frontend that calls `e2e-api`.                                   |
-| `e2e-api` | Private GitHub repo owned by OWNER: a small backend with a few routes (for example `GET /api/orders/:id`).   |
-| Project P | Made on Device A from `e2e-web` + `e2e-api`. Project Q: made from one other repo, for the second-team cases. |
+| Name      | What                                                                                                       |
+| --------- | ---------------------------------------------------------------------------------------------------------- |
+| Device A  | The owner's machine, macOS. Every AI tool below installed and signed in.                                   |
+| Device B  | A member's machine: a second macOS user or VM. Windows and Linux VMs for the `PLAT` cases.                 |
+| OWNER     | A test account, signed in on Device A. Its own GitHub account, admin of the test repos.                    |
+| MEMBER1   | A second test account with its own GitHub account, signed in on Device B for the `CTX` cases.              |
+| OUTSIDER  | A third test account, on no team.                                                                          |
+| `e2e-web` | Private GitHub repo owned by OWNER: a small frontend that calls `e2e-api`.                                 |
+| `e2e-api` | Private GitHub repo owned by OWNER: a small backend with a few routes (for example `GET /api/orders/:id`). |
+| Project P | Made on Device A from `e2e-web` + `e2e-api`. Project Q: made from one other repo.                          |
 
-Accounts are test accounts on the **sandbox** backend only (`npx ampx sandbox` +
-`npm run dev` in the `pit` repo, site on `http://localhost:3000`). Point the app
-at it in Settings → Connections.
-
-### Stripe sandbox
-
-Set up as `pit/docs/5-stripe.md` §3: a Stripe **sandbox**, the four lookup keys,
-the webhook, the portal. Never a live key, never a real card. Stripe's published
-test cards:
-
-| Card                  | Behaviour                                  |
-| --------------------- | ------------------------------------------ |
-| `4242 4242 4242 4242` | Succeeds                                   |
-| `4000 0027 6000 3184` | Asks for 3-D Secure on every charge        |
-| `4000 0000 0000 0341` | Attaches, then every charge on it declines |
-| `4000 0000 0000 9995` | Declines: insufficient funds               |
-
-Use a Stripe **test clock** on the test customer to move past a renewal.
+Accounts are test accounts on a test backend only, never real ones. The app's
+address for the service is fixed; `PIT_URL` in the environment points it at
+another backend (see `.env.example`).
 
 ### AI tools and how to drive them
 
@@ -88,13 +75,11 @@ The app's database is SQLite in WAL mode: read it with
 | A prompt's tokens         | `SELECT model, input, output, cache_read, cache_write, requests FROM prompt_usage WHERE prompt_id = ?`                                                                |
 | Batches and pit commits   | `batches`, `pit_commits` tables                                                                                                                                       |
 | Projects, repos, settings | `~/.openprompt/store.json`                                                                                                                                            |
-| What was pushed           | `~/.openprompt/pithub-sync.json`; the site's pages; `SyncPart` rows in the sandbox data API                                                                           |
+| What was pushed           | `~/.openprompt/pithub-sync.json`; the site's pages                                                                                                                    |
 | MCP registration          | `~/.cursor/mcp.json`, `claude mcp list`, `~/.codex/config.toml`, VS Code `User/mcp.json`, `~/.gemini/antigravity/mcp_config.json`, `~/.gemini/config/mcp_config.json` |
 | MCP last use per IDE      | `~/.openprompt/mcp-clients/<ide>.json`, and Settings → Capture under each IDE                                                                                         |
 | Git                       | `git -C <repo> status --porcelain`, `git log`, `git diff`; GitHub with `gh`                                                                                           |
 | Repo collaborators        | `gh api repos/<owner>/e2e-web/collaborators`, `gh api user/repository_invitations`                                                                                    |
-| Stripe                    | Sandbox dashboard or `stripe` CLI: the customer's subscription, its two items' quantities and prices, `metadata`, invoices, credit balance                            |
-| Webhook                   | Stripe → Webhooks → Event deliveries; the `stripeWebhook` CloudWatch log line `<event>: sub_… is <status> for N team(s)`                                              |
 
 ## 1. Install, first launch, permissions (`INS`)
 
@@ -136,7 +121,7 @@ Run the standard prompt in each surface T1-T17 inside `e2e-web`, then check:
 | CAP-T.c | `branch` and `commit_sha` match `git -C e2e-web rev-parse --abbrev-ref HEAD` / `--short HEAD` at capture time; the prompt pane shows them as badges.                                                    |
 | CAP-T.d | It shows in Captures for the checked-out batch, and the sidebar's Monitoring list counts it for that tool.                                                                                              |
 | CAP-T.e | Exactly one change row: `e2e/<T>-<ts>.txt`, created, `added` = 1, `removed` = 0 (see `CHG`).                                                                                                            |
-| CAP-T.f | Tokens (`USE`) for the surfaces the table above says log them; none for Cursor and Antigravity.                                                                                                         |
+| CAP-T.f | Tokens (`USE`) for the surfaces the table above says log them, and for Cursor from its usage list (USE-12); none for Antigravity.                                                                       |
 | T5      | Claude Desktop plain chat: **no** row. It is not a capture source.                                                                                                                                      |
 
 ### Rules
@@ -225,52 +210,56 @@ from the transcript by hand and compare.
 | USE-02 | Codex tokens           | One T9 turn                                                                 | Equals how far `token_count`'s running total grew in that turn.                                            |
 | USE-03 | VS Code tokens         | One T15 turn                                                                | Equals the request's `promptTokens` / `completionTokens`.                                                  |
 | USE-04 | Copilot CLI tokens     | Two prompts in one T17 session, then end it                                 | The session total lands on its last prompt once `session.shutdown` is written.                             |
-| USE-05 | No tokens              | One T6 and one T12 turn                                                     | Prompts and code counted, no tokens, nothing invented.                                                     |
+| USE-05 | No tokens              | One T12 turn                                                                | Prompts and code counted, no tokens, nothing invented.                                                     |
 | USE-06 | Two models in one turn | A turn that uses two models (for example a subagent on another model)       | Split by model, not folded into one.                                                                       |
 | USE-07 | Lines                  | After CHG-01 and CHG-05                                                     | Lines added/removed equal `git diff --numstat`; a two-repo prompt's tokens counted once.                   |
 | USE-08 | Filters                | Batch vs All batches, time range, tool, model                               | Totals re-slice correctly; the batch choice is remembered.                                                 |
 | USE-09 | By batch / Committed   | Commit some prompts                                                         | By batch: main first, each batch's figures; Committed counts prompts in a pit commit and distinct commits. |
-| USE-10 | Reset                  | Reset usage on P                                                            | Usage starts over; Captures, diffs and batches unchanged; the web's numbers unchanged.                     |
-| USE-11 | Web equals app         | After PIT-08, open `/protected/usage` and P's Usage tab                     | Per model, batch and member totals equal the app's for the pushed prompts.                                 |
+| USE-10 | Reset                  | Settings → App → Usage: Reset beside P, confirm                             | Usage starts over; Captures, diffs and batches unchanged; the web's numbers unchanged.                     |
+| USE-12 | Cursor tokens          | One T6 turn, then wait up to five minutes                                   | Each model call in Cursor's usage list for that conversation is added once; the model is the call's.       |
 
 ## 8. Notch and plan limits (`NOT`)
 
 Compare each ring with the tool's own usage screen, read within 5 minutes
 (Anthropic's numbers are cached 5 min; Refresh clears it).
 
-| ID     | Case                | Steps                                                                                          | Expected                                                                                                |
-| ------ | ------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| NOT-01 | P0 Claude Code ring | Compare with `claude` → `/usage`                                                               | Session (5 h) and weekly % match; per-model weekly buckets shown as soft rings where the plan has them. |
-| NOT-02 | Claude Desktop ring | Compare with Claude Desktop → Settings → Usage                                                 | Matches; stays (not flickering) while its token is expired.                                             |
-| NOT-03 | P0 Codex ring       | Compare with Codex's `/status`                                                                 | 5-hour and weekly windows match.                                                                        |
-| NOT-04 | Cursor ring         | Compare with the Cursor dashboard usage                                                        | Monthly included % and the named-model pool match; reset date right.                                    |
-| NOT-05 | Antigravity ring    | With the IDE running, compare with its quota view; then quit it                                | Pools match while running; with the IDE closed the ring says it cannot read.                            |
-| NOT-06 | Copilot ring        | Compare with Copilot's own quota (CLI or github.com)                                           | Chat, completions, premium requests and reset date match; pools the plan lacks are left out.            |
-| NOT-07 | Working state       | Run a turn in T1                                                                               | Its ring shows working while the turn runs (needs IDE monitoring in Permissions).                       |
-| NOT-08 | Settings → Notch    | Toggle Show the notch, Small/Medium/Large, Left/Right, drag, Reset position, Refresh usage now | Each applies at once and survives a restart; Reset puts it mid-edge; Refresh asks the providers again.  |
-| NOT-09 | Tools on the notch  | Untick tools one by one                                                                        | Rings go; the last one cannot be unticked ("Keep at least one tool on the notch").                      |
-| NOT-10 | Snooze              | Hide the notch from itself for a while                                                         | Settings says hidden until a time, with Show now.                                                       |
-| NOT-11 | Linux Wayland       | Pick Left / Right                                                                              | The note says it may not apply; nothing crashes.                                                        |
+| ID     | Case                | Steps                                                                                           | Expected                                                                                                                 |
+| ------ | ------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| NOT-01 | P0 Claude Code ring | Compare with `claude` → `/usage`                                                                | Session (5 h) and weekly % match; per-model weekly buckets shown as soft rings where the plan has them.                  |
+| NOT-02 | Claude Desktop ring | Claude Desktop signed in to another account than Claude Code; compare with its Settings → Usage | Its own ring, matching; stays (not flickering) while its token is expired. Same account as Claude Code: one Claude ring. |
+| NOT-03 | P0 Codex ring       | Compare with Codex's `/status`                                                                  | 5-hour and weekly windows match.                                                                                         |
+| NOT-04 | Cursor ring         | Compare with the Cursor dashboard usage                                                         | Monthly included % and the named-model pool match; reset date right.                                                     |
+| NOT-05 | Antigravity ring    | With the IDE running, compare with its quota view; then quit it                                 | Pools match while running; with the IDE closed the ring says it cannot read.                                             |
+| NOT-06 | Copilot ring        | Compare with Copilot's own quota (CLI or github.com)                                            | Chat, completions, premium requests and reset date match; pools the plan lacks are left out.                             |
+| NOT-07 | Working state       | Run a turn in T1                                                                                | Its ring shows working while the turn runs (needs IDE monitoring in Permissions).                                        |
+| NOT-08 | Settings → Notch    | Toggle Show the notch, Small/Medium/Large, Left/Right, drag, Reset position, Refresh usage now  | Each applies at once and survives a restart; Reset puts it mid-edge; Refresh asks the providers again.                   |
+| NOT-09 | Tools on the notch  | Untick tools one by one                                                                         | Rings go; the last one cannot be unticked ("Keep at least one tool on the notch").                                       |
+| NOT-10 | Snooze              | Hide the notch from itself for a while                                                          | Settings says hidden until a time, with Show now.                                                                        |
+| NOT-11 | Linux Wayland       | Pick Left / Right                                                                               | The note says it may not apply; nothing crashes.                                                                         |
 
 ## 9. Agents and the project index (`MCP`)
 
-| ID     | Case                        | Steps                                                                                                                   | Expected                                                                                                                             |
-| ------ | --------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| MCP-01 | P0 Registered everywhere    | Share projects with IDE agents on                                                                                       | An `openprompt` entry in every installed tool's config; VS Code instructions file, Codex `AGENTS.md` and `GEMINI.md` blocks present. |
-| MCP-02 | Off removes, own rules kept | Add your own line to `~/.codex/AGENTS.md` and an MCP server of your own, turn sharing off, then on                      | Only OpenPrompt's entries and blocks go and come back; yours stay; JSON files backed up.                                             |
-| MCP-03 | P0 Each agent reaches it    | In each of T1, T6, T9, T13, T15 in `e2e-web`, ask "Use OpenPrompt's project_context and tell me this project's folders" | Each answers with both P folders; Settings → Capture shows _Last used … in P_ for that IDE.                                          |
-| MCP-04 | P0 Cross-folder             | In `e2e-web`, ask each agent to "add a page that shows order 42 from our backend"                                       | It calls `search_project` and uses the real route from `e2e-api` (`/api/orders/:id`), not an invented one.                           |
-| MCP-05 | Outside a project           | Ask from a folder in no project                                                                                         | The server says so and returns nothing; Settings shows _Last call found no project_.                                                 |
-| MCP-06 | Project made mid-session    | Start a T1 chat, then make the project                                                                                  | The agent sees the project without a restart (`tools/list_changed`).                                                                 |
-| MCP-07 | Context off                 | Turn the project's context off                                                                                          | Its agents get nothing for it.                                                                                                       |
-| MCP-08 | Notes are not files         | Save a note, ask Antigravity to "get my name from my notes"                                                             | It reads it through `project_context` / `read_project`, without searching the disk.                                                  |
-| MCP-09 | Index page and Preview      | Project settings → Index; Preview a task                                                                                | Per-repo files, tokens, skipped files with reasons; Preview's answer equals what an agent gets.                                      |
+| ID     | Case                         | Steps                                                                                                                                                                | Expected                                                                                                                                                                                                                                                                                                             |
+| ------ | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MCP-01 | P0 Registered everywhere     | Share context with every agent on                                                                                                                                    | An `openprompt` entry in every installed tool's config (Copilot CLI's `mcp-config.json`; `~/.claude.json` when there is no `claude` command); VS Code instructions file, Codex `AGENTS.md`, `GEMINI.md` and `copilot-instructions.md` blocks present. Settings lists all seven tools, the ones not installed greyed. |
+| MCP-02 | Off removes, own rules kept  | Add your own line to `~/.codex/AGENTS.md` and an MCP server of your own, turn sharing off, then on                                                                   | Only OpenPrompt's entries and blocks go and come back; yours stay; JSON files backed up.                                                                                                                                                                                                                             |
+| MCP-03 | P0 Each agent reaches it     | In each of T1, T6, T9, T13, T15 in `e2e-web`, ask "Use OpenPrompt's project_context and tell me this project's folders"                                              | Each answers with both P folders; Settings → Capture shows _Last used … in P_ for that IDE.                                                                                                                                                                                                                          |
+| MCP-04 | P0 Cross-folder              | In `e2e-web`, ask each agent to "add a page that shows order 42 from our backend"                                                                                    | It calls `search_project` and uses the real route from `e2e-api` (`/api/orders/:id`), not an invented one.                                                                                                                                                                                                           |
+| MCP-05 | Outside a project            | Ask from a folder in no project                                                                                                                                      | The server says so and returns nothing; Settings shows _Last call found no project_.                                                                                                                                                                                                                                 |
+| MCP-06 | Project made mid-session     | Start a T1 chat, then make the project                                                                                                                               | The agent sees the project without a restart (`tools/list_changed`).                                                                                                                                                                                                                                                 |
+| MCP-07 | Context off                  | Turn the project's context off                                                                                                                                       | Its agents get nothing for it.                                                                                                                                                                                                                                                                                       |
+| MCP-08 | Notes are not files          | Save a note, ask Antigravity to "get my name from my notes"                                                                                                          | It reads it through `project_context` / `read_project`, without searching the disk.                                                                                                                                                                                                                                  |
+| MCP-09 | Index page                   | Project settings → Index                                                                                                                                             | Per-repo files, tokens, skipped files with reasons.                                                                                                                                                                                                                                                                  |
+| MCP-10 | P0 Skills in every tool      | Add to P an _every task_ skill "Always end replies with DONE" and a _when it matches_ skill `release`; ask each of T1, T6, T9, T13, T15 in `e2e-web` "cut a release" | Every reply ends with DONE; each agent calls `project_skill` with `release` and follows it. Nothing new in the repos.                                                                                                                                                                                                |
+| MCP-11 | Skill edits reach open chats | With a T1 chat open, edit `release`, switch the DONE skill off                                                                                                       | Without a restart the agent gets the new `release` text and stops ending with DONE (`tools/list_changed`, `prompts/list_changed`).                                                                                                                                                                                   |
+| MCP-12 | Skill as a slash command     | In Claude Code inside `e2e-web`, type `/mcp__openprompt__release`                                                                                                    | The command is offered and runs with the skill's instructions.                                                                                                                                                                                                                                                       |
 
 ## 10. Team context: the main promise (`CTX`)
 
 Every agent on every member's machine should know what the team did, from git
-(the code) and pit (the prompts behind it). P is a paid team project with OWNER
-on Device A and MEMBER1 on Device B (`TEAM-01`-`TEAM-04` done).
+(the code) and pit (the prompts behind it). These cases need accounts that
+belong to a team: P is a team project, with OWNER on Device A and MEMBER1 on
+Device B both on its team, and MEMBER1 has brought P to Device B (Bring here).
 
 | ID     | Case                            | Steps                                                                                                                 | Expected                                                                                                        |
 | ------ | ------------------------------- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -297,107 +286,36 @@ on Device A and MEMBER1 on Device B (`TEAM-01`-`TEAM-04` done).
 
 Each setting survives a restart.
 
-| ID     | Section     | Check                                                                                                                                                                               |
-| ------ | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| SET-01 | Capture     | Engines (Session files, Enhance accessibility) and each monitored tool switch do what CAP-02/03 say; Share projects with IDE agents as MCP-02.                                      |
-| SET-02 | Notch       | As NOT-08 to NOT-10.                                                                                                                                                                |
-| SET-03 | Connections | P0 Connect / Disconnect OpenPrompt web (email and Google), GitHub connect / token / disconnect, Bring here list (DEV-01), Delete account (ACC-01).                                  |
-| SET-04 | Team        | Read only: teams, role, members with GitHub logins, empty seats, invitations, paid state; **Manage on the web** opens `/protected/team`; it reads again when the window gets focus. |
-| SET-05 | Appearance  | Light, Dark, System follow at once; Tour starts.                                                                                                                                    |
-| SET-06 | Permissions | Revoking monitoring stops capture (INS-03).                                                                                                                                         |
-| SET-07 | App         | Run on boot starts it at login; Keep running in background keeps capture alive with the window closed; Updates checks; Uninstall (ACC-02).                                          |
+| ID     | Section     | Check                                                                                                                                                                                                                                                                              |
+| ------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SET-01 | Capture     | Engines (Session files, Enhance accessibility) and each monitored tool switch do what CAP-02/03 say; Share context with every agent as MCP-02.                                                                                                                                     |
+| SET-02 | Notch       | As NOT-08 to NOT-10.                                                                                                                                                                                                                                                               |
+| SET-03 | Connections | P0 Connect / Disconnect OpenPrompt web (email and Google), GitHub connect / token / disconnect, Bring here list (DEV-01), Delete account (ACC-01).                                                                                                                                 |
+| SET-04 | Team        | Read only: the teams the account belongs to, as the service reports them (role, members with GitHub logins, invitations); **Manage on the web** opens `/protected/team`; it reads again when the window gets focus.                                                                |
+| SET-05 | Appearance  | Light, Dark, System follow at once; Tour starts.                                                                                                                                                                                                                                   |
+| SET-06 | Permissions | Revoking monitoring stops capture (INS-03).                                                                                                                                                                                                                                        |
+| SET-07 | App         | Run on boot starts it at login; Keep running in background keeps capture alive with the window closed; Updates checks; Uninstall (ACC-02).                                                                                                                                         |
+| SET-08 | Bug report  | The bug icon at the sidebar's bottom (beside the chevron; above it collapsed) opens Report a bug; Send arrives at the site's address with version and platform; offline, Email it instead opens a mail to `VITE_BUG_REPORT_EMAIL`, and with it unset there is no Email it instead. |
 
 ## 13. Project settings (`PST`)
 
-| ID     | Check                                                                                                                    |
-| ------ | ------------------------------------------------------------------------------------------------------------------------ |
-| PST-01 | Instructions reach `project_context` and commit messages (ENH-05).                                                       |
-| PST-02 | Context off / Index off change what agents and Enhance get (MCP-07).                                                     |
-| PST-03 | Added index paths (file and folder) show in the Index page and in `search_project`; removing takes them out after Sync.  |
-| PST-04 | Sync shows progress to done; > 600 files in a folder shows the warning; secrets, lockfiles, > 256 KB files are left out. |
-| PST-05 | With sharing off, the project page says so with Turn on / Add; making a project then toasts the same warning.            |
+| ID     | Check                                                                                                                                                                         |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PST-01 | Instructions reach `project_context` and commit messages (ENH-05).                                                                                                            |
+| PST-02 | Context off / Index off change what agents and Enhance get (MCP-07).                                                                                                          |
+| PST-03 | Added index paths (file and folder) show in the Index page and in `search_project`; removing takes them out after Sync.                                                       |
+| PST-04 | Sync shows progress to done; > 600 files in a folder shows the warning; secrets, lockfiles, > 256 KB files are left out.                                                      |
+| PST-05 | With sharing off, the project page says so with Turn on / Add; making a project then toasts the same warning.                                                                 |
+| PST-06 | Skills tab: add, edit, switch off, delete; the tab's count follows the skills switched on; a second skill with the same name (any case or spacing) is refused; 30 is the cap. |
 
-## 14. OpenPrompt web (`WEB`)
+## 14. Account deletion and uninstall (`ACC`)
 
-| ID     | Case                   | Steps                                                                | Expected                                                                                         |
-| ------ | ---------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| WEB-01 | P0 Sign up / in        | Email sign-up, then Google                                           | Both work; the desktop's sign-in lands on `/desktop/signed-in` and the app comes back connected. |
-| WEB-02 | Session gate           | Open `/protected/projects` signed out                                | Sent to `/login`.                                                                                |
-| WEB-03 | Empty until push       | New account                                                          | Every list empty, one note saying why.                                                           |
-| WEB-04 | P0 Pages show the push | After PIT-08: overview, projects, P, a batch, a prompt, repos, usage | Figures, prompts, diffs and tokens equal the app's.                                              |
-| WEB-05 | Delete project         | Delete P on its page                                                 | Dialog names what leaves; after: gone here, device untouched, next push restores it (PIT-13).    |
-| WEB-06 | Account                | Change profile name / picture                                        | Shows in the header menu and on the team page.                                                   |
-| WEB-07 | Docs                   | Open `/docs` and every page                                          | Every label and path it names exists in the current app (Settings → Connections, Team, App…).    |
-| WEB-08 | Download               | Open `/download`                                                     | Offers the current release (3.0.0 or later) for each OS, this computer's first; links resolve.   |
-| WEB-09 | Small screens          | 375 px wide                                                          | Sidebar becomes a row; no sideways page scroll.                                                  |
+| ID     | Case           | Steps                                 | Expected                                                                                                                                                                                                            |
+| ------ | -------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ACC-01 | Delete account | From Settings → Connections           | Typed word required. Everything the account pushed is gone from every device's view and its sign-in no longer works; the app wipes its data and restarts signed out.                                                |
+| ACC-02 | Uninstall      | Settings → App → Uninstall OpenPrompt | Typed word required. Prompt history, settings, sealed sign-ins and the Keychain key, MCP entries and notes in every IDE, Claude Code hooks, login item and the app removed. Your own IDE rules kept. Web untouched. |
 
-## 15. Teams and people (`TEAM`, `GHT`)
-
-| ID      | Case                     | Steps                                                                | Expected                                                                                                        |
-| ------- | ------------------------ | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| TEAM-01 | P0 Make a team           | OWNER: Team → new team for P                                         | Made, **not paid yet**, add field says **Pay first to add people**. App's Settings → Team shows it after focus. |
-| TEAM-02 | One team per project     | Make a second team for P                                             | Refused.                                                                                                        |
-| TEAM-03 | P0 Invite and accept     | After BILL-02, invite MEMBER1; MEMBER1 accepts on the web            | MEMBER1 is a member; P listed for them; their app's Settings → Team shows it and the invitation goes.           |
-| TEAM-04 | P0 Member brings it      | MEMBER1 on Device B: Bring here                                      | Repos cloned with MEMBER1's GitHub (GHT-01), prompts of every member copied.                                    |
-| TEAM-05 | Decline                  | Invite MEMBER2, MEMBER2 declines                                     | Invitation gone; seat free again.                                                                               |
-| TEAM-06 | Seat limit               | With 3 people on the team, invite MEMBER3                            | Needs a seat (BILL-06); without one, refused on invite and on accept.                                           |
-| TEAM-07 | Member pushes own work   | MEMBER1 prompts and pushes                                           | Accepted; their parts carry the team; OWNER sees MEMBER1's batch on the web and after Pull.                     |
-| TEAM-08 | P0 Outsider push refused | OUTSIDER signs in on Device A (which has P) and pushes P             | Refused with the owner's email; nothing written; Device A's projects not copied into OUTSIDER's account.        |
-| TEAM-09 | Remove / leave           | OWNER removes MEMBER1; MEMBER2 leaves                                | Each one's next push refused at once; P gone from their web; their devices keep their copy.                     |
-| TEAM-10 | Delete team              | OWNER deletes the team                                               | Members lose P on the web; on each device P is unlinked from the team at the next read.                         |
-| TEAM-11 | Unpaid team              | Plan ended (BILL-22)                                                 | Members kept; cannot invite; an open invitation cannot be accepted; the app says not paid / waiting for owner.  |
-| GHT-01  | P0 Repo access           | MEMBER1 connects GitHub in the app, OWNER's app reads teams / pushes | MEMBER1 invited as collaborator (push) on both repos; MEMBER1's Bring here accepts the invitation, then clones. |
-| GHT-02  | Taken off on leave       | MEMBER1 leaves (TEAM-09)                                             | Removed from both repos at OWNER's next read; a collaborator OWNER added by hand stays.                         |
-| GHT-03  | No admin                 | A repo OWNER cannot administer                                       | Settings → Team shows the problem; nothing else breaks.                                                         |
-
-## 16. Billing in the Stripe sandbox (`BILL`)
-
-Each row: do it on the web as OWNER, confirm the dialog showed the price before
-anything was sent, then check Stripe and both apps. "Plan" is OWNER's one
-subscription; "team item" and "seat item" its two items.
-
-| ID      | Case                               | Expected in Stripe                                                                                   | Expected in the apps                                                               |
-| ------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| BILL-01 | Prices shown                       | Lookup keys `pit_team_monthly` 4.90, `pit_team_yearly` 49, extra member 1.49 / 14.90                 | Web and app show the same; yearly says two months free.                            |
-| BILL-02 | P0 First team, monthly (4242)      | Checkout → new subscription, team item qty 1, paid invoice $4.90                                     | Back on Team, "Thanks…", within seconds **paid monthly, renews …**; can invite.    |
-| BILL-03 | First team, yearly (new owner)     | Subscription on yearly prices, $49                                                                   | **paid yearly**.                                                                   |
-| BILL-04 | Cancel a dialog                    | Nothing                                                                                              | Nothing changes.                                                                   |
-| BILL-05 | P0 Add to my plan                  | Same subscription, team item qty 2, invoice for the days left ≈ the dialog's estimate                | Second team paid; still one bill.                                                  |
-| BILL-06 | P0 Add a seat (+)                  | Seat item qty +1, prorated invoice                                                                   | Team can take a 4th member.                                                        |
-| BILL-07 | Take a seat off (−)                | Nothing                                                                                              | Billing shows 1 unused extra seat.                                                 |
-| BILL-08 | + again                            | Nothing (takes the unused seat, no dialog)                                                           | Seat back on the team.                                                             |
-| BILL-09 | Remove unused seat (Billing)       | Seat item qty −1, no credit; `metadata.leaving_seats` / `leaving_until` set                          | Usable until renewal; next bill lower.                                             |
-| BILL-10 | Remove seats on a team             | Picks up to the seats no member or invitation fills; then as BILL-09                                 | Count capped correctly.                                                            |
-| BILL-11 | Delete a paid team                 | Nothing                                                                                              | It becomes a free team; its extra seats free seats.                                |
-| BILL-12 | New team while a free team waits   | Nothing                                                                                              | New team paid at once.                                                             |
-| BILL-13 | Remove unused team, take it back   | Team item qty −1 unprorated, `leaving_teams`; making a team in the same period: qty +1, no charge    | Billing says it leaves on renewal; new team paid at no charge.                     |
-| BILL-14 | Remove a team in use               | As BILL-11 then BILL-13                                                                              | Members lose access (dialog said so).                                              |
-| BILL-15 | Remove the last team               | `cancel_at_period_end`                                                                               | Teams say **ends …**, stay paid until then.                                        |
-| BILL-16 | P0 Monthly → yearly                | Both items on yearly prices in one change; new period today; charged the year minus the unused month | Every team **paid yearly**.                                                        |
-| BILL-17 | Yearly → monthly                   | Both items monthly; unused year becomes credit balance                                               | **paid monthly**; next invoices paid from credit.                                  |
-| BILL-18 | Switch a plan set to end           | Nothing                                                                                              | Switch disabled: renew in Manage billing first.                                    |
-| BILL-19 | 3-D Secure on a switch (3184)      | Nothing changes until the invoice is paid                                                            | App hands over Stripe's invoice page; switch applies once paid.                    |
-| BILL-20 | Declined card (0341 / 9995)        | Nothing added (`error_if_incomplete`)                                                                | Error shown; nothing used for free.                                                |
-| BILL-21 | Manage billing                     | Portal: card update, invoices, cancel at period end; no plan switch or quantities offered            | After cancel, teams say **ends …**.                                                |
-| BILL-22 | Plan ends (test clock past period) | Subscription `canceled`                                                                              | **not paid yet** again; TEAM-11.                                                   |
-| BILL-23 | Failed renewal (0341, test clock)  | `past_due` while Stripe retries, then cancelled                                                      | Paid while `past_due`; cannot invite once cancelled.                               |
-| BILL-24 | Pay again after the end            | New subscription, same Stripe customer                                                               | Other teams offer Add to my plan.                                                  |
-| BILL-25 | Delete account with a plan         | Subscription cancelled at once                                                                       | ACC-01.                                                                            |
-| BILL-26 | Webhook resend / out of order      | Resend old events from the dashboard                                                                 | State never goes back to an older one.                                             |
-| BILL-27 | Wrong webhook secret               | Deliveries answer 400                                                                                | Team stays unpaid until the secret is fixed and the event resent.                  |
-| BILL-28 | Team deleted before the webhook    | Paid subscription with no team                                                                       | Kept as one free team.                                                             |
-| BILL-29 | Two first payments in two tabs     | Two subscriptions                                                                                    | Documented fix works: cancel one, Add to my plan on its team.                      |
-| BILL-30 | Billing off                        | `STRIPE_SECRET_KEY=off`                                                                              | Teams free; apps say **free here**; no Stripe call.                                |
-| BILL-31 | Member's view                      | MEMBER1 on an unpaid team                                                                            | App says **waiting for its owner to pay**; no billing actions offered to a member. |
-
-## 17. Account deletion and uninstall (`ACC`)
-
-| ID     | Case           | Steps                                               | Expected                                                                                                                                                                                                                                                    |
-| ------ | -------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ACC-01 | Delete account | From Settings → Connections (and once from the web) | Typed word required. Everything pushed is gone from every device's view, owned teams deleted, plan cancelled, sign-in gone, places in other teams gone; the app wipes its data and restarts signed out. Projects it owned can be pushed by another account. |
-| ACC-02 | Uninstall      | Settings → App → Uninstall OpenPrompt               | Typed word required. Prompt history, settings, sealed sign-ins and the Keychain key, MCP entries and notes in every IDE, Claude Code hooks, login item and the app removed. Your own IDE rules kept. Web untouched.                                         |
-
-## 18. Platforms (`PLAT`)
+## 15. Platforms (`PLAT`)
 
 | ID      | Case                                                                                                                                |
 | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -413,19 +331,17 @@ subscription; "team item" and "seat item" its two items.
 
 INS-01, REP-01, REP-04, CAP-T (T1, T3, T6, T9, T15, T17), CAP-01, CHG-01,
 GH-01, GIT-01, GIT-02, PIT-01, PIT-04, PIT-08, DEV-01, DEV-03, USE-01, NOT-01,
-NOT-03, MCP-01, MCP-03, MCP-04, CTX-01, CTX-02, ENH-01, ENH-05, SET-03, WEB-01,
-WEB-04, TEAM-01, TEAM-03, TEAM-04, TEAM-08, GHT-01, BILL-02, BILL-05, BILL-06,
-BILL-16.
+NOT-03, MCP-01, MCP-03, MCP-04, CTX-01, CTX-02, ENH-01, ENH-05, SET-03.
 
 ## For the automation agent
 
-- Sandbox only: the sandbox backend, a Stripe sandbox and test accounts. Stop if
-  a page or key looks live (`sk_live_`, `rk_live_`, `openprompt.tech`).
+- Test backend and test accounts only. Stop if a page looks live
+  (`openprompt.tech`).
 - Drive CLIs from a terminal; drive desktop tools (Claude Desktop, Cursor,
   Codex Desktop, Antigravity, VS Code) and the app itself with computer use;
   drive the web with a browser.
 - Decide pass or fail from the observables in §0, not from what a screen says
   alone. Record the case ID, the evidence (query output, screenshot) and the
   result.
-- Destructive cases (REP-10/11, ACC-01/02, BILL-25) run last, on throwaway
+- Destructive cases (REP-10/11, ACC-01/02) run last, on throwaway
   accounts and data.

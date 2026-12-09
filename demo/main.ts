@@ -1,17 +1,22 @@
-// The hero demo's entry (vite.demo.config.ts): the real app, with Tauri's own
-// IPC mock answering every command from data.json, which the Pit site writes
-// from its example team. Read-only: what changes nothing is answered from it,
-// and anything else gets the store back.
+// The hosted demo's entry (vite.demo.config.ts): the real app, with Tauri's own
+// IPC mock answering every command from a data.json placed beside the build.
+// Read-only: what changes nothing is answered from it, a command that would
+// change something answers as if it had, and any not listed gets the store back.
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 
 type Args = Record<string, unknown>;
+/** One batch as `pit_show` answers it: only what the mock reads of it. */
+type Shown = {
+  commitList?: { id: string; prompts: number }[];
+  promptList?: { text: string; commit: string | null }[];
+};
 type Data = {
   viewer: string;
   store: { projects: { id: string; prompts: { id: string; favorite?: boolean }[] }[] };
   changes: Record<string, unknown>;
   usage: Record<string, unknown>;
   pit: Record<string, unknown>;
-  pitShow: Record<string, unknown>;
+  pitShow: Record<string, Shown | undefined>;
   git: Record<
     string,
     {
@@ -37,6 +42,12 @@ const permissions = {
 const emptyDiff = (path: unknown) => ({ path: String(path), before: '', after: '' });
 const enhance = { available: true, busy: false, draft: '', source: '', outcome: '' };
 let revision = 0;
+/** The prompts of a batch that are in no commit yet. */
+const waitingIn = (args: Args) =>
+  (data.pitShow[`${args.projectId}:${args.batchId ?? 'main'}`]?.promptList ?? []).filter(
+    p => !p.commit
+  );
+const count = (ids: unknown) => (Array.isArray(ids) ? ids.length : 0);
 
 function answer(cmd: string, args: Args = {}): unknown {
   const repo = data.git[String(args.folder ?? '')];
@@ -60,6 +71,34 @@ function answer(cmd: string, args: Args = {}): unknown {
       return data.pit[String(args.projectId)];
     case 'pit_show':
       return data.pitShow[`${args.projectId}:${args.batchId ?? 'main'}`];
+    case 'pit_suggest_commit': {
+      // No model here: the first prompt waiting stands in for its answer, and
+      // `api` keeps the app from saying it fell back to the prompts.
+      const waiting = waitingIn(args);
+      const first = waiting.at(-1)?.text.split('\n')[0] ?? '';
+      return { message: first.slice(0, 72), prompts: waiting.length, source: 'api' };
+    }
+    case 'pit_commit':
+      return { commit: 'demo', prompts: waitingIn(args).length };
+    case 'pit_undo_commit':
+      // How many prompts the commit held: they are in no commit again.
+      return (
+        Object.values(data.pitShow)
+          .flatMap(s => s?.commitList ?? [])
+          .find(c => c.id === args.commitId)?.prompts ?? 0
+      );
+    case 'pit_create_batch':
+      return { batch: 'demo', prompts: 0 };
+    case 'pit_checkout':
+      return null;
+    case 'pit_move_to_batch':
+    case 'pit_move_prompts':
+      return count(args.ids);
+    case 'pit_delete_batch':
+      return 0;
+    case 'revert_prompt':
+    case 'revert_change':
+      return { reverted: [], skipped: [] };
     case 'git_project':
       return data.gitProject[String(args.projectId)];
     case 'git_info':
@@ -74,12 +113,31 @@ function answer(cmd: string, args: Args = {}): unknown {
       return repo?.commitDiffs[`${args.commit}:${args.path}`] ?? emptyDiff(args.path);
     case 'git_compare':
       return { base: args.base, head: args.head, ahead: 0, behind: 0, commits: [] };
+    case 'suggest_commit': {
+      // No model here: a message from the names of the files picked.
+      const paths = Array.isArray(args.paths) ? args.paths.map(String) : [];
+      const name = paths[0]?.split('/').pop() ?? '';
+      return {
+        summary: paths.length === 1 ? `Update ${name}` : `Update ${paths.length} files`,
+        description: '',
+        prompts: 0,
+        source: 'api',
+      };
+    }
+    case 'git_repository_options':
+      return {
+        gitignore: [],
+        licenses: [],
+        defaultPath: `/Users/${data.viewer.toLowerCase()}/Documents`,
+      };
     case 'monitored_tools':
       return data.monitoring[String(args.projectId ?? '')] ?? data.monitoring[''];
     case 'permission_status':
       return permissions;
     case 'detect_ides':
       return {};
+    case 'tool_labels':
+      return { cursor: 'Cursor' };
     case 'pithub_status':
       return {
         url: 'https://openprompt.tech',
@@ -92,6 +150,8 @@ function answer(cmd: string, args: Args = {}): unknown {
       };
     case 'pithub_account':
       return { projects: [], github: true };
+    case 'report_bug':
+      return null;
     case 'github_status':
       return {
         connected: true,
@@ -108,8 +168,13 @@ function answer(cmd: string, args: Args = {}): unknown {
         { id: 'cursor', label: 'Cursor' },
         { id: 'vscode', label: 'VS Code' },
       ];
-    case 'team_action':
-      return { teams: [], invites: [], plan: { price: 4.9, members: 3, extraMember: 1.49 } };
+    case 'my_teams':
+      // No teams and no invitations. The plan is part of the answer's shape: it names no price.
+      return {
+        teams: [],
+        invites: [],
+        plan: { price: 0, members: 0, extraMember: 0, yearlyPrice: 0, yearlyExtraMember: 0 },
+      };
     case 'get_context':
       return {
         enabled: true,
@@ -146,6 +211,7 @@ function answer(cmd: string, args: Args = {}): unknown {
         enhance,
         monitoring: true,
         platform: 'macos',
+        batch: null,
       };
     case 'notch_set_config':
       return args.config;

@@ -42,7 +42,8 @@ REPO=${RELEASES_REPO:-alansaix/openprompt-releases}
 #   openprompt-updater.key(.pub)  Tauri updater keypair - signs every update, all OSes
 #   AuthKey_<KEYID>.p8            App Store Connect API key - macOS notarization
 #   apple-developer-id.p12        Developer ID export - CI only; locally the keychain signs
-#   windows-codesign.pfx          Authenticode certificate - picked up once it exists
+#   windows-codesign.pfx          Authenticode certificate, only if yours is an old exportable one -
+#                                 a token or cloud HSM needs no file here (docs/9, Route 2)
 KEYS_DIR=${KEYS_DIR:-$HOME/private_keys}
 export KEYS_DIR
 SIGNING_ENV=${SIGNING_ENV:-$KEYS_DIR/openprompt-signing.env}
@@ -172,26 +173,35 @@ esac
 # ---------------------------------------------------------------------------
 # Windows preflight. Unsigned is tolerated here, unlike macOS: there is no
 # Authenticode certificate yet, and an unsigned installer still installs -
-# SmartScreen just warns (docs/9-windows-distribution.md). Whichever route
-# that doc ends in, its credentials land in $KEYS_DIR and this picks them up.
+# SmartScreen just warns (docs/9-windows-distribution.md). What
+# bundle.windows in tauri.conf.json asks for decides the route; this checks
+# that the machine can actually do it, because Tauri would otherwise skip or
+# fail signing without failing the build.
 SIGN_WIN=0
 case "$TARGET" in
 *pc-windows-msvc)
   WINDOWS_CERTIFICATE_PATH=${WINDOWS_CERTIFICATE_PATH:-$KEYS_DIR/windows-codesign.pfx}
-  if [ -n "${AZURE_CLIENT_ID:-}" ]; then
-    # Route 1, Azure Artifact Signing. The AZURE_* variables are already
-    # exported from openprompt-signing.env; Tauri passes them through to the
-    # signCommand in tauri.conf.json, which calls the Azure CLI tool.
-    [ -n "${AZURE_CLIENT_SECRET:-}" ] && [ -n "${AZURE_TENANT_ID:-}" ] ||
-      { echo "AZURE_CLIENT_ID is set but AZURE_CLIENT_SECRET or AZURE_TENANT_ID is missing" >&2; exit 1; }
-    grep -q '"signCommand"' src-tauri/tauri.conf.json ||
-      { echo "AZURE_* is set but bundle.windows.signCommand is not in tauri.conf.json - docs/9, step 9" >&2; exit 1; }
-    command -v artifact-signing-cli >/dev/null 2>&1 ||
-      { echo "artifact-signing-cli is not installed - run: cargo install artifact-signing-cli" >&2; exit 1; }
+  # The program signCommand runs: its first word as a string, or `cmd` as an object.
+  SIGN_TOOL=$(node -p "const s = require('./src-tauri/tauri.conf.json').bundle.windows.signCommand; (typeof s === 'string' ? s.trim().split(/\s+/)[0] : s && s.cmd) || ''")
+  CONF_THUMB=$(node -p "require('./src-tauri/tauri.conf.json').bundle.windows.certificateThumbprint || ''")
+  if [ -n "$SIGN_TOOL" ]; then
+    # A sign command: Azure Artifact Signing (Route 1), or a cloud HSM driven
+    # by your CA's own tool or relic (Route 2). Any AZURE_* variables come from
+    # openprompt-signing.env and Tauri passes them through to the command.
+    command -v "$SIGN_TOOL" >/dev/null 2>&1 ||
+      { echo "bundle.windows.signCommand runs '$SIGN_TOOL', which is not installed on this machine - docs/9" >&2; exit 1; }
+    if [ -n "${AZURE_CLIENT_ID:-}" ]; then
+      [ -n "${AZURE_CLIENT_SECRET:-}" ] && [ -n "${AZURE_TENANT_ID:-}" ] ||
+        { echo "AZURE_CLIENT_ID is set but AZURE_CLIENT_SECRET or AZURE_TENANT_ID is missing" >&2; exit 1; }
+    fi
     SIGN_WIN=1
-    echo "signing via: Azure Artifact Signing"
+    echo "signing via: $SIGN_TOOL (bundle.windows.signCommand)"
+  elif [ -n "${AZURE_CLIENT_ID:-}" ]; then
+    echo "AZURE_* is set but bundle.windows.signCommand is not in tauri.conf.json - docs/9, step 9" >&2
+    exit 1
   elif [ -f "$WINDOWS_CERTIFICATE_PATH" ]; then
-    # Route 2, an OV/EV certificate as a .pfx. Tauri signs with whatever
+    # Route 2 with an exportable .pfx - only certificates issued before June
+    # 2023 come as one. Tauri signs with whatever
     # bundle.windows.certificateThumbprint names in the user's certificate
     # store, so import the file there and check the two agree - a renewed
     # certificate has a new thumbprint and would otherwise be silently skipped.
@@ -205,7 +215,6 @@ case "$TARGET" in
       (Import-PfxCertificate -FilePath $env:WINDOWS_CERTIFICATE_PATH -CertStoreLocation Cert:\CurrentUser\My -Password $pw).Thumbprint
     ' | tr -d '\r')
     [ -n "$THUMB" ] || { echo "could not import $WINDOWS_CERTIFICATE_PATH - wrong WINDOWS_CERTIFICATE_PASSWORD?" >&2; exit 1; }
-    CONF_THUMB=$(node -p "require('./src-tauri/tauri.conf.json').bundle.windows.certificateThumbprint || ''")
     if [ "$CONF_THUMB" != "$THUMB" ]; then
       echo "bundle.windows.certificateThumbprint in tauri.conf.json is '${CONF_THUMB:-unset}', but the certificate" >&2
       echo "in $WINDOWS_CERTIFICATE_PATH has thumbprint $THUMB - set it to that (docs/9, Route 2) and commit." >&2
@@ -213,6 +222,22 @@ case "$TARGET" in
     fi
     SIGN_WIN=1
     echo "signing via: $WINDOWS_CERTIFICATE_PATH (thumbprint $THUMB)"
+  elif [ -n "$CONF_THUMB" ]; then
+    # Route 2 the way certificates come now: the key is on a USB token, or
+    # behind a cloud HSM adapter (SSL.com eSigner CKA and the like) that puts
+    # the certificate in the user store. Nothing to import - the certificate
+    # is there while the token is plugged in or the adapter is signed in.
+    FOUND=$(CONF_THUMB="$CONF_THUMB" powershell.exe -NoProfile -Command '
+      $c = Get-Item -ErrorAction SilentlyContinue "Cert:\CurrentUser\My\$env:CONF_THUMB"
+      if (-not $c) { "missing" } elseif (-not $c.HasPrivateKey) { "nokey" } else { "ok" }
+    ' | tr -d '\r')
+    case "$FOUND" in
+      ok) ;;
+      nokey) echo "certificate $CONF_THUMB is in Cert:\\CurrentUser\\My but Windows cannot reach its private key - plug in the token or sign in to your CA's signing adapter (docs/9, Route 2)" >&2; exit 1 ;;
+      *) echo "tauri.conf.json names certificate $CONF_THUMB, but it is not in Cert:\\CurrentUser\\My - plug in the token or sign in to your CA's signing adapter (docs/9, Route 2)" >&2; exit 1 ;;
+    esac
+    SIGN_WIN=1
+    echo "signing via: certificate $CONF_THUMB in the user store (hardware token or cloud HSM)"
   else
     echo "warning: no Windows signing credentials in $KEYS_DIR - the installer will be UNSIGNED and SmartScreen will warn (docs/9-windows-distribution.md)"
   fi

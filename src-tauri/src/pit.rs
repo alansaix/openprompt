@@ -25,7 +25,9 @@
 //! | `pit push`              | [`push`]                            |
 //! | `pit fetch`             | [`fetch`]                           |
 //!
-//! The model is `docs/git-and-pit.md` in the `pit` repo.
+//! What a push sends of a batch and a commit is in `docs/api-contract.md`.
+
+use std::collections::HashMap;
 
 use rusqlite::{params, Connection, ToSql};
 use serde_json::{json, Value};
@@ -50,6 +52,19 @@ fn id_list(ids: &[i64]) -> String {
 
 fn sql(e: rusqlite::Error) -> String {
     e.to_string()
+}
+
+/// Run `f`'s statements together or not at all. A batch and a commit are each
+/// two tables: half of one, left by a busy database or a quit between the
+/// statements, is a prompt naming a commit that is not there.
+fn together<T>(
+    conn: &Connection,
+    f: impl FnOnce(&Connection) -> Result<T, String>,
+) -> Result<T, String> {
+    let tx = conn.unchecked_transaction().map_err(sql)?;
+    let out = f(&tx)?;
+    tx.commit().map_err(sql)?;
+    Ok(out)
 }
 
 /// The project's name, or an error where it is not on this device.
@@ -133,7 +148,9 @@ fn totals(conn: &Connection, filter: &str, args: &[&dyn ToSql]) -> Value {
         .query_row(
             &format!(
                 "SELECT (SELECT COUNT(*) FROM prompts p WHERE {filter}),
-                        COUNT(DISTINCT c.folder || '/' || c.path),
+                        -- a change with no folder (its repository is not on
+                        -- this device) is a file too: NULL || x is NULL
+                        COUNT(DISTINCT COALESCE(c.folder, '') || '/' || c.path),
                         COALESCE(SUM(c.added), 0), COALESCE(SUM(c.removed), 0)
                  FROM changes c JOIN prompts p ON p.id = c.prompt_id
                  WHERE {filter} AND c.reverted = 0"
@@ -203,7 +220,9 @@ fn commit_rows(conn: &Connection, project: &str, batch: Option<&str>) -> Vec<Val
     let rows: Vec<(String, String, i64)> = conn
         .prepare(
             "SELECT id, message, created_at FROM pit_commits
-             WHERE project_id = ?1 AND batch_id IS ?2 ORDER BY created_at DESC, id",
+             WHERE project_id = ?1 AND batch_id IS ?2
+             -- two made in one millisecond: the one made last is the newer
+             ORDER BY created_at DESC, rowid DESC",
         )
         .and_then(|mut st| {
             let rows = st.query_map(params![project, batch], |r| {
@@ -307,6 +326,115 @@ fn status_in(conn: &Connection, project: &str, pushed: Option<i64>) -> Value {
     })
 }
 
+/// What the notch shows of a project's batches: the current one, and every
+/// one to switch to, main first - without the totals [`status`] adds up.
+pub fn brief(project: &str) -> Option<Value> {
+    let name = project_name(project).ok()?;
+    let conn = crate::db::open().ok()?;
+    let made: Vec<(String, String, bool)> = conn
+        .prepare(
+            "SELECT id, title, current FROM batches WHERE project_id = ?1
+             ORDER BY created_at DESC, id",
+        )
+        .and_then(|mut st| {
+            let rows = st.query_map([project], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<rusqlite::Result<Vec<(String, String, bool)>>>()
+        })
+        .unwrap_or_default();
+    let checked_out = made.iter().find(|(_, _, current)| *current);
+    let current = checked_out.map_or(MAIN, |(_, title, _)| title.as_str());
+    let main = json!({ "id": null, "title": MAIN, "current": checked_out.is_none() });
+    let batches: Vec<Value> =
+        std::iter::once(main)
+            .chain(made.iter().map(
+                |(id, title, current)| json!({ "id": id, "title": title, "current": current }),
+            ))
+            .collect();
+    Some(json!({
+        "projectId": project,
+        "project": name,
+        "current": current,
+        "batches": batches,
+    }))
+}
+
+/// Every project on this device, for the notch's project list: its name, the
+/// batch new prompts join there, and how many batches it has, main included.
+/// The one a prompt was last captured in comes first; a project with none
+/// keeps its place in the store, after them.
+pub fn projects_brief() -> Vec<Value> {
+    let store = crate::store::read_store();
+    let Ok(conn) = crate::db::open() else {
+        return Vec::new();
+    };
+    // Batches are few: read them all at once. (count, current title)
+    let mut made: HashMap<String, (i64, Option<String>)> = HashMap::new();
+    if let Ok(mut st) = conn.prepare(
+        "SELECT project_id, COUNT(*), MAX(CASE WHEN current THEN title END)
+         FROM batches GROUP BY project_id",
+    ) {
+        if let Ok(rows) = st.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get(2)?))
+        }) {
+            for (project, count, current) in rows.flatten() {
+                made.insert(project, (count, current));
+            }
+        }
+    }
+    let mut out: Vec<(i64, usize, Value)> = store["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let id = p["id"].as_str()?;
+            let name = p["name"]
+                .as_str()
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or(id);
+            let last: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(MAX(at), 0) FROM prompts WHERE project_id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let (count, current) = made.get(id).cloned().unwrap_or((0, None));
+            let item = json!({
+                "id": id,
+                "name": name,
+                "current": current.as_deref().unwrap_or(MAIN),
+                "batches": count + 1,
+            });
+            Some((last, i, item))
+        })
+        .collect();
+    out.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    out.into_iter().map(|(_, _, item)| item).collect()
+}
+
+/// The project a prompt was last captured in, of those on this device.
+pub fn newest_project() -> Option<String> {
+    let store = crate::store::read_store();
+    let conn = crate::db::open().ok()?;
+    store["projects"]
+        .as_array()?
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .filter_map(|id| {
+            let at: Option<i64> = conn
+                .query_row(
+                    "SELECT MAX(at) FROM prompts WHERE project_id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .ok()?;
+            Some((at?, id.to_string()))
+        })
+        .max()
+        .map(|(_, id)| id)
+}
+
 /// Whether `batch` is a made batch of `project`.
 fn in_project(conn: &Connection, project: &str, batch: &str) -> bool {
     conn.query_row(
@@ -351,16 +479,18 @@ fn create_in(
         ));
     }
     let id = crate::identity::new_uid();
-    conn.execute(
-        "INSERT INTO batches(id, project_id, title, created_at) VALUES (?1, ?2, ?3, ?4)",
-        params![id, project, title, crate::store::now_ms() as i64],
-    )
-    .map_err(sql)?;
-    let prompts = move_in(conn, project, ids, Some(&id))?;
-    if current {
-        checkout_in(conn, project, Some(&id))?;
-    }
-    Ok(json!({ "batch": id, "prompts": prompts }))
+    together(conn, |conn| {
+        conn.execute(
+            "INSERT INTO batches(id, project_id, title, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![id, project, title, crate::store::now_ms() as i64],
+        )
+        .map_err(sql)?;
+        let prompts = move_in(conn, project, ids, Some(&id))?;
+        if current {
+            checkout_in(conn, project, Some(&id))?;
+        }
+        Ok(json!({ "batch": id, "prompts": prompts }))
+    })
 }
 
 /// `pit checkout <batch>`: the batch new prompts join from now on. None is main.
@@ -403,25 +533,134 @@ fn commit_in(
         return Err("That batch is not in this project.".into());
     }
     let id = crate::identity::new_uid();
-    // the row first: a prompt never names a commit that is not there
-    conn.execute(
-        "INSERT INTO pit_commits(id, project_id, batch_id, message, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![id, project, batch, message, crate::store::now_ms() as i64],
-    )
-    .map_err(sql)?;
-    let prompts = conn
-        .execute(
-            "UPDATE prompts SET pit_commit = ?1
-             WHERE project_id = ?2 AND batch_id IS ?3 AND pit_commit IS NULL",
-            params![id, project, batch],
+    together(conn, |conn| {
+        // the row first: a prompt never names a commit that is not there
+        conn.execute(
+            "INSERT INTO pit_commits(id, project_id, batch_id, message, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, project, batch, message, crate::store::now_ms() as i64],
         )
         .map_err(sql)?;
-    if prompts == 0 {
-        let _ = conn.execute("DELETE FROM pit_commits WHERE id = ?1", [&id]);
-        return Err("Nothing to commit: every prompt of this batch is in a commit.".into());
+        let prompts = conn
+            .execute(
+                "UPDATE prompts SET pit_commit = ?1
+                 WHERE project_id = ?2 AND batch_id IS ?3 AND pit_commit IS NULL",
+                params![id, project, batch],
+            )
+            .map_err(sql)?;
+        if prompts == 0 {
+            // returning the error leaves the row out with the rest
+            return Err("Nothing to commit: every prompt of this batch is in a commit.".into());
+        }
+        Ok(json!({ "commit": id, "prompts": prompts }))
+    })
+}
+
+/// What `pit commit` would take, for a model to write its message: the
+/// batch's prompts in no commit yet, oldest first, and a diff of what they
+/// changed, each file from before the first of them to after the last. None
+/// is main. No prompts means there is nothing to commit. Of a long batch it
+/// is the oldest prompts and the files they changed first.
+pub fn commit_brief(project: &str, batch: Option<&str>) -> Result<(Vec<String>, String), String> {
+    project_name(project)?;
+    commit_brief_in(&crate::db::open()?, project, batch)
+}
+
+fn commit_brief_in(
+    conn: &Connection,
+    project: &str,
+    batch: Option<&str>,
+) -> Result<(Vec<String>, String), String> {
+    const WAITING: &str = "p.project_id = ?1 AND p.batch_id IS ?2 AND p.pit_commit IS NULL";
+    // Main holds every prompt never committed, which can be a project's whole
+    // history, and the model is sent a few thousand characters of it. Read
+    // that much: the oldest prompts, the start of each, the first files.
+    const PROMPTS: usize = 500;
+    const PROMPT_CHARS: usize = 4_000;
+    const FILES: usize = 100;
+    const DIFF_BYTES: usize = 80_000;
+    let prompts: Vec<String> = conn
+        .prepare(&format!(
+            "SELECT substr(p.text, 1, {PROMPT_CHARS}) FROM prompts p
+             WHERE {WAITING} ORDER BY p.at, p.id LIMIT {PROMPTS}"
+        ))
+        .and_then(|mut st| {
+            st.query_map(params![project, batch], |r| r.get(0))?
+                .collect()
+        })
+        .map_err(sql)?;
+
+    // one entry per file, in the order first changed: its first before, its last after
+    let mut files: Vec<(String, Option<String>, Option<String>)> = vec![];
+    // by where the file is, not by the name shown: two repositories of a
+    // project can end in the same folder name
+    let mut at: HashMap<(String, String), usize> = HashMap::new();
+    // Only what this device captured: a change copied from another device
+    // has no text, and beside one made here would read as the whole file.
+    let mut st = conn
+        .prepare(&format!(
+            "SELECT COALESCE(c.folder, ''), c.path, c.before, c.after
+             FROM changes c JOIN prompts p ON p.id = c.prompt_id
+             WHERE {WAITING} AND {OWN} AND c.reverted = 0 ORDER BY p.at, p.id, c.id"
+        ))
+        .map_err(sql)?;
+    let rows = st
+        .query_map(params![project, batch], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .map_err(sql)?;
+    for (folder, path, before, after) in rows.flatten() {
+        // never the text of a file that may hold a credential
+        if crate::context::is_secret_path(&path) {
+            continue;
+        }
+        let key = (folder, path);
+        match at.get(&key) {
+            Some(&i) => files[i].2 = after,
+            None if files.len() < FILES => {
+                // never a path of this machine: inside the repository, or the name alone
+                let (folder, path) = &key;
+                let name = crate::paths::relative_to(folder, path)
+                    .unwrap_or_else(|| crate::identity::folder_name(path));
+                let name = match crate::identity::folder_name(folder) {
+                    repo if repo.is_empty() => name,
+                    repo => format!("{repo}/{name}"),
+                };
+                at.insert(key, files.len());
+                files.push((name, before, after));
+            }
+            None => {}
+        }
     }
-    Ok(json!({ "commit": id, "prompts": prompts }))
+    let mut diff = String::new();
+    for (name, before, after) in files.iter().filter(|(_, b, a)| b != a) {
+        if diff.len() > DIFF_BYTES {
+            break;
+        }
+        let lines = crate::pithub_sync::patch(before.as_deref(), after.as_deref());
+        // only its line endings or last newline changed: nothing to show
+        if lines.is_empty() {
+            continue;
+        }
+        let old = match before {
+            Some(_) => format!("a/{name}"),
+            None => "/dev/null".into(),
+        };
+        let new = match after {
+            Some(_) => format!("b/{name}"),
+            None => "/dev/null".into(),
+        };
+        if !diff.is_empty() {
+            diff.push('\n');
+        }
+        diff.push_str(&format!("--- {old}\n+++ {new}\n{lines}"));
+    }
+    Ok((prompts, diff))
 }
 
 /// Undo a commit: its prompts are in no commit again, in the batch they were
@@ -431,17 +670,19 @@ pub fn undo_commit(commit: &str) -> Result<usize, String> {
 }
 
 fn undo_commit_in(conn: &Connection, commit: &str) -> Result<usize, String> {
-    let gone = conn
-        .execute("DELETE FROM pit_commits WHERE id = ?1", [commit])
-        .map_err(sql)?;
-    if gone == 0 {
-        return Err("That commit is not on this device.".into());
-    }
-    conn.execute(
-        "UPDATE prompts SET pit_commit = NULL WHERE pit_commit = ?1",
-        [commit],
-    )
-    .map_err(sql)
+    together(conn, |conn| {
+        let gone = conn
+            .execute("DELETE FROM pit_commits WHERE id = ?1", [commit])
+            .map_err(sql)?;
+        if gone == 0 {
+            return Err("That commit is not on this device.".into());
+        }
+        conn.execute(
+            "UPDATE prompts SET pit_commit = NULL WHERE pit_commit = ?1",
+            [commit],
+        )
+        .map_err(sql)
+    })
 }
 
 /// Move prompts of the project into one of its batches, or into main with
@@ -483,24 +724,26 @@ pub fn delete(batch: &str) -> Result<usize, String> {
 }
 
 fn delete_in(conn: &Connection, batch: &str) -> Result<usize, String> {
-    let back = conn
-        .execute(
-            "UPDATE prompts SET batch_id = NULL WHERE batch_id = ?1",
+    together(conn, |conn| {
+        let back = conn
+            .execute(
+                "UPDATE prompts SET batch_id = NULL WHERE batch_id = ?1",
+                [batch],
+            )
+            .map_err(sql)?;
+        conn.execute(
+            "UPDATE pit_commits SET batch_id = NULL WHERE batch_id = ?1",
             [batch],
         )
         .map_err(sql)?;
-    conn.execute(
-        "UPDATE pit_commits SET batch_id = NULL WHERE batch_id = ?1",
-        [batch],
-    )
-    .map_err(sql)?;
-    let gone = conn
-        .execute("DELETE FROM batches WHERE id = ?1", [batch])
-        .map_err(sql)?;
-    if gone == 0 {
-        return Err("That batch is not on this device.".into());
-    }
-    Ok(back)
+        let gone = conn
+            .execute("DELETE FROM batches WHERE id = ?1", [batch])
+            .map_err(sql)?;
+        if gone == 0 {
+            return Err("That batch is not on this device.".into());
+        }
+        Ok(back)
+    })
 }
 
 /// `pit show`: one batch - main with None - with its commits, its newest
@@ -523,8 +766,8 @@ fn show_in(conn: &Connection, project: &str, batch: Option<&str>) -> Option<Valu
 
 /// `pit push`: send the project to Pithub as it is now - its batches, its
 /// prompts with the files and lines each one changed, and their usage. This
-/// is the only thing that sends a project there, and it pushes no code: that
-/// is `git push`, in each repository.
+/// is the only thing that sends a project there. It sends the lines a prompt
+/// changed, not the repository: that is `git push`, in each repository.
 pub fn push(project: &str) -> Result<Value, String> {
     project_name(project)?;
     if !crate::pithub_sync::connected() {
@@ -704,6 +947,19 @@ pub fn adopt(conn: &Connection, project: &str, mine: &str, held: &[&Value], comm
                 b["pushedAt"].as_i64(),
             ],
         );
+        // The commits OpenPrompt web holds in this batch. A prompt in one of
+        // them comes back with it. One committed in main since - moved there
+        // and committed before this pull - stays in main with its commit, as
+        // a move leaves a committed prompt where it is.
+        let theirs_here = Value::Array(
+            commits
+                .iter()
+                .filter(|c| c["batchId"].as_str() == Some(id))
+                .filter_map(|c| c["id"].as_str())
+                .map(Value::from)
+                .collect(),
+        )
+        .to_string();
         for prompt in b["promptIds"].as_array().into_iter().flatten() {
             let Some(theirs) = prompt.as_str() else {
                 continue;
@@ -712,9 +968,17 @@ pub fn adopt(conn: &Connection, project: &str, mine: &str, held: &[&Value], comm
                 &format!(
                     "UPDATE prompts SET batch_id = ?1
                      WHERE project_id = ?3 AND batch_id IS NULL
+                       AND (pit_commit IS NULL
+                            OR pit_commit IN (SELECT value FROM json_each(?5)))
                        AND (dedupe_id = ?2 OR (id = ?4 AND {OWN}))"
                 ),
-                params![id, format!("{IMPORTED}{theirs}"), project, own(theirs)],
+                params![
+                    id,
+                    format!("{IMPORTED}{theirs}"),
+                    project,
+                    own(theirs),
+                    theirs_here
+                ],
             );
         }
     }
@@ -854,6 +1118,104 @@ mod tests {
         for word in ["branch", "sha", "ahead", "behind"] {
             assert!(!text.contains(word), "{word} in {text}");
         }
+    }
+
+    #[test]
+    fn a_commit_brief_is_the_waiting_prompts_and_one_diff_per_file() {
+        let conn = db();
+        capture(&conn, "p", "first", 1_000);
+        let second = capture(&conn, "p", "second", 2_000);
+        // the second prompt changed the file again: the diff runs from first before to last after
+        conn.execute(
+            "UPDATE changes SET before = 'two\n', after = 'three\n' WHERE prompt_id = ?1",
+            [second],
+        )
+        .unwrap();
+        let (prompts, diff) = commit_brief_in(&conn, "p", None).unwrap();
+        assert_eq!(prompts, ["first", "second"]);
+        assert_eq!(
+            diff.matches("--- a/app/src/a.ts\n+++ b/app/src/a.ts")
+                .count(),
+            1
+        );
+        assert!(diff.contains("-one") && diff.contains("+three") && !diff.contains("two"));
+
+        // a committed prompt is not in the next brief
+        commit_in(&conn, "p", None, "Both").unwrap();
+        capture(&conn, "p", "third", 3_000);
+        assert_eq!(commit_brief_in(&conn, "p", None).unwrap().0, ["third"]);
+        commit_in(&conn, "p", None, "Third").unwrap();
+        assert!(commit_brief_in(&conn, "p", None).unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn a_commit_brief_leaves_out_secrets_and_copied_changes_and_keeps_repositories_apart() {
+        let conn = db();
+        let one = capture(&conn, "p", "first", 1_000);
+        // the same path in a second repository whose folder ends in the same name
+        conn.execute(
+            "INSERT INTO changes(prompt_id, project_id, folder, path, before, after)
+             VALUES (?1, 'p', '/work/app', '/work/app/src/a.ts', 'red\n', 'blue\n'),
+                    (?1, 'p', '/code/app', '/code/app/.env.local', 'KEY=old\n', 'KEY=new\n')",
+            [one],
+        )
+        .unwrap();
+        // a prompt another device captured: its change came without its text
+        conn.execute(
+            "INSERT INTO prompts(project_id, text, source, at, dedupe_id, sealed)
+             VALUES ('p', '', 'claude', 500, 'pithub:aaaabbbb-7', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO changes(prompt_id, project_id, folder, path, before, after)
+             VALUES (?1, 'p', '/code/app', '/code/app/src/a.ts', '', '')",
+            [conn.last_insert_rowid()],
+        )
+        .unwrap();
+
+        let (prompts, diff) = commit_brief_in(&conn, "p", None).unwrap();
+        assert_eq!(prompts, ["", "first"]);
+        // both repositories' files, each its own change
+        assert_eq!(diff.matches("--- a/app/src/a.ts").count(), 2);
+        assert!(diff.contains("-one\n+two") && diff.contains("-red\n+blue"));
+        assert!(!diff.contains("KEY") && !diff.contains(".env"));
+    }
+
+    #[test]
+    fn a_prompt_committed_in_main_since_stays_there_on_a_pull() {
+        let conn = db();
+        let one = capture(&conn, "p", "first", 1_000);
+        let made = create_in(&conn, "p", "Login", &[one], false).unwrap();
+        // what a push sent: the prompt in the batch, in no commit
+        let held = parts(&conn, "p", "uid", &|row| format!("me-{row}"))[0]
+            .1
+            .clone();
+        assert_eq!(held["id"], made["batch"]);
+        // moved to main and committed there before the next pull
+        assert_eq!(move_in(&conn, "p", &[one], None).unwrap(), 1);
+        commit_in(&conn, "p", None, "In main").unwrap();
+        adopt(&conn, "p", "me-", &[&held], &[]);
+        assert_eq!(
+            counts(&conn, "p"),
+            [
+                ("main".to_string(), 1, true),
+                ("Login".to_string(), 0, false)
+            ]
+        );
+        assert_eq!(show_in(&conn, "p", None).unwrap()["uncommitted"], json!(0));
+    }
+
+    #[test]
+    fn a_commit_that_takes_nothing_leaves_no_row() {
+        let conn = db();
+        capture(&conn, "p", "first", 1_000);
+        commit_in(&conn, "p", None, "All").unwrap();
+        assert!(commit_in(&conn, "p", None, "Again").is_err());
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pit_commits", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
     }
 
     #[test]

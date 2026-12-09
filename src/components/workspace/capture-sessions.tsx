@@ -1,6 +1,6 @@
 import type { Prompt } from '@/store';
 
-export type CaptureSession<T> = { id: string; at: number; label: string; items: T[] };
+export type CaptureSession<T> = { id: string; at: number; items: T[] };
 
 /**
  * The capture thread: one standing log, never split by time. Every prompt
@@ -19,5 +19,5 @@ export function groupCaptures<T extends Prompt>(prompts: T[]): CaptureSession<T>
   if (!first || !last) return [];
   // id from the first capture so it survives new ones; time from the last, the
   // way a chat list shows when it was last active.
-  return [{ id: String(first.at), at: last.at, label: CAPTURES_PANE_NAME, items }];
+  return [{ id: String(first.at), at: last.at, items }];
 }

@@ -140,8 +140,11 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(n) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(n);
+            // by bytes: `%` before a multi-byte character is not an escape,
+            // and slicing the text there would land inside the character
+            let hex = |c: u8| (c as char).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((hi * 16 + lo) as u8);
                 i += 3;
                 continue;
             }
@@ -234,4 +237,19 @@ fn response_parts(line: &Value) -> Vec<Value> {
         .iter()
         .flat_map(|r| r["response"].as_array().cloned().unwrap_or_default())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_percent_before_other_text_is_not_an_escape() {
+        assert_eq!(percent_decode("/My%20Project/a%2Bb"), "/My Project/a+b");
+        assert_eq!(percent_decode("caf%C3%A9"), "café");
+        // not hex after it, or a character of several bytes: left as written
+        assert_eq!(percent_decode("100%zz"), "100%zz");
+        assert_eq!(percent_decode("%aé"), "%aé");
+        assert_eq!(percent_decode("50%"), "50%");
+    }
 }

@@ -34,6 +34,20 @@ pub fn signed_in() -> bool {
     })
 }
 
+/// The account the Claude app was last signed in to (`lastKnownAccountUuid`).
+/// Read without opening its sealed token.
+pub fn account_uuid() -> Option<String> {
+    user_data_dirs().iter().find_map(|dir| {
+        let cfg: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).ok()?).ok()?;
+        cfg["lastKnownAccountUuid"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    })
+}
+
 fn token_in(dir: &std::path::Path, now: u64) -> Option<String> {
     let cfg: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).ok()?).ok()?;
@@ -150,7 +164,7 @@ fn open_gcm(key: &[u8], nonce: &[u8], cipher_and_tag: &[u8]) -> Option<Vec<u8>> 
 
 fn open_cbc(key: &[u8], cipher: &[u8]) -> Option<Vec<u8>> {
     use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
-    if key.len() < 16 || cipher.len() < 16 || cipher.len() % 16 != 0 {
+    if key.len() < 16 || cipher.len() < 16 || !cipher.len().is_multiple_of(16) {
         return None;
     }
     let iv = [b' '; 16];

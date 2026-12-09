@@ -50,11 +50,47 @@ pub fn engine_on(engine: &str) -> bool {
 /// Serializes every store mutation in this process.
 static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The store to change and write back. [`read_store`] answers an empty store
+/// for a file it cannot read, which is right for showing one and wrong here:
+/// written back, it would replace every project and skill. A file that is not
+/// there is a first run. One that cannot be read is an error. One that is not
+/// JSON is moved aside, so nothing in it is lost, and a new store is started.
+fn read_for_update() -> Result<Value, String> {
+    read_for_update_at(&store_path())
+}
+
+fn read_for_update_at(path: &std::path::Path) -> Result<Value, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(json!({ "projects": [] }));
+        }
+        Err(e) => return Err(format!("Couldn't read {}: {e}", path.display())),
+    };
+    match serde_json::from_str(&text) {
+        Ok(store) => Ok(store),
+        Err(why) => {
+            let aside = path.with_extension(format!("json.corrupt-{}", now_ms() / 1000));
+            std::fs::rename(path, &aside).map_err(|e| {
+                format!(
+                    "{} is not JSON ({why}) and couldn't be moved aside: {e}",
+                    path.display()
+                )
+            })?;
+            crate::paths::log_line(&format!(
+                "store.json was not JSON ({why}); kept as {}",
+                aside.display()
+            ));
+            Ok(json!({ "projects": [] }))
+        }
+    }
+}
+
 /// Read, mutate, and write the store under [`WRITE_LOCK`].
 pub fn update<T>(f: impl FnOnce(&mut Value) -> Result<T, String>) -> Result<T, String> {
     // Poisoned lock: disk is still whole (atomic rename); recover, don't stall.
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut store = read_store();
+    let mut store = read_for_update()?;
     let out = f(&mut store)?;
     write_locked(&store)?;
     Ok(out)
@@ -316,4 +352,49 @@ pub fn purge_unassigned(conn: &rusqlite::Connection) {
         "DELETE FROM prompts WHERE project_id = ?1 AND at < ?2",
         rusqlite::params![UNASSIGNED, cutoff],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_store_that_is_not_json_is_kept_aside_not_written_over() {
+        let dir = std::env::temp_dir().join(format!("op-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("store.json");
+
+        // first run: no file, an empty store
+        assert_eq!(
+            read_for_update_at(&path).unwrap(),
+            json!({ "projects": [] })
+        );
+        // a whole one is read as it is
+        std::fs::write(&path, r#"{"projects":[{"id":"p"}]}"#).unwrap();
+        assert_eq!(read_for_update_at(&path).unwrap()["projects"][0]["id"], "p");
+
+        // cut short by a crash: started again, and the old text still on disk
+        std::fs::write(&path, r#"{"projects":[{"id":"p""#).unwrap();
+        assert_eq!(
+            read_for_update_at(&path).unwrap(),
+            json!({ "projects": [] })
+        );
+        assert!(!path.exists());
+        let kept: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(kept[0].path()).unwrap(),
+            r#"{"projects":[{"id":"p""#
+        );
+
+        // unreadable (a folder where the file should be) is an error, not empty
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(read_for_update_at(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

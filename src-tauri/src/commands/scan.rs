@@ -68,7 +68,8 @@ fn scan_forever() -> ! {
         gc_orphans(&conn, &store);
 
         // Rebuild stale indexes once per tick; rewrite the context file.
-        for project in take_dirty() {
+        let mut dirty = take_dirty().into_iter();
+        while let Some(project) = dirty.next() {
             // A project deleted after it was marked: re-indexing it would put
             // its chats and transcripts back under an id nothing owns.
             if !crate::store::project_exists(&read_store(), &project)
@@ -78,7 +79,9 @@ fn scan_forever() -> ! {
             }
             // never fight a user-triggered index for the write lock
             if INDEXING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                mark_dirty(&project); // try again next tick
+                // try again next tick: this one and those not reached yet
+                mark_dirty(&project);
+                dirty.for_each(|p| mark_dirty(&p));
                 break;
             }
             let done = crate::context::autosync(&conn, &project);

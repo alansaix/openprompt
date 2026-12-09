@@ -1,0 +1,16 @@
+# Who must approve a pull request before it can merge (MAINTAINERS.md).
+# The last matching line wins.
+
+*                        @alansaix
+
+# What builds, signs and ships the app, and what holds people's sign-ins.
+# Listed so the review request says why it matters.
+/.github/                @alansaix
+/scripts/                @alansaix
+/src-tauri/tauri.conf.json  @alansaix
+/src-tauri/capabilities/ @alansaix
+/src-tauri/build.rs      @alansaix
+/src-tauri/src/secrets.rs   @alansaix
+/src-tauri/src/auth.rs   @alansaix
+/LICENSE                 @alansaix
+/NOTICE                  @alansaix

@@ -8,11 +8,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 #[cfg(unix)]
 use std::{
     process::{Command, Stdio},
     sync::mpsc::channel,
-    time::{Duration, Instant},
 };
 
 /// A tool whose usage OpenPrompt reads.
@@ -47,6 +47,80 @@ pub const TOOLS: &[Tool] = &[
 
 pub fn tool(id: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.id == id)
+}
+
+impl Tool {
+    /// The name to show: [`TOOLS`]' own, but `cursor`'s is the edition installed.
+    pub fn label(&self) -> &'static str {
+        if self.id == "cursor" {
+            cursor_edition().label
+        } else {
+            self.label
+        }
+    }
+}
+
+/// One name the Cursor editor ships under.
+pub struct Edition {
+    pub label: &'static str,
+    /// Its bundle in `/Applications` or `~/Applications` (macOS).
+    pub mac_app: &'static str,
+    /// The launcher it puts on the `PATH`.
+    pub cli: &'static str,
+}
+
+/// Cursor is Grok Build now (renamed November 2026): the same editor, and the
+/// same `cursor` source id. Only the outside is renamed - `Grok Build.app`,
+/// the `grok-build` launcher, the name macOS gives the running app. What it
+/// writes keeps Cursor's names (`~/.cursor`, `Application Support/Cursor`,
+/// the `Cursor` executable), so capture, usage and the notch read it as they
+/// read Cursor. Both are supported; the one on this machine names the tool.
+pub const GROK_BUILD: Edition = Edition {
+    label: "Grok Build",
+    mac_app: "Grok Build",
+    cli: "grok-build",
+};
+pub const CURSOR: Edition = Edition {
+    label: "Cursor",
+    mac_app: "Cursor",
+    cli: "cursor",
+};
+/// Newest first: with both installed, Grok Build names the tool.
+pub const CURSOR_EDITIONS: [&Edition; 2] = [&GROK_BUILD, &CURSOR];
+
+/// How long [`cursor_edition`] keeps its answer. Labels are asked for on every
+/// notch repaint; an install or uninstall shows within this, or at Rescan.
+const EDITION_TTL: Duration = Duration::from_secs(30);
+static EDITION: Mutex<Option<(Instant, &'static Edition)>> = Mutex::new(None);
+
+/// The Cursor edition on this machine: Grok Build or Cursor, whichever app is
+/// installed, else whichever launcher is on the `PATH`; Cursor when neither
+/// is found (a `~/.cursor` alone, or `cursor-agent` only).
+pub fn cursor_edition() -> &'static Edition {
+    let cached = *EDITION.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, edition)) = cached {
+        if at.elapsed() < EDITION_TTL {
+            return edition;
+        }
+    }
+    // Apps first: two `stat`s each, where the `PATH` may need a login shell.
+    // No lock held while looking, so a slow first `PATH` read holds up no one.
+    let app = |e: &&&Edition| crate::commands::system::mac_app_installed(e.mac_app);
+    let cli = |e: &&&Edition| locate(e.cli).is_some();
+    let edition = CURSOR_EDITIONS
+        .iter()
+        .find(app)
+        .or_else(|| CURSOR_EDITIONS.iter().find(cli))
+        .copied()
+        .unwrap_or(&CURSOR);
+    *EDITION.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), edition));
+    edition
+}
+
+/// Every tool whose name depends on what is installed, by source id: for the
+/// app's labels, which otherwise name each tool from a fixed table.
+pub fn installed_labels() -> serde_json::Value {
+    serde_json::json!({ "cursor": cursor_edition().label })
 }
 
 /// Where a tool keeps its files, under the home folder: its sessions, and the
@@ -537,6 +611,8 @@ pub(crate) fn login_path() -> Option<&'static str> {
 /// found without a restart.
 pub(crate) fn reload_login_path() {
     *LOGIN_PATH.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    // Which Cursor edition is installed is read from the same places.
+    *EDITION.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Find an executable on the user's `PATH`: the first match, as a shell would.

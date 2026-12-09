@@ -29,7 +29,7 @@ project-workspace.tsx (toolbar · 5s poll)      changes-pane / history-pane / di
 | Env hardening   | `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`                                                                               | No hanging prompts, no lock contention with the IDE |
 | GitHub auth     | OAuth **device flow** (`github.com/login/device/code`) or pasted PAT; `ureq` for the API calls                                | Push/fetch/clone on private repos                   |
 | Token storage   | `~/.openprompt/github.json`, `0o600`, atomic tmp+rename                                                                       | Kept out of `store.json`                            |
-| Commit messages | Claude on Pithub (`generateCommitMessage`) → prompt-history heuristic                                                         | Two-level fallback                                  |
+| Commit messages | A model on Pithub (`generateCommitMessage`) → prompt-history heuristic                                                        | Two-level fallback                                  |
 | Frontend        | React 19, shadcn/ui (base-ui), custom SVG commit graph (`src/lib/commit-graph.ts`)                                            | Toolbar, panes, history rail                        |
 | Diff rendering  | Hand-rolled unified diff (`diff-sheet.tsx`): common prefix/suffix trim + LCS (capped at `m*n ≤ 250 000`), collapsible context | No external diff library                            |
 
@@ -52,7 +52,7 @@ deleted, stays on the list (`store::keep_repos`): leaving a project only ends
 the monitoring. One project monitors a repository (`folder_owner`), so a
 repository's row shows that project or "No project", and its menu offers
 **Open project**, or **Monitor in a project** with the projects to pick from,
-**New project…** and **Remove from list**.
+**New project…** and **Remove from list…**, which asks first: the folder stays on disk.
 
 A new project is made from repositories: the Create dialog asks for a name
 and lists the repositories no project monitors yet, and the ticked ones become
@@ -84,21 +84,30 @@ line over credential-helper stack traces.
 
 ## 2. Write operations (`git_action`)
 
-One command, eleven actions, each with safety rails:
+One command, twenty-two actions, each with safety rails:
 
-| Action                | Git ops                                                                                                                      | Rails                                                                                             |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `branch`              | `check-ref-format --branch` → `checkout -b <name> [from]`                                                                    | name validated first                                                                              |
-| `checkout`            | `checkout <name>`                                                                                                            |                                                                                                   |
-| `commit`              | `add -A` (everything, or the selected paths as `:/`-magic repo-root pathspecs) → `diff --cached --quiet` guard → `commit -m` | empty message and empty index rejected                                                            |
-| `fetch`               | `fetch --all --prune`                                                                                                        |                                                                                                   |
-| `pull`                | `pull`                                                                                                                       |                                                                                                   |
-| `push`                | `push`, or `push -u origin <branch>` when unpublished                                                                        | detached HEAD rejected                                                                            |
-| `merge`               | `merge --no-edit <name>`                                                                                                     | leftover `MERGE_HEAD` → clear conflict message; conflicts land in the Changes tab                 |
-| `stash` / `stash-pop` | `stash push --include-untracked` / `stash pop`                                                                               |                                                                                                   |
-| `rename-branch`       | `check-ref-format` + `branch -m`                                                                                             |                                                                                                   |
-| `delete-branch`       | checkout default first if deleting current → `branch -D`                                                                     |                                                                                                   |
-| `discard`             | `restore --staged --worktree <paths>` + `clean -fd`                                                                          | **requires** explicit paths - never an implicit "all"; `safe_rel` rejects absolute paths and `..` |
+| Action                | Git ops                                                                                                                                                   | Rails                                                                                                                           |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `branch`              | `check-ref-format --branch` → `checkout -b <name> [from]`                                                                                                 | name validated first                                                                                                            |
+| `checkout`            | `checkout <name>`                                                                                                                                         |                                                                                                                                 |
+| `commit`              | `add -A` (everything, or the selected paths as `:/`-magic repo-root pathspecs) → `diff --cached --quiet` guard → `commit -m`, for the selected paths only | empty message and empty index rejected; a file staged outside the app and not selected stays staged; a merge is committed whole |
+| `fetch`               | `fetch --all --prune`                                                                                                                                     |                                                                                                                                 |
+| `pull`                | `pull`                                                                                                                                                    |                                                                                                                                 |
+| `push`                | `push`, or `push -u origin <branch>` when unpublished                                                                                                     | detached HEAD rejected                                                                                                          |
+| `merge`               | `merge --no-edit <name>`                                                                                                                                  | leftover `MERGE_HEAD` → clear conflict message; conflicts land in the Changes tab                                               |
+| `stash` / `stash-pop` | `stash push --include-untracked` / `stash pop`                                                                                                            |                                                                                                                                 |
+| `rename-branch`       | `check-ref-format` + `branch -m`                                                                                                                          |                                                                                                                                 |
+| `delete-branch`       | checkout default first if deleting current → `branch -D`                                                                                                  |                                                                                                                                 |
+| `discard`             | `restore --staged --worktree <paths>` + `clean -fd`                                                                                                       | **requires** explicit paths - never an implicit "all"; `safe_rel` rejects absolute paths and `..`                               |
+| `stage` / `unstage`   | `add -A -- <paths>` / `restore --staged -- <paths>`                                                                                                       | **requires** explicit paths                                                                                                     |
+| `ignore`              | adds each pattern (a path, a folder or `*.ext`) to the root `.gitignore` → `rm -r -q --cached --ignore-unmatch`                                           | paths anchored to the repo root, a pattern already there is skipped; files stay on disk                                         |
+| `rebase`              | `rebase <name>`                                                                                                                                           | conflicts → `rebase --abort`, with a message to merge instead                                                                   |
+| `revert`              | `revert --no-edit <commit>`                                                                                                                               | conflicts → `revert --abort`                                                                                                    |
+| `cherry-pick`         | `checkout <from>` when another branch is named → `cherry-pick <commit>`                                                                                   | conflicts → `cherry-pick --abort`                                                                                               |
+| `reset`               | `reset --soft`, `--mixed` (the default) or `--hard <commit>`                                                                                              | any other mode rejected                                                                                                         |
+| `checkout-commit`     | `checkout --detach <commit>`                                                                                                                              |                                                                                                                                 |
+| `tag`                 | `check-ref-format --allow-onelevel` → `tag <name> [commit]`, or `tag -a … -m` when a message is given                                                     | name validated first                                                                                                            |
+| `amend`               | `add -A -- <paths>` when paths are given → `commit --amend -m`                                                                                            | empty message rejected; refused when there is no commit yet                                                                     |
 
 ## 3. GitHub connection (`src-tauri/src/github.rs`)
 
@@ -128,11 +137,12 @@ synthetic patches for untracked files, truncated at 48 k chars total / 4 k per
 new file. Then two routes, in order:
 
 1. **Pithub** - the `generateCommitMessage` query on Pithub's data API
-   (`hosted.rs`), asked with the Pithub sign-in: Claude on Bedrock writes it
-   from the diff, led by the project's instructions as diff comments
-   (`diff_with_conventions`) so commit-message rules in them are honoured. No
-   quota. There is no local model and no CLI route, so this is the only one
-   that reads the diff. Not connected to Pithub, it falls through to 2.
+   (`hosted.rs`), asked with the Pithub sign-in: a model on the hosted service
+   writes it from the diff, led by the project's instructions as diff comments
+   (`diff_with_conventions`) so commit-message rules in them are honoured.
+   The service may refuse with a message saying when to try again. There is no
+   local model and no CLI route, so this is the only one that reads the diff.
+   Not connected to Pithub, or refused by it, it falls through to 2.
 2. **Prompt history** - `suggest_from_prompts` joins the `prompts` and
    `changes` tables for the selected paths: the newest matching prompt becomes
    the summary (≤ 72 chars), others become bullets; with no matching prompts

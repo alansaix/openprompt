@@ -4,3 +4,7 @@ dist
 node_modules
 package-lock.json
 Cargo.lock
+dist-demo
+THIRD-PARTY-NOTICES.md
+LICENSE
+demo/data.json

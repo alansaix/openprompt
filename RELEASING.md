@@ -227,7 +227,7 @@ pieces) the GitHub runners. Back it up as a whole; copy it as a whole.
 | `openprompt-updater.key.pub` | Its public half — the same string as `plugins.updater.pubkey`            | nothing; kept next to its pair                            |
 | `AuthKey_<KEYID>.p8`         | App Store Connect API key, step 2.3 Option A. **Keep Apple's name**      | Tauri finds it here by name; base64 is the CI secret      |
 | `apple-developer-id.p12`     | Developer ID certificate export, step 2.4                                | nothing locally (keychain signs); base64 is the CI secret |
-| `windows-codesign.pfx`       | Authenticode certificate, **once you have one** — Part 8                 | `release.sh` imports it; base64 is the CI secret          |
+| `windows-codesign.pfx`       | Only an old (pre-June 2023) exportable Authenticode certificate — Part 8 | `release.sh` imports it; base64 is the CI secret          |
 
 The two `openprompt-*` files are specific to this app (the updater key pair is
 baked into OpenPrompt's builds); the rest are your developer-account
@@ -250,7 +250,7 @@ APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (A1B2C3D4E5)"
 
 # From step 2.3 Option A - the .p8 is found as ~/private_keys/AuthKey_XY1234ABCD.p8
 APPLE_API_KEY="XY1234ABCD"
-APPLE_API_ISSUER="69a6de70-0000-0000-0000-1f2c3d4e5f60"
+APPLE_API_ISSUER="00000000-0000-0000-0000-000000000000"
 
 # From step 2.3 Option B - use these three INSTEAD of the two above
 # APPLE_ID="you@example.com"
@@ -344,7 +344,7 @@ is the one file that has to come from the Mac that holds the certificate).
 
 ```bash
 ./scripts/sync-ci-secrets.sh            # dry run: lists what it would set and what is missing
-./scripts/sync-ci-secrets.sh --apply    # sets them on the private source repo
+./scripts/sync-ci-secrets.sh --apply    # sets them on the source repo
 ```
 
 It reads `~/private_keys`, base64-encodes the files that need it, sets each
@@ -352,9 +352,10 @@ secret with `gh secret set`, and checks that the releases repo is public and
 that the token can read it. Anything missing is listed by name with where it
 comes from. Run it again whenever a file in the folder changes.
 
-Secrets live on the **private** source repo — that is where the workflow runs.
-The public releases repo needs nothing. For reference, this is what the script
-sets (Settings → Secrets and variables → Actions, if you ever add one by hand):
+Secrets live on the **source** repo — that is where the workflow runs. The
+separate public releases repo, where the binaries are published, needs nothing.
+For reference, this is what the script sets (Settings → Secrets and variables →
+Actions, if you ever add one by hand):
 
 | Secret name                          | Comes from `~/private_keys/…`                                                                      |
 | ------------------------------------ | -------------------------------------------------------------------------------------------------- |
@@ -381,13 +382,17 @@ once you have a certificate — [Part 8](#part-8--optional-stop-the-windows-warn
 
 ### Step 4.2 — Every release
 
-**1. Bump the version in both files.** They drift easily, and the updater reads
-`tauri.conf.json`, not `package.json`:
+**1. Bump the version in all three files.** They drift easily, and the updater
+reads `tauri.conf.json`, not the other two:
 
 ```bash
 # src-tauri/tauri.conf.json  ->  "version": "0.1.5"
 # package.json               ->  "version": "0.1.5"
+# src-tauri/Cargo.toml       ->  version = "0.1.5"
 ```
+
+The two lockfiles (`package-lock.json`, `src-tauri/Cargo.lock`) record the same
+version and change with it.
 
 **2. Commit, tag and push:**
 
@@ -397,6 +402,11 @@ git push
 git tag v0.1.5
 git push origin v0.1.5
 ```
+
+Once `main` is protected ([MAINTAINERS.md](MAINTAINERS.md)), the bump goes in
+through a pull request like any other change: merge it, pull `main`, then tag
+that commit. With the `release` environment set up, the run then waits for a
+maintainer to approve it under Actions before anything is built.
 
 The tag **must** match `tauri.conf.json`. The first job checks this and fails
 immediately if it does not, because a mismatch is otherwise invisible until the
@@ -408,6 +418,7 @@ the platforms build one after another on purpose (see below), and macOS
 notarization alone blocks for 2–15 minutes.
 
 **4. Done.** The workflow creates a draft release, fills it, then publishes it.
+The website's download page is updated separately by the maintainers.
 If any platform fails, it stays a draft, so nobody is offered a broken update.
 You can re-run the workflow — it reuses the existing draft instead of stranding
 a second one.
@@ -429,11 +440,12 @@ platform silently disappears from the manifest, with no error anywhere. An extra
 - **Windows builds are unsigned.** SmartScreen still warns.
   [docs/9](docs/9-windows-distribution.md).
 - **Linux arm64 is turned off.** It needs an ARM runner, which is free only for
-  public repos; this repo is private. The matrix entry is commented out in the
-  workflow.
-- **Linux and Windows have never been built from this tree.** The macOS path is
-  exercised daily; the others compile under different conditions and pull
-  different system libraries. Expect the first run to surface something, and
+  public repos. The matrix entry is commented out in the workflow.
+- **Linux and Windows are built but not run.** The release workflow builds
+  Linux x64 and Windows x64 and ARM64, and `installer-check.yml` builds the
+  Windows installer on its own; CI checks the macOS and Windows signatures and
+  starts none of the apps. The macOS path is exercised daily; the others
+  compile under different conditions and pull different system libraries, so
   read the actual error before assuming the workflow is at fault.
 
 ---
@@ -620,25 +632,31 @@ still installs; it just looks alarming.
 Full step-by-step, with links:
 **[docs/9 — Windows distribution](docs/9-windows-distribution.md)**.
 
-Two routes, and the cheap one has a hard eligibility gate:
+Two routes, and which one depends on where the business is registered:
 
-| Route                                            | Cost           | Catch                                                                                                                            |
-| ------------------------------------------------ | -------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| **Azure Artifact Signing** (was Trusted Signing) | ~$10/month     | Organizations need a **3+ year tax history** and a listed country; individual sign-up is US/Canada only and currently **paused** |
-| **OV certificate**                               | ~$200–400/year | Still warns for weeks while reputation builds                                                                                    |
-| **EV certificate**                               | ~$400–700/year | Ships on a hardware token, which a GitHub-hosted runner cannot use                                                               |
+| Route                                            | Cost           | Catch                                                                                                                                                       |
+| ------------------------------------------------ | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Azure Artifact Signing** (was Trusted Signing) | ~$10/month     | Only for organizations in Microsoft's listed countries, and new companies may be refused. Individuals: US/Canada only                                       |
+| **OV certificate** from a CA                     | ~$130–300/year | Open to registered businesses worldwide. The key lives on a USB token or the CA's cloud HSM (no `.pfx` since June 2023). Choose cloud signing to sign in CI |
+
+**EV is not worth buying.** Since 2024 it earns SmartScreen reputation exactly
+like OV does. With any of them, a brand-new signing identity can still see the
+warning for its first weeks while reputation builds. The publisher line shows
+your business name from the first signed build.
 
 **Check the eligibility gate before anything else** — Step 0 in docs/9. If your
-country is not on Microsoft's list, or your company is younger than three years,
-Azure Artifact Signing is closed to you and no amount of setup changes that.
+country is not on Microsoft's list, Azure Artifact Signing is closed to you and
+no amount of setup changes that. Go straight to Route 2.
 
-Whichever route you end up on, the credentials go in the same `~/private_keys`
-folder as everything else, and `release.sh` picks them up on its own:
+Whichever route you end up on, `tauri.conf.json` names it and `release.sh` checks
+the machine can do it before building:
 
-| Route                  | In `~/private_keys`                                                                     | CI secrets                                                   |
-| ---------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| Azure Artifact Signing | `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` in `openprompt-signing.env` | the same three                                               |
-| Own OV/EV certificate  | the export as `windows-codesign.pfx`, its password as `WINDOWS_CERTIFICATE_PASSWORD`    | `WINDOWS_CERTIFICATE_BASE64`, `WINDOWS_CERTIFICATE_PASSWORD` |
+| Route                               | In `tauri.conf.json` / `~/private_keys`                                                                     | CI                                                               |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Azure Artifact Signing              | `signCommand`; `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` in `openprompt-signing.env`      | the same three secrets, and uncomment the Route 1 step           |
+| OV, USB token                       | `certificateThumbprint`; plug the token in                                                                  | not possible on GitHub runners. Release Windows from your own PC |
+| OV, cloud signing                   | `certificateThumbprint` (CA's adapter) or `signCommand` (CA's tool)                                         | add your CA's GitHub Actions step at the Route 2 comment         |
+| OV bought before June 2023 (`.pfx`) | `certificateThumbprint`; the file as `windows-codesign.pfx`, its password as `WINDOWS_CERTIFICATE_PASSWORD` | `WINDOWS_CERTIFICATE_BASE64`, `WINDOWS_CERTIFICATE_PASSWORD`     |
 
-The workflow already has both routes written and commented out, so once the
-paperwork is done it is a few secrets and uncommenting one block.
+Once `tauri.conf.json` asks for signing, an unsigned installer fails both
+`release.sh` and the workflow instead of passing with a warning.

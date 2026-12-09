@@ -84,7 +84,7 @@ pub fn draft_text() -> String {
 pub fn source_name() -> String {
     let s = SOURCE.lock().ok().map(|s| s.clone()).unwrap_or_default();
     match s.as_str() {
-        "cursor" => "Cursor".into(),
+        "cursor" => crate::tools::cursor_edition().label.into(),
         "claude" => "Claude".into(),
         "antigravity" => "Antigravity".into(),
         "codex" => "Codex".into(),

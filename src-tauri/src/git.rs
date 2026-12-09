@@ -814,7 +814,7 @@ pub fn init_repository(spec: &NewRepository) -> Result<Value, String> {
     let mut identity = None;
     if wrote {
         git(&dir, &["add", "-A"])?;
-        identity = commit_with_identity(&dir, "Initial commit")?;
+        identity = commit_with_identity(&dir, "Initial commit", &[])?;
     }
 
     let path = target
@@ -857,8 +857,20 @@ pub fn init_existing(folder: &str) -> Result<Value, String> {
 /// Returns the identity that had to be supplied, or `None` when git already had
 /// one. This only runs *after* git has refused, so an identity the user
 /// configured is never overridden, and what it writes is local to this repo.
-fn commit_with_identity(folder: &str, message: &str) -> Result<Option<String>, String> {
-    let Err(e) = git(folder, &["commit", "-m", message]) else {
+///
+/// `only` names the files the commit takes, as pathspecs; empty is whatever is
+/// staged.
+fn commit_with_identity(
+    folder: &str,
+    message: &str,
+    only: &[String],
+) -> Result<Option<String>, String> {
+    let mut args = vec!["commit", "-m", message];
+    if !only.is_empty() {
+        args.push("--");
+        args.extend(only.iter().map(String::as_str));
+    }
+    let Err(e) = git(folder, &args) else {
         return Ok(None);
     };
     if !is_identity_error(&e) {
@@ -867,7 +879,7 @@ fn commit_with_identity(folder: &str, message: &str) -> Result<Option<String>, S
     let (name, email) = account_identity().ok_or_else(no_identity_message)?;
     git(folder, &["config", "user.name", &name])?;
     git(folder, &["config", "user.email", &email])?;
-    git(folder, &["commit", "-m", message]).map_err(|e| {
+    git(folder, &args).map_err(|e| {
         if is_identity_error(&e) {
             no_identity_message()
         } else {
@@ -971,7 +983,8 @@ pub fn clone_github(repo: &str, dest_dir: &str) -> Result<Value, String> {
     Ok(json!({ "path": path, "name": name }))
 }
 
-/// Repo panel writes: branch, checkout, commit, pull, push, fetch, discard.
+/// Repo panel writes: branch, checkout, commit, pull, push, fetch, discard,
+/// and the rest of the arms below. `docs/3-git-operations.md` lists them all.
 pub fn action(
     folder: &str,
     action: &str,
@@ -1023,12 +1036,37 @@ pub fn action(
                 args.extend(rels.iter().map(String::as_str));
                 git(folder, &args)?;
             }
-            if git(folder, &["diff", "--cached", "--quiet"]).is_ok() {
+            // Only the ticked files go in. Something staged outside the app
+            // (`git add` in a terminal) is not what was ticked here, and stays
+            // staged. A merge is the exception: git commits one whole.
+            let merging = git(folder, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).is_ok();
+            let mut only: Vec<String> = if merging { vec![] } else { rels.clone() };
+            if !only.is_empty() {
+                // a rename staged earlier is two paths: take where it came
+                // from too, or the commit adds the file and leaves the old one
+                for f in info(folder)["files"].as_array().into_iter().flatten() {
+                    let (Some(path), Some(from)) = (f["path"].as_str(), f["from"].as_str()) else {
+                        continue;
+                    };
+                    if paths.iter().any(|p| p == path) {
+                        if let Ok(rel) = safe_rel(from) {
+                            only.push(pathspec(&rel));
+                        }
+                    }
+                }
+            }
+            let only = only.as_slice();
+            let mut staged = vec!["diff", "--cached", "--quiet"];
+            if !only.is_empty() {
+                staged.push("--");
+                staged.extend(only.iter().map(String::as_str));
+            }
+            if git(folder, &staged).is_ok() {
                 return Err("Nothing staged to commit".into());
             }
             // Same fallback as a brand-new repository: a repo initialised from
             // here often has no identity yet, and git's own error is a dead end.
-            let identity = commit_with_identity(folder, msg)?;
+            let identity = commit_with_identity(folder, msg, only)?;
             Ok(json!({
                 "commit": line(folder, &["rev-parse", "--short", "HEAD"]),
                 "identity": identity,
@@ -1355,6 +1393,40 @@ pub fn compare(folder: &str, base: &str, head: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod worktree_tests {
     use super::*;
+
+    #[test]
+    fn a_commit_of_ticked_files_leaves_what_else_was_staged() {
+        let dir = std::env::temp_dir().join(format!("op-commit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = dir.to_string_lossy().into_owned();
+        let run = |args: &[&str]| git(&folder, args).unwrap();
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "Test"]);
+        run(&["config", "user.email", "test@example.com"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        for name in ["a.txt", "b.txt", "old.txt"] {
+            std::fs::write(dir.join(name), "one\n").unwrap();
+        }
+        run(&["add", "-A"]);
+        run(&["commit", "-m", "first"]);
+
+        // b staged in a terminal, a rename staged too; only a and the rename ticked
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "two\n").unwrap();
+        run(&["add", "b.txt"]);
+        run(&["mv", "old.txt", "new.txt"]);
+        let ticked = ["a.txt".to_string(), "new.txt".to_string()];
+        action(&folder, "commit", None, None, Some("second"), &ticked).unwrap();
+
+        let took = run(&["show", "--no-renames", "--name-only", "--format=", "HEAD"]);
+        let mut took: Vec<&str> = took.lines().filter(|l| !l.is_empty()).collect();
+        took.sort();
+        assert_eq!(took, ["a.txt", "new.txt", "old.txt"]);
+        // b is still staged, and nothing else is left
+        assert_eq!(run(&["status", "--porcelain=v1"]).trim_end(), "M  b.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_linked_worktree_leads_back_to_its_checkout() {

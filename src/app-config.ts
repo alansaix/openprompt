@@ -11,3 +11,11 @@ const env = (key: keyof ImportMetaEnv): string | undefined =>
 const DEFAULT_GITHUB_CLIENT_ID = 'Ov23liNufQ6GyutFmUW3';
 
 export const GITHUB_CLIENT_ID = env('VITE_GITHUB_CLIENT_ID') ?? DEFAULT_GITHUB_CLIENT_ID;
+
+/**
+ * Where a bug report goes as a mail, when the site can't take it
+ * (components/bug-report-dialog.tsx): `.env`'s `VITE_BUG_REPORT_EMAIL`, or the
+ * release workflow's repository variable of that name. Sent normally, the site
+ * picks the address. Unset, the dialog offers no mail.
+ */
+export const BUG_REPORT_EMAIL = env('VITE_BUG_REPORT_EMAIL');

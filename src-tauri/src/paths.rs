@@ -3,6 +3,15 @@
 use std::path::{Path, PathBuf};
 
 /// Load KEY=VALUE pairs from a project `.env`. Existing process env always wins.
+///
+/// Development builds only. A released app is started from anywhere - a
+/// terminal inside a cloned repository, `$HOME` - and a `.env` found there
+/// must not be able to point it at another backend (`PIT_URL`) or put
+/// variables into the `git` it runs.
+#[cfg(not(debug_assertions))]
+pub fn load_dotenv() {}
+
+#[cfg(debug_assertions)]
 pub fn load_dotenv() {
     let mut candidates = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
@@ -23,6 +32,7 @@ pub fn load_dotenv() {
     }
 }
 
+#[cfg(debug_assertions)]
 fn apply_dotenv(path: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(path) else {
         return false;
@@ -63,19 +73,67 @@ pub fn stable_exe() -> std::io::Result<PathBuf> {
     std::env::current_exe()
 }
 
-/// User home: `HOME` (Unix) or `USERPROFILE` (Windows).
+/// User home: `HOME` (Unix) or `USERPROFILE` (Windows) when either names an
+/// absolute folder, else the account's own home as the system records it.
+///
+/// Never the current directory. A program can start us with a bare
+/// environment - GitHub Desktop runs the MCP server for its commit messages
+/// with no `HOME`, inside the repository - and the old `"."` fallback made
+/// `~/.openprompt` there: an empty prompt index and the MCP client records in
+/// every repository it touched, while the server, reading that empty store,
+/// found no project at all.
 pub fn home_dir() -> PathBuf {
-    if let Ok(h) = std::env::var("HOME") {
-        if !h.is_empty() {
-            return PathBuf::from(h);
-        }
+    ["HOME", "USERPROFILE"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .find(|p| p.is_absolute())
+        .or_else(account_home)
+        // No home anywhere: a folder of our own, not wherever we were started.
+        .unwrap_or_else(|| std::env::temp_dir().join("openprompt-home"))
+}
+
+/// The account's home from the system rather than the environment: the
+/// password database on Unix.
+#[cfg(unix)]
+fn account_home() -> Option<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    // SAFETY: an all-zero `passwd` is a valid value for getpwuid_r to fill.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: every pointer is to a live local of the stated size; on success
+    // `found` points at `entry`, whose strings live in `buf`.
+    let rc = unsafe {
+        libc::getpwuid_r(
+            libc::getuid(),
+            &mut entry,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut found,
+        )
+    };
+    if rc != 0 || found.is_null() || entry.pw_dir.is_null() {
+        return None;
     }
-    if let Ok(h) = std::env::var("USERPROFILE") {
-        if !h.is_empty() {
-            return PathBuf::from(h);
-        }
-    }
-    PathBuf::from(".")
+    // SAFETY: getpwuid_r succeeded, so `pw_dir` is a NUL-terminated string in `buf`.
+    let dir = unsafe { CStr::from_ptr(entry.pw_dir) };
+    let path = PathBuf::from(OsStr::from_bytes(dir.to_bytes()));
+    path.is_absolute().then_some(path)
+}
+
+/// The account's profile folder from the system (std asks Windows for it once
+/// `USERPROFILE` is unset).
+#[cfg(windows)]
+fn account_home() -> Option<PathBuf> {
+    #[allow(deprecated)]
+    std::env::home_dir().filter(|p| p.is_absolute())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn account_home() -> Option<PathBuf> {
+    None
 }
 
 /// App data dir: `~/.openprompt` on all platforms.

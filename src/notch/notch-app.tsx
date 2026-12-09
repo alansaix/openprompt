@@ -1,24 +1,45 @@
 // The usage notch window: a black pill on the right screen edge with one ring
 // per agent, and a hover card with its limit windows and live sessions. The
-// Enhance cell on top rewrites the prompt typed in another app.
+// Enhance cell on top rewrites the prompt typed in another app; the Batch cell
+// under it shows the pit batch new prompts join, and switches it.
 // A port of Codenotch's notch page; the state comes whole from the Rust side
 // (src-tauri/src/notch), so this file only draws it and reports geometry.
 
 import * as React from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Loader2Icon, MinusIcon, PenLineIcon, PencilIcon, SquareIcon } from 'lucide-react';
+import {
+  ArrowUpRightIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  FolderIcon,
+  GitBranchIcon,
+  Loader2Icon,
+  MinusIcon,
+  PenLineIcon,
+  PencilIcon,
+  SquareIcon,
+} from 'lucide-react';
 
 import {
   NOTCH_EVENT,
   enhanceStatus,
   enhanceCancel,
   enhanceTrigger,
+  notchBatches,
+  notchDismiss,
+  notchDragBegin,
+  notchDragEnd,
+  notchMenu,
+  notchOpen,
   notchReady,
+  notchSetHot,
   notchState,
+  openEditor,
+  pitCheckout,
   setNotchConfig,
   type EnhanceStatus,
   type LimitWindow,
+  type NotchBatch,
   type NotchCell,
   type NotchSession,
   type NotchSnapshot,
@@ -191,9 +212,7 @@ function WindowBlock({ w, now, current }: { w: LimitWindow; now: number; current
 }
 
 function SessionRow({ s }: { s: NotchSession }) {
-  const open = s.projectId
-    ? () => void invoke('notch_open', { projectId: s.projectId }).catch(() => {})
-    : undefined;
+  const open = s.projectId ? () => void notchOpen(s.projectId).catch(() => {}) : undefined;
   return (
     <div className={`notch-srow${open ? ' link' : ''}`} title={s.prompt || s.title} onClick={open}>
       <span className="notch-dot" style={{ background: DOT[s.state] }} />
@@ -207,7 +226,7 @@ function SessionRow({ s }: { s: NotchSession }) {
         aria-label="Dismiss"
         onClick={e => {
           e.stopPropagation();
-          void invoke('notch_dismiss', { id: s.id }).catch(() => {});
+          void notchDismiss(s.id).catch(() => {});
         }}
       >
         ✕
@@ -241,7 +260,7 @@ function Card({ cell, snap, now }: { cell: NotchCell; snap: NotchSnapshot; now: 
             <button
               type="button"
               className="notch-link"
-              onClick={() => void invoke('open_editor', { editor: 'antigravity' }).catch(() => {})}
+              onClick={() => void openEditor('antigravity').catch(() => {})}
             >
               Open Antigravity
             </button>
@@ -413,6 +432,193 @@ function EnhanceCard({ initial }: { initial: EnhanceStatus }) {
   );
 }
 
+// ---- Batch ----
+
+const BATCH_ID = 'batch';
+/** A batch's key in the list: main has no id. */
+const batchKey = (id: string | null) => id ?? 'main';
+/** Mark the list's edges that have more past them, for the stylesheet to fade. */
+const edges = (list: HTMLElement) => {
+  list.toggleAttribute('data-above', list.scrollTop > 1);
+  list.toggleAttribute('data-below', list.scrollTop + list.clientHeight < list.scrollHeight - 1);
+};
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** The current batch of the project being worked in, by name. */
+function BatchCell({ batch }: { batch: NotchBatch }) {
+  return (
+    <div
+      className="notch-cell"
+      data-cell={BATCH_ID}
+      title={`${batch.project}: new prompts join ${batch.current}`}
+    >
+      <div className="notch-ringwrap">
+        <svg viewBox="0 0 56 56">
+          <circle cx="28" cy="28" r="22" fill="#111" />
+          <circle cx="28" cy="28" r="25" fill="none" stroke={TRACK} strokeWidth="5" />
+        </svg>
+        <div className="notch-glyph">
+          <GitBranchIcon className="notch-icon" strokeWidth={2.25} />
+        </div>
+      </div>
+      <div className="notch-pct notch-word notch-batch-name">{batch.current}</div>
+    </div>
+  );
+}
+
+/**
+ * A project's batches, the current one checked: a click checks another out.
+ * The project is on top: the one being worked in, or another picked from the
+ * list its name opens. Long lists scroll inside the card; long names are cut
+ * and read whole on hover.
+ */
+function BatchCard({ batch }: { batch: NotchBatch }) {
+  const projects = batch.projects ?? [];
+  const many = projects.length > 1;
+  /** Another project picked from the list; null shows the one worked in. */
+  const [picked, setPicked] = React.useState<string | null>(null);
+  const [other, setOther] = React.useState<NotchBatch | null>(null);
+  const [picking, setPicking] = React.useState(false);
+  const [switching, setSwitching] = React.useState<string | null>(null);
+  const [error, setError] = React.useState('');
+  const listRef = React.useRef<HTMLDivElement>(null);
+
+  const viewId = picked ?? batch.projectId;
+  const shown = picked === null ? batch : other?.projectId === picked ? other : null;
+  const name = shown?.project ?? projects.find(p => p.id === viewId)?.name ?? '';
+
+  const load = async (id: string) => {
+    try {
+      const read = await notchBatches(id);
+      if (read) setOther(read);
+      else setError('That project is no longer on this device.');
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+  const pick = (id: string) => {
+    setPicking(false);
+    setError('');
+    if (id === batch.projectId) {
+      setPicked(null);
+      return;
+    }
+    setPicked(id);
+    void load(id);
+  };
+  const switchTo = async (id: string | null) => {
+    if (!shown) return;
+    setSwitching(batchKey(id));
+    setError('');
+    try {
+      await pitCheckout(shown.projectId, id);
+      // The worked-in project's new batch comes with the next snapshot; another's is read again.
+      if (picked !== null) await load(shown.projectId);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSwitching(null);
+    }
+  };
+  const open = () => void notchOpen(viewId).catch(() => {});
+
+  // What is checked stays in sight when the list is longer than the card.
+  React.useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    list.querySelector<HTMLElement>('.on')?.scrollIntoView({ block: 'nearest' });
+    edges(list);
+  }, [picking, shown?.projectId, shown?.batches.length]);
+
+  return (
+    <>
+      <div className="notch-head">
+        <GitBranchIcon className="notch-icon small" strokeWidth={2.25} />
+        <span className="notch-title">{picking ? 'Projects' : 'Batch'}</span>
+        {picking ? (
+          <span className="notch-badge">{count(projects.length, 'project', 'projects')}</span>
+        ) : shown && shown.batches.length > 1 ? (
+          <span className="notch-badge">{count(shown.batches.length, 'batch', 'batches')}</span>
+        ) : null}
+      </div>
+      <div className="notch-proj">
+        <button
+          type="button"
+          className={`notch-pbtn${picking ? ' open' : ''}`}
+          title={many ? `${name}\nPick another project` : `${name}\nOpen in OpenPrompt`}
+          onClick={() => (many ? setPicking(v => !v) : open())}
+        >
+          <FolderIcon className="notch-btn-icon" />
+          <span className="notch-pname">{name}</span>
+          {many && <ChevronDownIcon className="notch-btn-icon notch-chev" />}
+        </button>
+        <button
+          type="button"
+          className="notch-iconbtn"
+          title={`Open ${name} in OpenPrompt`}
+          aria-label={`Open ${name} in OpenPrompt`}
+          onClick={open}
+        >
+          <ArrowUpRightIcon className="notch-btn-icon" />
+        </button>
+      </div>
+      {picking ? (
+        <div ref={listRef} className="notch-list" onScroll={e => edges(e.currentTarget)}>
+          {projects.map(p => (
+            <button
+              key={p.id}
+              type="button"
+              className={`notch-brow${p.id === viewId ? ' on' : ''}`}
+              title={`${p.name}\nNew prompts join ${p.current}${p.id === batch.projectId ? '\nWorked in now' : ''}`}
+              onClick={() => pick(p.id)}
+            >
+              <span className={`notch-btn-icon${p.id === batch.projectId ? ' notch-live' : ''}`} />
+              <span className="notch-bname">{p.name}</span>
+              <span className="notch-bmeta">{p.current}</span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <>
+          <div className="notch-sub">
+            {picked === null
+              ? 'New prompts join the checked-out batch.'
+              : 'Not the project you are working in now.'}
+          </div>
+          <div ref={listRef} className="notch-list" onScroll={e => edges(e.currentTarget)}>
+            {!shown ? (
+              <div className="notch-more">
+                <Loader2Icon className="notch-btn-icon notch-spin" />
+              </div>
+            ) : (
+              shown.batches.map(b => (
+                <button
+                  key={batchKey(b.id)}
+                  type="button"
+                  className={`notch-brow${b.current ? ' on' : ''}`}
+                  disabled={b.current || switching !== null}
+                  title={b.current ? `${b.title}\nThe current batch` : `Switch to ${b.title}`}
+                  onClick={() => void switchTo(b.id)}
+                >
+                  {switching === batchKey(b.id) ? (
+                    <Loader2Icon className="notch-btn-icon notch-spin" />
+                  ) : b.current ? (
+                    <CheckIcon className="notch-btn-icon" />
+                  ) : (
+                    <span className="notch-btn-icon" />
+                  )}
+                  <span className="notch-bname wrap">{b.title}</span>
+                </button>
+              ))
+            )}
+          </div>
+        </>
+      )}
+      {error && <div className="notch-note notch-error">{error}</div>}
+    </>
+  );
+}
+
 type Rect = { left: number; top: number; right: number; bottom: number };
 const inRect = (x: number, y: number, r: Rect, pad: number) =>
   x >= r.left - pad && y >= r.top - pad && x < r.right + pad && y < r.bottom + pad;
@@ -438,6 +644,8 @@ export function NotchApp() {
   const cells = snap?.cells ?? [];
   const hovered = cells.find(c => c.id === hoverId) ?? null;
   const enhanceOpen = hoverId === ENHANCE_ID;
+  const batch = snap?.batch ?? null;
+  const batchOpen = hoverId === BATCH_ID && !!batch;
   const phase = snap ? enhancePhase(snap.enhance) : 'idle';
 
   React.useEffect(() => {
@@ -477,12 +685,13 @@ export function NotchApp() {
     };
   }, []);
 
-  // A card for an agent that is no longer listed closes.
+  // A card for an agent that is no longer listed closes, and so does the
+  // batch card once no project is being worked in.
+  const hasBatch = !!batch;
   React.useEffect(() => {
-    if (hoverId && hoverId !== ENHANCE_ID && !cells.some(c => c.id === hoverId)) {
-      setHoverId(null);
-    }
-  }, [cells, hoverId]);
+    if (!hoverId || hoverId === ENHANCE_ID || (hoverId === BATCH_ID && hasBatch)) return;
+    if (!cells.some(c => c.id === hoverId)) setHoverId(null);
+  }, [cells, hoverId, hasBatch]);
 
   // Place the card beside the hovered ring, then report what is clickable.
   // Rust makes everything else click-through, so this runs on every change.
@@ -510,9 +719,7 @@ export function NotchApp() {
         return [r.left * k, r.top * k, r.width * k, r.height * k];
       };
       const rects = [pill, ...(hoverId && card && tail ? [tail, card] : [])].map(rect);
-      void invoke('notch_set_hot', { rects, expanded: !!hoverId, provider: hoverId }).catch(
-        () => {}
-      );
+      void notchSetHot(rects, !!hoverId, hoverId).catch(() => {});
     };
     place();
     // The Enhance card refills its own draft and grows with no new snapshot.
@@ -575,7 +782,7 @@ export function NotchApp() {
           dragging.current = true;
           window.clearTimeout(hideTimer.current);
           setHoverId(null);
-          void invoke('notch_drag_begin').catch(() => {
+          void notchDragBegin().catch(() => {
             dragging.current = false;
           });
         }
@@ -591,7 +798,7 @@ export function NotchApp() {
     const onUp = (e: MouseEvent) => {
       if (e.button !== 0) return;
       if (dragging.current) {
-        void invoke('notch_drag_end').catch(() => {});
+        void notchDragEnd().catch(() => {});
       } else if (snapRef.current?.config.minimized && press.current) {
         void setNotchConfig({ ...snapRef.current.config, minimized: false }).catch(() => {});
       } else if (press.current?.id === ENHANCE_ID) {
@@ -628,11 +835,13 @@ export function NotchApp() {
       data-edge={snap.config.edge === 'left' ? 'left' : 'right'}
       style={{ transform: minimized || scale === 1 ? undefined : `scale(${scale})` }}
     >
-      {!minimized && (hovered || enhanceOpen) && (
+      {!minimized && (hovered || enhanceOpen || batchOpen) && (
         <>
           <div ref={cardRef} className="notch-card">
             {hovered ? (
               <Card cell={hovered} snap={snap} now={now} />
+            ) : batchOpen && batch ? (
+              <BatchCard batch={batch} />
             ) : (
               <EnhanceCard initial={snap.enhance} />
             )}
@@ -655,7 +864,7 @@ export function NotchApp() {
         onContextMenu={e => {
           e.preventDefault();
           setHoverId(null);
-          void invoke('notch_menu').catch(() => {});
+          void notchMenu().catch(() => {});
         }}
       >
         {minimized ? (
@@ -663,6 +872,7 @@ export function NotchApp() {
         ) : (
           <>
             <EnhanceCell phase={phase} />
+            {batch && <BatchCell batch={batch} />}
             {cells.map(cell => {
               const head = cell.headline != null ? cell.windows[cell.headline] : undefined;
               const live = !!head && (!isClaude(cell) || windowCurrent(cell, head, now));

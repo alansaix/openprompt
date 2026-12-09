@@ -1,5 +1,7 @@
 import { useCallback, useState } from 'react';
 
+import { installedLabel } from '@/lib/tool-labels';
+
 /** The workspace tabs the tour opens, in order. */
 export const GUIDE_TABS = ['captures', 'git', 'usage'] as const;
 export type GuideTab = (typeof GUIDE_TABS)[number];
@@ -25,7 +27,10 @@ export const GUIDE_STEPS: readonly GuideStep[] = [
   {
     id: 'captures',
     title: 'Captures',
-    see: 'Prompts you send in Cursor, Claude, VS Code, Codex, Antigravity and Copilot CLI show up here. They stay on this machine.',
+    // Read when shown: Cursor goes by Grok Build where that is installed.
+    get see() {
+      return `Prompts you send in ${installedLabel('cursor') ?? 'Cursor'}, Claude, VS Code, Codex, Antigravity and Copilot CLI show up here. They stay on this machine unless you push the project.`;
+    },
     tip: 'Keep working in your IDE or terminal as usual. Only folders that belong to a project are captured.',
   },
   {
@@ -37,8 +42,8 @@ export const GUIDE_STEPS: readonly GuideStep[] = [
   {
     id: 'usage',
     title: 'Usage',
-    see: 'AI tool usage across this project: tokens, code and commits by tool, model and branch.',
-    tip: 'Only counts sync to your account, never prompts or code. Settings → App turns that off.',
+    see: 'AI tool usage across this project: tokens, code and commits by tool, model and batch.',
+    tip: "It is read from your tools' transcripts on this device. Nothing is sent anywhere unless you sign in and push the project.",
   },
 ];
 

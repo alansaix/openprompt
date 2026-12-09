@@ -25,9 +25,14 @@ on:
         description: 'Tag to build, e.g. v0.1.5'
         required: true
 
+# The token GitHub hands a run can only read this repository. Releases are
+# written to the other one, with RELEASES_TOKEN.
+permissions:
+  contents: read
+
 env:
-  # Artifacts go to a public repo: this one is private and the updater fetches
-  # release assets anonymously, which 404s on a private repo. Must match
+  # Artifacts go to a repo of their own, which holds only releases: the
+  # updater fetches release assets anonymously from it. Must match
   # plugins.updater.endpoints in tauri.conf.json and REPO in scripts/release.sh.
   RELEASES_OWNER: alansaix
   RELEASES_REPO: openprompt-releases
@@ -39,6 +44,10 @@ jobs:
   # half-finished release must not be visible while the matrix is still running.
   create-release:
     runs-on: ubuntu-22.04
+    # The gate. Give the `release` environment required reviewers (Settings →
+    # Environments) and every release waits here for a maintainer's approval:
+    # no later job starts without this one. See MAINTAINERS.md.
+    environment: release
     outputs:
       release_id: ${{ steps.create.outputs.release_id }}
       version: ${{ steps.version.outputs.version }}
@@ -136,8 +145,8 @@ jobs:
           - platform: windows-latest
             target: aarch64-pc-windows-msvc
             rust_targets: aarch64-pc-windows-msvc
-          # Linux on ARM needs `ubuntu-22.04-arm`, which is free only on public
-          # repos - this one is private, so it is a paid larger runner. Add:
+          # Linux on ARM needs `ubuntu-22.04-arm`. On a public repo that runner
+          # is free; it is a paid larger runner while the repo is private. Add:
           # - platform: ubuntu-22.04-arm
           #   target: aarch64-unknown-linux-gnu
           #   rust_targets: aarch64-unknown-linux-gnu
@@ -187,7 +196,17 @@ jobs:
       #   if: startsWith(matrix.platform, 'windows')
       #   run: cargo install artifact-signing-cli
       #
-      # Route 2 - your own OV/EV certificate. Locally that is
+      # Route 2 - your own OV/EV certificate. A certificate issued since June
+      # 2023 keeps its key on a USB token or in the CA's cloud HSM and never
+      # exists as a .pfx, so a GitHub-hosted runner can only sign through the
+      # cloud HSM: either the CA's adapter that puts the certificate in the
+      # user store (then certificateThumbprint, as below, just without the
+      # import), or a signCommand calling the CA's tool or relic. Add that
+      # step here from your CA's GitHub Actions guide - docs/9, Route 2, "CI".
+      # A USB token cannot be used here at all; sign with release.sh on your
+      # own Windows machine instead.
+      #
+      # Only for an OLD certificate you can export as a .pfx: locally that is
       # ~/private_keys/windows-codesign.pfx; here it arrives as two secrets,
       # WINDOWS_CERTIFICATE_BASE64 (`base64 -i windows-codesign.pfx | pbcopy`)
       # and WINDOWS_CERTIFICATE_PASSWORD. Tauri signs with whatever
@@ -227,6 +246,10 @@ jobs:
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          # The bug report's mail fallback (src/app-config.ts), a repository
+          # variable, not a secret: it is compiled into the app. Unset, the app
+          # offers no mail.
+          VITE_BUG_REPORT_EMAIL: ${{ vars.VITE_BUG_REPORT_EMAIL }}
           # Signs the update payload. Unrelated to Apple - without it the
           # in-app updater rejects everything this workflow produces.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -241,8 +264,9 @@ jobs:
           # APPLE_TEAM_ID to use an app-specific password instead.
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          # Windows signing, Route 1 only (Route 2 needs no env - the
-          # certificate is in the store). See the commented steps above.
+          # Windows signing via Azure - Route 1, or Route 2 with the key in
+          # Azure Key Vault (relic). A certificate in the store needs no env;
+          # another CA's cloud HSM takes its own secrets from its guide.
           # AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           # AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
           # AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
@@ -254,15 +278,20 @@ jobs:
 
       # Tauri has historically swallowed Windows signing failures rather than
       # failing the build, so check rather than trust a green run. Unsigned is
-      # only a warning while Windows builds are deliberately unsigned.
+      # only a warning while tauri.conf.json asks for no signing at all; once
+      # it names a certificate or a sign command, unsigned fails the build.
       - name: Verify the Windows build
         if: startsWith(matrix.platform, 'windows')
         shell: pwsh
         run: |
           $exe = Get-ChildItem "src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
           $sig = Get-AuthenticodeSignature $exe.FullName
+          $win = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).bundle.windows
           Write-Host "$($exe.Name): $($sig.Status)"
-          if ($sig.Status -eq 'NotSigned') {
+          if ($sig.Status -eq 'NotSigned' -and ($win.certificateThumbprint -or $win.signCommand)) {
+            Write-Host "::error::tauri.conf.json configures Windows signing but the installer is unsigned - Tauri swallowed a signing failure. See docs/9-windows-distribution.md"
+            exit 1
+          } elseif ($sig.Status -eq 'NotSigned') {
             Write-Host "::warning::Windows installer is unsigned - SmartScreen will warn. See docs/9-windows-distribution.md"
           } elseif ($sig.Status -ne 'Valid') {
             Write-Host "::error::Signature status is $($sig.Status): $($sig.StatusMessage)"

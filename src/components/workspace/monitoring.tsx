@@ -169,7 +169,7 @@ export function MonitoringMenu({
             />
           }
         >
-          <ToolbarSegment compact label="Monitoring" className="pointer-events-none">
+          <ToolbarSegment label="Monitoring" className="pointer-events-none">
             {/* One slot for either mark, so the bar does not shift when the state does. */}
             <span className="flex size-4 shrink-0 items-center justify-center">
               {warn ? (

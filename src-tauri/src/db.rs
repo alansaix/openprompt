@@ -141,6 +141,13 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
         );
         CREATE INDEX IF NOT EXISTS prompt_usage_transcript
             ON prompt_usage(transcript, prompt_id);
+        -- Cursor (Grok Build) model calls already added to prompt_usage (see
+        -- capture/cursor_usage.rs): its usage list shows each call again on
+        -- every read, so each is counted once, by the list's own id
+        CREATE TABLE IF NOT EXISTS cursor_usage_events(
+            event_id TEXT PRIMARY KEY,
+            prompt_id INTEGER NOT NULL
+        );
         -- the batches a person made in a project (see pit.rs). Its `main`
         -- has no row: a prompt is in it while its batch_id is NULL.
         -- The id is random, so two devices never make the same one.
@@ -347,6 +354,10 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
     );
     let _ = conn.execute("ALTER TABLE prompts ADD COLUMN folder TEXT", []);
     let _ = conn.execute("ALTER TABLE changes ADD COLUMN folder TEXT", []);
+    // Line counts came after `changes` did. Without them on an older table the
+    // `changes_counts_stale` trigger fails every update of a change's text.
+    let _ = conn.execute("ALTER TABLE changes ADD COLUMN added INTEGER", []);
+    let _ = conn.execute("ALTER TABLE changes ADD COLUMN removed INTEGER", []);
     // Branch/SHA the prompt was typed on; NULL for older rows and non-repos.
     let _ = conn.execute("ALTER TABLE prompts ADD COLUMN branch TEXT", []);
     let _ = conn.execute("ALTER TABLE prompts ADD COLUMN commit_sha TEXT", []);
@@ -689,6 +700,41 @@ pub fn add_usage(
     )
     .map_err(err)?;
     Ok(())
+}
+
+/// Whether the Cursor model call `event_id` was counted already.
+pub fn cursor_call_counted(conn: &Connection, event_id: &str) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM cursor_usage_events WHERE event_id = ?1",
+        [event_id],
+        |_| Ok(()),
+    )
+    .is_ok()
+}
+
+/// Add one Cursor model call to `prompt_id`'s tokens, once: `false` when the
+/// call was counted before. The call is noted in the same transaction, so a
+/// crash in between neither drops it nor counts it twice.
+pub fn add_cursor_call(
+    conn: &Connection,
+    event_id: &str,
+    prompt_id: i64,
+    t: &crate::usage::Tokens,
+    model: Option<&str>,
+) -> Result<bool, String> {
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    let new = tx
+        .execute(
+            "INSERT OR IGNORE INTO cursor_usage_events(event_id, prompt_id) VALUES (?1, ?2)",
+            params![event_id, prompt_id],
+        )
+        .map_err(err)?
+        == 1;
+    if new {
+        add_usage(&tx, prompt_id, t, model)?;
+    }
+    tx.commit().map_err(err)?;
+    Ok(new)
 }
 
 /// The newest prompt still on record that was read from `transcript` - where

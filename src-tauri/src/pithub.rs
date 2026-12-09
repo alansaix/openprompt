@@ -18,15 +18,18 @@ use crate::auth::{now_secs, post_form, urlencode};
 use crate::paths::app_data_dir;
 
 /// Loopback port of the sign-in redirect. Pithub's Cognito lists it as a
-/// callback URL (`amplify/auth/resource.ts` there). 17890 is the OpenPrompt account's.
+/// callback URL, so a backend of your own has to as well
+/// (`docs/api-contract.md`).
 const REDIRECT_PORT: u16 = 17891;
 const REDIRECT_URI: &str = "http://localhost:17891";
 
 /// Refresh this far before expiry, so a token can't die mid-sync.
 const EXPIRY_SKEW_SECS: u64 = 120;
 
-/// Where Pithub is. People can't change it; a development build points at
-/// Pit's dev server with `PIT_URL=http://localhost:3000` in the environment or `.env`.
+/// Where Pithub is. The app has no setting for it. `PIT_URL` in the
+/// environment points it at another backend that speaks the same contract
+/// (`docs/api-contract.md`), such as a local development server; a
+/// development build also reads it from `.env`.
 const SITE: &str = "https://openprompt.tech";
 
 fn site_url() -> Result<String, String> {
@@ -225,7 +228,7 @@ pub fn disconnect() -> Value {
 }
 
 /// The caller's teams, invitations and plan on the hub (the `team` mutation's
-/// `mine`; `amplify/functions/teams` in the `pit` repo). Teams are made, joined
+/// `mine`, `docs/api-contract.md`). Teams are made, joined
 /// and managed on OpenPrompt web: the app only reads them.
 pub fn teams() -> Result<Value, String> {
     let s = session()?;
@@ -299,8 +302,8 @@ fn link_github(s: &Session, answer: &Value) -> Option<Value> {
         .and_then(|a| serde_json::from_str(a).ok())
 }
 
-/// Delete the account on Pithub (the `deleteAccount` mutation;
-/// `amplify/functions/deleteAccount` in the `pit` repo): the teams it owns,
+/// Delete the account on Pithub (the `deleteAccount` mutation,
+/// `docs/api-contract.md`): the teams it owns,
 /// every part it synced, then the sign-in. Safe to ask again after a failure.
 pub fn delete_account() -> Result<Value, String> {
     let s = session()?;
@@ -315,6 +318,44 @@ pub fn delete_account() -> Result<Value, String> {
     }
     let raw = v["data"]["deleteAccount"].as_str().ok_or(missing)?;
     serde_json::from_str(raw).map_err(|_| "The deletion answer was not JSON.".to_string())
+}
+
+/// Send a bug report to the OpenPrompt team through the site
+/// (`POST <site>/api/bug-report`, `docs/api-contract.md`). The site keeps the
+/// address it goes to, so the app never names a recipient.
+/// Needs no sign-in: a report can be about signing in.
+pub fn report_bug(summary: &str, details: &str, email: &str) -> Result<(), String> {
+    let site = site_url()?;
+    let url = format!("{site}/api/bug-report");
+    let body = json!({
+        "summary": summary.trim(),
+        "details": details.trim(),
+        "email": email.trim(),
+        "app": "desktop",
+        "version": env!("APP_VERSION"),
+        "platform": format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+    });
+    let resp = ureq::post(&url)
+        .config()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(20)))
+        .build()
+        .header(
+            "User-Agent",
+            concat!("OpenPrompt/", env!("APP_VERSION"), " (desktop)"),
+        )
+        .header("Content-Type", "application/json")
+        .send(body.to_string().as_bytes())
+        .map_err(|e| format!("Couldn't reach {site}: {e}"))?;
+    let status = resp.status().as_u16();
+    let raw = resp.into_body().read_to_string().unwrap_or_default();
+    let v: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if (200..300).contains(&status) && v["ok"].as_bool() == Some(true) {
+        return Ok(());
+    }
+    Err(text(&v, "error")
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{site} could not take the report (HTTP {status}).")))
 }
 
 /// Renew the token at the next request, so it carries the teams as they are now.
@@ -361,6 +402,11 @@ pub fn session() -> Result<Session, String> {
         };
         match renewed {
             Ok(tokens) => {
+                // An answer without a token is not a renewal: keeping it would
+                // store "no token" as good for an hour and read as signed out.
+                if tokens["access_token"].as_str().is_none_or(str::is_empty) {
+                    return Err("The sign-in service returned no token. Try again.".into());
+                }
                 v["accessToken"] = tokens["access_token"].clone();
                 v["expiresAt"] = json!(now_secs() + tokens["expires_in"].as_u64().unwrap_or(3600));
                 write(&v)?;

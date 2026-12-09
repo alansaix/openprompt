@@ -1,0 +1,69 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time. **A security problem does not belong here**: see SECURITY.md.
+        Please remove anything private from prompts, paths and logs before pasting them.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+      placeholder: |
+        1. Opened a project with two folders
+        2. Sent a prompt in Codex from the second folder
+        3. Expected it under Captures; it never appeared
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: OpenPrompt version
+      description: Settings → App shows it.
+      placeholder: 3.0.6
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version
+      placeholder: macOS 26.1, Windows 11 24H2, Ubuntu 24.04
+  - type: dropdown
+    id: tool
+    attributes:
+      label: Which AI tool, if it is about capture
+      multiple: true
+      options:
+        - Claude Code / Claude Desktop
+        - Cursor / Grok Build
+        - Codex
+        - Antigravity
+        - VS Code (Copilot Chat)
+        - Copilot CLI
+        - Not about capture
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The last lines of `~/.openprompt/openprompt.log` from when it happened, if there are any.
+      render: text
+  - type: checkboxes
+    id: build
+    attributes:
+      label: Build
+      options:
+        - label: This is the official download, not a build of my own or a fork

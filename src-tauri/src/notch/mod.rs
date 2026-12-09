@@ -26,7 +26,7 @@ mod usage;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::window::Color;
@@ -152,7 +152,7 @@ pub fn agent_label(id: &str) -> &'static str {
     match id {
         "claude-desktop" => "Claude Desktop",
         other => crate::tools::tool(other)
-            .map(|t| t.label)
+            .map(|t| t.label())
             .unwrap_or("Agent"),
     }
 }
@@ -172,6 +172,8 @@ pub struct Snapshot {
     /// False when IDE monitoring is not granted, so sessions cannot be seen.
     monitoring: bool,
     platform: &'static str,
+    /// The project being worked in and its pit batches (see [`batch`]); null with none.
+    batch: serde_json::Value,
 }
 
 #[derive(Clone, Serialize)]
@@ -183,6 +185,7 @@ pub struct RosterEntry {
 fn snapshot() -> Snapshot {
     let cfg = config();
     let sessions = sessions::snapshot();
+    let current_batch = batch(&sessions);
     Snapshot {
         cells: usage::cells(&cfg.agents, &sessions),
         sessions,
@@ -197,7 +200,53 @@ fn snapshot() -> Snapshot {
             .collect(),
         monitoring: crate::permissions::granted("ide"),
         platform: std::env::consts::OS,
+        batch: current_batch,
     }
+}
+
+// ---- the batch cell ----
+
+/// The batch cell's last reading, the session project it was read for, and
+/// when. A reading goes to the store and the database, and a snapshot is
+/// taken as often as every second while a session runs.
+static BATCH: Mutex<Option<(Instant, Option<String>, serde_json::Value)>> = Mutex::new(None);
+/// How long a reading stands. Pit's own commands drop it at once ([`batches_changed`]).
+const BATCH_TTL: Duration = Duration::from_secs(5);
+
+/// The project being worked in, its current pit batch, the others to switch
+/// to, and every project on this device (`projects`), whose batches the card
+/// reads with [`notch_batches`]; null with no project. The project is the
+/// newest session's that names one, else the one a prompt was last captured in.
+fn batch(sessions: &[sessions::Session]) -> serde_json::Value {
+    let live = sessions
+        .iter()
+        .filter(|s| s.project_id.is_some())
+        .max_by_key(|s| s.started)
+        .and_then(|s| s.project_id.clone());
+    let mut held = BATCH.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, read_for, value)) = held.as_ref() {
+        if at.elapsed() < BATCH_TTL && *read_for == live {
+            return value.clone();
+        }
+    }
+    let mut value = live
+        .clone()
+        .or_else(crate::pit::newest_project)
+        .and_then(|project| crate::pit::brief(&project))
+        .unwrap_or(serde_json::Value::Null);
+    // The card can show any project's batches; this is the list to pick from.
+    if value.is_object() {
+        value["projects"] = serde_json::Value::from(crate::pit::projects_brief());
+    }
+    *held = Some((Instant::now(), live, value.clone()));
+    value
+}
+
+/// A batch was made, switched or deleted: the cell shows it now, not at its
+/// next reading.
+pub fn batches_changed() {
+    *BATCH.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    broadcast();
 }
 
 static LAST_SENT: Mutex<String> = Mutex::new(String::new());
@@ -776,6 +825,13 @@ pub fn notch_dismiss(id: String) {
     if sessions::dismiss(&id) {
         broadcast();
     }
+}
+
+/// Another project's batches, for the batch card's project list: the same
+/// shape as the snapshot's `batch`, or null when the project is gone.
+#[tauri::command(async)]
+pub fn notch_batches(project_id: String) -> serde_json::Value {
+    crate::pit::brief(&project_id).unwrap_or(serde_json::Value::Null)
 }
 
 /// A click on a session row, or a menu item that opens the app.

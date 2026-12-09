@@ -19,6 +19,12 @@ pub async fn pithub_connect() -> Result<Value, String> {
     Ok(crate::pithub_sync::status())
 }
 
+/// The sidebar's bug report, sent to the team through the site.
+#[tauri::command(async)]
+pub fn report_bug(summary: String, details: String, email: String) -> Result<(), String> {
+    crate::pithub::report_bug(&summary, &details, &email)
+}
+
 /// Stop waiting for the browser.
 #[tauri::command(async)]
 pub fn pithub_cancel_connect() {

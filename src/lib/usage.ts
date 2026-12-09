@@ -30,12 +30,17 @@ export const toolOf = (source: string): Tool => {
 
 export const toolColor = (t: Tool) => `var(--tool-${t})`;
 
-/** Tools whose logs report token counts. Cursor and Antigravity log none. */
+/**
+ * Tools whose token counts are captured. Cursor (Grok Build) logs none in its
+ * transcripts; they come from its usage list while it is signed in
+ * (`capture/cursor_usage.rs`). Antigravity logs none.
+ */
 export const TOKEN_TOOLS: ReadonlySet<Tool> = new Set<Tool>([
   'claude',
   'codex',
   'vscode',
   'copilot',
+  'cursor',
   'agent',
 ]);
 
@@ -76,7 +81,11 @@ export function startOfDay(ms: number) {
 /** First instant the range covers: today counts as one of its days. */
 export function rangeStart(range: Range, now: number, first = now) {
   const days = RANGE_DAYS[range];
-  return days == null ? startOfDay(first) : startOfDay(now - (days - 1) * DAY);
+  if (days == null) return startOfDay(first);
+  // By the calendar: a day is 23 or 25 hours long where the clocks change.
+  const d = new Date(startOfDay(now));
+  d.setDate(d.getDate() - (days - 1));
+  return d.getTime();
 }
 
 /** When the first and last of these prompts were sent. A loop, not a spread: a long history is more arguments than a call takes. */
@@ -283,7 +292,6 @@ export type Unit = 'day' | 'week' | 'month';
 
 export type Bucket = {
   start: number;
-  end: number;
   total: Totals;
   /** Totals per series: a tool, or a tool's model (see `seriesByModel`). */
   parts: Partial<Record<string, Totals>>;
@@ -343,7 +351,6 @@ export function timeline(
     unit,
     buckets: starts.map((start, i) => ({
       start,
-      end: nextStart(start, unit),
       total: all[i].done(),
       parts: Object.fromEntries([...accs[i]].map(([k, a]) => [k, a.done()])),
     })),
@@ -407,10 +414,12 @@ export const fmtInt = (n: number) => nf.format(Math.round(n));
 /** 1,284 · 12.9k · 4.2M · 1.3B - compact past four digits. */
 export function fmtCompact(n: number) {
   const a = Math.abs(n);
-  if (a >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
-  if (a >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
-  if (a >= 1e4) return `${(n / 1e3).toFixed(1)}k`;
-  return fmtInt(n);
+  if (a < 1e4) return fmtInt(n);
+  // The unit goes by the rounded figure: 999,960 is 1.0M, not 1000.0k.
+  const fits = (unit: number) => Number((a / unit).toFixed(1)) < 1000;
+  if (fits(1e3)) return `${(n / 1e3).toFixed(1)}k`;
+  if (fits(1e6)) return `${(n / 1e6).toFixed(1)}M`;
+  return `${(n / 1e9).toFixed(1)}B`;
 }
 
 export function fmtMetric(n: number, m: Metric) {
@@ -447,12 +456,17 @@ export function fmtBucket(ms: number, unit: Unit, now = Date.now()) {
   return new Date(ms).toLocaleDateString(undefined, { month: 'short', year: '2-digit' });
 }
 
-/** Round axis ticks from 0 to at least `max`: 0 / 250 / 500 / 750. */
+/**
+ * Round axis ticks from 0 to at least `max`: 0 / 250 / 500 / 750. Every metric
+ * is a count, so a step is a whole number: a fraction would print as the count
+ * beside it (0, 0, 1, 1, 1).
+ */
 export function niceTicks(max: number, count = 4): number[] {
   if (!(max > 0)) return [0, 1];
-  const raw = max / count;
+  const raw = Math.max(1, max / count);
   const mag = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 2.5, 5, 10].map(f => f * mag).find(s => s >= raw) ?? 10 * mag;
+  const step =
+    [1, 2, 2.5, 5, 10].map(f => f * mag).find(s => s >= raw && Number.isInteger(s)) ?? 10 * mag;
   const ticks: number[] = [];
   for (let v = 0; v < max + step * 0.999; v += step) ticks.push(Math.round(v * 1e6) / 1e6);
   return ticks;

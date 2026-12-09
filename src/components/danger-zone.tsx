@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { sourceMeta } from '@/components/workspace/shared';
 import {
   SettingsRow,
   SettingsSection,
@@ -169,8 +170,8 @@ export function UninstallCard() {
             Keychain key that protects them
           </li>
           <li>
-            The OpenPrompt MCP server and its instructions in Claude Code, Codex, Cursor, VS Code
-            and Antigravity
+            The OpenPrompt MCP server and its instructions in Claude Code, Codex,{' '}
+            {sourceMeta('cursor').label}, VS Code, Antigravity and the Copilot CLI
           </li>
           <li>The Claude Code hooks, the login item, and OpenPrompt's files in your projects</li>
           <li>The OpenPrompt app itself</li>

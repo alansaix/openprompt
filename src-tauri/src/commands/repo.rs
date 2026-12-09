@@ -195,6 +195,23 @@ fn from_prompts(folder: &str, paths: &[String], why: &str) -> Result<Value, Stri
     Ok(out)
 }
 
+/// A prompt's first line as a commit subject: one line, git-subject length.
+pub(crate) fn subject(text: &str) -> String {
+    let line = text
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if line.chars().count() <= 72 {
+        line
+    } else {
+        let cut: String = line.chars().take(69).collect();
+        format!("{}…", cut.trim_end())
+    }
+}
+
 /// Offline fallback: newest prompt that touched these files.
 fn suggest_from_prompts(folder: &str, paths: &[String]) -> Result<Value, String> {
     let (folder, paths) = (folder.to_string(), paths.to_vec());
@@ -227,22 +244,6 @@ fn suggest_from_prompts(folder: &str, paths: &[String]) -> Result<Value, String>
             }
         }
     }
-    // one line, git-subject length; the full prompts go in the body
-    let subject = |t: &str| -> String {
-        let line = t
-            .lines()
-            .next()
-            .unwrap_or("")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        if line.chars().count() <= 72 {
-            line
-        } else {
-            let cut: String = line.chars().take(69).collect();
-            format!("{}…", cut.trim_end())
-        }
-    };
     let summary = match texts.first() {
         Some(t) => subject(t),
         None if paths.len() == 1 => format!("Update {}", paths[0]),

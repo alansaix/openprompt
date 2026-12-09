@@ -85,8 +85,13 @@ fn write_user_paths(project_id: &str, paths: &[String]) -> Result<(), String> {
 
 /// Absolute paths of prompt-attributed files still on disk (newest row per file
 /// decides; undone changes are excluded).
+/// The files the project's prompts changed. Not one that may hold a
+/// credential: the folder walk leaves those out, and a change an agent made
+/// to one must not put it in the index agents read.
 pub(super) fn prompt_change_paths(conn: &Connection, project_id: &str) -> Vec<String> {
-    crate::track::active_change_paths(conn, project_id)
+    let mut paths = crate::track::active_change_paths(conn, project_id);
+    paths.retain(|p| !super::walk::is_secret_path(p));
+    paths
 }
 
 pub(super) fn prompt_count(conn: &Connection, project_id: &str) -> usize {

@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -124,11 +125,36 @@ pub fn headline(agent: &str, windows: &[Value]) -> Option<usize> {
 /// Tools that get a cell: the ones found on this machine.
 pub fn roster() -> Vec<&'static str> {
     let mut pool = crate::tools::present_ids();
-    // Not a CLI, but its sign-in has usage of its own.
-    if crate::claude_desktop::signed_in() {
+    // Not a CLI, but its sign-in has usage of its own - unless it is the
+    // account Claude Code is signed in to, whose ring is already there: one
+    // account, one ring, in the notch and in its settings alike.
+    if crate::claude_desktop::signed_in() && !(pool.contains(&"claude") && desktop_is_claude_code())
+    {
         pool.push("claude-desktop");
     }
     roster_of(&pool)
+}
+
+/// How long [`desktop_is_claude_code`] keeps its answer. `~/.claude.json` can
+/// run to megabytes, and the roster is asked for on every repaint.
+const ACCOUNT_TTL: Duration = Duration::from_secs(60);
+static DESKTOP_IS_CODE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+
+/// The Claude app is signed in to an account Claude Code is signed in to, by
+/// the account ids both keep. Usage is the account's, so its two readings are
+/// the same numbers. Matching their windows ([`same_account`]) missed it
+/// whenever one of the two had nothing to show yet.
+fn desktop_is_claude_code() -> bool {
+    let cached = *DESKTOP_IS_CODE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, same)) = cached {
+        if at.elapsed() < ACCOUNT_TTL {
+            return same;
+        }
+    }
+    let same = crate::claude_desktop::account_uuid()
+        .is_some_and(|app| crate::limits::claude_code_accounts().contains(&app));
+    *DESKTOP_IS_CODE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), same));
+    same
 }
 
 fn roster_of(pool: &[&str]) -> Vec<&'static str> {
@@ -202,7 +228,9 @@ pub fn cells(pick: &[String], sessions: &[super::sessions::Session]) -> Vec<Cell
             .map(|r| r.windows.as_slice())
             .unwrap_or(&[])
     };
-    // One account signed in to both Claude Code and the app is one ring.
+    // One account signed in to both Claude Code and the app is one ring. The
+    // roster leaves the app out when the account ids match; this catches the
+    // same account where the app keeps no id.
     let desktop_dup = same_account(windows_of("claude"), windows_of("claude-desktop"));
     let all: Vec<Cell> = roster()
         .into_iter()
@@ -235,9 +263,15 @@ pub fn cells(pick: &[String], sessions: &[super::sessions::Session]) -> Vec<Cell
     if pick.is_empty() {
         return all;
     }
+    // A choice of the Claude app's ring, made while it had one, is Claude's
+    // once the two are one ring.
+    let desktop_shown = all.iter().any(|c| c.id == "claude-desktop");
     let picked: Vec<Cell> = all
         .iter()
-        .filter(|c| pick.contains(&c.id))
+        .filter(|c| {
+            let was_desktop = pick.iter().any(|p| p == "claude-desktop");
+            pick.contains(&c.id) || (c.id == "claude" && !desktop_shown && was_desktop)
+        })
         .cloned()
         .collect();
     // A choice that matches nothing any more shows everything, never an empty pill.

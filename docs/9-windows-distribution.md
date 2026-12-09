@@ -5,28 +5,42 @@ Windows distribution for OpenPrompt. macOS is
 [10. Linux](./10-linux-distribution.md). The release that builds all three is
 [RELEASING.md](../RELEASING.md).
 
-Branding is solved in the repo. The SmartScreen warning needs a
-**code-signing certificate**, which costs money and has to be issued to you.
+Branding is solved in the repo. The SmartScreen warning needs the installer to
+be **code-signed** with a certificate issued to you or your registered business.
+That costs money and needs your identity documents, and the private key must
+stay with you, so nobody can do it on your behalf.
 
 ## What the user sees, with and without
 
-| Build                                 | What Windows says when they run the installer                                                                                                                      |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Unsigned                              | **"Windows protected your PC"** — a full-screen blue SmartScreen dialog. The Run button is hidden behind "More info", and the publisher reads _Unknown publisher_. |
-| Signed with an **OV** certificate     | The Unknown-publisher line becomes your company name. SmartScreen **still** warns until the certificate earns reputation — some downloads, over some weeks.        |
-| Signed with an **EV** certificate     | Usually nothing. EV carries SmartScreen reputation from the first build.                                                                                           |
-| Signed via **Azure Artifact Signing** | Usually nothing, and rented monthly instead of bought outright. See the caveat below.                                                                              |
+| Build                                         | What Windows says when they run the installer                                                                                                                            |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Unsigned (today)                              | **"Windows protected your PC"**, a full-screen blue SmartScreen dialog. The Run button is hidden behind "More info", and the publisher reads _Unknown publisher_.        |
+| Signed: OV, EV or Azure Artifact Signing      | _Unknown publisher_ becomes your verified business name. A brand-new signing identity can **still** get the blue dialog until it earns reputation, which can take weeks. |
+| Installed from the **Microsoft Store** (MSIX) | No SmartScreen dialog. Microsoft signs the package. This only helps people who install from the Store ([Other options](#other-options)).                                 |
 
-Reputation is the thing you are actually buying. It accrues to the **identity on
-the certificate**, not to the app, so an OV certificate leaves your early users
-looking at a scary dialog for weeks — which is most of what makes it the false
-economy it looks like.
+Windows 11's **Smart App Control** goes further than SmartScreen: it blocks
+unsigned files outright unless they already have reputation, with no "Run
+anyway". Signing is the only fix for users who have it turned on.
 
-> **On Azure Artifact Signing and "no warning on day one":** Microsoft operates
-> the CA and its root is already trusted by Windows, so signed builds normally
-> clear SmartScreen quickly. Microsoft does not actually promise an instant pass,
-> and developers do report a warning on the first handful of downloads with a
-> brand-new identity. Treat it as "EV-like", not as a guarantee.
+### EV no longer skips the warning
+
+Until 2024, an EV certificate gave you SmartScreen reputation from the first
+download. **Microsoft removed that.** EV and OV now earn reputation the same way
+([Microsoft: SmartScreen reputation](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation),
+[Tauri: Windows code signing](https://v2.tauri.app/distribute/sign/windows/)).
+Older guides, and older versions of this file, say otherwise. **Buy OV.** EV
+costs more and does nothing extra for SmartScreen.
+
+### How reputation works
+
+SmartScreen looks at two things: the **publisher**, meaning the signing
+identity, and the **file** (its hash). An unsigned app starts from zero on every
+version. A signed app builds publisher reputation, and each new release signed
+by the same identity inherits it. Microsoft says this can take several weeks and
+hundreds of clean installs. Nobody can promise "no warning on day one", whatever
+the certificate costs. Signing still matters from the first build: it puts your
+name on the dialog, reputation only starts building once you sign, and Smart
+App Control will not run the app without it.
 
 ## What is already done
 
@@ -79,16 +93,22 @@ cannot cross-compile from a Mac. Those builds are **unsigned** - everything
 below is what would change that. `scripts/release.sh` also runs on Windows under
 Git Bash if you would rather build on your own machine.
 
-## Removing the SmartScreen warning
+## Removing the SmartScreen warning: which route
 
-Two routes. Azure Artifact Signing is far cheaper and needs no hardware token,
-but it has an eligibility gate that rules a lot of people out — check
-[Step 0](#step-0--check-you-are-even-eligible) before doing anything else. If
-you fail that gate, skip to
-[Route 2](#route-2--a-traditional-ov-or-ev-certificate).
+Answer one question first: **where is the business registered?**
 
-Either way this step involves payment and identity documents, and the private
-key must stay with you. Nobody can do it on your behalf.
+| Your business is registered in…                                                                          | Route                                                                                                                                   | Cost                                                            |
+| -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| US, Canada, EU, UK, Australia, New Zealand, Japan, South Korea, Singapore, Switzerland, Norway or Israel | [Route 1, Azure Artifact Signing](#route-1--azure-artifact-signing-10month). Check [Step 0](#step-0--check-you-are-even-eligible) first | ~$10/month                                                      |
+| **Anywhere else**, or the company is too new for Route 1                                                 | [Route 2, an OV certificate from a certificate authority](#route-2--an-ov-certificate-from-a-certificate-authority)                     | ~$130–300/year, plus cloud signing fees if your CA charges them |
+
+Both put your registered business name on the installer. Neither can be done on
+your behalf: both need payment and identity documents, and the private key must
+stay with you.
+
+Two free options also exist, but neither replaces signing the installer you
+publish on GitHub: the **Microsoft Store**, and **SignPath Foundation** for open
+source projects. See [Other options](#other-options).
 
 ---
 
@@ -117,28 +137,32 @@ Both sit on top of a normal pay-as-you-go Azure subscription.
 fail it.** Public Trust certificates — the kind that make SmartScreen stop
 warning — are geographically restricted:
 
-| Validating as    | Allowed countries                                                                                      | Extra requirement                         |
-| ---------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
-| **Organization** | US, Canada, EU, UK, Australia, New Zealand, Japan, South Korea, Singapore, Switzerland, Norway, Israel | Verifiable **tax history of 3+ years**    |
-| **Individual**   | **US or Canada only**                                                                                  | Individual onboarding has been **paused** |
+| Validating as    | Allowed countries                                                                                      | Business age                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
+| **Organization** | US, Canada, EU, UK, Australia, New Zealand, Japan, South Korea, Singapore, Switzerland, Norway, Israel | Historically **3+ years of tax history**. See below         |
+| **Individual**   | **US or Canada only**                                                                                  | Individual onboarding has been reported **paused** at times |
 
 Two consequences worth being blunt about:
 
 - **If you are not in a listed country, this route is closed to you.** Not
-  "harder" — closed. There is no workaround, and creating an Azure subscription
-  in another region does not change it; validation is based on your legal
-  identity and billing account, not your Azure region.
-- **A company you registered last year does not qualify** for organization
-  validation. The 3-year tax history is the rule that catches most small
-  studios, and individual validation — the escape hatch — is not currently
-  accepting new sign-ups.
+  "harder", closed. There is no workaround, and creating an Azure subscription
+  in another region does not change it: validation is based on your legal
+  identity and billing account, not your Azure region. Go to
+  [Route 2](#route-2--an-ov-certificate-from-a-certificate-authority).
+- **A newly registered company may be refused.** Microsoft's quickstart (updated
+  November 2026) no longer states a minimum business age, but Microsoft's MSIX
+  signing pages have carried the 3-year rule, and Microsoft Q&A has cases of
+  companies younger than that being turned down. If yours is new, open an Azure
+  support request and get a written eligibility answer **before** creating a
+  billable account.
 
-Check the current list before you pay for anything; Microsoft expands it
-periodically. It is in the Prerequisites of
-<https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart>.
+The country list is in the Prerequisites of
+<https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart>. Microsoft
+expands it from time to time, and its other pages sometimes show an older,
+shorter list. The quickstart is the one to trust.
 
 If you fail this gate, go to
-[Route 2](#route-2--a-traditional-ov-or-ev-certificate).
+[Route 2](#route-2--an-ov-certificate-from-a-certificate-authority).
 
 ## Step 1 — Azure subscription
 
@@ -212,7 +236,7 @@ This must be done in the **Azure portal**. There is no CLI for it.
    photo-ID verification through Microsoft's partner (AU10TIX) — you will need a
    government-issued ID and a phone with a camera
 
-**Processing takes 1 to 20 business days.** Longer if more documents are asked
+**Processing takes 1 to 30 business days.** Longer if more documents are asked
 for. Start this well before you need it.
 
 Gotchas that force a full restart: any wrong field (you cannot edit, only
@@ -334,112 +358,277 @@ same three lines you put in `~/private_keys/openprompt-signing.env` in Step 8:
 
 ---
 
-# Route 2 — A traditional OV or EV certificate
+# Route 2 — An OV certificate from a certificate authority
 
-Use this if Step 0 ruled you out, or if you would rather own the certificate.
+Use this if [Step 0](#step-0--check-you-are-even-eligible) ruled you out. That
+includes any business registered outside Microsoft's list, however new or old it
+is. You buy a certificate from a certificate authority (CA) whose root Windows
+already trusts, issued to your registered business, and Tauri signs with it.
 
-| Option              | Cost           | Removes the warning immediately?                 |
-| ------------------- | -------------- | ------------------------------------------------ |
-| **OV code signing** | ~$200–400/year | No — reputation has to build first.              |
-| **EV code signing** | ~$400–700/year | Usually. Ships on a hardware token or cloud HSM. |
+## Three things that changed, so older guides mislead
 
-Issuers include [DigiCert](https://www.digicert.com/signing/code-signing-certificates),
-[Sectigo](https://www.sectigo.com/ssl-certificates-tls/code-signing),
-[SSL.com](https://www.ssl.com/certificates/code-signing/) and
-[GlobalSign](https://www.globalsign.com/en/code-signing-certificate). All run an
-identity check on the organisation, which takes days, so start before you need
-it.
+1. **There is no `.pfx` file any more.** Since **1 June 2023**, the private key
+   of every OV and EV code signing certificate has to be generated and kept on
+   certified hardware: a USB token the CA ships to you, or the CA's cloud HSM.
+   You cannot download it, export it, or base64 it into a CI secret. Tauri's own
+   thumbprint guide says it applies only to certificates bought before that
+   date. The `.pfx` steps at the end of this section are for those older
+   certificates only.
+2. **A certificate lasts at most 460 days.** This applies to certificates issued
+   since **1 March 2026** (CA/Browser Forum ballot CSC-31). "Multi-year" offers
+   are a prepaid bundle of re-issues, so plan to renew about once a year.
+3. **EV gives no SmartScreen advantage**
+   ([above](#ev-no-longer-skips-the-warning)). OV is the right purchase.
 
-An EV certificate lives on a hardware token or a cloud HSM, which is worth
-thinking through **before** buying: a physical token cannot be plugged into a
-GitHub-hosted runner, so EV plus CI means either a self-hosted runner or a cloud
-HSM offering from the issuer.
+## Step 1 — Get the business record straight before you order
 
-## Point Tauri at it
+The CA verifies the organization before it issues anything, and the details
+you give become permanent: **the legal name goes on the certificate as the
+publisher every user sees**, and changing it later means a new certificate and
+starting reputation again.
 
-The certificate goes in the same folder as every other release key, under a
-fixed name, with its password in the env file beside it:
+Have these ready:
+
+- **The exact legal name and address** from your business registration
+  certificate, spelt exactly as registered.
+- **A record the CA can check independently.** CAs confirm the business in an
+  official government registry, or in a "qualified independent information
+  source", which in practice usually means **Dun & Bradstreet**. If your
+  registry has no online search the CA can use, as is common for sole
+  proprietorship and partnership registrations in many countries, get a free
+  **D-U-N-S number** first, with the same name, address and phone number as the
+  registration. It is free from <https://www.dnb.com/duns.html>, but it can take
+  weeks. This is the step that most often stalls validation. Some CAs accept a
+  signed letter from a lawyer or accountant instead.
+- **A business phone number** that appears in such a directory. The CA calls it
+  to confirm the order.
+- **Government photo ID** for the person ordering, and proof that they may act
+  for the business (owner, partner or director).
+
+Before you pay, email the CA's validation team, name your country and type of
+registration, and ask what they will accept. A refund after a failed
+validation is slower than a question.
+
+## Step 2 — Decide where the key lives
+
+This decides where releases can be signed, so choose it **before** buying:
+
+|                         | **Cloud signing** (CA's cloud HSM)                                                                      | **USB token**                                                                  |
+| ----------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Arrives                 | Nothing to ship. Enrol online                                                                           | A physical token by courier. International shipping and customs can add weeks  |
+| Can sign on             | Any machine, **including the GitHub-hosted runners** in `release.yml`                                   | Only the Windows PC it is plugged into, so `release.sh` on your own machine    |
+| Cost                    | Often a monthly or per-signature fee on top of the certificate                                          | Usually in the certificate price, plus shipping                                |
+| How Tauri signs with it | `certificateThumbprint` if the CA has an adapter that shows the key to Windows, otherwise `signCommand` | `certificateThumbprint`. Windows asks for the token PIN for each file it signs |
+
+**Recommended: cloud signing.** This repo builds its Windows installers on
+GitHub runners, and a USB token cannot reach them.
+
+Examples of CAs that sell OV code signing worldwide. Compare current prices and
+ask about your country:
+
+- **SSL.com**: OV certificate plus **eSigner** cloud signing. Its eSigner CKA
+  adapter puts the certificate into the Windows certificate store, so Tauri's
+  `certificateThumbprint` works unchanged, and it has GitHub Actions guides:
+  <https://www.ssl.com/how-to/how-to-integrate-esigner-cka-with-ci-cd-tools-for-automated-code-signing/>.
+  It needs `"tsp": true` and `"timestampUrl": "http://ts.ssl.com"`.
+- **DigiCert**: cloud signing through **KeyLocker**, with its own signing
+  tool for `signCommand`.
+- **Sectigo**, sold directly and through resellers, as a USB token or cloud
+  signing.
+- **Certum**: usually the cheapest. Its SimplySign cloud asks for a code from
+  a phone app at the start of each session, which suits a release you sign by
+  hand better than CI.
+- **Your own Azure Key Vault (Premium, HSM-backed key)**, if your CA will issue a
+  certificate for it (ask them). Tauri documents signing from Key Vault with
+  `relic` ([Tauri docs, Azure Key Vault](https://v2.tauri.app/distribute/sign/windows/)).
+
+## Step 3 — Order and pass validation
+
+1. Order an **OV code signing** certificate for the **organization**, not an
+   individual, choosing cloud signing or a token as decided in Step 2.
+2. Upload the documents from Step 1 and answer the verification call or email.
+   Expect a few days to two weeks, longer if the CA cannot find the business in
+   a registry or directory.
+3. **Token:** install the driver the CA names (for example SafeNet
+   Authentication Client), plug the token in, and set its PIN.
+   **Cloud:** enrol in the CA's signing service and install its adapter or
+   tool on the Windows machine you build on.
+
+## Step 4 — Point Tauri at it
+
+### A) The certificate shows up in Windows (USB token, or a cloud adapter like eSigner CKA)
+
+With the token plugged in or the adapter signed in, list your code signing
+certificates on the Windows build machine:
+
+```powershell
+Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Format-List Subject, Thumbprint, NotAfter
+```
+
+Commit that thumbprint to `bundle.windows` in `src-tauri/tauri.conf.json`. It
+is not a secret: it identifies the certificate like a fingerprint. Use your
+CA's timestamp server, and add `"tsp": true` if it is an RFC 3161 one (most
+current CAs, SSL.com included):
+
+```json
+"windows": {
+  "certificateThumbprint": "A1B2C3...",
+  "digestAlgorithm": "sha256",
+  "timestampUrl": "http://timestamp.digicert.com",
+  ...
+}
+```
+
+`scripts/release.sh` then does the rest. It sees `certificateThumbprint`,
+checks that the certificate is in `Cert:\CurrentUser\My` and that Windows can
+reach its key (which fails if the token is unplugged), builds, and verifies the
+installer's signature. Tauri calls SignTool from the Windows SDK, so install
+the SDK on the build machine.
+
+### B) Your CA gives you a command-line tool instead (or Azure Key Vault)
+
+Set `signCommand`, with `%1` where the file goes. Tauri runs it for the exe,
+the uninstaller and the installer. Use the exact command from your CA's guide.
+For Azure Key Vault with relic, Tauri's documented form is:
+
+```json
+"windows": {
+  "signCommand": "relic sign --file %1 --key azure --config relic.conf",
+  "digestAlgorithm": "sha256"
+}
+```
+
+`release.sh` checks that the program `signCommand` runs is installed, then
+builds and verifies.
+
+## Step 5 — CI (GitHub Actions)
+
+- **USB token:** a GitHub-hosted runner cannot use it. Build and publish the
+  Windows installers with `release.sh` on your own Windows machine (RELEASING.md
+  covers running it there), or run a self-hosted runner with the token plugged
+  in.
+- **Cloud signing:** in `.github/workflows/release.yml`, at the "Route 2"
+  comment, add the step from your CA's GitHub Actions guide that installs its
+  adapter or tool and signs in. Put its credentials in repository secrets, never
+  in the workflow file. With an adapter (A above), the committed
+  `certificateThumbprint` is all Tauri needs. With a tool (B above), the
+  `signCommand` is.
+
+Either way, the workflow's "Verify the Windows build" step **fails the run** if
+`tauri.conf.json` asks for signing and the installer comes out unsigned, so a
+signing failure can't slip out as a green build.
+
+## Only for a certificate bought before June 2023: a `.pfx`
+
+If you have an older certificate that exports as a `.pfx`, put it in the same
+folder as every other release key, under a fixed name, with its password in the
+env file beside it:
 
 ```
 ~/private_keys/windows-codesign.pfx
 ~/private_keys/openprompt-signing.env   →   WINDOWS_CERTIFICATE_PASSWORD="..."
 ```
 
-Tauri signs with whatever certificate `bundle.windows.certificateThumbprint`
-names in the **user certificate store** — it does not read the `.pfx` itself.
-So get the thumbprint once:
+Get its thumbprint once and commit it as in Step 4 A:
 
 ```bash
 powershell -Command "(Get-PfxCertificate ~/private_keys/windows-codesign.pfx).Thumbprint"
 ```
 
-and commit it to `bundle.windows` in `tauri.conf.json` (it is not a secret —
-it identifies the certificate, like a fingerprint):
-
-```json
-"windows": {
-  "certificateThumbprint": "A1B2C3...",
-  "digestAlgorithm": "sha256",
-  "timestampUrl": "http://timestamp.digicert.com"
-}
-```
-
-From then on `release.sh` does the rest on every machine: it imports the `.pfx`
-into `Cert:\CurrentUser\My`, refuses to build if the thumbprint there and the
-one in `tauri.conf.json` disagree (a renewed certificate has a new one, and
-Tauri would otherwise skip signing without a word), and checks the installer's
-signature afterwards. It needs **SignTool** from the Windows SDK on the build
-machine — Tauri shells out to it.
-
-For CI, the same file becomes two secrets, `WINDOWS_CERTIFICATE_BASE64`
+`release.sh` imports the `.pfx` into `Cert:\CurrentUser\My` and refuses to build
+if its thumbprint and the one in `tauri.conf.json` disagree. A renewed
+certificate has a new thumbprint, and Tauri would otherwise skip signing
+without a word. For CI, the file becomes two secrets, `WINDOWS_CERTIFICATE_BASE64`
 (`base64 -i ~/private_keys/windows-codesign.pfx | pbcopy`) and
 `WINDOWS_CERTIFICATE_PASSWORD`, and you uncomment the "Import the Windows
 signing certificate" step in `.github/workflows/release.yml`.
 
-For a token or HSM that cannot expose a thumbprint, use `signCommand` instead,
-exactly as in Step 9 but with your issuer's tool.
+---
+
+# Other options
+
+Neither of these signs the installer you publish on GitHub, so neither replaces
+Route 1 or 2. They are listed because they are free.
+
+## Microsoft Store (free, MSIX only)
+
+Microsoft signs **MSIX** packages submitted to the Store at no cost, the
+developer account is free (<https://storedeveloper.microsoft.com>), and Store
+installs show no SmartScreen dialog
+([Microsoft: code signing options](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options)).
+The catches for this app:
+
+- It only helps people who install **from the Store**. The download on GitHub
+  still needs Route 1 or 2.
+- Tauri builds NSIS and MSI installers, not MSIX, so this means packaging
+  separately.
+- An **MSI or EXE** submitted to the Store is not re-signed by Microsoft. You
+  have to sign it yourself first, so that needs a certificate anyway.
+- Store installs update through the Store, not through the in-app updater
+  ([7. Updater](./7-updater.md)).
+
+## SignPath Foundation (free for open source)
+
+SignPath Foundation signs qualifying open source projects for free
+(<https://signpath.org>). Conditions include an OSI-approved license, no
+proprietary components, and builds run in CI straight from the public
+repository. The certificate is the **Foundation's**, so Windows shows
+**"SignPath Foundation"** as the publisher, not your business, and the project
+has to credit them. If you want your own registered name on the installer, use
+Route 2.
 
 ---
 
 # Verify before shipping
 
 Timestamping is the half people forget: a timestamped signature stays valid
-after the certificate expires, and an untimestamped one dies with it. Both
-routes above set `timestampUrl`, so this checks it took effect.
+after the certificate expires, and an untimestamped one dies with it. Every
+route above sets `timestampUrl`, so this checks it took effect.
+`release.sh` and the workflow both run this check, but run it by hand while
+setting up:
 
-```bash
-powershell -Command "Get-AuthenticodeSignature 'src-tauri/target/release/bundle/nsis/OpenPrompt_0.1.4_x64-setup.exe' | Format-List Status, StatusMessage, SignerCertificate, TimeStamperCertificate"
+```powershell
+Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Get-AuthenticodeSignature | Format-List Status, StatusMessage, SignerCertificate, TimeStamperCertificate
 ```
 
-`Status` must be `Valid`.
+`Status` must be `Valid`, and `SignerCertificate` must show your business name.
+Right-click the installer → **Properties** → **Digital Signatures** shows the
+same thing.
 
-- `NotSigned` — the thumbprint matched nothing in the store, or `signCommand`
+- `NotSigned`: the thumbprint matched nothing in the store, or `signCommand`
   failed silently. Run the sign command by hand and read its output.
-- `UnknownError` — usually the timestamp server was unreachable during the
+- `UnknownError`: usually the timestamp server was unreachable during the
   build, leaving a signature that expires with the certificate.
-- Empty `TimeStamperCertificate` — same problem. Rebuild.
+- Empty `TimeStamperCertificate`: same problem. Rebuild.
 
 Then run the installer on a machine that has never seen the build. Testing on
 the build machine is misleading: files you compiled locally are not treated the
-same way as ones that arrive with a mark-of-the-web from a download.
+same way as ones that arrive with a mark-of-the-web from a download. Expect the
+blue dialog on the first releases even when everything above is right. That is
+reputation, not a broken signature (see
+[How reputation works](#how-reputation-works)). Uploading the file to
+Microsoft's malware submission portal is for false-positive detections. It does
+not grant reputation.
 
 # Keeping the reputation you build
 
-Reputation attaches to the **signing identity**, not to the app, and it is the
-expensive thing to lose.
+Reputation attaches to the **signing identity**, and it is the slow thing to
+rebuild.
 
-**On a bought certificate (Route 2)**, that identity is the certificate itself.
-Renewing early and re-keying with the same CA carries the reputation forward;
-switching issuers, or letting it lapse and buying a fresh one, starts you at
-zero and your users see the warning all over again. On an OV certificate this is
-most of what you paid for.
-
-**On Azure Artifact Signing (Route 1)**, the certificates are short-lived and
-rotated for you, so there is nothing to renew — reputation follows the validated
-identity behind them. What breaks it is changing that identity: redoing identity
-validation with different details issues certificates with a different subject,
-and reputation does not follow. Get the legal name and address right in Step 5
-and leave them alone.
-
-Either way, keep signing every release with the same identity. A gap does not
-reset reputation, but a change of identity does.
+- **Sign every release, with the same identity.** A gap does not reset
+  reputation, but a change of identity does. Never modify a file after signing
+  it.
+- **On a bought certificate (Route 2)**, with the 460-day limit you renew about
+  every year. Renew **with the same CA and exactly the same organization
+  details** a few weeks before expiry. A renewed certificate is still a new
+  certificate: Microsoft says changing it affects the publisher signal, and
+  developers report a temporary dip after renewing, even with EV. Switching CA,
+  changing the legal name, or letting it lapse and starting over costs the most.
+  Each new certificate has a new thumbprint, so update `certificateThumbprint`
+  in `tauri.conf.json`. `release.sh` and the workflow fail the build until you do.
+- **On Azure Artifact Signing (Route 1)**, the certificates are short-lived and
+  rotated for you, so there is nothing to renew. Reputation follows the
+  validated identity behind them. What breaks it is changing that identity:
+  redoing identity validation with different details issues certificates with a
+  different subject, and reputation does not follow. Get the legal name and
+  address right in Step 5 and leave them alone.

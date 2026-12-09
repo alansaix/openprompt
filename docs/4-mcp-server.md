@@ -1,7 +1,7 @@
 # The MCP server and plan limits - how the code works
 
-Two things OpenPrompt does for the AI tools you already use, without running
-any of them:
+Two things OpenPrompt does for the AI tools you already use, without starting
+a chat in any of them:
 
 - **The project index, for every agent** - an MCP server the IDEs and CLIs
   start themselves, so an agent working in one folder can see the whole
@@ -12,8 +12,8 @@ any of them:
 OpenPrompt sends no prompt through any of these tools: there is no chat, no
 task and no terminal for them in the app. It reads what they write (see
 [Git Mode](2-git-mode.md#1-scanning-the-ides-agent-windows-and-clis-capture))
-and answers when one of them asks its MCP server. The one program it still
-starts is `claude`, for two housekeeping jobs: `claude mcp add-json` /
+and answers when one of them asks its MCP server. It does run the `claude`
+command, for two housekeeping jobs: `claude mcp add-json` /
 `claude mcp remove` to register the MCP server with Claude Code, and, when
 Claude's usage endpoint cannot be read with the stored sign-in,
 `claude --print /usage` (and `claude -p` near expiry, to renew the token) for
@@ -27,7 +27,8 @@ as `openprompt --openprompt-mcp` offers three read-only tools, cheapest first:
 `project_context` (folders + saved context, trimmed to a `focus`),
 `search_project` (where something is in the index - files of every folder,
 prompts, notes - and the lines around it) and `read_project` (exact lines of
-one indexed file, prompt or note).
+one indexed file, prompt or note). A fourth, `project_skill`, hands over the
+project's skills (below).
 
 **Paying for the part a task needs (`context/focus.rs`).** The whole saved
 context is a few thousand tokens, and handing it to every task meant paying
@@ -52,11 +53,18 @@ holds is left out - one shared word is not the same subject. Enhance uses the
 same focused digest and line excerpts (without the tool hints: it has no tools
 to call).
 
-The same server is registered once per IDE (Settings → Capture → _Share projects with IDE agents_, `settings.ideIndex`, on by default): Cursor and `cursor-agent`
-(`~/.cursor/mcp.json`), Claude Code (`claude mcp add-json --scope user`), Codex
+The same server is registered once per IDE and CLI (Settings → Capture → _Share context with every agent_, `settings.ideIndex`, on by default): Cursor and `cursor-agent`
+(`~/.cursor/mcp.json`), Claude Code (`claude mcp add-json --scope user`; with
+no `claude` command - Claude Code that came with the Claude app - our entry in
+`~/.claude.json`'s `mcpServers`, written whole through a temp file), Codex
 (only our `[mcp_servers.openprompt]` table in `~/.codex/config.toml`), VS Code
 (`Code/User/mcp.json`), Antigravity and the `agy` CLI
-(`~/.gemini/antigravity/mcp_config.json`, `~/.gemini/config/mcp_config.json`).
+(`~/.gemini/antigravity/mcp_config.json`, `~/.gemini/config/mcp_config.json`),
+and the Copilot CLI (`~/.copilot/mcp-config.json`, or under `COPILOT_HOME`, as a
+`"type": "local"` server with `"tools": ["*"]`; the cross-folder rule goes in a
+fenced block of its `copilot-instructions.md`). Settings lists every one of
+them, installed or not, so it is plain which agents share the project and
+which could.
 VS Code also gets `Code/User/prompts/openprompt.instructions.md` (`applyTo:
 '**'`, so it rides along with every chat): VS Code shows a model MCP tools by
 name only, in a "load before use" list, drops the server's instructions, and
@@ -148,7 +156,7 @@ Settings shows it under each IDE - _Last used 3m ago in Project-API_, _Not
 connected yet_, or _Last call found no project_ - because "added" is not
 "reached".
 
-Sharing can be off (Settings → Capture → _Share projects with IDE agents_), and an
+Sharing can be off (Settings → Capture → _Share context with every agent_), and an
 installed IDE can lack the entry. The project's settings page then says so
 above every section, with **Turn on** / **Add** (`IdeIndexNotice`), and
 creating a project while sharing is off raises the same warning as a toast -
@@ -160,6 +168,37 @@ It is the same on macOS and Linux, where the IDEs run the app's own binary
 file itself - not `current_exe`, which is the image's temporary mount
 (`paths::stable_exe`; the Claude Code hooks use it too).
 
+## Project skills (`skills.rs`)
+
+A skill is instructions the user writes once per project on the workspace's
+Skills tab (beside Captures and Batches): a `name` agents call it by (lower case, hyphens: `Release Process` is
+saved as `release-process`), a `description` of the tasks it is for, the
+`instructions` (Markdown, ≤ 20 000 chars), whether it applies to **every task**
+or only **when the task matches**, and an on/off switch. At most 30 per
+project. They live on the project in `store.json` (`skills`) - `get_store`
+leaves them out, the page reads them with `get_skills` - and never in the repo
+or on Pithub.
+
+They reach agents through the same server, so every tool gets one definition:
+
+| Where                                  | What the agent gets                                                                                                                                                             |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `project_context` (any `focus`)        | Opens with `## Project skills`: every-task skills whole (≤ 8 000 chars of them; longer ones are named, to read with `project_skill`), then the others as `- name: description`. |
+| Server `instructions`                  | The same block, after the scope - for Claude Code and Cursor, which show instructions.                                                                                          |
+| `project_skill` description            | One line per skill (`- code-style (always): …`), refreshed through `tools/list_changed`.                                                                                        |
+| `project_skill { name }`               | One skill whole; any spelling `slug` makes the same (`Release` finds `release`). No `name` lists them; an unknown name is an error that lists the real ones.                    |
+| `prompts/list`, `prompts/get { name }` | Each skill as an MCP prompt with an optional `task` argument - a slash command in Claude Code (`/mcp__openprompt__<name>`). Only where the workspace is known.                  |
+
+A switched-off skill appears in none of these. The Codex, Antigravity, VS Code
+and Copilot CLI rules files (above) carry the rule for the clients that never
+show instructions: `project_context` opens with the project's skills; follow
+the every-task ones, and read another with `project_skill` before a task it
+covers. The 4 s poll includes each skill's id and `updatedAt` in its key, so a
+skill added, edited, switched or deleted sends `notifications/tools/list_changed`
+and `notifications/prompts/list_changed` (the server advertises both) and the
+next call returns the new text without a restart. Skills follow the project's
+gate: a paused project or one with context off gives agents no skills either.
+
 ## Plans and limits (`limits.rs`)
 
 Every number comes from the user's own sign-in, read the same way each tool's
@@ -167,11 +206,18 @@ own usage screen reads it. Nothing is sent anywhere except the provider that
 issued the credential. The notch draws these windows as rings
 (`limits::provider_windows`).
 
+The Claude app's own sign-in gets a second Claude ring only when it is another
+account. When its `lastKnownAccountUuid` (in the app's `config.json`) is an
+account Claude Code is signed in to (`oauthAccount.accountUuid` in
+`~/.claude.json`, or a `~/.claude-<name>` profile's), the two read the same
+numbers, so the notch and its settings show one Claude ring
+(`notch::usage::roster`).
+
 | Tool           | Live limit windows                                                                                                                                                                                                                                                  |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Codex          | The provider's own `rate_limits` snapshot in `~/.codex/sessions/**` — 5-hour and weekly windows (cached 60 s).                                                                                                                                                      |
 | Claude         | Anthropic's usage endpoint (the one behind Claude Code's `/usage` screen), authenticated with the OAuth token from `~/.claude/.credentials.json` or the macOS keychain: current session (5-hour) and weekly, plus per-model weekly buckets on plans that have them. |
-| Cursor         | The dashboard's `usage-summary` endpoint, authenticated with the session token the IDE keeps in its local `state.vscdb`: monthly included-usage %, the named-model sub-pool %, billing-cycle reset.                                                                 |
+| Cursor         | The dashboard's `usage-summary` endpoint, authenticated with `cursor-agent`'s sign-in (macOS login keychain), else the session token the editor keeps in its local `state.vscdb`: monthly included-usage %, the named-model sub-pool %, billing-cycle reset.        |
 | Antigravity    | The Antigravity language server's quota summary on 127.0.0.1 (port and CSRF token from its process args): 5-hour and weekly buckets per model pool (Gemini, Claude/GPT). Requires the IDE to be running.                                                            |
 | GitHub Copilot | The Copilot CLI's cached user record (`copilot-user-cache.json`) `quota_snapshots`: chat, completions and premium requests, with the monthly reset date. A pool the plan does not have is left out.                                                                 |
 

@@ -313,10 +313,7 @@ pub fn bill_once(prompt: i64, t: &Tokens, model: Option<&str>) -> bool {
             |r| r.get(0),
         )
         .unwrap_or(1);
-    if billed != 0 || crate::db::add_usage(&conn, prompt, t, model).is_err() {
-        return false;
-    }
-    true
+    billed == 0 && crate::db::add_usage(&conn, prompt, t, model).is_ok()
 }
 
 #[cfg(test)]

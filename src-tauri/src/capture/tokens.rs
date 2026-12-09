@@ -9,7 +9,10 @@
 //!   finished request, when it is appended or when its `result` lands.
 //! - **Copilot CLI** logs one total for the whole run when the session
 //!   closes. It goes to the session's last prompt.
-//! - **Cursor** and **Antigravity** log no token counts at all.
+//! - **Cursor** (Grok Build) logs no token counts in its transcripts. Its
+//!   usage list has them, per model call and conversation: see
+//!   `cursor_usage.rs`, which adds them to the same prompts.
+//! - **Antigravity** logs no token counts at all.
 //!
 //! What a line bills goes to the prompt the transcript's last user turn became.
 //! A user turn that was not kept (one of OpenPrompt's own asks, a paused

@@ -1,0 +1,19 @@
+OpenPrompt
+Copyright 2026 The OpenPrompt Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The name "OpenPrompt" and the OpenPrompt logo are not licensed with the code.
+See TRADEMARKS.md before distributing a modified build.
+
+This product includes software developed by third parties, each under its own
+licence. They are listed in THIRD-PARTY-NOTICES.md.
+
+It also includes, unmodified:
+
+  - the licence texts offered by the New Repository form
+    (src-tauri/licenses/), from github/choosealicense.com, and
+  - the .gitignore templates offered by the same form
+    (src-tauri/gitignore/), from github/gitignore.
+
+See the README.md in each of those folders for the revision and its terms.

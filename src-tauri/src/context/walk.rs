@@ -51,14 +51,23 @@ const SKIP_SECRET_NAMES: [&str; 5] = ["credentials", "id_rsa", "id_ed25519", "np
 const SKIP_SECRET_SUFFIXES: [&str; 7] =
     [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".ovpn"];
 
-fn is_secret(name: &str) -> bool {
+/// Whether a file may hold a credential, by its name. The leading dot is not
+/// part of it: the folder walk never meets `.env.local`, but an edit an agent
+/// made names it, and it is `env.local` all the same.
+pub fn is_secret(name: &str) -> bool {
     let n = name.to_lowercase();
+    let n = n.trim_start_matches('.');
     n.starts_with("env.")
         || n.ends_with(".env")
         || n == "env"
         || n.contains("secret")
-        || SKIP_SECRET_NAMES.contains(&n.as_str())
+        || SKIP_SECRET_NAMES.contains(&n)
         || SKIP_SECRET_SUFFIXES.iter().any(|s| n.ends_with(s))
+}
+
+/// [`is_secret`] for a path, with either separator.
+pub fn is_secret_path(path: &str) -> bool {
+    is_secret(path.rsplit(['/', '\\']).next().unwrap_or(path))
 }
 
 /// Media, archives, fonts and build objects: never text, so never indexed.
@@ -231,6 +240,8 @@ fn remember(
     Ok(())
 }
 
+// the walk's running state, passed as it is rather than bundled for one caller
+#[allow(clippy::too_many_arguments)]
 fn index_batch(
     conn: &Connection,
     project_id: &str,

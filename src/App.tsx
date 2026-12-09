@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
 import { type View } from '@/components/app-sidebar';
@@ -21,14 +20,21 @@ import {
 import type { DateSort, SourceFilter } from '@/components/workspace/shared';
 import { GuideCard } from '@/components/welcome-guide';
 import { GUIDE_TABS, useWelcomeGuide, type GuideProgress } from '@/lib/guide-steps';
-import { forgetDrafts } from '@/lib/use-draft';
+import { useToolLabels } from '@/lib/tool-labels';
 import { shareIndexWithIdes } from '@/components/ide-index-card';
 import {
   addRepo,
+  axTrusted,
   createProject,
+  deleteProject,
+  getPlatform,
+  openAccessibilitySettings,
   projectFolders,
   projectOfRepo,
   removeRepo,
+  renameProject,
+  restartApp,
+  setFavorite,
   setProjectActive,
   setProjectFolders,
   getPrompts,
@@ -40,6 +46,7 @@ import {
   scanProject,
   rescanCaptures,
   NOTCH_OPEN_EVENT,
+  PROMPT_PAGE,
   type NotchOpenRequest,
   type PagedPrompt,
   type Project,
@@ -52,6 +59,8 @@ import { DEMO } from '@/lib/demo';
 const NO_PROJECT: Project = { id: '', name: '', createdAt: 0, prompts: [] };
 
 function App() {
+  // Cursor or Grok Build, by what is installed: every tool name below reads it.
+  useToolLabels();
   const [onboarding, setOnboarding] = useState(false);
   /** False until the onboarding check finishes, so the window does not flash. */
   const [gateChecked, setGateChecked] = useState(false);
@@ -59,6 +68,9 @@ function App() {
   const [view, setView] = useState<View>('prompts');
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('changes');
   const [selected, setSelected] = useState('');
+  /** The project open now, for an answer that arrives after another was picked. */
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [favOnly, setFavOnly] = useState(false);
@@ -73,8 +85,11 @@ function App() {
   const [wasUntrusted, setWasUntrusted] = useState(false);
   // Extra pages from "Load older" (get_store has the newest 200). Reset on change.
   const [older, setOlder] = useState<PagedPrompt[]>([]);
+  /** False once a page came back short: nothing earlier is left. */
   const [hasOlder, setHasOlder] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  /** Bumped when the pages are dropped, so one asked for before that is not added. */
+  const olderGen = useRef(0);
   const [createOpen, setCreateOpen] = useState(false);
   /** What the create dialog makes: a project, or repositories on their own. */
   const [createMode, setCreateMode] = useState<'project' | 'repo'>('repo');
@@ -127,8 +142,10 @@ function App() {
   }, [startGuide]);
 
   useEffect(() => {
+    olderGen.current++;
     setOlder([]);
     setHasOlder(true);
+    setLoadingOlder(false);
   }, [selected]);
 
   // The notch opens a session's project, or a Settings section.
@@ -199,14 +216,14 @@ function App() {
   // the AX engine needs the macOS Accessibility permission - poll while relevant
   const axEngineOn = store.settings?.engines?.ax !== false;
   useEffect(() => {
-    invoke<string>('platform')
+    getPlatform()
       .then(setPlatform)
       .catch(() => {});
   }, []);
   useEffect(() => {
     if (platform !== 'macos' || !axEngineOn) return;
     const check = () =>
-      invoke<boolean>('ax_trusted')
+      axTrusted()
         .then(v => {
           setTrusted(v);
           if (!v) setWasUntrusted(true);
@@ -243,9 +260,10 @@ function App() {
   }, [allPrompts, query, sourceFilter, favOnly]);
 
   const toggleFavorite = (id: string, favorite: boolean) => {
-    invoke<Store>('set_favorite', { id, favorite })
+    setFavorite(id, favorite)
       .then(s => {
-        setStore(prev => retainPrompts(prev, s, selected));
+        const open = selectedRef.current;
+        setStore(prev => retainPrompts(prev, s, open));
         setOlder(o => o.map(pr => (pr.id === id ? { ...pr, favorite } : pr)));
       })
       .catch(e => toast.error(String(e)));
@@ -266,14 +284,17 @@ function App() {
         id = n;
       }
     }
+    const gen = olderGen.current;
     setLoadingOlder(true);
     getPrompts(selected, at, id)
       .then(page => {
+        // Another project was opened meanwhile: this page is not one of its.
+        if (gen !== olderGen.current) return;
         setOlder(o => [...o, ...page]);
-        if (page.length < 200) setHasOlder(false);
+        if (page.length < PROMPT_PAGE) setHasOlder(false);
       })
       .catch(() => {})
-      .finally(() => setLoadingOlder(false));
+      .finally(() => gen === olderGen.current && setLoadingOlder(false));
   };
 
   const rescan = () => {
@@ -282,7 +303,9 @@ function App() {
     rescanCaptures(selected)
       .then(found => scanProject(selected).then(s => ({ found, s })))
       .then(({ found, s }) => {
-        setStore(prev => retainPrompts(prev, s, selected));
+        // The project open now keeps its prompts, not the one the scan began in.
+        const open = selectedRef.current;
+        setStore(prev => retainPrompts(prev, s, open));
         const parts = [
           found.prompts && `${found.prompts} prompt${found.prompts === 1 ? '' : 's'}`,
           found.changes && `${found.changes} file change${found.changes === 1 ? '' : 's'}`,
@@ -295,6 +318,8 @@ function App() {
   };
 
   const selectedProject = projects.find(p => p.id === selected);
+  // Fewer than a page loaded is the whole project: there is nothing earlier to show.
+  const mayHaveOlder = hasOlder && (selectedProject?.prompts?.length ?? 0) >= PROMPT_PAGE;
 
   const hasProject = !!selectedProject;
   const guideAt = guide.at;
@@ -370,8 +395,8 @@ function App() {
         void ideIndexStatus()
           .then(st => {
             if (st.on || !st.ides.some(i => i.found)) return;
-            toast.warning("IDE agents can't see this project yet", {
-              description: 'Sharing the project index with IDE agents is off.',
+            toast.warning("Your agents can't see this project yet", {
+              description: 'Share context with every agent is off in Settings → Capture.',
               action: { label: 'Turn on', onClick: () => void shareIndexWithIdes() },
             });
           })
@@ -444,9 +469,9 @@ function App() {
     }
   };
 
-  const renameProject = async (id: string, name: string) => {
+  const handleRename = async (id: string, name: string) => {
     try {
-      const s = await invoke<Store>('rename_project', { id, name });
+      const s = await renameProject(id, name);
       setStore(prev => absorbStore(prev, s));
       toast('Project renamed');
     } catch (e) {
@@ -464,10 +489,9 @@ function App() {
     }
   };
 
-  const deleteProject = async (id: string) => {
+  const handleDelete = async (id: string) => {
     try {
-      const s = await invoke<Store>('delete_project', { id });
-      forgetDrafts(id);
+      const s = await deleteProject(id);
       const next = s.projects ?? [];
       setStore(prev => absorbStore(prev, { ...s, projects: next }));
       if (selected === id || !next.some(p => p.id === selected)) {
@@ -492,7 +516,7 @@ function App() {
           <Button
             variant="destructive"
             size="sm"
-            onClick={() => invoke('open_accessibility_settings').catch(e => toast.error(String(e)))}
+            onClick={() => openAccessibilitySettings().catch(e => toast.error(String(e)))}
           >
             Grant permission
           </Button>
@@ -504,7 +528,7 @@ function App() {
             can run.
           </p>
           {!import.meta.env.DEV && (
-            <Button size="sm" onClick={() => invoke('restart_app').catch(() => {})}>
+            <Button size="sm" onClick={() => restartApp().catch(() => {})}>
               Restart app
             </Button>
           )}
@@ -517,6 +541,7 @@ function App() {
             <SettingsView
               initialSection={settingsSection}
               settings={store.settings}
+              projects={store.projects}
               onSaved={next => setStore(prev => ({ ...prev, settings: next.settings }))}
               // From step one: with a project, that moves on to Captures by itself.
               onStartTour={() => moveGuide('project')}
@@ -531,9 +556,9 @@ function App() {
               <ContextView
                 project={selectedProject}
                 onStore={s => setStore(prev => absorbStore(prev, s))}
-                onRename={renameProject}
+                onRename={handleRename}
                 onToggleActive={toggleProjectActive}
-                onDelete={deleteProject}
+                onDelete={handleDelete}
               />
             ) : (
               <Empty className="border-0 py-16">
@@ -568,7 +593,6 @@ function App() {
           onSelectProject={id => {
             setSelected(id);
           }}
-          onCreateProject={handleCreate}
           onOpenContext={id => {
             setSelected(id);
             setView('context');
@@ -586,13 +610,19 @@ function App() {
           favOnly={favOnly}
           onFavOnly={setFavOnly}
           onToggleFavorite={toggleFavorite}
-          hasOlder={hasOlder}
+          hasOlder={mayHaveOlder}
           loadingOlder={loadingOlder}
           onLoadOlder={loadOlder}
           scanning={scanning}
           onRescan={rescan}
           onPromptReverted={() =>
-            getStore(selected).then(s => setStore(prev => retainPrompts(prev, s, selected)))
+            getStore(selected)
+              .then(s => {
+                const open = selectedRef.current;
+                setStore(prev => retainPrompts(prev, s, open));
+              })
+              // the next poll reads it again
+              .catch(() => {})
           }
           store={store}
           onResumeOnboarding={() => setOnboarding(true)}

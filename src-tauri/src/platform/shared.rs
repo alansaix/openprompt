@@ -67,9 +67,12 @@ pub fn disarm() {
 }
 
 /// (frontmost process / window name match, source tag)
-pub const WATCHED: [(&str, &str); 6] = [
+pub const WATCHED: [(&str, &str); 7] = [
     ("Claude", "claude"),
     ("Cursor", "cursor"),
+    // Cursor renamed: macOS names the running app after `Grok Build.app`.
+    // Its executable stays `Cursor`, which Windows and Linux match above.
+    ("Grok Build", "cursor"),
     ("Antigravity", "antigravity"),
     // Codex Desktop used to ship as Codex.app; the unified app is ChatGPT.app
     // with bundle id com.openai.codex. The Codex VS Code extension is "Code".
@@ -258,7 +261,7 @@ fn is_path_like(text: &str) -> bool {
     }
     // Breadcrumb: `src / components / agent-setup.tsx`, `src › components › file.tsx`.
     let parts: Vec<&str> = t
-        .split(|c| matches!(c, '/' | '\\' | '›' | '»' | '>' | '|'))
+        .split(['/', '\\', '›', '»', '>', '|'])
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .collect();
@@ -298,16 +301,23 @@ fn is_chat_only(app_name: &str) -> bool {
 
 /// The watched app a frontmost process / window name belongs to. Matched on
 /// whole words, so "Code - Insiders" and "code.exe" are VS Code while "Xcode"
-/// and "Codex" are not.
+/// and "Codex" are not; a name of two words ("Grok Build") matches the two
+/// together, in order.
 pub fn match_watched(front_name: &str) -> Option<&'static str> {
-    let lower = front_name.to_lowercase();
-    let words: Vec<&str> = lower
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
+    fn words(s: &str) -> Vec<String> {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+    let front = words(front_name);
     WATCHED
         .iter()
-        .find(|(n, _)| words.iter().any(|w| *w == n.to_lowercase()))
+        .find(|(n, _)| {
+            let name = words(n);
+            !name.is_empty() && front.windows(name.len()).any(|w| w == name.as_slice())
+        })
         .map(|(n, _)| *n)
 }
 
@@ -326,4 +336,31 @@ pub fn parse_atspi_line(line: &str) -> Option<(FrontApp, String, String)> {
     // Last field, so a tab typed into the draft survives the split.
     let text = parts.next()?.replace("\\n", "\n");
     Some((app, label, text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grok_build_is_cursor() {
+        // macOS names the renamed app after its bundle; elsewhere the
+        // executable is still Cursor's.
+        assert_eq!(match_watched("Grok Build"), Some("Grok Build"));
+        assert_eq!(
+            watched_front(Some((1, "Grok Build".into()))).map(|a| a.source()),
+            Some("cursor")
+        );
+        assert_eq!(match_watched("Cursor.exe"), Some("Cursor"));
+        // One word of the two is not the app.
+        assert_eq!(match_watched("Build"), None);
+        assert_eq!(match_watched("Grok"), None);
+    }
+
+    #[test]
+    fn names_match_whole_words() {
+        assert_eq!(match_watched("Code - Insiders"), Some("Code"));
+        assert_eq!(match_watched("Xcode"), None);
+        assert_eq!(match_watched("Codex"), Some("Codex"));
+    }
 }

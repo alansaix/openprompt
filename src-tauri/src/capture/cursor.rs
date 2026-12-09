@@ -163,19 +163,18 @@ fn edits_from_tool(p: &Value) -> Vec<Edit> {
             };
             let mut out = Vec::new();
             for e in edits {
-                match (
+                if let (Some(old), Some(new)) = (
                     text_field(e, &["old_string", "old_str"]),
                     text_field(e, &["new_string", "new_str"]),
                 ) {
-                    (Some(old), Some(new)) => out.push(one(
+                    out.push(one(
                         path.clone(),
                         Change::Replace {
                             old: old.to_string(),
                             new: new.to_string(),
                             all: false,
                         },
-                    )),
-                    _ => {}
+                    ));
                 }
             }
             if out.is_empty() {

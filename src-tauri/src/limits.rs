@@ -611,7 +611,7 @@ fn save_credentials_file(path: &std::path::Path, text: &str) -> bool {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
-    std::fs::rename(&tmp, &path).is_ok()
+    std::fs::rename(&tmp, path).is_ok()
 }
 
 #[cfg(target_os = "macos")]
@@ -1153,6 +1153,30 @@ fn claude_profile_dirs() -> Vec<PathBuf> {
     out
 }
 
+/// The Claude accounts Claude Code is signed in to: the default profile's
+/// (`~/.claude.json`) and each `~/.claude-<name>` profile's own `.claude.json`.
+pub(crate) fn claude_code_accounts() -> Vec<String> {
+    let home = crate::paths::home_dir();
+    claude_profile_dirs()
+        .iter()
+        .map(|dir| {
+            if claude_profile_slug(dir).is_some() {
+                dir.join(".claude.json")
+            } else {
+                home.join(".claude.json")
+            }
+        })
+        .filter_map(|path| {
+            let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+            v["oauthAccount"]["accountUuid"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .collect()
+}
+
 fn claude_profile_slug(dir: &std::path::Path) -> Option<String> {
     let name = dir.file_name()?.to_str()?;
     let slug = name.strip_prefix(".claude-")?;
@@ -1376,7 +1400,8 @@ fn claude_spend_window(v: &Value) -> Option<Value> {
     };
     let used = minor("used")?;
     let limit = minor("limit")?;
-    if !(limit > 0.0) {
+    // not a number counts as no limit too
+    if limit.is_nan() || limit <= 0.0 {
         return None;
     }
     let money = |key: &str, amount: f64| {
@@ -1503,6 +1528,54 @@ fn cursor_live_fetch() -> Option<Value> {
         &[("Cookie", &cookie)],
     )
     .1
+}
+
+/// Calls per page of Cursor's usage list, and the most pages one read takes.
+const CURSOR_EVENTS_PAGE: usize = 100;
+const CURSOR_EVENTS_PAGES: u64 = 10;
+
+/// Cursor's (Grok Build's) model calls from `start_ms` to `end_ms`, newest
+/// first: the dashboard's usage list, one entry per call with its tokens,
+/// model and the conversation it ran for. Read with the same sign-in as
+/// [`cursor_live_fetch`]. `None` with no sign-in, or when the list does not load.
+pub(crate) fn cursor_usage_events(start_ms: u64, end_ms: u64) -> Option<Vec<Value>> {
+    let (account, token) = cursor_cli_session().or_else(cursor_editor_session)?;
+    let cookie = cursor_cookie(&account, &token);
+    let headers = [
+        ("Cookie", cookie.as_str()),
+        ("Origin", "https://cursor.com"),
+    ];
+    let mut out = Vec::new();
+    for page in 1..=CURSOR_EVENTS_PAGES {
+        let body = json!({
+            // 0: the signed-in person's own calls.
+            "teamId": 0,
+            "startDate": start_ms.to_string(),
+            "endDate": end_ms.to_string(),
+            "page": page,
+            "pageSize": CURSOR_EVENTS_PAGE,
+        });
+        let (status, v) = http_post_json(
+            "https://cursor.com/api/dashboard/get-filtered-usage-events",
+            &headers,
+            &body,
+        );
+        if status != Some(200) {
+            // Pages already read still count: each call is billed only once.
+            return (page > 1).then_some(out);
+        }
+        let events = v["usageEventsDisplay"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let last = events.len() < CURSOR_EVENTS_PAGE;
+        out.extend(events);
+        let total = v["totalUsageEventsCount"].as_u64().unwrap_or(0);
+        if last || out.len() as u64 >= total {
+            break;
+        }
+    }
+    Some(out)
 }
 
 /// `(account, token)` from what `cursor-agent login` saved: a login-keychain
@@ -1900,6 +1973,9 @@ pub fn empty_note(tool: &str) -> &'static str {
         "claude" => "Sign in to Claude Code to see usage.",
         "claude-desktop" => "Open the Claude app to see its usage.",
         "codex" => "Run Codex once to see usage.",
+        "cursor" if crate::tools::cursor_edition().label == crate::tools::GROK_BUILD.label => {
+            "Sign in to Grok Build to see usage."
+        }
         "cursor" => "Sign in to Cursor to see usage.",
         "antigravity" => "Usage shows while the Antigravity app is open.",
         _ => "Waiting for the first reading…",

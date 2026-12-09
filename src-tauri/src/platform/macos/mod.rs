@@ -540,7 +540,13 @@ mod cdp {
 /// every five seconds - and keeps the answer for the probes in between.
 fn renderer_pids(app_name: &str, main_pid: i32) -> Vec<i32> {
     // pgrep uses regex: escape parens so "Helper (Renderer)" matches literally.
-    let mut patterns = vec![format!(r"{app_name} Helper \(Renderer\)")];
+    // Grok Build is Cursor renamed, and its helpers kept the old name.
+    let helper = if app_name.eq_ignore_ascii_case(crate::tools::GROK_BUILD.mac_app) {
+        crate::tools::CURSOR.mac_app
+    } else {
+        app_name
+    };
+    let mut patterns = vec![format!(r"{helper} Helper \(Renderer\)")];
     // ChatGPT.app (bundle com.openai.codex) names Chromium helpers
     // "Codex (Renderer)", not "ChatGPT Helper (Renderer)".
     if app_name.eq_ignore_ascii_case("ChatGPT") || app_name.eq_ignore_ascii_case("Codex") {

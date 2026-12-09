@@ -13,20 +13,8 @@ import {
   FolderGit2Icon,
   LayersIcon,
   RefreshCwIcon,
-  RotateCcwIcon,
 } from 'lucide-react';
-import { toast } from 'sonner';
 
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -74,7 +62,7 @@ import {
   type Unit,
 } from '@/lib/usage';
 import { cn } from '@/lib/utils';
-import { getUsage, resetUsage, windowOnScreen, type UsagePrompt, type UsageReport } from '@/store';
+import { getUsage, windowOnScreen, type UsagePrompt, type UsageReport } from '@/store';
 
 /** How often the open tab re-reads the report. */
 const REFRESH_MS = 30_000;
@@ -193,22 +181,29 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
     setToolOnly(t);
     setModel(m);
   };
-  const [confirmReset, setConfirmReset] = React.useState(false);
+
+  // The project shown now. A slower answer for the one before it is kept for
+  // that project, and not shown under this one.
+  const shownFor = React.useRef(projectId);
+  shownFor.current = projectId;
 
   const load = React.useCallback(() => {
     const quiet = usageCache.has(projectId);
     if (!quiet) setLoading(true);
+    const current = () => shownFor.current === projectId;
     return getUsage(projectId)
       .then(r => {
         usageCache.set(projectId, r);
+        if (!current()) return;
         setReport(r);
         setError('');
       })
-      .catch(e => setError(String(e)))
-      .finally(() => setLoading(false));
+      .catch(e => current() && setError(String(e)))
+      .finally(() => current() && setLoading(false));
   }, [projectId]);
 
   React.useEffect(() => {
+    let live = true;
     const cached = usageCache.get(projectId) ?? null;
     setReport(cached);
     setLoading(!cached);
@@ -218,11 +213,14 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
     const t = setInterval(
       () =>
         void windowOnScreen().then(on => {
-          if (on) void load();
+          if (on && live) void load();
         }),
       REFRESH_MS
     );
-    return () => clearInterval(t);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
   }, [load]);
 
   const now = report?.generatedAt ?? Date.now();
@@ -285,24 +283,11 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
                 title={`Updated ${fmtAgo(report.generatedAt, Date.now())}`}
                 onClick={() => void load()}
               >
-                <ToolbarSegment compact label="Refresh" className="pointer-events-none">
+                <ToolbarSegment label="Refresh" className="pointer-events-none">
                   <RefreshCwIcon
                     className={cn('size-4 shrink-0 opacity-70', loading && 'animate-spin')}
                   />
                   <span className="min-w-0 truncate">Refresh</span>
-                </ToolbarSegment>
-              </button>
-            </ResizableCell>
-            <ResizableCell id="usage-reset" min={112} initial={136} max={240}>
-              <button
-                type="button"
-                className={topBarCellClass}
-                title="Usage counts from now. Prompts and batches stay."
-                onClick={() => setConfirmReset(true)}
-              >
-                <ToolbarSegment compact label="Reset" className="pointer-events-none">
-                  <RotateCcwIcon className="size-4 shrink-0 opacity-70" />
-                  <span className="min-w-0 truncate">Reset usage</span>
                 </ToolbarSegment>
               </button>
             </ResizableCell>
@@ -333,32 +318,6 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
           />
         </div>
       </div>
-      <AlertDialog open={confirmReset} onOpenChange={setConfirmReset}>
-        <AlertDialogContent className="data-[size=default]:sm:max-w-md">
-          <AlertDialogHeader>
-            <AlertDialogTitle>Reset this project&apos;s usage?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Usage counts from now. Prompts and batches stay. This cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel className="h-9">Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              className="h-9 bg-destructive text-white hover:bg-destructive/90"
-              onClick={() =>
-                resetUsage(projectId)
-                  .then(() => {
-                    toast('Usage reset for this project');
-                    return load();
-                  })
-                  .catch(e => toast.error(String(e)))
-              }
-            >
-              Reset usage
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {/* A refetch keeps the frame: the last render dims, nothing jumps. */}
@@ -373,7 +332,7 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
             <h1 className="text-xl font-semibold tracking-tight">Usage</h1>
             <p className="mt-1 text-sm text-muted-foreground">
               {report.countedFrom && all.length > 0
-                ? `What your AI tools did in this project since ${fmtMoment(report.countedFrom)}, when usage was reset.`
+                ? `What your AI tools did in this project since ${fmtMoment(report.countedFrom)}, when usage was reset in Settings → App.`
                 : 'What your AI tools did in this project: prompts, tokens, and code changed.'}
             </p>
           </header>
@@ -397,8 +356,10 @@ export function UsagePane({ projectId, onOpenPrompt, checkedOut, toolbar }: Prop
                 size="sm"
                 onClick={() => {
                   setRange('all');
+                  remember(RANGE_KEY, 'all');
                   setTool('all');
                   setScope('all');
+                  remember(SCOPE_KEY, 'all');
                 }}
               >
                 Show everything
@@ -592,17 +553,15 @@ function Section({
   title,
   description,
   action,
-  className,
   children,
 }: {
   title: string;
   description?: string;
   action?: React.ReactNode;
-  className?: string;
   children: React.ReactNode;
 }) {
   return (
-    <section className={cn('flex min-w-0 flex-col rounded-xl border bg-card', className)}>
+    <section className="flex min-w-0 flex-col rounded-xl border bg-card">
       <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 px-4 pt-3.5 pb-2">
         <div className="min-w-0">
           <h3 className="text-sm font-medium">{title}</h3>

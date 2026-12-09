@@ -6,13 +6,13 @@ import {
   MonitorIcon,
   MoonIcon,
   PanelRightIcon,
+  RefreshCwIcon,
   ScanTextIcon,
   ShieldIcon,
   SunIcon,
   type LucideIcon,
   UsersIcon,
 } from 'lucide-react';
-import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 
 import { check } from '@tauri-apps/plugin-updater';
@@ -24,6 +24,7 @@ import { UninstallCard } from '@/components/danger-zone';
 import { PithubCard } from '@/components/pithub-card';
 import { TeamCard } from '@/components/team-card';
 import { IdeIndexCard } from '@/components/ide-index-card';
+import { ResetUsageCard } from '@/components/reset-usage-card';
 import { NotchSettingsCard } from '@/components/notch-settings-card';
 import { PermissionsCard } from '@/components/permissions-card';
 import { Button } from '@/components/ui/button';
@@ -49,8 +50,20 @@ import {
   settingsPageClass,
   sourceMeta,
 } from '@/components/workspace/shared';
+import type { PermissionKind } from '@/lib/legal';
+import { setToolLabels } from '@/lib/tool-labels';
 import { cn } from '@/lib/utils';
-import { getStore, saveSettings, type Settings, type Store } from '@/store';
+import {
+  detectIdes,
+  getPlatform,
+  getStore,
+  rescanIdes,
+  saveSettings,
+  type IdeIndexStatus,
+  type Project,
+  type Settings,
+  type Store,
+} from '@/store';
 
 export type SettingsNavId =
   'capture' | 'notch' | 'appearance' | 'app' | 'hub' | 'team' | 'permissions';
@@ -85,19 +98,25 @@ const SETTINGS_NAV: { id: SettingsNavId; label: string; about: string; icon: Luc
   {
     id: 'app',
     label: 'App',
-    about: 'Startup, updates, and removing OpenPrompt.',
+    about: 'Startup, updates, usage resets, and removing OpenPrompt.',
     icon: AppWindowIcon,
   },
 ];
 
+/** One array for every render: the card reads the store again when its `kinds` change. */
+const ACCESS_KINDS: PermissionKind[] = ['ide', 'project'];
+
 /** The Settings page: capture, the notch, appearance, app behaviour, Pithub and GitHub, permissions. */
 export function SettingsView({
   settings,
+  projects = [],
   onSaved,
   onStartTour,
   initialSection = 'capture',
 }: {
   settings?: Settings;
+  /** This device's projects, for resetting one's usage (Settings → App). */
+  projects?: Project[];
   onSaved: (s: Store) => void;
   /** Run the welcome guide again, whatever became of it the first time. */
   onStartTour: () => void;
@@ -118,15 +137,48 @@ export function SettingsView({
   const [platform, setPlatform] = useState('');
   /** Which tools are on this machine; a tool is assumed present until this says otherwise. */
   const [found, setFound] = useState<Record<string, boolean>>({});
+  /** The IDE index card's status as the last Rescan left it. */
+  const [rescannedIndex, setRescannedIndex] = useState<IdeIndexStatus | null>(null);
+  const [scanning, setScanning] = useState(false);
   useEffect(() => {
     setMounted(true);
-    invoke<string>('platform')
+    getPlatform()
       .then(setPlatform)
       .catch(() => {});
-    invoke<Record<string, boolean>>('detect_ides')
-      .then(setFound)
-      .catch(() => {});
+    // Again on focus: a tool installed while Settings was open shows up on return.
+    const load = () => {
+      detectIdes()
+        .then(setFound)
+        .catch(() => {});
+    };
+    load();
+    window.addEventListener('focus', load);
+    return () => window.removeEventListener('focus', load);
   }, []);
+  /** Look for every tool from scratch, for one the automatic check missed. */
+  const rescan = async () => {
+    setScanning(true);
+    try {
+      const { tools, index, labels } = await rescanIdes();
+      // Before the toast, so it names a tool as installed: Grok Build, not Cursor.
+      setToolLabels(labels);
+      const added = CAPTURE_SOURCES.filter(k => tools[k] && found[k] === false);
+      setFound(tools);
+      setRescannedIndex(index);
+      toast(
+        added.length
+          ? `Found ${added.map(k => sourceMeta(k).label).join(', ')}`
+          : 'No new tools found',
+        added.length || CAPTURE_SOURCES.every(k => tools[k])
+          ? undefined
+          : { description: 'Open the tool once, then rescan.' }
+      );
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setScanning(false);
+    }
+  };
   const save = async (patch: Partial<Settings>) => {
     try {
       onSaved(await saveSettings(patch));
@@ -237,6 +289,7 @@ export function SettingsView({
                 </SettingsRow>
               </SettingsSection>
               <UpdatesCard />
+              <ResetUsageCard projects={projects} />
               <UninstallCard />
             </>
           )}
@@ -251,9 +304,7 @@ export function SettingsView({
 
           {section === 'team' && <TeamCard />}
 
-          {section === 'permissions' && (
-            <PermissionsCard kinds={['ide', 'project']} title="Access" />
-          )}
+          {section === 'permissions' && <PermissionsCard kinds={ACCESS_KINDS} title="Access" />}
 
           {section === 'capture' && (
             <>
@@ -295,6 +346,18 @@ export function SettingsView({
                 title="Monitored tools"
                 description="The tools to capture prompts from."
                 flush
+                action={
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={scanning}
+                    onClick={() => void rescan()}
+                    title="Look again for tools installed since OpenPrompt started"
+                  >
+                    <RefreshCwIcon className={cn(scanning && 'animate-spin')} />
+                    {scanning ? 'Scanning…' : 'Rescan'}
+                  </Button>
+                }
               >
                 {CAPTURE_SOURCES.map(key => {
                   const meta = sourceMeta(key);
@@ -322,7 +385,7 @@ export function SettingsView({
                   );
                 })}
               </SettingsSection>
-              <IdeIndexCard />
+              <IdeIndexCard rescanned={rescannedIndex} />
             </>
           )}
         </div>

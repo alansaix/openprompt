@@ -108,41 +108,74 @@ const CAPTURE_TOOLS: [&str; 6] = [
     "copilot",
 ];
 
-/// Whether a tool looks installed: its app, or the folder it keeps sessions in.
+/// Whether a tool looks installed. Any one sign will do: the folder it keeps
+/// its sessions or data in, its app (`/Applications` or `~/Applications`, a
+/// per-user or machine-wide Windows install), or its command on the `PATH` -
+/// so a CLI on its own, or an app put somewhere unusual, still counts.
+/// The cheap folder checks go first; the `PATH` is looked through last.
 fn tool_found(id: &str) -> bool {
+    use std::path::Path;
+
+    use super::system::mac_app_installed as mac_app;
+
     let home = crate::paths::home_dir();
-    let app = |p: &str| std::path::Path::new(p).exists();
-    let win = |rel: &str| {
-        std::env::var("LOCALAPPDATA")
-            .map(|l| std::path::Path::new(&l).join(rel).exists())
-            .unwrap_or(false)
+    let dir = |rel: &str| home.join(rel).is_dir();
+    // An Electron app's user-data folder, made on its first run.
+    let user_data = |name: &str| crate::paths::code_user_dir(name).is_dir();
+    // Windows: `%LOCALAPPDATA%` (per-user installs) or `%ProgramFiles%`.
+    let under = |var: &str, rel: &str| {
+        std::env::var_os(var).is_some_and(|base| Path::new(&base).join(rel).exists())
     };
+    let local = |rel: &str| under("LOCALAPPDATA", rel);
+    let program_files = |rel: &str| under("ProgramFiles", rel);
+    let cli = |bins: &[&str]| bins.iter().any(|b| crate::tools::locate(b).is_some());
     match id {
-        "claude" => home.join(".claude").is_dir() || app("/Applications/Claude.app"),
+        "claude" => {
+            dir(".claude")
+                || mac_app("Claude")
+                || user_data("Claude")
+                || local("AnthropicClaude")
+                || cli(&["claude"])
+        }
+        // Cursor or Grok Build, its new name: the renamed app still keeps
+        // `~/.cursor` and Cursor's user-data folder, so either is found here.
         "cursor" => {
-            home.join(".cursor").is_dir()
-                || app("/Applications/Cursor.app")
-                || win("Programs/cursor")
+            use crate::tools::{CURSOR, GROK_BUILD};
+            dir(".cursor")
+                || mac_app(GROK_BUILD.mac_app)
+                || mac_app(CURSOR.mac_app)
+                || user_data("Cursor")
+                || local("Programs/cursor")
+                || program_files("Cursor")
+                || cli(&[GROK_BUILD.cli, CURSOR.cli, "cursor-agent"])
         }
         "antigravity" => {
-            home.join(".gemini").join("antigravity").is_dir()
-                || home.join(".antigravity").is_dir()
-                || app("/Applications/Antigravity.app")
-                || win("Programs/Antigravity")
+            dir(".gemini/antigravity")
+                || dir(".gemini/antigravity-cli")
+                || dir(".gemini/antigravity-ide")
+                || dir(".antigravity")
+                || mac_app("Antigravity")
+                || user_data("Antigravity")
+                || local("Programs/Antigravity")
+                || program_files("Antigravity")
+                || cli(&["antigravity", "agy"])
         }
-        "codex" => {
-            home.join(".codex").is_dir()
-                || app("/Applications/Codex.app")
-                || app("/Applications/ChatGPT.app")
-        }
+        "codex" => dir(".codex") || mac_app("Codex") || mac_app("ChatGPT") || cli(&["codex"]),
         "vscode" => {
-            home.join(".vscode").is_dir()
-                || app("/Applications/Visual Studio Code.app")
-                || win("Programs/Microsoft VS Code")
-                || app("/usr/share/code")
+            dir(".vscode")
+                || dir(".vscode-insiders")
+                || mac_app("Visual Studio Code")
+                || mac_app("Visual Studio Code - Insiders")
+                || user_data("Code")
+                || user_data("Code - Insiders")
+                || local("Programs/Microsoft VS Code")
+                || local("Programs/Microsoft VS Code Insiders")
+                || program_files("Microsoft VS Code")
+                || Path::new("/usr/share/code").exists()
+                || cli(&["code", "code-insiders"])
         }
-        // The Copilot CLI: no app, only the folder it keeps its sessions in.
-        "copilot" => home.join(".copilot").is_dir(),
+        // The Copilot CLI: no app, only its command and the folder it keeps sessions in.
+        "copilot" => dir(".copilot") || cli(&["copilot"]),
         _ => false,
     }
 }
@@ -155,6 +188,28 @@ pub fn detect_ides() -> Value {
         .map(|id| (id.to_string(), json!(tool_found(id))))
         .collect::<serde_json::Map<_, _>>()
         .into()
+}
+
+/// Settings' Rescan: look for tools again from scratch - a command installed
+/// while OpenPrompt was open is on a `PATH` it read before - and, with IDE
+/// sharing on, add the project index to any IDE found since launch now
+/// rather than at the next one.
+#[tauri::command(async)]
+pub fn rescan_ides() -> Value {
+    crate::tools::reload_login_path();
+    crate::mcp::install::ensure();
+    json!({
+        "tools": detect_ides(),
+        "index": crate::mcp::install::status(),
+        "labels": tool_labels(),
+    })
+}
+
+/// Names that depend on what is installed, by source id: `cursor` is
+/// "Grok Build" where the renamed app is, else "Cursor".
+#[tauri::command(async)]
+pub fn tool_labels() -> Value {
+    crate::tools::installed_labels()
 }
 
 /// What is watching a project: every tool capture can read, whether it is on

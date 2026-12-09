@@ -39,7 +39,8 @@ No action needed for these; they are in the repo.
   `linux-aarch64`, signs the AppImage for the updater, and merges the entry into
   `latest.json` without touching the macOS or Windows entries.
 - **Platform code** — `src-tauri/src/platform/linux/` (Enhance via AT-SPI),
-  and the Linux branches in `paths.rs`, `commands/system.rs` and `gateway.rs`.
+  and the Linux branches in `paths.rs`, `commands/system.rs`, `platform/paste.rs`
+  and `platform/shared.rs`.
 
 ## Build prerequisites
 

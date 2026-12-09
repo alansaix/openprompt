@@ -3,7 +3,6 @@ import { toast } from 'sonner';
 import { StickToBottom, useStickToBottomContext } from 'use-stick-to-bottom';
 import {
   ArrowDownIcon,
-  ArrowDownUpIcon,
   ArrowUpIcon,
   BookMarkedIcon,
   BookOpenIcon,
@@ -695,10 +694,12 @@ export function ProjectWorkspace({
   );
   /** …narrowed by the filter - the session list stays whole. */
   const shownIds = React.useMemo(() => new Set(prompts.map(p => p.id)), [prompts]);
-  const ideTurnOrder = React.useMemo(
-    () => batchCaptures.filter(p => shownIds.has(p.id)),
-    [batchCaptures, shownIds]
-  );
+  /** In the order the Sort control picked: the session holds them oldest first. */
+  const newestFirst = dateSort === 'newest';
+  const ideTurnOrder = React.useMemo(() => {
+    const kept = batchCaptures.filter(p => shownIds.has(p.id));
+    return newestFirst ? kept.reverse() : kept;
+  }, [batchCaptures, shownIds, newestFirst]);
   /** The delete dialog's words, counted from the list its button deletes. */
   const captureDelete = (() => {
     const n = batchCaptures.length;
@@ -1000,34 +1001,42 @@ export function ProjectWorkspace({
       })
     );
 
+  /** "Show earlier prompts": at the end where the earliest prompts are, by the sort. */
+  const showEarlier = ideTurnOrder.length > 0 && hasOlder && (
+    <div className={cn('flex justify-center', newestFirst ? 'pt-1' : 'pb-1')}>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="h-7 px-2 text-xs font-normal text-muted-foreground"
+        disabled={loadingOlder}
+        onClick={onLoadOlder}
+      >
+        {loadingOlder ? 'Loading…' : 'Show earlier prompts'}
+      </Button>
+    </div>
+  );
+
+  /** Above the thread, kept in view while it scrolls: its order, and Delete. */
+  const captureBar = activeSession && (
+    <div className="mx-auto flex w-full max-w-3xl shrink-0 items-center justify-between gap-2 px-4 pt-2">
+      <CaptureSortMenu dateSort={dateSort} onDateSort={onDateSort} />
+      <Button
+        variant="ghost"
+        size="sm"
+        className="h-7 gap-1.5 rounded-sm px-2 text-sm font-normal text-muted-foreground hover:text-destructive"
+        title={captureDelete.title}
+        onClick={() => setConfirmCaptureDelete(activeSession.id)}
+      >
+        <Trash2Icon className="size-3.5" />
+        Delete
+      </Button>
+    </div>
+  );
+
   /** The capture thread: every prompt, with the tool it came from and what it changed. */
   const captureTurns = !activeSession ? null : (
     <>
-      <div className="flex justify-end">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-7 gap-1.5 rounded-sm px-2 text-sm font-normal text-muted-foreground hover:text-destructive"
-          title={captureDelete.title}
-          onClick={() => setConfirmCaptureDelete(activeSession.id)}
-        >
-          <Trash2Icon className="size-3.5" />
-          Delete
-        </Button>
-      </div>
-      {ideTurnOrder.length > 0 && hasOlder && (
-        <div className="flex justify-center pb-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 px-2 text-xs font-normal text-muted-foreground"
-            disabled={loadingOlder}
-            onClick={onLoadOlder}
-          >
-            {loadingOlder ? 'Loading…' : 'Show earlier prompts'}
-          </Button>
-        </div>
-      )}
+      {!newestFirst && showEarlier}
       {ideTurnOrder.map(p => (
         <CaptureCard
           key={p.id}
@@ -1040,6 +1049,7 @@ export function ProjectWorkspace({
           }}
         />
       ))}
+      {newestFirst && showEarlier}
     </>
   );
 
@@ -1443,8 +1453,6 @@ export function ProjectWorkspace({
                   <CaptureViewMenu
                     sourceFilter={sourceFilter}
                     onSourceFilter={onSourceFilter}
-                    dateSort={dateSort}
-                    onDateSort={onDateSort}
                     query={query}
                     onQuery={onQuery}
                     favOnly={favOnly}
@@ -1958,7 +1966,10 @@ export function ProjectWorkspace({
                   ) : captureTurns && ideTurnOrder.length === 0 ? (
                     <PaneEmpty {...noCaptures} />
                   ) : captureTurns ? (
-                    <CaptureThread>{captureTurns}</CaptureThread>
+                    <>
+                      {captureBar}
+                      <CaptureThread newestFirst={newestFirst}>{captureTurns}</CaptureThread>
+                    </>
                   ) : (
                     <PaneEmpty
                       title="No captures yet"
@@ -2607,11 +2618,54 @@ function BatchMenu({
   );
 }
 
+/** Newest first or oldest first: the capture list's order, kept across restarts. */
+function CaptureSortMenu({
+  dateSort,
+  onDateSort,
+}: {
+  dateSort: DateSort;
+  onDateSort: (d: DateSort) => void;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1.5 rounded-sm px-2 text-sm font-normal text-muted-foreground"
+            title="Show the newest or the oldest prompts first"
+          />
+        }
+      >
+        {dateSort === 'newest' ? (
+          <ArrowDownIcon className="size-3.5" />
+        ) : (
+          <ArrowUpIcon className="size-3.5" />
+        )}
+        {SORT_LABELS[dateSort]}
+        <ChevronDownIcon className="size-3.5 opacity-60" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-44">
+        {SORT_OPTIONS.map(o => (
+          <DropdownMenuItem
+            key={o}
+            onClick={() => onDateSort(o)}
+            className={dateSort === o ? 'font-medium' : ''}
+          >
+            {o === 'newest' ? <ArrowDownIcon /> : <ArrowUpIcon />}
+            <span className="min-w-0 flex-1 truncate">{SORT_LABELS[o]}</span>
+            {dateSort === o && <CheckIcon className="size-3.5 shrink-0" />}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function CaptureViewMenu({
   sourceFilter,
   onSourceFilter,
-  dateSort,
-  onDateSort,
   query,
   onQuery,
   favOnly,
@@ -2619,15 +2673,12 @@ function CaptureViewMenu({
 }: {
   sourceFilter: SourceFilter;
   onSourceFilter: (s: SourceFilter) => void;
-  dateSort: DateSort;
-  onDateSort: (d: DateSort) => void;
   query: string;
   onQuery: (q: string) => void;
   favOnly: boolean;
   onFavOnly: (v: boolean) => void;
 }) {
-  const narrowed =
-    sourceFilter !== 'all' || dateSort !== 'newest' || query.trim() !== '' || favOnly;
+  const narrowed = sourceFilter !== 'all' || query.trim() !== '' || favOnly;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -2635,7 +2686,7 @@ function CaptureViewMenu({
           <button
             type="button"
             className={cn(topBarCellClass, narrowed && 'bg-row-selected hover:bg-row-selected')}
-            title="Search, favourites, source, and sort"
+            title="Search, favourites, and source"
           />
         }
       >
@@ -2681,25 +2732,6 @@ function CaptureViewMenu({
             ))}
           </DropdownMenuSubContent>
         </DropdownMenuSub>
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger>
-            <ArrowDownUpIcon />
-            <span className="min-w-0 flex-1 truncate">Sort</span>
-          </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="w-44">
-            {SORT_OPTIONS.map(o => (
-              <DropdownMenuItem
-                key={o}
-                onClick={() => onDateSort(o)}
-                className={dateSort === o ? 'font-medium' : ''}
-              >
-                {o === 'newest' ? <ArrowDownIcon /> : <ArrowUpIcon />}
-                <span className="min-w-0 flex-1 truncate">{SORT_LABELS[o]}</span>
-                {dateSort === o && <CheckIcon className="size-3.5 shrink-0" />}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -2711,11 +2743,21 @@ function SourceMark({ source }: { source: SourceFilter }) {
   return <SourceLogo source={source} />;
 }
 
+const captureThreadContentClass = 'mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pt-2 pb-12';
+
 /**
- * The capture thread as a log: it opens on the newest prompt and stays there as
- * new ones arrive, unless the reader has scrolled up.
+ * The capture thread. Oldest first it reads as a log: it opens on the newest
+ * prompt at the bottom and stays there as new ones arrive, unless the reader
+ * has scrolled up. Newest first it opens at the top, where new ones arrive.
  */
-function CaptureThread({ children }: { children: React.ReactNode }) {
+function CaptureThread({
+  newestFirst,
+  children,
+}: {
+  newestFirst: boolean;
+  children: React.ReactNode;
+}) {
+  if (newestFirst) return <CaptureThreadNewestFirst>{children}</CaptureThreadNewestFirst>;
   return (
     <StickToBottom
       className="relative min-h-0 flex-1 overflow-y-hidden"
@@ -2723,7 +2765,7 @@ function CaptureThread({ children }: { children: React.ReactNode }) {
       resize="smooth"
       role="log"
     >
-      <StickToBottom.Content className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pt-2 pb-12">
+      <StickToBottom.Content className={captureThreadContentClass}>
         {children}
       </StickToBottom.Content>
       <ScrollToNewest />
@@ -2731,19 +2773,60 @@ function CaptureThread({ children }: { children: React.ReactNode }) {
   );
 }
 
+/** Newest first: a plain list from the top, with a way back up once scrolled away. */
+function CaptureThreadNewestFirst({ children }: { children: React.ReactNode }) {
+  const ref = React.useRef<HTMLDivElement>(null);
+  const [atTop, setAtTop] = React.useState(true);
+  return (
+    <div className="relative min-h-0 flex-1">
+      <div
+        ref={ref}
+        role="log"
+        className="absolute inset-0 overflow-y-auto"
+        onScroll={e => setAtTop(e.currentTarget.scrollTop < 8)}
+      >
+        <div className={captureThreadContentClass}>{children}</div>
+      </div>
+      {!atTop && (
+        <ScrollToNewestButton
+          direction="up"
+          onClick={() => ref.current?.scrollTo({ top: 0, behavior: 'smooth' })}
+        />
+      )}
+    </div>
+  );
+}
+
 function ScrollToNewest() {
   const { isAtBottom, scrollToBottom } = useStickToBottomContext();
   if (isAtBottom) return null;
+  return <ScrollToNewestButton direction="down" onClick={() => void scrollToBottom()} />;
+}
+
+function ScrollToNewestButton({
+  direction,
+  onClick,
+}: {
+  direction: 'up' | 'down';
+  onClick: () => void;
+}) {
   return (
     <Button
       type="button"
       variant="outline"
       size="icon"
       aria-label="Scroll to the newest prompt"
-      className="absolute bottom-4 left-[50%] translate-x-[-50%] rounded-full dark:bg-background dark:hover:bg-muted"
-      onClick={() => void scrollToBottom()}
+      className={cn(
+        'absolute left-[50%] translate-x-[-50%] rounded-full dark:bg-background dark:hover:bg-muted',
+        direction === 'up' ? 'top-4' : 'bottom-4'
+      )}
+      onClick={onClick}
     >
-      <ArrowDownIcon className="size-4" />
+      {direction === 'up' ? (
+        <ArrowUpIcon className="size-4" />
+      ) : (
+        <ArrowDownIcon className="size-4" />
+      )}
     </Button>
   );
 }

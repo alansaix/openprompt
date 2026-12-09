@@ -14,8 +14,8 @@ export const sourceFilterLabel = (filter: SourceFilter): string =>
 export const SOURCE_OPTIONS: SourceFilter[] = ['all', ...CAPTURE_SOURCES];
 
 export const SORT_LABELS: Record<DateSort, string> = {
-  newest: 'Newest',
-  oldest: 'Oldest',
+  newest: 'Newest first',
+  oldest: 'Oldest first',
 };
 
 export const SORT_OPTIONS: DateSort[] = ['newest', 'oldest'];

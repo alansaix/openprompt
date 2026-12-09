@@ -58,6 +58,9 @@ import { DEMO } from '@/lib/demo';
 /** What the workspace is given while no project exists: repositories come first. */
 const NO_PROJECT: Project = { id: '', name: '', createdAt: 0, prompts: [] };
 
+/** Where the capture list's Newest first / Oldest first choice is kept on this computer. */
+const DATE_SORT_KEY = 'openprompt.captureSort';
+
 function App() {
   // Cursor or Grok Build, by what is installed: every tool name below reads it.
   useToolLabels();
@@ -74,7 +77,22 @@ function App() {
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [favOnly, setFavOnly] = useState(false);
-  const [dateSort, setDateSort] = useState<DateSort>('newest');
+  /** The capture list's order, kept across restarts; newest first until changed. */
+  const [dateSort, setDateSortState] = useState<DateSort>(() => {
+    try {
+      return localStorage.getItem(DATE_SORT_KEY) === 'oldest' ? 'oldest' : 'newest';
+    } catch {
+      return 'newest';
+    }
+  });
+  const setDateSort = useCallback((next: DateSort) => {
+    setDateSortState(next);
+    try {
+      localStorage.setItem(DATE_SORT_KEY, next);
+    } catch {
+      /* ignore */
+    }
+  }, []);
   const [platform, setPlatform] = useState('');
   /** Which Settings section a deep link asked for. */
   const [settingsSection, setSettingsSection] = useState<SettingsNavId>('capture');

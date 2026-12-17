@@ -218,8 +218,8 @@ pub fn run() {
             // Linux: a white mark on a dark bar, a black mark on a light one.
             let tray_b = tauri::tray::TrayIconBuilder::with_id("tray")
                 .menu(&menu)
-                .icon(tray::icon_for(app.handle()))
-                .icon_as_template(tray::icon_as_template())
+                // Template image on macOS; a plain icon everywhere else.
+                .icon_templated(tray::icon_for(app.handle()))
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_main_window(app),

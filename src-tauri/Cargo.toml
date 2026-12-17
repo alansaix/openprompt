@@ -23,7 +23,7 @@ tauri-build = { version = "2", features = [] }
 serde_json = "1"
 
 [dependencies]
-tauri = { version = "2.12", features = ["macos-private-api", "tray-icon", "image-png"] }
+tauri = { version = "2.13", features = ["macos-private-api", "tray-icon", "image-png"] }
 tauri-plugin-autostart = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -33,7 +33,7 @@ ureq = { version = "3.3.0", features = ["json"] }
 # tree through rustls, so this is a direct dependency on nothing new.
 ring = "0.17"
 rusqlite = { version = "0.32", features = ["bundled"] }
-tauri-plugin-dialog = "2.8"
+tauri-plugin-dialog = "2.9"
 base64 = "0.22"
 # PKCE for the Cognito sign-in in `auth.rs`: a SHA-256 challenge and
 # unguessable verifier/state values. Both are single-purpose and tiny; the

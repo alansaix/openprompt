@@ -58,10 +58,6 @@ fn mark_png(dark: bool) -> &'static [u8] {
     }
 }
 
-pub fn icon_as_template() -> bool {
-    cfg!(target_os = "macos")
-}
-
 fn is_dark(app: &AppHandle) -> bool {
     app.get_webview_window("main")
         .and_then(|w| w.theme().ok())

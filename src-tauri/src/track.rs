@@ -447,7 +447,7 @@ fn modified_ms(path: &Path) -> Option<u64> {
 // Called from the watcher's adoption, which tests replace with a recorder.
 #[cfg_attr(test, allow(dead_code))]
 pub fn snapshot_unstarted(conn: &Connection, project_id: &str, source: &str) -> Result<(), String> {
-    let cutoff = crate::store::now_ms().saturating_sub(ATTR_WINDOW_MS);
+    let cutoff = crate::store::now_ms().saturating_sub(ATTR_WINDOW_MS) as i64;
     let ids: Vec<i64> = conn
         .prepare(
             "SELECT id FROM prompts
@@ -789,7 +789,7 @@ fn prompt_for_edit(
         .optional()
         .map_err(err)?
     };
-    let cutoff = crate::store::now_ms().saturating_sub(10 * 60 * 1000);
+    let cutoff = crate::store::now_ms().saturating_sub(10 * 60 * 1000) as i64;
     let unlocated: Option<(i64, i64)> = conn
         .query_row(
             "SELECT id, at FROM prompts WHERE folder IS NULL AND source = ?1 AND at >= ?2
@@ -851,7 +851,7 @@ pub fn adopt_unassigned(
     project_id: &str,
     source: &str,
 ) -> Result<usize, String> {
-    let cutoff = crate::store::now_ms().saturating_sub(10 * 60 * 1000);
+    let cutoff = crate::store::now_ms().saturating_sub(10 * 60 * 1000) as i64;
     let waiting: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM prompts
